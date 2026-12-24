@@ -659,9 +659,11 @@ def _open_repo_file_posix(repo_root: Path, parts: tuple[str, ...]) -> int:
             except NotADirectoryError as exc:
                 # BSD/macOS returns ENOTDIR (rather than ELOOP) for O_DIRECTORY | O_NOFOLLOW
                 # on an intermediate symlink; distinguish symlinks (403) from regular files (404).
-                if os.lstat in os.supports_dir_fd:
+                # Use os.stat(..., follow_symlinks=False) rather than os.lstat because Python 3.12
+                # lists os.stat (not os.lstat) in os.supports_dir_fd on macOS.
+                if os.stat in os.supports_dir_fd and os.stat in os.supports_follow_symlinks:
                     try:
-                        st = os.lstat(part, dir_fd=cur_fd)
+                        st = os.stat(part, dir_fd=cur_fd, follow_symlinks=False)
                     except PermissionError as perm_exc:
                         raise _HttpError(HTTPStatus.FORBIDDEN, "Permission denied") from perm_exc
                     except OSError:
@@ -1335,6 +1337,17 @@ class _VizzRequestHandler(BaseHTTPRequestHandler):
                 return
             if not self.raw_requestline:
                 self.close_connection = True
+                return
+            # Reject HTTP/0.9 (`GET /path` with no version token) before parse_request(),
+            # because Python 3.12's BaseHTTPRequestHandler.parse_request() calls parse_headers()
+            # on HTTP/0.9 lines and would block waiting for a header terminator that never arrives.
+            line_text = str(self.raw_requestline, "iso-8859-1").rstrip("\r\n")
+            line_words = line_text.split()
+            if len(line_words) == 2 and line_words[0] == "GET":
+                self.requestline = line_text
+                self.request_version = self.protocol_version
+                self.command = "GET"
+                self.send_error(HTTPStatus.HTTP_VERSION_NOT_SUPPORTED)
                 return
             if not self.parse_request():
                 self.close_connection = True
