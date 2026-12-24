@@ -63,17 +63,17 @@ python-install-locked:
 	$(UV) sync --project $(PYTHON_DIR) --locked --all-extras --all-groups
 
 python-fmt:
-	$(UV) run --project $(PYTHON_DIR) --locked ruff format $(PYTHON_DIR)/src $(PYTHON_DIR)/tests $(PYTHON_DIR)/hatch_build.py devtools
+	$(UV) run --project $(PYTHON_DIR) --locked ruff format --config $(PYTHON_DIR)/pyproject.toml $(PYTHON_DIR)/src $(PYTHON_DIR)/tests $(PYTHON_DIR)/hatch_build.py devtools plugins/metabrowser-atlas/sidekick.py
 
 python-fmt-check:
-	$(UV) run --project $(PYTHON_DIR) --locked ruff format --check $(PYTHON_DIR)/src $(PYTHON_DIR)/tests $(PYTHON_DIR)/hatch_build.py devtools
+	$(UV) run --project $(PYTHON_DIR) --locked ruff format --config $(PYTHON_DIR)/pyproject.toml --check $(PYTHON_DIR)/src $(PYTHON_DIR)/tests $(PYTHON_DIR)/hatch_build.py devtools plugins/metabrowser-atlas/sidekick.py
 
 python-lint:
-	$(UV) run --project $(PYTHON_DIR) --locked ruff check $(PYTHON_DIR)/src $(PYTHON_DIR)/tests $(PYTHON_DIR)/hatch_build.py devtools
+	$(UV) run --project $(PYTHON_DIR) --locked ruff check --config $(PYTHON_DIR)/pyproject.toml $(PYTHON_DIR)/src $(PYTHON_DIR)/tests $(PYTHON_DIR)/hatch_build.py devtools plugins/metabrowser-atlas/sidekick.py
 
 python-typecheck:
 	$(UV) run --project $(PYTHON_DIR) --locked basedpyright --project $(PYTHON_DIR)/pyproject.toml
-	$(UV) run --project $(PYTHON_DIR) --locked basedpyright --project $(PYTHON_DIR)/pyproject.toml $(PYTHON_DIR)/hatch_build.py devtools
+	$(UV) run --project $(PYTHON_DIR) --locked basedpyright --project $(PYTHON_DIR)/pyproject.toml $(PYTHON_DIR)/hatch_build.py devtools plugins/metabrowser-atlas/sidekick.py
 
 python-lint-check: python-fmt-check python-lint python-typecheck
 
@@ -105,13 +105,14 @@ ts-typecheck:
 ts-check: ts-typecheck ts-test
 
 ts-test:
-	$(NODE) --check $(TS_DIR)/src/*.js $(TS_DIR)/src/*.mjs $(TS_DIR)/tests/*.mjs plugins/metabrowser-vizdoc/*.js
+	$(NODE) --check $(TS_DIR)/src/*.js $(TS_DIR)/src/*.mjs $(TS_DIR)/tests/*.mjs plugins/metabrowser-vizdoc/*.js plugins/metabrowser-atlas/*.js
 	$(NODE) --test \
 		$(TS_DIR)/tests/test_vizdoc.mjs \
 		$(TS_DIR)/tests/test_viz_canvas.mjs \
 		$(TS_DIR)/tests/test_atlas_shell.mjs \
 		$(TS_DIR)/tests/test_plate_registry.mjs \
 		$(TS_DIR)/tests/test_esm_exports.mjs \
+		$(TS_DIR)/tests/test_metabrowser_atlas_plugin.mjs \
 		$(TS_DIR)/tests/test_code_river.mjs \
 		$(TS_DIR)/tests/test_tooltip_dock.mjs \
 		$(TS_DIR)/tests/test_canvas_motion.mjs

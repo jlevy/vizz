@@ -69,9 +69,7 @@ REQUIRED_WHEEL_WEB_ASSETS: tuple[str, ...] = (
     "vizz/web/styles/components.css",
 )
 
-REQUIRED_WHEEL_FILES: tuple[str, ...] = (
-    REQUIRED_WHEEL_MODULES + REQUIRED_WHEEL_WEB_ASSETS
-)
+REQUIRED_WHEEL_FILES: tuple[str, ...] = REQUIRED_WHEEL_MODULES + REQUIRED_WHEEL_WEB_ASSETS
 
 _GIT_ENV_STRIP: frozenset[str] = frozenset(
     {
@@ -119,9 +117,7 @@ def verify_sdist(sdist_path: Path) -> None:
             rel_files.add("/".join(rel_parts))
 
     if leaked:
-        raise ValueError(
-            f"Forbidden tooling files found in {sdist_path.name}: {leaked[:10]}"
-        )
+        raise ValueError(f"Forbidden tooling files found in {sdist_path.name}: {leaked[:10]}")
 
     missing = [req for req in REQUIRED_SDIST_FILES if req not in rel_files]
     if missing:
@@ -305,20 +301,14 @@ def smoke_test_wheel(wheel_path: Path, repo_root: Path) -> None:
             timeout=120,
         )
         if not out_html.is_file() or out_html.stat().st_size < 1024:
-            raise ValueError(
-                f"Smoke-test atlas HTML missing or unexpectedly small: {out_html}"
-            )
+            raise ValueError(f"Smoke-test atlas HTML missing or unexpectedly small: {out_html}")
         html_head = out_html.read_text(encoding="utf-8", errors="replace")[:512].lower()
         if "<!doctype html>" not in html_head:
-            raise ValueError(
-                f"Smoke-test atlas output does not look like HTML: {out_html}"
-            )
+            raise ValueError(f"Smoke-test atlas output does not look like HTML: {out_html}")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Validate built vizz sdist and wheel artifacts."
-    )
+    parser = argparse.ArgumentParser(description="Validate built vizz sdist and wheel artifacts.")
     parser.add_argument("--dist-dir", type=Path, default=Path("dist"))
     parser.add_argument(
         "--expect-version",
