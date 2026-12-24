@@ -54,6 +54,7 @@ ASSET_MIME_TYPES: dict[str, str] = {
 
 ATLAS_JS_FILES: tuple[str, ...] = (
     "vizdoc.js",
+    "viz_canvas.js",
     "tooltip_dock.js",
     "canvas_motion.js",
     "atlas_views_a.js",
@@ -65,6 +66,7 @@ ATLAS_JS_FILES: tuple[str, ...] = (
 
 MATHLIB_JS_FILES: tuple[str, ...] = (
     "vizdoc.js",
+    "viz_canvas.js",
     "tooltip_dock.js",
     "canvas_motion.js",
     "code_river.js",

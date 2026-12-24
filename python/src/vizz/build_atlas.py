@@ -398,6 +398,7 @@ def build_atlas(
     )
     js_files = (
         "vizdoc.js",
+        "viz_canvas.js",
         "tooltip_dock.js",
         "canvas_motion.js",
         "atlas_views_a.js",
