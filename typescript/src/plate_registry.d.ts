@@ -33,7 +33,9 @@ export interface PlateDefinition<
   maturity: PlateMaturity;
   computeLayout(data: TData, state: TState, dims: Required<PlateDimensions>): TLayout;
   paintBase(baseCtx: Canvas2DContext, layout: TLayout, pal: TPalette): void;
-  paintOverlay?: ((ctx: Canvas2DContext, layout: TLayout, hoverState: THover, pal: TPalette) => void) | null;
+  paintOverlay?:
+    | ((ctx: Canvas2DContext, layout: TLayout, hoverState: THover | null, pal: TPalette) => void)
+    | null;
   hitTest?: ((layout: TLayout, x: number, y: number, state?: TState) => THit | null) | null;
   onClick?: ((layout: TLayout, hit: THit, state?: TState) => unknown) | null;
   layoutKey?: ((data: TData, state: TState, dims: Required<PlateDimensions>) => string) | null;
@@ -60,7 +62,9 @@ export interface RegisteredPlateDescriptor<
   readonly maturity: PlateMaturity;
   readonly computeLayout: (data: TData, state: TState, dims: Required<PlateDimensions>) => TLayout;
   readonly paintBase: (baseCtx: Canvas2DContext, layout: TLayout, pal: TPalette) => void;
-  readonly paintOverlay: ((ctx: Canvas2DContext, layout: TLayout, hoverState: THover, pal: TPalette) => void) | null;
+  readonly paintOverlay:
+    | ((ctx: Canvas2DContext, layout: TLayout, hoverState: THover | null, pal: TPalette) => void)
+    | null;
   readonly hitTest: ((layout: TLayout, x: number, y: number, state?: TState) => THit | null) | null;
   readonly onClick: ((layout: TLayout, hit: THit, state?: TState) => unknown) | null;
   readonly layoutKey: ((data: TData, state: TState, dims: Required<PlateDimensions>) => string) | null;
@@ -93,17 +97,39 @@ export interface RegisterPlateOptions {
 export interface PlateListFilter {
   maturity?: PlateMaturity | readonly PlateMaturity[];
   category?: string | readonly string[];
+  /**
+   * Profile ID or array of profile IDs to match against `supportedProfiles`.
+   * Top-level `""` / `undefined` is unfiltered; inside an array, empty strings are ignored
+   * so `{ profile: [""] }` matches no plates.
+   */
   profile?: string | readonly string[];
   surface?: string | readonly string[];
 }
 
-export interface PlateImplementationHooks {
-  computeLayout?: PlateDefinition["computeLayout"];
-  paintBase?: PlateDefinition["paintBase"];
-  paintOverlay?: PlateDefinition["paintOverlay"];
-  hitTest?: PlateDefinition["hitTest"];
-  onClick?: PlateDefinition["onClick"];
-  layoutKey?: PlateDefinition["layoutKey"];
+/**
+ * Optional implementation hooks merged onto built-in catalog descriptors by
+ * `registerDefaultDescriptors()`. Uses method syntax so typed consumer callbacks
+ * remain assignable under `--strictFunctionTypes` (method parameter bivariance).
+ */
+export interface PlateImplementationHooks<
+  TData = unknown,
+  TState = unknown,
+  TLayout = unknown,
+  TPalette = unknown,
+  THover = unknown,
+  THit = unknown,
+> {
+  computeLayout?(data: TData, state: TState, dims: Required<PlateDimensions>): TLayout;
+  paintBase?(baseCtx: Canvas2DContext, layout: TLayout, pal: TPalette): void;
+  paintOverlay?(
+    ctx: Canvas2DContext,
+    layout: TLayout,
+    hoverState: THover | null,
+    pal: TPalette
+  ): void;
+  hitTest?(layout: TLayout, x: number, y: number, state?: TState): THit | null;
+  onClick?(layout: TLayout, hit: THit, state?: TState): unknown;
+  layoutKey?(data: TData, state: TState, dims: Required<PlateDimensions>): string;
 }
 
 export interface RegisterDefaultDescriptorsOptions {
@@ -176,7 +202,7 @@ export interface PlateRenderer<
     state: TState,
     dims: PlateDimensions,
     pal: TPalette,
-    hoverState?: THover
+    hoverState?: THover | null
   ): PlateRenderResult<TLayout> | null;
   invalidate(scope?: InvalidateScope): void;
   getLayout(): TLayout | null;
@@ -192,11 +218,23 @@ export const VALID_MATURITIES: readonly ["core", "experimental"];
 export const INVALIDATE_SCOPES: readonly ["all", "base", "layout"];
 export const DEFAULT_PLATE_DESCRIPTORS: readonly DefaultPlateCatalogEntry[];
 
+/**
+ * Default deterministic layout cache key derived from `data.id`, `data.revision`
+ * (or WeakMap object identity for id-less objects), `dims.w`, `dims.h`, and `state.layoutKey`.
+ */
 export function defaultLayoutKey(data: unknown, state: unknown, dims: PlateDimensions): string;
+/**
+ * Default deterministic palette cache key honoring explicit `pal.palKey`/`pal.key` overrides
+ * and otherwise serializing all own enumerable primitive and flat primitive-array theme tokens
+ * in sorted key order.
+ */
 export function defaultPalKey(pal: unknown): string;
 export function createPlateRegistry(): PlateRegistryInstance;
 export function registerDefaultDescriptors(
-  registry?: PlateRegistryInstance,
+  opts?: RegisterDefaultDescriptorsOptions
+): PlateRegistryInstance;
+export function registerDefaultDescriptors(
+  registry?: PlateRegistryInstance | null,
   opts?: RegisterDefaultDescriptorsOptions
 ): PlateRegistryInstance;
 export function createPlateRenderer<

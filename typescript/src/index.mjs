@@ -1,14 +1,11 @@
-// Barrel ES-Module entry for @vizz/web-kit.
+// Thin Node ES-Module barrel facade over standalone index.js.
 // Re-exports all seven standalone zero-dependency visualization modules.
-import VizDoc from "./vizdoc.mjs";
-import VizCanvas from "./viz_canvas.mjs";
-import AtlasShell from "./atlas_shell.mjs";
-import PlateRegistry from "./plate_registry.mjs";
-import CodeRiver from "./code_river.mjs";
-import TooltipDock from "./tooltip_dock.mjs";
-import CanvasMotion from "./canvas_motion.mjs";
+import { createRequire } from "node:module";
 
-export {
+const require = createRequire(import.meta.url);
+const WebKit = require("./index.js");
+
+export const {
   VizDoc,
   VizCanvas,
   AtlasShell,
@@ -16,16 +13,6 @@ export {
   CodeRiver,
   TooltipDock,
   CanvasMotion,
-};
-
-const WebKit = {
-  VizDoc,
-  VizCanvas,
-  AtlasShell,
-  PlateRegistry,
-  CodeRiver,
-  TooltipDock,
-  CanvasMotion,
-};
+} = WebKit;
 
 export default WebKit;

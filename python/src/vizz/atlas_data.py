@@ -574,8 +574,32 @@ def build_content_archive(
     return archive
 
 
+def _node_rel_path(fn: dict[str, Any]) -> str:
+    """Resolve a file node's relative path consistently, falling back to ``name``."""
+    raw = fn.get("path")
+    if isinstance(raw, str) and raw.strip():
+        return raw
+    name = fn.get("name")
+    if isinstance(name, str) and name.strip():
+        return name
+    return ""
+
+
+def _canonical_rel_path(rel: str, core_prefix: str) -> str:
+    """Prepend ``core_prefix`` (e.g. ``crates/``) to slice-relative paths without masking escapes."""
+    if not core_prefix:
+        return rel
+    if rel.startswith(("/", "\\")) or (len(rel) >= 2 and rel[1] == ":"):
+        return rel
+    norm = profiles.normalize_rel_path(rel)
+    if not norm or norm.startswith(core_prefix):
+        return norm if norm else rel
+    return f"{core_prefix}{norm}"
+
+
 def _classify_fdu_subsystem(path: str, is_crates_only: bool) -> str:
-    p = path[len("crates/") :] if path.startswith("crates/") else path
+    norm = profiles.normalize_rel_path(path)
+    p = norm[len("crates/") :] if norm.startswith("crates/") else norm
     if p.startswith("fdu-core/src/query/"):
         return "core/query"
     if p.startswith("fdu-core/src/content/"):
@@ -605,15 +629,16 @@ def _classify_fdu_subsystem(path: str, is_crates_only: bool) -> str:
         return "fdu-py"
     if is_crates_only:
         return "core/engine"
-    if path.startswith("tests/"):
+    top = norm.split("/", 1)[0].lower() if "/" in norm else ""
+    if top in ("test", "tests", "__tests__", "spec", "specs", "e2e"):
         return "tests"
-    if path.startswith("scripts/"):
+    if top == "scripts":
         return "scripts"
-    if path.startswith("packages/"):
+    if top == "packages":
         return "packages"
-    if path.startswith("explorations/"):
+    if top == "explorations":
         return "explorations"
-    if path.startswith("docs/"):
+    if top in ("doc", "docs", "documentation", "guides", "notes"):
         return "docs"
     return "root"
 
@@ -789,9 +814,18 @@ def build_fdu_real_dataset(
         },
     }
 
-    raw_paths = [str(n.get("path", "")) for n in file_nodes]
+    core_prefix = ""
+    if is_crates_only:
+        if (repo_root / "crates").is_dir():
+            core_prefix = "crates/"
+        elif (repo_root / "src").is_dir():
+            core_prefix = "src/"
+
+    raw_paths = [_node_rel_path(n) for n in file_nodes]
+    canonical_paths = [_canonical_rel_path(p, core_prefix) for p in raw_paths]
     use_fdu_taxonomy = profile_id == "auto" and any(
-        p.startswith(("crates/fdu-core/", "fdu-core/")) for p in raw_paths
+        profiles.normalize_rel_path(p).startswith(("crates/fdu-core/", "fdu-core/"))
+        for p in canonical_paths
     )
     if use_fdu_taxonomy:
         detected_profile_id = "rust_workspace"
@@ -799,7 +833,7 @@ def build_fdu_real_dataset(
         def classify_sub(rel_p: str) -> str:
             return _classify_fdu_subsystem(rel_p, is_crates_only)
     else:
-        resolved_tax = profiles.resolve_taxonomy(raw_paths, profile_id=profile_id)
+        resolved_tax = profiles.resolve_taxonomy(canonical_paths, profile_id=profile_id)
         detected_profile_id = resolved_tax.profile.id
         sub_meta = resolved_tax.groups
         zones = resolved_tax.zones
@@ -809,8 +843,8 @@ def build_fdu_real_dataset(
 
     file_nodes.sort(
         key=lambda n: (
-            classify_sub(n.get("path", "")),
-            n.get("path", ""),
+            classify_sub(_canonical_rel_path(_node_rel_path(n), core_prefix)),
+            _node_rel_path(n),
         )
     )
     file_idx = {n["key"]: i for i, n in enumerate(file_nodes)}
@@ -848,18 +882,11 @@ def build_fdu_real_dataset(
     topo = _tarjan_bowtie_watershed(len(file_nodes), edges_out, locs, is_dag=False)
 
     # Resolve real git timestamps & normalize to [0, 1] for timeline playback!
-    core_prefix = ""
-    if is_crates_only:
-        if (repo_root / "crates").is_dir():
-            core_prefix = "crates/"
-        elif (repo_root / "src").is_dir():
-            core_prefix = "src/"
-
     all_ts: list[int] = []
     raw_hist: list[tuple[int, int, int] | None] = []
     for fn in file_nodes:
-        rel = fn.get("path", "")
-        git_key = f"{core_prefix}{rel}" if core_prefix and not rel.startswith(core_prefix) else rel
+        rel = _node_rel_path(fn)
+        git_key = _canonical_rel_path(rel, core_prefix)
         hrec = git_hist.get(git_key) or git_hist.get(rel)
         raw_hist.append(hrec)
         if hrec:
@@ -896,8 +923,29 @@ def build_fdu_real_dataset(
     total_syms = 0
 
     for i, fn in enumerate(file_nodes):
-        rel = fn.get("path", fn["name"])
-        sub = classify_sub(rel)
+        rel = _node_rel_path(fn)
+        canonical_rel = _canonical_rel_path(rel, core_prefix)
+        sub = classify_sub(canonical_rel)
+        if sub not in sub_meta:
+            fallback_sub = classify_sub("")
+            if fallback_sub in sub_meta:
+                sub = fallback_sub
+            else:
+                fallback_zone = next(iter(zones), "docs")
+                if fallback_zone not in zones:
+                    zones[fallback_zone] = {
+                        "label": "Documentation & Root",
+                        "color": "#0070b6",
+                        "rank": 5,
+                        "desc": "Fallback zone",
+                    }
+                sub_meta[sub] = {
+                    "label": sub or "(repo root)",
+                    "color": "#6d767e",
+                    "tier": 5,
+                    "zone": fallback_zone,
+                    "desc": "Fallback architectural group",
+                }
         used_subs.add(sub)
         ft = fn.get("classification", {}).get("file_type") or "other"
         fam = classify_mb_family(rel, ft)
@@ -936,7 +984,7 @@ def build_fdu_real_dataset(
 
         rec: dict[str, Any] = {
             "i": i,
-            "n": fn["name"],
+            "n": fn.get("name") or rel,
             "p": rel,
             "g": sub,
             "z": sub_meta[sub]["zone"],
@@ -964,9 +1012,6 @@ def build_fdu_real_dataset(
             "cm": commits,
         }
 
-        canonical_rel = (
-            f"{core_prefix}{rel}" if core_prefix and not rel.startswith(core_prefix) else rel
-        )
         if canonical_rel != rel:
             rec["ck"] = canonical_rel
         abs_p = _resolve_contained_path(repo_root, canonical_rel)
@@ -998,6 +1043,8 @@ def build_fdu_real_dataset(
         files_out.append(rec)
 
     active_subs = {k: v for k, v in sub_meta.items() if k in used_subs}
+    used_zone_ids = {str(v["zone"]) for v in active_subs.values()}
+    active_zones = {zid: zmeta for zid, zmeta in zones.items() if zid in used_zone_ids}
     fam_counts = Counter(f["fam"] for f in files_out)
     fam_locs: Counter[str] = Counter()
     for f in files_out:
@@ -1046,7 +1093,7 @@ def build_fdu_real_dataset(
             "blockedFiles": 0,
             "sorryDecls": 0,
         },
-        "zones": zones,
+        "zones": active_zones,
         "groups": active_subs,
         "files": files_out,
         "edges": edges_out,
@@ -1882,6 +1929,7 @@ def build_lean_full_scale_dataset() -> dict[str, Any]:
     return {
         "id": "lean_full",
         "title": f"Lean 4 Formalization Repo ({len(files_out):,} files · {total_lean_decls:,} declarations · Blueprint Docs & Axiom Data)",
+        "profile": "lean4_mathlib",
         "isDag": True,
         "timeSpan": {"minTs": 1735689600, "maxTs": 1767139200},
         "kindLabels": [
@@ -1953,6 +2001,7 @@ def build_all(
             git_hist=git_hist,
             fixtures_dir=fixtures_dir,
             repo_root=repo_root,
+            profile_id=profile_id,
         ),
         "fdu_crates": build_fdu_real_dataset(
             "fdu-crates.graph.json",
@@ -1962,6 +2011,7 @@ def build_all(
             git_hist=git_hist,
             fixtures_dir=fixtures_dir,
             repo_root=repo_root,
+            profile_id=profile_id,
         ),
         "lean_full": build_lean_full_scale_dataset(),
     }

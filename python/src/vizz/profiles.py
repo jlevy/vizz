@@ -19,13 +19,14 @@ from __future__ import annotations
 
 import math
 import re
+import threading
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple, Protocol, runtime_checkable
 
-# Strict profile identifier pattern (1-64 chars, ASCII alphanumeric + _ . : -)
-_PROFILE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,63}$")
+# Strict profile identifier pattern (1-64 chars, ASCII alphanumeric + _ . : -, no whitespace/newline)
+_PROFILE_ID_RE = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,63}\Z")
 
 # Curated gamut-clamped Metabrowser OKLCH Light-theme band colors (hue-spaced around the wheel)
 # matching python/src/vizz/metabrowser_palette.py for high-contrast architectural clarity.
@@ -49,11 +50,16 @@ _TEST_DIR_NAMES: frozenset[str] = frozenset({"test", "tests", "__tests__", "spec
 def normalize_rel_path(rel_path: str) -> str:
     """Normalize a repository-relative path to clean POSIX form without leading slashes."""
     s = rel_path.strip().replace("\\", "/")
-    while s.startswith("./"):
-        s = s[2:]
-    s = s.lstrip("/")
     while "//" in s:
         s = s.replace("//", "/")
+    while s.startswith(("/", "./")):
+        s = s[2:] if s.startswith("./") else s.lstrip("/")
+    while "/./" in s:
+        s = s.replace("/./", "/")
+    if s == ".":
+        return ""
+    if s.endswith("/."):
+        s = s[:-2]
     return s
 
 
@@ -392,6 +398,32 @@ class RustWorkspaceProfile:
         "Detects Cargo workspaces under crates/ (preserving fdu engine/query/content/opened/"
         "pipeline semantics and generalizing to arbitrary multi-crate Rust workspaces)."
     )
+    crate_dirs: tuple[str, ...] = ()
+
+    def bind(self, paths: Sequence[str]) -> RustWorkspaceProfile:
+        """Bind stripped crate directories when ``crates/`` prefix is omitted (e.g. crates slice)."""
+        norm = [normalize_rel_path(p) for p in paths if p and p.strip()]
+        has_crates_prefix = any(p.startswith("crates/") for p in norm)
+        has_root_cargo = any(p == "Cargo.toml" for p in norm)
+        if has_crates_prefix or has_root_cargo:
+            return self
+        stripped = tuple(
+            sorted(
+                {
+                    p.split("/", 1)[0]
+                    for p in norm
+                    if p.endswith("/Cargo.toml") and p.count("/") == 1
+                }
+            )
+        )
+        if not stripped:
+            return self
+        return RustWorkspaceProfile(
+            id=self.id,
+            name=self.name,
+            description=self.description,
+            crate_dirs=stripped,
+        )
 
     def detect_score(self, paths: Sequence[str]) -> float:
         if not paths:
@@ -426,10 +458,26 @@ class RustWorkspaceProfile:
         if has_root_cargo and rs_paths and rs_ratio >= 0.25:
             return min(0.85, round(0.55 + 0.30 * rs_ratio, 4))
 
+        # Stripped Cargo crates slice (<crate>/Cargo.toml + .rs without crates/ prefix)
+        top_dirs = {d.lower() for p in norm if (d := _top_dir(p)) is not None}
+        stripped_crates = {
+            p.split("/", 1)[0] for p in norm if p.endswith("/Cargo.toml") and p.count("/") == 1
+        }
+        has_other_monorepo_ecosystems = bool(top_dirs & (_MONOREPO_PRIMARY_DIRS - {"rust"}))
+        if (
+            stripped_crates
+            and rs_paths
+            and not has_other_monorepo_ecosystems
+            and (len(stripped_crates) >= 2 or rs_ratio >= 0.30)
+        ):
+            return min(0.95, round(0.70 + 0.25 * rs_ratio, 4))
+
         return 0.0
 
     def classify_path(self, rel_path: str) -> str:
         path = normalize_rel_path(rel_path)
+        if not path:
+            return "root"
         stripped = path[len("crates/") :] if path.startswith("crates/") else path
 
         if stripped.startswith("fdu-core/src/query/"):
@@ -451,26 +499,35 @@ class RustWorkspaceProfile:
 
         if path.startswith("crates/"):
             rest = path[len("crates/") :]
-            crate_name = rest.split("/", 1)[0]
-            if crate_name:
-                return f"crates/{crate_name}"
+            if "/" in rest:
+                crate_name = rest.split("/", 1)[0]
+                if crate_name:
+                    return f"crates/{crate_name}"
+            # A file directly under crates/ (e.g. crates/README.md) is not a crate directory.
+            low_name = rest.lower()
+            if low_name.endswith((".md", ".rst", ".txt", ".adoc")) or low_name.startswith("readme"):
+                return "docs"
+            return "root"
 
         top = _top_dir(path)
         if top is None:
             return "root"
-        if top in _TEST_DIR_NAMES:
+        if self.crate_dirs and top in self.crate_dirs:
+            return f"crates/{top}"
+        low_top = top.lower()
+        if low_top in _TEST_DIR_NAMES:
             return "tests"
-        if top == "scripts":
+        if low_top == "scripts":
             return "scripts"
-        if top == "packages":
+        if low_top == "packages":
             return "packages"
-        if top == "benches":
+        if low_top == "benches":
             return "benches"
-        if top == "explorations":
+        if low_top == "explorations":
             return "explorations"
-        if top in _DOC_DIR_NAMES:
+        if low_top in _DOC_DIR_NAMES:
             return "docs"
-        if top == "src":
+        if low_top == "src":
             return "src"
         return "root"
 
@@ -481,9 +538,8 @@ class RustWorkspaceProfile:
         if not paths:
             return ({}, {})
 
-        used_groups = {self.classify_path(p) for p in paths if p and p.strip()}
-        if not used_groups:
-            return ({}, {})
+        used_groups = {self.classify_path(p) for p in paths}
+        used_groups.add(self.classify_path(""))
 
         is_fdu = any(g.startswith(("core/", "fdu-")) for g in used_groups)
         groups_out: dict[str, dict[str, Any]] = {}
@@ -650,6 +706,14 @@ _MONOREPO_GROUPS: dict[str, GroupSpec] = {
         tier=4,
         desc="Cross-ecosystem integration test suites",
     ),
+    "fixtures": GroupSpec(
+        id="fixtures",
+        label="fixtures/",
+        zone="tooling",
+        color="#00999c",
+        tier=4,
+        desc="Shared test fixtures and golden corpus snapshots",
+    ),
     "demos": GroupSpec(
         id="demos",
         label="demos/",
@@ -665,6 +729,14 @@ _MONOREPO_GROUPS: dict[str, GroupSpec] = {
         color="#7574ee",
         tier=3,
         desc="Low-friction sandbox for experimental prototypes",
+    ),
+    "benchmarks": GroupSpec(
+        id="benchmarks",
+        label="benchmarks/",
+        zone="showcase",
+        color="#e0359c",
+        tier=3,
+        desc="Performance benchmarks and profiling harnesses",
     ),
     "docs": GroupSpec(
         id="docs",
@@ -711,7 +783,11 @@ class MultiLangMonorepoProfile:
         if not norm:
             return 0.0
 
-        top_dirs = {d for p in norm if (d := _top_dir(p)) is not None}
+        dir_tops = [d.lower() for p in norm if (d := _top_dir(p)) is not None]
+        if not dir_tops:
+            return 0.0
+        top_dirs = set(dir_tops)
+
         # Avoid stealing Cargo workspaces rooted at crates/ + Cargo.toml
         has_cargo_crates = "crates" in top_dirs and any(p == "Cargo.toml" for p in norm)
 
@@ -721,27 +797,35 @@ class MultiLangMonorepoProfile:
         if has_cargo_crates and len(primary_hits) < 2:
             return 0.0
 
+        recognized_dirs = (
+            _MONOREPO_PRIMARY_DIRS | _MONOREPO_SUPPORT_DIRS | _DOC_DIR_NAMES | _TEST_DIR_NAMES
+        )
+        dir_covered = sum(1 for d in dir_tops if d in recognized_dirs)
+        dir_coverage = dir_covered / len(dir_tops)
+
         if len(primary_hits) >= 2:
-            covered = sum(
-                1
-                for p in norm
-                if (d := _top_dir(p)) in _MONOREPO_PRIMARY_DIRS
-                or d in _MONOREPO_SUPPORT_DIRS
-                or d is None
-            )
-            coverage = covered / len(norm)
+            if dir_coverage < 0.50:
+                return 0.0
             score = (
                 0.55
                 + 0.09 * min(3, len(primary_hits))
                 + 0.04 * min(3, len(support_hits))
-                + 0.08 * coverage
+                + 0.08 * dir_coverage
             )
             if has_cargo_crates:
                 score -= 0.15
             return max(0.0, min(1.0, round(score, 4)))
 
-        if len(primary_hits) == 1 and len(support_hits) >= 2 and not has_cargo_crates:
-            return min(0.75, round(0.50 + 0.05 * min(4, len(support_hits)), 4))
+        if (
+            len(primary_hits) == 1
+            and len(support_hits) >= 2
+            and not has_cargo_crates
+            and dir_coverage >= 0.65
+        ):
+            return min(
+                0.75,
+                round(0.45 + 0.05 * min(4, len(support_hits)) + 0.10 * dir_coverage, 4),
+            )
 
         return 0.0
 
@@ -750,15 +834,17 @@ class MultiLangMonorepoProfile:
         top = _top_dir(path)
         if top is None:
             return "root"
-        if path.startswith("python/tests/"):
+        low_path = path.lower()
+        low_top = top.lower()
+        if low_path.startswith("python/tests/"):
             return "python/tests"
-        if path.startswith("typescript/tests/"):
+        if low_path.startswith("typescript/tests/"):
             return "typescript/tests"
-        if top in _MONOREPO_GROUPS:
-            return top
-        if top in _DOC_DIR_NAMES:
+        if low_top in _MONOREPO_GROUPS:
+            return low_top
+        if low_top in _DOC_DIR_NAMES:
             return "docs"
-        if top in _TEST_DIR_NAMES:
+        if low_top in _TEST_DIR_NAMES:
             return "tests"
         return "other"
 
@@ -768,9 +854,8 @@ class MultiLangMonorepoProfile:
     ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
         if not paths:
             return ({}, {})
-        used_groups = {self.classify_path(p) for p in paths if p and p.strip()}
-        if not used_groups:
-            return ({}, {})
+        used_groups = {self.classify_path(p) for p in paths}
+        used_groups.add(self.classify_path(""))
         groups_out = {
             gid: spec.to_dict() for gid, spec in _MONOREPO_GROUPS.items() if gid in used_groups
         }
@@ -943,8 +1028,11 @@ class Lean4MathlibProfile:
             return parts[1]
         if top in ("MathlibTest", "Archive", "Counterexamples"):
             return top
-        if top.lower() in ("blueprint", *_DOC_DIR_NAMES):
+        low_top = top.lower()
+        if low_top in ("blueprint", *_DOC_DIR_NAMES):
             return "Blueprint"
+        if low_top in _TEST_DIR_NAMES:
+            return "Testing"
         if top in _LEAN4_AREA_TO_ZONE:
             return top
         return top
@@ -955,9 +1043,8 @@ class Lean4MathlibProfile:
     ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
         if not paths:
             return ({}, {})
-        used_areas = {self.classify_path(p) for p in paths if p and p.strip()}
-        if not used_areas:
-            return ({}, {})
+        used_areas = {self.classify_path(p) for p in paths}
+        used_areas.add(self.classify_path(""))
 
         # Sort areas deterministically by (zone.rank, area_name)
         def _area_sort_key(area: str) -> tuple[int, str]:
@@ -1021,9 +1108,32 @@ _GENERIC_ZONES: tuple[ZoneSpec, ...] = (
 )
 
 
+_GENERIC_RESERVED_GROUP_IDS: frozenset[str] = frozenset({"root", "other", "docs", "tests"})
+
+
+def _generic_dir_group_id(dirname: str) -> str:
+    """Return an injective group ID for an inferred directory, never colliding with reserved IDs."""
+    if dirname in _GENERIC_RESERVED_GROUP_IDS or dirname.startswith("dir:"):
+        return f"dir:{dirname}"
+    return dirname
+
+
+def _generic_dir_label(gid: str) -> str:
+    """Return the display directory name for an inferred group ID."""
+    return gid[len("dir:") :] if gid.startswith("dir:") else gid
+
+
 def _infer_generic_top_dirs(paths: Sequence[str], max_top_dirs: int) -> tuple[str, ...]:
-    """Deterministically pick up to ``max_top_dirs`` non-reserved top-level directories."""
-    counts: Counter[str] = Counter()
+    """Deterministically pick up to ``max_top_dirs`` non-reserved top-level directories.
+
+    Hidden dot-directories (e.g. ``.github/``, ``.vscode/``) are excluded so they fold
+    cleanly into ``"other"`` rather than consuming top-level architectural group slots,
+    unless every non-reserved directory in ``paths`` is hidden.
+    """
+    if max_top_dirs <= 0:
+        return ()
+    visible_counts: Counter[str] = Counter()
+    hidden_counts: Counter[str] = Counter()
     for raw in paths:
         if not raw or not raw.strip():
             continue
@@ -1034,10 +1144,13 @@ def _infer_generic_top_dirs(paths: Sequence[str], max_top_dirs: int) -> tuple[st
         low = top.lower()
         if low in _DOC_DIR_NAMES or low in _TEST_DIR_NAMES:
             continue
-        counts[top] += 1
+        if top.startswith("."):
+            hidden_counts[top] += 1
+        else:
+            visible_counts[top] += 1
 
-    # Non-hidden directories outrank dot-directories; break ties by (-count, name)
-    ranked = sorted(counts.items(), key=lambda kv: (kv[0].startswith("."), -kv[1], kv[0]))
+    target = visible_counts if visible_counts else hidden_counts
+    ranked = sorted(target.items(), key=lambda kv: (-kv[1], kv[0]))
     return tuple(name for name, _cnt in ranked[:max_top_dirs])
 
 
@@ -1052,7 +1165,7 @@ class GenericRepoProfile:
         "directories by file count plus root, docs, tests, and other with deterministic OKLCH "
         "palette colors."
     )
-    top_dirs: tuple[str, ...] = ()
+    top_dirs: tuple[str, ...] | None = None
     max_top_dirs: int = 8
 
     def bind(self, paths: Sequence[str]) -> GenericRepoProfile:
@@ -1082,9 +1195,11 @@ class GenericRepoProfile:
             return "docs"
         if low in _TEST_DIR_NAMES:
             return "tests"
-        if self.top_dirs:
-            return top if top in self.top_dirs else "other"
-        return top
+        if self.top_dirs is not None:
+            return _generic_dir_group_id(top) if top in self.top_dirs else "other"
+        if top.startswith("."):
+            return "other"
+        return _generic_dir_group_id(top)
 
     def build_taxonomy(
         self,
@@ -1093,29 +1208,41 @@ class GenericRepoProfile:
         if not paths:
             return ({}, {})
 
-        bound = self if self.top_dirs else self.bind(paths)
         counts: Counter[str] = Counter()
         for raw in paths:
-            if not raw or not raw.strip():
-                continue
-            counts[bound.classify_path(raw)] += 1
-
-        if not counts:
-            return ({}, {})
+            counts[self.classify_path(raw)] += 1
+        fallback_gid = self.classify_path("")
+        if fallback_gid not in counts:
+            counts[fallback_gid] = 0
 
         groups_out: dict[str, dict[str, Any]] = {}
 
-        # Dynamic top directories (up to max_top_dirs = 8) in deterministic rank order
-        for idx, dirname in enumerate(bound.top_dirs):
-            if dirname not in counts:
-                continue
-            n = counts[dirname]
+        # Dynamic directory groups in deterministic rank order.
+        # Bound instances emit their bound top_dirs (up to max_top_dirs);
+        # unbound instances emit every non-reserved directory produced by self.classify_path()
+        # so build_taxonomy() and classify_path() always maintain referential integrity.
+        if self.top_dirs is not None:
+            ordered_dir_gids = [
+                gid
+                for dirname in self.top_dirs
+                if (gid := _generic_dir_group_id(dirname)) in counts
+            ]
+        else:
+            dynamic_items = [
+                (gid, cnt) for gid, cnt in counts.items() if gid not in _GENERIC_RESERVED_GROUP_IDS
+            ]
+            dynamic_items.sort(key=lambda kv: (-kv[1], kv[0]))
+            ordered_dir_gids = [gid for gid, _cnt in dynamic_items]
+
+        for idx, gid in enumerate(ordered_dir_gids):
+            n = counts[gid]
+            dirname = _generic_dir_label(gid)
             noun = "file" if n == 1 else "files"
             zone = "primary" if idx < 4 else "secondary"
             tier = min(3, idx // 2)
             color = OKLCH_GROUP_PALETTE[idx % len(OKLCH_GROUP_PALETTE)]
-            groups_out[dirname] = GroupSpec(
-                id=dirname,
+            groups_out[gid] = GroupSpec(
+                id=gid,
                 label=f"{dirname}/",
                 zone=zone,
                 color=color,
@@ -1189,24 +1316,36 @@ def _clamp_score(raw: float) -> float:
     return float(raw)
 
 
+def _bind_profile_if_supported(profile: RepoProfile, paths: Sequence[str]) -> RepoProfile:
+    if isinstance(profile, (GenericRepoProfile, RustWorkspaceProfile)):
+        return profile.bind(paths)
+    return profile
+
+
 def _validate_profile_runtime(obj: object) -> tuple[str, RepoProfile]:
-    """Validate runtime conformance to ``RepoProfile`` and normalize its identifier."""
+    """Validate runtime conformance to ``RepoProfile`` and verify its identifier."""
     if not isinstance(obj, RepoProfile):
         raise TypeError(f"Expected a RepoProfile implementation, got {type(obj).__name__!r}.")
     raw_id: object = getattr(obj, "id", None)
-    pid = raw_id.strip() if isinstance(raw_id, str) else ""
-    if not pid or pid == "auto" or not _PROFILE_ID_RE.match(pid):
+    if (
+        not isinstance(raw_id, str)
+        or raw_id != raw_id.strip()
+        or not raw_id
+        or raw_id == "auto"
+        or not _PROFILE_ID_RE.match(raw_id)
+    ):
         raise ValueError(
-            f"Invalid profile id {raw_id!r}: must match {_PROFILE_ID_RE.pattern!r} "
-            "and must not be the reserved selector 'auto'."
+            f"Invalid profile id {raw_id!r}: must match {_PROFILE_ID_RE.pattern!r}, "
+            "must not contain leading/trailing whitespace, and must not be the reserved selector 'auto'."
         )
-    return (pid, obj)
+    return (raw_id, obj)
 
 
 class ProfileRegistry:
-    """Registry managing built-in and custom ``RepoProfile`` implementations."""
+    """Thread-safe registry managing built-in and custom ``RepoProfile`` implementations."""
 
     def __init__(self, *, register_builtins: bool = True) -> None:
+        self._lock = threading.RLock()
         self._profiles: dict[str, RepoProfile] = {}
         if register_builtins:
             for profile in BUILTIN_PROFILES:
@@ -1215,51 +1354,66 @@ class ProfileRegistry:
     def register(self, profile: RepoProfile, *, replace: bool = False) -> RepoProfile:
         """Validate and register a repository profile."""
         pid, validated = _validate_profile_runtime(profile)
-        if pid in self._profiles and not replace:
-            raise ValueError(
-                f"Profile {pid!r} is already registered; pass replace=True to overwrite."
-            )
-        self._profiles[pid] = validated
+        with self._lock:
+            if pid in self._profiles and not replace:
+                raise ValueError(
+                    f"Profile {pid!r} is already registered; pass replace=True to overwrite."
+                )
+            self._profiles[pid] = validated
         return validated
 
     def unregister(self, profile_id: str) -> bool:
         """Remove a profile by ID; return ``True`` if it existed."""
-        return self._profiles.pop(profile_id, None) is not None
+        with self._lock:
+            return self._profiles.pop(profile_id, None) is not None
 
     def has(self, profile_id: str) -> bool:
         """Return whether ``profile_id`` is registered."""
-        return profile_id in self._profiles
+        with self._lock:
+            return profile_id in self._profiles
 
     def get(self, profile_id: str) -> RepoProfile:
         """Look up a registered profile by ID or raise ``ValueError`` with valid IDs."""
-        if profile_id not in self._profiles:
-            known = ", ".join(sorted(self._profiles))
-            raise ValueError(
-                f"Unknown repository profile {profile_id!r}. Available profiles: {known}."
-            )
-        return self._profiles[profile_id]
+        with self._lock:
+            if profile_id not in self._profiles:
+                known = ", ".join(sorted(self._profiles))
+                raise ValueError(
+                    f"Unknown repository profile {profile_id!r}. Available profiles: {known}."
+                )
+            return self._profiles[profile_id]
 
     def list_profiles(self) -> tuple[RepoProfile, ...]:
         """Return all registered profiles in deterministic lexicographical ID order."""
-        return tuple(self._profiles[pid] for pid in sorted(self._profiles))
+        with self._lock:
+            return tuple(self._profiles[pid] for pid in sorted(self._profiles))
 
     def detect(self, paths: Sequence[str], *, preferred: str = "auto") -> RepoProfile:
         """Detect the best-fitting profile for ``paths``, or select ``preferred`` explicitly.
 
-        When ``generic_repo`` is selected (automatically or explicitly), the returned
-        ``GenericRepoProfile`` is bound to ``paths`` so ``classify_path(p)`` stays
-        100% consistent with ``build_taxonomy(paths)``.
+        When a bindable profile (``generic_repo`` or ``rust_workspace``) is selected
+        (automatically or explicitly), the returned instance is bound to ``paths`` so
+        ``classify_path(p)`` stays 100% consistent with ``build_taxonomy(paths)``.
         """
-        if not self._profiles:
-            raise ValueError("ProfileRegistry contains no registered profiles.")
+        with self._lock:
+            if not self._profiles:
+                raise ValueError("ProfileRegistry contains no registered profiles.")
+            if preferred != "auto":
+                if preferred not in self._profiles:
+                    known = ", ".join(sorted(self._profiles))
+                    raise ValueError(
+                        f"Unknown repository profile {preferred!r}. Available profiles: {known}."
+                    )
+                selected: RepoProfile | None = self._profiles[preferred]
+                snapshot: list[tuple[str, RepoProfile]] = []
+            else:
+                selected = None
+                snapshot = sorted(self._profiles.items(), key=lambda kv: kv[0])
 
-        if preferred != "auto":
-            selected = self.get(preferred)
-            return selected.bind(paths) if isinstance(selected, GenericRepoProfile) else selected
+        if selected is not None:
+            return _bind_profile_if_supported(selected, paths)
 
         scored: list[tuple[float, int, str, RepoProfile]] = []
-        for pid in sorted(self._profiles):
-            prof = self._profiles[pid]
+        for pid, prof in snapshot:
             score = _clamp_score(prof.detect_score(paths))
             # Prefer specialized profiles over generic_repo on exact tie, then sort by id ascending
             is_generic_penalty = 1 if pid == "generic_repo" else 0
@@ -1267,7 +1421,7 @@ class ProfileRegistry:
 
         scored.sort(key=lambda item: (item[0], item[1], item[2]))
         winner = scored[0][3]
-        return winner.bind(paths) if isinstance(winner, GenericRepoProfile) else winner
+        return _bind_profile_if_supported(winner, paths)
 
     def resolve_taxonomy(
         self,
@@ -1278,6 +1432,20 @@ class ProfileRegistry:
         """Detect or select a profile and return ``ResolvedTaxonomy(profile, zones, groups)``."""
         profile = self.detect(paths, preferred=profile_id)
         zones, groups = profile.build_taxonomy(paths)
+        if paths:
+            for p in paths:
+                gid = profile.classify_path(p)
+                if gid not in groups:
+                    raise ValueError(
+                        f"Profile {profile.id!r} classified {p!r} to group {gid!r}, "
+                        "which is missing from build_taxonomy() groups."
+                    )
+                zid = str(groups[gid].get("zone", ""))
+                if zid not in zones:
+                    raise ValueError(
+                        f"Profile {profile.id!r} group {gid!r} references zone {zid!r}, "
+                        "which is missing from build_taxonomy() zones."
+                    )
         return ResolvedTaxonomy(profile=profile, zones=zones, groups=groups)
 
 

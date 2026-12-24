@@ -20,11 +20,11 @@ PNPM ?= pnpm
 .PHONY: help install install-locked fmt lint lint-check test check build verify-package demo clean \
 	python-install python-install-locked python-fmt python-fmt-check python-lint \
 	python-typecheck python-lint-check python-test python-check python-build python-verify-package \
-	ts-install ts-typecheck ts-check ts-test
+	ts-install ts-lock-check ts-typecheck ts-check ts-test
 
 help:
-	@echo "make install        Sync python/.venv from python/uv.lock (including fdu>=0.8.0)"
-	@echo "make check          Verify-only handoff gate (uv lock --check, Python lint/typecheck, TS & Python tests)"
+	@echo "make install        Sync python/.venv (uv.lock) and typescript/node_modules (pnpm-lock.yaml)"
+	@echo "make check          Verify-only handoff gate (uv/pnpm lockfiles, ruff/basedpyright, tsc, TS & Python tests)"
 	@echo "make fmt            Format Python sources with ruff"
 	@echo "make lint           Run Python lint and strict BasedPyright checks"
 	@echo "make test           Run TypeScript/Node contract tests and Python pytest suite"
@@ -73,12 +73,12 @@ python-lint:
 
 python-typecheck:
 	$(UV) run --project $(PYTHON_DIR) --locked basedpyright --project $(PYTHON_DIR)/pyproject.toml
-	$(UV) run --project $(PYTHON_DIR) --locked basedpyright --project $(PYTHON_DIR)/pyproject.toml $(PYTHON_DIR)/hatch_build.py devtools plugins/metabrowser-atlas/sidekick.py
+	$(UV) run --project $(PYTHON_DIR) --locked --all-groups basedpyright --project $(PYTHON_DIR)/pyproject.toml $(PYTHON_DIR)/hatch_build.py devtools plugins/metabrowser-atlas/sidekick.py
 
 python-lint-check: python-fmt-check python-lint python-typecheck
 
 python-test:
-	$(UV) run --project $(PYTHON_DIR) --locked pytest $(PYTHON_DIR)/tests
+	$(UV) run --project $(PYTHON_DIR) --locked --all-groups pytest $(PYTHON_DIR)/tests
 
 python-check:
 	$(UV) lock --project $(PYTHON_DIR) --check
@@ -92,17 +92,20 @@ python-build:
 	rm -f $(DIST_DIR)/.gitignore
 
 python-verify-package: python-build
-	$(UV) run --project $(PYTHON_DIR) --locked python devtools/verify_package.py --dist-dir $(DIST_DIR)
+	$(UV) run --project $(PYTHON_DIR) --no-sync python devtools/verify_package.py --dist-dir $(DIST_DIR)
 
 # ---- TypeScript / JavaScript targets ----
 
 ts-install:
 	$(PNPM) --dir $(TS_DIR) install --frozen-lockfile
 
+ts-lock-check:
+	$(PNPM) --dir $(TS_DIR) install --frozen-lockfile --lockfile-only --offline
+
 ts-typecheck:
 	$(PNPM) --dir $(TS_DIR) run typecheck
 
-ts-check: ts-typecheck ts-test
+ts-check: ts-lock-check ts-typecheck ts-test
 
 ts-test:
 	$(NODE) --check $(TS_DIR)/src/*.js $(TS_DIR)/src/*.mjs $(TS_DIR)/tests/*.mjs plugins/metabrowser-vizdoc/*.js plugins/metabrowser-atlas/*.js
