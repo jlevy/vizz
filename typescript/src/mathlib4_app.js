@@ -22,6 +22,7 @@
   }
   const M = global.MathlibViews || {};
   const VZ = global.VizDoc || null;
+  const Shell = global.AtlasShell;
   const vizRegistry = VZ ? VZ.createRegistry() : null;
 
   function escHtml(s) {
@@ -70,42 +71,28 @@
     };
   }
 
-  // Lazy decompression of embedded gzipped flagship mathlib4 .lean source archive
-  let contentArchive = null;
-  let contentPromise = null;
-  let contentArchiveError = null;
-  async function loadContentArchive() {
-    if (contentArchive) return contentArchive;
-    if (contentPromise) return contentPromise;
-    const el = document.getElementById("mathlib4-content-gz");
-    const b64 = el ? el.textContent.trim() : "";
-    if (!b64) {
-      contentArchive = {};
-      contentArchiveError = null;
-      return contentArchive;
-    }
-    if (typeof DecompressionStream !== "function") {
-      contentArchiveError = "Browser does not support DecompressionStream('gzip'); showing extracted Lean 4 skeleton.";
-      return {};
-    }
-    contentPromise = (async () => {
-      try {
-        const binStr = atob(b64);
-        const bytes = new Uint8Array(binStr.length);
-        for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
-        const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
-        const jsonStr = await new Response(stream).text();
-        contentArchive = JSON.parse(jsonStr);
-        contentArchiveError = null;
-        return contentArchive;
-      } catch (err) {
-        contentArchiveError = `Embedded Lean 4 source archive could not be decompressed (${err && err.message ? err.message : "unknown error"}); showing extracted skeleton.`;
-        console.warn("Failed to decompress mathlib4 source archive:", err);
-        contentPromise = null;
-        return {};
-      }
-    })();
-    return contentPromise;
+  // Shared AtlasShell content loader (lazy gzip archive decompression + optional live API)
+  const hasCustomProvider = typeof global.AtlasContentProvider === "function";
+  const liveApiBase = hasCustomProvider
+    ? null
+    : typeof global.__VIZZ_LIVE_API__ === "string" && global.__VIZZ_LIVE_API__.trim()
+      ? global.__VIZZ_LIVE_API__
+      : typeof global.ATLAS_LIVE_API_BASE === "string" && global.ATLAS_LIVE_API_BASE.trim()
+        ? global.ATLAS_LIVE_API_BASE
+        : null;
+  const hasLiveSource = hasCustomProvider || liveApiBase !== null;
+
+  const contentLoader = Shell.createContentLoader({
+    embeddedGzBase64: () => {
+      const el = document.getElementById("mathlib4-content-gz");
+      return el ? el.textContent.trim() : "";
+    },
+    customProvider: hasCustomProvider ? (relPath) => global.AtlasContentProvider(relPath) : null,
+    liveApiBase,
+  });
+
+  function loadContentArchive() {
+    return contentLoader.warmEmbedded();
   }
 
   function synthesizeLeanFallback(f) {
@@ -146,39 +133,27 @@
 
   async function loadLeanFileText(f) {
     if (!f) return "";
-    if (f.hasFull) {
-      const arch = await loadContentArchive();
-      if (arch && typeof arch[f.p] === "string") return arch[f.p];
+    if (f.hasFull || hasLiveSource) {
+      const txt = await contentLoader.getText(f.p);
+      if (typeof txt === "string") return txt;
     }
     return synthesizeLeanFallback(f);
   }
 
-  // Theme palette synced with atlas.css OKLCH custom properties
-  let isDark = false;
+  // Shared AtlasShell theme controller synced with styles/tokens.css OKLCH properties
+  const themeCtrl = Shell.createThemeController({
+    doc: document,
+    storageKey: "vizz-mathlib4-theme",
+    onChange: () => {
+      renderContinentBar();
+      redrawAll("layout");
+      if (readerOpen && readerActiveFile) {
+        renderReaderChrome(readerActiveFile, readerActiveRawText);
+      }
+    },
+  });
   function getPalette() {
-    const cs = getComputedStyle(document.documentElement);
-    const v = (name, fb) => cs.getPropertyValue(name).trim() || fb;
-    return {
-      isDark,
-      bg: v("--bg", isDark ? "#15171e" : "#f7f8fa"),
-      surface: v("--surface", isDark ? "#1e222b" : "#ffffff"),
-      surfaceRaised: v("--surface-raised", isDark ? "#252a36" : "#f8fafc"),
-      border: v("--border", isDark ? "#373d48" : "#cbd5e1"),
-      borderStrong: v("--border-strong", isDark ? "#4a5364" : "#94a3b8"),
-      borderSubtle: v("--border-subtle", isDark ? "#2c3240" : "#e2e8f0"),
-      text: v("--text", isDark ? "#e7ebef" : "#16161a"),
-      textMeta: v("--text-sec", isDark ? "#b9c0cb" : "#3b3b42"),
-      textMuted: v("--text-muted", isDark ? "#9aa3b2" : "#64748b"),
-      accent: v("--accent", isDark ? "#68b5f8" : "#1474b8"),
-      accentSoft: v("--accent-soft", isDark ? "rgba(104,181,248,0.16)" : "rgba(20,116,184,0.12)"),
-      codeBg: v("--code-bg", isDark ? "#262b36" : "#f1f4f8"),
-      statusError: isDark ? "#ff7064" : "#dc2828",
-      statusWarn: isDark ? "#f59e0b" : "#b45309",
-      statusOk: isDark ? "#4ade80" : "#15803d",
-      fontSans: v("--font-sans", '"Source Sans 3 Variable", system-ui, -apple-system, sans-serif'),
-      fontSerif: v("--font-serif", '"PT Serif", Georgia, serif'),
-      fontMono: v("--font-mono", 'ui-monospace, "SF Mono", Menlo, monospace'),
-    };
+    return themeCtrl.readPalette();
   }
 
   // Shared application state
@@ -345,24 +320,11 @@
     bindClick(legEl);
   }
 
-  // Synchronized Timeline Playhead Controls (rAF delta-time loop, stops cleanly on manual scrub)
+  // Synchronized Timeline Playhead Controls (Shared AtlasShell PlaybackController)
   const timeSlider = document.getElementById("time-slider");
   const timeLabel = document.getElementById("time-label");
   const timePlayBtn = document.getElementById("time-play-btn");
-  let playRaf = null;
-  let playLastTs = 0;
-
-  function stopPlay() {
-    if (playRaf != null) {
-      cancelAnimationFrame(playRaf);
-      playRaf = null;
-    }
-    playLastTs = 0;
-    if (timePlayBtn) {
-      timePlayBtn.textContent = "▶ Play History";
-      timePlayBtn.classList.remove("is-on");
-    }
-  }
+  let isPlaying = false;
 
   function updateTimeReadout() {
     if (!timeLabel) return;
@@ -375,63 +337,49 @@
     }
   }
 
-  if (timeSlider) {
-    timeSlider.addEventListener("input", () => {
-      stopPlay();
-      state.timeT = Math.max(0.02, Math.min(1.0, Number(timeSlider.value) / 100));
+  const playbackCtrl = Shell.createPlaybackController({
+    durationMs: 6250,
+    initialT: 1.0,
+    minT: 0.02,
+    maxT: 1.0,
+    restartT: 0.04,
+    onFrame: (nextT) => {
+      state.timeT = nextT;
       updateTimeReadout();
       redrawAll();
+    },
+    onStateChange: (pbState) => {
+      isPlaying = pbState.playing;
+      if (timePlayBtn) {
+        timePlayBtn.textContent = isPlaying ? "❚❚ Pause" : "▶ Play History";
+        timePlayBtn.classList.toggle("is-on", isPlaying);
+      }
+    },
+  });
+
+  function stopPlay() {
+    playbackCtrl.pause();
+  }
+
+  if (timeSlider) {
+    timeSlider.addEventListener("input", () => {
+      playbackCtrl.seek(Number(timeSlider.value) / 100, { pause: true });
     });
   }
   if (timePlayBtn) {
     timePlayBtn.addEventListener("click", () => {
-      if (playRaf != null) {
-        stopPlay();
-        return;
-      }
-      if (state.timeT >= 0.99) state.timeT = 0.04;
-      timePlayBtn.textContent = "❚❚ Pause";
-      timePlayBtn.classList.add("is-on");
-      playLastTs = performance.now();
-      const tick = (now) => {
-        const dt = Math.min(0.12, Math.max(0, (now - playLastTs) / 1000));
-        playLastTs = now;
-        state.timeT = Math.min(1.0, state.timeT + dt * 0.16);
-        updateTimeReadout();
-        redrawAll();
-        if (state.timeT >= 1.0) {
-          stopPlay();
-          return;
-        }
-        playRaf = requestAnimationFrame(tick);
-      };
-      playRaf = requestAnimationFrame(tick);
+      playbackCtrl.toggle();
     });
   }
 
   // Theme Toggle
   const themeBtn = document.getElementById("theme-btn");
-  function applyTheme(dark) {
-    isDark = !!dark;
-    document.documentElement.dataset.theme = isDark ? "dark" : "light";
-    if (themeBtn) themeBtn.textContent = isDark ? "☀ Light" : "☾ Dark";
-    renderContinentBar();
-    redrawAll("layout");
-    if (readerOpen && readerActiveFile) {
-      renderReaderChrome(readerActiveFile, readerActiveRawText);
-    }
-  }
-  if (themeBtn) {
-    themeBtn.addEventListener("click", () => applyTheme(!isDark));
-  }
+  themeCtrl.bindToggleButton(themeBtn);
 
   // =========================================================================
   // CALM 2-SLOT STAGE DOCK + SAFE-TRIANGLE CORRIDOR TOOLTIP ENGINE + VIZDOC THUMB
-  // Uses shared TooltipDock: holds 100% still inside a calm plate corner while
-  // scanning items, never repels when approached, and freezes focus across
-  // intervening items inside the safe corridor so thumbnails are always clickable.
+  // Uses shared AtlasShell.createDockController wrapping TooltipDock.
   // =========================================================================
-  const TD = global.TooltipDock;
   const hoverPanel = document.getElementById("hover-panel");
   const htTitle = document.getElementById("ht-title");
   const htPath = document.getElementById("ht-path");
@@ -440,20 +388,19 @@
   const hoverThumbCanvas = document.getElementById("hover-thumb-canvas");
   const hoverThumbCap = document.getElementById("hover-thumb-cap");
 
-  let hoverHideTimer = null;
-  let activeHitKey = null;
-  let activeDockSlot = null;
-  let lastHoverPos = null;
   let hoverActiveFile = null;
-  let hoverPanelHovered = false;
-  const POINTER_CLEAR = 14;
-  const VP_MARGIN = 12;
-  const corridorGuard = TD ? TD.createCorridorGuard({ dwellMs: 55 }) : null;
-
-  function getHoverPanelRect() {
-    if (!hoverPanel || !hoverPanel.classList.contains("is-vis")) return null;
-    return hoverPanel.getBoundingClientRect();
-  }
+  const hoverThumbAttempted = new Set();
+  const dockCtrl = Shell.createDockController({
+    tooltipDock: global.TooltipDock,
+    panelEl: hoverPanel,
+    handleEscape: false,
+    dwellMs: 55,
+    hideDelayMs: 260,
+    leaveHideDelayMs: 260,
+    onVisibilityChange: (vis) => {
+      if (!vis) hoverActiveFile = null;
+    },
+  });
 
   function renderHoverVizDocThumb(fileIdx) {
     const f = unpackFile(DATA.files[fileIdx]);
@@ -464,23 +411,38 @@
     }
     hoverActiveFile = f;
     hoverThumbCol.classList.remove("is-empty");
-    if (hoverThumbCap) {
-      hoverThumbCap.textContent = f.hasFull ? "LEAN 4 · FULL SOURCE" : "LEAN 4 · SKELETON";
-    }
     const pal = getPalette();
     const dpr = Math.min(3, global.devicePixelRatio || 1);
     const area = DATA.areas[f.a];
     const cont = area ? DATA.continents[area.cont] : null;
     const accent = cont ? (pal.isDark ? cont.dark : cont.color) : pal.accent;
-    const cachedText = contentArchive && f.hasFull ? contentArchive[f.p] : null;
-    if (f.hasFull && !contentArchive) {
-      loadContentArchive().then(() => {
-        if (hoverActiveFile && hoverActiveFile.i === f.i && hoverPanel && hoverPanel.classList.contains("is-vis")) {
+    const cachedText = f.hasFull || hasLiveSource ? contentLoader.getCached(f.p) : null;
+    if (hoverThumbCap) {
+      hoverThumbCap.textContent = cachedText !== null || f.hasFull ? "LEAN 4 · FULL SOURCE" : "LEAN 4 · SKELETON";
+    }
+    if (
+      f.hasFull &&
+      cachedText === null &&
+      !contentLoader.stats().embeddedLoaded &&
+      !contentLoader.getLastError() &&
+      !hoverThumbAttempted.has(f.p)
+    ) {
+      hoverThumbAttempted.add(f.p);
+      loadContentArchive().then((arch) => {
+        if (
+          arch &&
+          Object.prototype.hasOwnProperty.call(arch, f.p) &&
+          typeof arch[f.p] === "string" &&
+          !contentLoader.getLastError() &&
+          hoverActiveFile &&
+          hoverActiveFile.i === f.i &&
+          dockCtrl.isVisible()
+        ) {
           renderHoverVizDocThumb(f.i);
         }
       });
     }
-    const rawForThumb = cachedText || synthesizeLeanFallback(f);
+    const rawForThumb = cachedText !== null ? cachedText : synthesizeLeanFallback(f);
     const dl = vizRegistry.getDisplayList(
       {
         id: `mathlib4:${f.i}:${f.p}`,
@@ -511,129 +473,44 @@
   }
 
   function shouldFreezeHoverCorridor(ptr, onDwellBreak) {
-    if (!corridorGuard || !hoverPanel || !hoverPanel.classList.contains("is-vis") || hoverPanelHovered) return false;
-    const pRect = getHoverPanelRect();
-    if (!pRect) return false;
-    if (corridorGuard.shouldFreeze(ptr, pRect)) {
-      if (hoverHideTimer) { clearTimeout(hoverHideTimer); hoverHideTimer = null; }
-      corridorGuard.scheduleDwellBreak(() => {
-        if (!hoverPanelHovered && typeof onDwellBreak === "function") onDwellBreak();
-      });
-      return true;
-    }
-    return false;
+    return dockCtrl.shouldFreeze(ptr, onDwellBreak);
   }
 
   function showTooltip(hit, stageRect, ptrX, ptrY, plateId) {
-    if (!hoverPanel || !hit || hoverPanelHovered) return;
+    if (!hoverPanel || !hit || dockCtrl.isPanelHovered()) return;
     const tipObj = hit.tip || hit;
-    if (hoverHideTimer) {
-      clearTimeout(hoverHideTimer);
-      hoverHideTimer = null;
-    }
-    const ptr = { x: ptrX, y: ptrY };
-    const hitKey = `${plateId}|${hit.id != null ? hit.id : tipObj.title}`;
-
-    // Staying on the active item: refresh safe-corridor origin and hold 100% still (ZERO repulsion!)
-    if (hitKey === activeHitKey && hoverPanel.classList.contains("is-vis")) {
-      if (corridorGuard) corridorGuard.noteOnActiveItem(ptr, getHoverPanelRect());
-      return;
-    }
-
-    htTitle.textContent = tipObj.title || "";
-    if (htPath) {
-      htPath.textContent = tipObj.path || "";
-    }
-    htMeta.innerHTML = tipObj.html || "";
-    if (hit.fileIdx != null && DATA.files[hit.fileIdx]) {
-      renderHoverVizDocThumb(hit.fileIdx);
-    } else {
-      if (hoverThumbCol) hoverThumbCol.classList.add("is-empty");
-      hoverActiveFile = null;
-    }
-
-    const wasVis = hoverPanel.classList.contains("is-vis");
-    const panelW = Math.min(window.innerWidth - 20, Math.max(220, Math.ceil(hoverPanel.offsetWidth || 340)));
-    const panelH = Math.min(window.innerHeight - 20, Math.max(80, Math.ceil(hoverPanel.offsetHeight || 200)));
     const preferredSide = hit.dock && (hit.dock.side === "left" || hit.dock.side === "right") ? hit.dock.side : null;
-
-    const placed = TD
-      ? TD.computeDockSlot({
-          stageRect,
-          panelW,
-          panelH,
-          pointer: ptr,
-          viewport: { w: window.innerWidth, h: window.innerHeight },
-          preferredSide,
-          currentSlot: wasVis ? activeDockSlot : null,
-          plateId,
-          vpMargin: VP_MARGIN,
-          pointerClear: POINTER_CLEAR,
-        })
-      : { x: VP_MARGIN, y: VP_MARGIN, side: "right", vert: "top", slotKey: `${plateId}:right:top`, plateId, moved: true };
-
-    activeHitKey = hitKey;
-    activeDockSlot = placed;
-    hoverPanel.dataset.hitId = hitKey;
-    hoverPanel.dataset.anchorKey = placed.slotKey;
-
-    const posChanged = !lastHoverPos || lastHoverPos.x !== placed.x || lastHoverPos.y !== placed.y;
-    lastHoverPos = { x: placed.x, y: placed.y };
-
-    if (!wasVis) {
-      hoverPanel.classList.add("is-snap");
-      hoverPanel.style.transform = `translate3d(${placed.x}px, ${placed.y}px, 0)`;
-      void hoverPanel.offsetWidth;
-      hoverPanel.classList.remove("is-snap");
-      hoverPanel.classList.add("is-vis");
-    } else if (posChanged) {
-      hoverPanel.style.transform = `translate3d(${placed.x}px, ${placed.y}px, 0)`;
-    }
-
-    if (corridorGuard) {
-      corridorGuard.noteOnActiveItem(ptr, {
-        left: placed.x,
-        top: placed.y,
-        right: placed.x + panelW,
-        bottom: placed.y + panelH,
-      });
-    }
+    dockCtrl.show({
+      hitId: hit.id != null ? hit.id : tipObj.title,
+      plateId,
+      stageRect,
+      pointer: { x: ptrX, y: ptrY },
+      preferredSide,
+      onRender: () => {
+        htTitle.textContent = tipObj.title || "";
+        if (htPath) {
+          htPath.textContent = tipObj.path || "";
+        }
+        htMeta.innerHTML = tipObj.html || "";
+        if (hit.fileIdx != null && DATA.files[hit.fileIdx]) {
+          renderHoverVizDocThumb(hit.fileIdx);
+        } else {
+          if (hoverThumbCol) hoverThumbCol.classList.add("is-empty");
+          hoverActiveFile = null;
+        }
+      },
+    });
   }
 
   function scheduleHideTooltip() {
-    if (hoverPanelHovered) return;
-    if (hoverHideTimer) clearTimeout(hoverHideTimer);
-    hoverHideTimer = setTimeout(() => {
-      hoverHideTimer = null;
-      if (!hoverPanelHovered) hideTooltipNow();
-    }, 260);
+    dockCtrl.scheduleHide();
   }
 
   function hideTooltipNow() {
-    if (hoverHideTimer) clearTimeout(hoverHideTimer);
-    hoverHideTimer = null;
-    if (corridorGuard) corridorGuard.reset();
-    hoverPanelHovered = false;
-    if (hoverPanel) hoverPanel.classList.remove("is-vis");
-    activeHitKey = null;
-    activeDockSlot = null;
-    lastHoverPos = null;
+    dockCtrl.hide();
+    hoverActiveFile = null;
   }
 
-  if (hoverPanel) {
-    hoverPanel.addEventListener("mouseenter", () => {
-      hoverPanelHovered = true;
-      if (corridorGuard) corridorGuard.cancelDwell();
-      if (hoverHideTimer) {
-        clearTimeout(hoverHideTimer);
-        hoverHideTimer = null;
-      }
-    });
-    hoverPanel.addEventListener("mouseleave", () => {
-      hoverPanelHovered = false;
-      scheduleHideTooltip();
-    });
-  }
   if (hoverThumbCol) {
     const activateThumb = (ev) => {
       ev.stopPropagation();
@@ -986,7 +863,8 @@
     if (seq !== readerOpenSeq || !readerOpen) return;
     readerActiveRawText = rawText;
 
-    const archNotice = f.hasFull && contentArchiveError ? contentArchiveError : null;
+    const contentArchiveError = contentLoader.getLastError();
+    const archNotice = (f.hasFull || hasLiveSource) && contentArchiveError ? contentArchiveError : null;
     mountLeanCodeDom(rawText, archNotice);
     readerMain.scrollTop = 0;
     requestAnimationFrame(() => {
@@ -1202,7 +1080,7 @@
           tw: cw,
           th: ch,
           resized,
-          transition: playRaf != null ? "none" : mode,
+          transition: isPlaying ? "none" : mode,
           paint,
         });
       } else {
@@ -1253,8 +1131,7 @@
         stopPlay();
         const { mx, my } = toModel(ev);
         if (lastApi.onDrag(mx, my)) {
-          updateTimeReadout();
-          redrawAll();
+          playbackCtrl.seek(state.timeT, { pause: true });
         }
         return;
       }
@@ -1269,11 +1146,11 @@
         return;
       }
       if (!lastApi || typeof lastApi.hitTest !== "function") return;
-      if (hoverPanelHovered) return;
+      if (dockCtrl.isPanelHovered()) return;
       const { mx, my, stageRect } = toModel(ev);
       const hit = lastApi.hitTest(mx, my);
       const ptr = { x: ev.clientX, y: ev.clientY };
-      const nextKey = hit ? `${plate.id}|${hit.id != null ? hit.id : (hit.tip && hit.tip.title) || ""}` : null;
+      const nextKey = hit ? `${plate.id}:${hit.id != null ? hit.id : (hit.tip && hit.tip.title) || ""}` : null;
 
       const applyHit = (h, p) => {
         const prevHov = state.hoverId;
@@ -1311,15 +1188,22 @@
             state.hoverSeries = null;
             state.hoverBucket = -1;
           }
-          scheduleHideTooltip();
+          if (dockCtrl.isVisible()) {
+            scheduleHideTooltip();
+          }
         }
         if (prevHov !== state.hoverId || prevSer !== state.hoverSeries || prevBkt !== state.hoverBucket) {
           scheduleDraw("hover");
         }
       };
 
+      // Staying over empty canvas with no visible tooltip or active hover: nothing to update
+      if (nextKey === null && state.hoverId === null && state.hoverSeries === null && !dockCtrl.isVisible()) {
+        return;
+      }
+
       // Staying over the active item: refresh safe-corridor origin and hold 100% still!
-      if (nextKey && nextKey === activeHitKey && hoverPanel && hoverPanel.classList.contains("is-vis")) {
+      if (nextKey && nextKey === dockCtrl.getState().activeHitKey && dockCtrl.isVisible()) {
         showTooltip(hit, stageRect, ptr.x, ptr.y, plate.id);
         return;
       }
@@ -1334,12 +1218,12 @@
     }
 
     function onMouseLeave() {
-      if (hoverPanelHovered) return;
+      if (dockCtrl.isPanelHovered()) return;
       scheduleHideTooltip();
       if (leaveTimer != null) clearTimeout(leaveTimer);
       leaveTimer = setTimeout(() => {
         leaveTimer = null;
-        if (!destroyed && !hoverPanelHovered && (!hoverPanel || !hoverPanel.classList.contains("is-vis"))) {
+        if (!destroyed && !dockCtrl.isPanelHovered() && !dockCtrl.isVisible()) {
           if (state.hoverId != null || state.hoverSeries != null) {
             state.hoverId = null;
             state.hoverSeries = null;
@@ -1382,14 +1266,19 @@
       if (!hit) return;
 
       // Plate-specific click handler (drilling, soloing, scrubbing, M3/M6 on-canvas pills)
+      const prevT = state.timeT;
       let handled = false;
       if (typeof lastApi.onClick === "function") {
         handled = !!lastApi.onClick(hit);
       }
       if (handled) {
-        updateTimeReadout();
         syncAllToolbars();
-        redrawAll("layout");
+        if (state.timeT !== prevT) {
+          playbackCtrl.seek(state.timeT, { pause: true });
+        } else {
+          updateTimeReadout();
+          redrawAll("layout");
+        }
         return;
       }
       // Deliberate click on a file mark or hub opens the Lean 4 VizDoc Source Reader!
@@ -1765,7 +1654,7 @@
     closeLeanReader,
     redrawAll,
     setDark(dark) {
-      applyTheme(dark);
+      themeCtrl.setTheme(dark ? "dark" : "light");
     },
   };
   }

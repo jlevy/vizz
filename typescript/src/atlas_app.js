@@ -170,79 +170,6 @@
     },
   ];
 
-  // Exact Metabrowser UI + Status + File-Age + File-Type Wash Canvas2D Palette (Light & Dark)
-  function getPalette(isDark) {
-    return isDark
-      ? {
-          isDark: true,
-          fontSans: '"Source Sans 3 Variable", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-          fontSerif: '"KPress Quotes", "PT Serif", Georgia, "Times New Roman", serif',
-          fontMono: 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace',
-          surface: "#1f232d",
-          surfaceRaised: "#1b1e27",
-          bg: "#15171e",
-          bandA: "rgba(255,255,255,0.03)",
-          bandB: "rgba(255,255,255,0.01)",
-          border: "#373d48",
-          borderStrong: "#49515f",
-          borderSubtle: "rgba(164,172,183,0.16)",
-          text: "#e7ebef",
-          textMeta: "#b9c0cb",
-          textMuted: "#a4acb7",
-          accent: "#68b5f8",
-          edgeDefault: "#798291",
-          statusError: "#ff7064",
-          statusWarn: "#ff9858",
-          statusSuccess: "#4dbf6b",
-          statusInfo: "#90b5ff",
-          ftMd: "#2c98eb",
-          ftMdRunbook: "#40c072",
-          ftMdBg: "#202e3c",
-          ftMdBorder: "#3f5263",
-          ftYaml: "#ee9b57",
-          ftYamlBg: "#3b2a1c",
-          ftYamlBorder: "#634e3a",
-          ftCode: "#5bb99c",
-          ftCodeBg: "#1f332d",
-          ftCodeBorder: "#3e5a53",
-          age: ["#9e9e9a", "#adae8f", "#c6c481", "#ded573", "#f3db6a", "#fab558"],
-        }
-      : {
-          isDark: false,
-          fontSans: '"Source Sans 3 Variable", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-          fontSerif: '"KPress Quotes", "PT Serif", Georgia, "Times New Roman", serif',
-          fontMono: 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace',
-          surface: "#ffffff",
-          surfaceRaised: "#f9fafb",
-          bg: "#fafafa",
-          bandA: "rgba(18,18,18,0.028)",
-          bandB: "rgba(18,18,18,0.008)",
-          border: "#e3e3e3",
-          borderStrong: "#d1d5db",
-          borderSubtle: "rgba(18,18,18,0.08)",
-          text: "#121212",
-          textMeta: "#384252",
-          textMuted: "#6b7280",
-          accent: "#1474b8",
-          edgeDefault: "#96a0b6",
-          statusError: "#dc2828",
-          statusWarn: "#db7706",
-          statusSuccess: "#16a249",
-          statusInfo: "#4686ec",
-          ftMd: "#0070b6",
-          ftMdRunbook: "#46b970",
-          ftMdBg: "#edf2f8",
-          ftMdBorder: "#c3d1df",
-          ftYaml: "#d58239",
-          ftYamlBg: "#faefe6",
-          ftYamlBorder: "#e3cab5",
-          ftCode: "#3a8870",
-          ftCodeBg: "#eaf5f2",
-          ftCodeBorder: "#c0d8d1",
-          age: ["#5e5e56", "#676635", "#7f7900", "#a28e00", "#cda000", "#da8f0b"],
-        };
-  }
-
   function formatTs(ds, tNorm) {
     if (!ds.timeSpan) return `${Math.round(tNorm * 100)}%`;
     const ts = ds.timeSpan.minTs + (ds.timeSpan.maxTs - ds.timeSpan.minTs) * tNorm;
@@ -268,6 +195,7 @@
       return;
     }
 
+    const Shell = global.AtlasShell;
     let activeDsKey = "fdu_full";
     let isDark = false;
     let colorMode = "group";
@@ -276,8 +204,25 @@
     let activeLodPolicy = VZ ? VZ.createLodPolicy(lodMode, window.devicePixelRatio || 1) : null;
     let timeT = 1.0;
     let playing = false;
-    let playRaf = null;
     const activeCats = { code: true, test: true, doc: true, data: true, other: true };
+
+    const themeCtrl = Shell.createThemeController({
+      doc: document,
+      storageKey: "vizz-atlas-theme",
+      onChange: (theme) => {
+        isDark = theme === "dark";
+        hideHoverNow();
+        renderDistBar();
+        redrawAll(true);
+        if (readerOpen && readerActiveFile) {
+          renderReaderMinimap(readerActiveFile, DATASETS[activeDsKey], readerActiveRawText);
+        }
+      },
+    });
+    isDark = themeCtrl.isDark();
+    function getPalette() {
+      return themeCtrl.readPalette();
+    }
 
     const plateStates = new Map();
     const plateCtrls = new Map();
@@ -335,59 +280,46 @@
       distLegendEl.innerHTML = itemsHtml + remHtml;
     }
 
-    // ── Lazy Full-Document Content Provider (Gzipped Offline Archive / Live Hook) ─
-    let contentArchivePromise = null;
-    let contentArchiveCache = null;
-    let contentArchiveError = null;
-
-    async function loadContentArchive() {
-      if (contentArchiveCache) return contentArchiveCache;
-      if (contentArchivePromise) return contentArchivePromise;
-      contentArchivePromise = (async () => {
+    // ── Lazy Full-Document Content Provider (Shared AtlasShell ContentLoader) ─
+    const hasCustomProvider = typeof global.AtlasContentProvider === "function";
+    const liveApiBase = hasCustomProvider
+      ? null
+      : typeof global.__VIZZ_LIVE_API__ === "string" && global.__VIZZ_LIVE_API__.trim()
+        ? global.__VIZZ_LIVE_API__
+        : typeof global.ATLAS_LIVE_API_BASE === "string" && global.ATLAS_LIVE_API_BASE.trim()
+          ? global.ATLAS_LIVE_API_BASE
+          : null;
+    const contentLoader = Shell.createContentLoader({
+      embeddedGzBase64: () => {
         const el = document.getElementById("atlas-content-gz");
-        const b64 = (el && el.textContent || "").trim();
-        if (!b64) { contentArchiveCache = {}; contentArchiveError = null; return contentArchiveCache; }
-        if (typeof DecompressionStream !== "function") {
-          contentArchiveError = "Browser does not support DecompressionStream('gzip'); showing extracted skeletons.";
-          contentArchivePromise = null;
-          return {};
-        }
-        try {
-          const bin = atob(b64);
-          const bytes = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-          const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
-          const txt = await new Response(stream).text();
-          contentArchiveCache = JSON.parse(txt);
-          contentArchiveError = null;
-          return contentArchiveCache;
-        } catch (err) {
-          contentArchiveError = `Embedded source archive could not be decompressed (${err && err.message ? err.message : "unknown error"}); showing extracted skeleton.`;
-          console.warn("Failed to decompress embedded full-content archive:", err);
-          contentArchivePromise = null;
-          return {};
-        }
-      })();
-      return contentArchivePromise;
+        return (el && el.textContent) || "";
+      },
+      customProvider: hasCustomProvider ? (relPath) => global.AtlasContentProvider(relPath) : null,
+      liveApiBase,
+    });
+
+    function loadContentArchive() {
+      return contentLoader.warmEmbedded();
     }
 
     function getCachedFullFileText(f) {
-      if (!contentArchiveCache || !f) return null;
+      if (!f) return null;
       const ck = f.ck || f.p;
-      if (typeof contentArchiveCache[ck] === "string") return contentArchiveCache[ck];
-      if (typeof contentArchiveCache[f.p] === "string") return contentArchiveCache[f.p];
-      return null;
+      const cached = contentLoader.getCached(ck);
+      if (cached !== null) return cached;
+      return f.p && f.p !== ck && !String(ck).startsWith("lean:")
+        ? contentLoader.getCached(f.p)
+        : null;
     }
 
-    async function loadFullFileText(f, ds) {
+    async function loadFullFileText(f) {
+      if (!f) return null;
       const ck = f.ck || f.p;
-      if (typeof global.AtlasContentProvider === "function") {
-        const live = await global.AtlasContentProvider(ck, f, ds);
-        if (typeof live === "string") return live;
+      const txt = await contentLoader.getText(ck);
+      if (typeof txt === "string") return txt;
+      if (f.p && f.p !== ck && !String(ck).startsWith("lean:")) {
+        return contentLoader.getText(f.p);
       }
-      const archive = await loadContentArchive();
-      if (typeof archive[ck] === "string") return archive[ck];
-      if (typeof archive[f.p] === "string") return archive[f.p];
       return null;
     }
 
@@ -1028,7 +960,7 @@
 
     function renderReaderMinimap(f, ds, rawText) {
       if (!f) return;
-      const pal = getPalette(isDark);
+      const pal = getPalette();
       const txt = typeof rawText === "string" ? rawText : getCachedFullFileText(f);
 
       if (railMode === "ribbon" && VZ && readerRibbonHost) {
@@ -1284,6 +1216,7 @@
       } else {
         mountFullCodeViewer(rawText, f, ds);
       }
+      const contentArchiveError = contentLoader.getLastError();
       if (rawText == null && contentArchiveError) {
         const notice = document.createElement("div");
         notice.className = "src-notice-bar";
@@ -1429,42 +1362,31 @@
     const hoverZoomBtn = document.getElementById("ht-zoom-btn");
     const hoverUnpinBtn = document.getElementById("ht-unpin-btn");
 
-    const TD = global.TooltipDock;
-    const VP_MARGIN = 12;
-    const POINTER_CLEAR = 14;
     let lastThumbKey = null;
-    let activeHitKey = null;
-    let activeDockSlot = null;
     let currentHoverFileIdx = null;
-    let panelHovered = false;
-    let hoverPinned = false;
-    let lastPos = null;
-    let hideTimer = null;
-    const corridorGuard = TD ? TD.createCorridorGuard({ dwellMs: 55 }) : null;
-
-    function getPanelRect() {
-      if (!hoverPanel || !hoverPanel.classList.contains("is-vis")) return null;
-      return hoverPanel.getBoundingClientRect();
-    }
+    const dockCtrl = Shell.createDockController({
+      tooltipDock: global.TooltipDock,
+      panelEl: hoverPanel,
+      handleEscape: false,
+      dwellMs: 55,
+      hideDelayMs: 260,
+      leaveHideDelayMs: 180,
+      onPinChange: (pinned) => {
+        if (hoverThumbCta) {
+          hoverThumbCta.textContent = pinned ? "Click thumbnail to expand full doc" : "Click thumbnail to read";
+        }
+      },
+      onVisibilityChange: (vis) => {
+        if (!vis) {
+          currentHoverFileIdx = null;
+          lastThumbKey = null;
+        }
+      },
+    });
 
     function setHoverPinned(val) {
-      hoverPinned = !!val;
-      hoverPanel.classList.toggle("is-pinned", hoverPinned);
-      if (hoverThumbCta) {
-        hoverThumbCta.textContent = hoverPinned ? "Click thumbnail to expand full doc" : "Click thumbnail to read";
-      }
-      if (hoverPinned && corridorGuard) corridorGuard.reset();
+      dockCtrl.setPinned(val);
     }
-
-    hoverPanel.addEventListener("mouseenter", () => {
-      panelHovered = true;
-      if (corridorGuard) corridorGuard.cancelDwell();
-      if (hideTimer != null) { clearTimeout(hideTimer); hideTimer = null; }
-    });
-    hoverPanel.addEventListener("mouseleave", () => {
-      panelHovered = false;
-      if (!hoverPinned) scheduleHideHover(180);
-    });
 
     function expandFromThumbnail() {
       if (currentHoverFileIdx == null) return;
@@ -1483,145 +1405,74 @@
     if (hoverUnpinBtn) hoverUnpinBtn.addEventListener("click", () => hideHoverNow());
 
     function hideHoverNow() {
-      if (hideTimer != null) { clearTimeout(hideTimer); hideTimer = null; }
-      if (corridorGuard) corridorGuard.reset();
-      panelHovered = false;
-      setHoverPinned(false);
-      hoverPanel.classList.remove("is-vis");
-      activeHitKey = null;
-      activeDockSlot = null;
+      dockCtrl.hide();
       currentHoverFileIdx = null;
       lastThumbKey = null;
-      lastPos = null;
-      delete hoverPanel.dataset.hitId;
-      delete hoverPanel.dataset.anchorKey;
     }
 
     function scheduleHideHover(delayMs) {
-      if (panelHovered || hoverPinned) return;
-      if (hideTimer != null) return;
-      hideTimer = setTimeout(() => {
-        hideTimer = null;
-        if (!panelHovered && !hoverPinned) hideHoverNow();
-      }, delayMs || 260);
+      dockCtrl.scheduleHide(delayMs);
     }
 
     function shouldFreezeHoverCorridor(ptr, onDwellBreak) {
-      if (!corridorGuard || !hoverPanel.classList.contains("is-vis") || hoverPinned || panelHovered) return false;
-      const pRect = getPanelRect();
-      if (!pRect) return false;
-      if (corridorGuard.shouldFreeze(ptr, pRect)) {
-        if (hideTimer != null) { clearTimeout(hideTimer); hideTimer = null; }
-        corridorGuard.scheduleDwellBreak(() => {
-          if (!panelHovered && !hoverPinned && typeof onDwellBreak === "function") onDwellBreak();
-        });
-        return true;
-      }
-      return false;
+      return dockCtrl.shouldFreeze(ptr, onDwellBreak);
     }
 
     function showHover(hit, canvas, plateId, forceUpdate, pointer) {
       if (readerOpen) return;
-      if ((hoverPinned || panelHovered) && !forceUpdate) return;
+      if ((dockCtrl.isPinned() || dockCtrl.isPanelHovered()) && !forceUpdate) return;
       if (!hit || !hit.tip || !canvas) {
         scheduleHideHover(260);
         return;
       }
-      if (hideTimer != null) { clearTimeout(hideTimer); hideTimer = null; }
-
-      const hitKey = `${plateId}:${hit.id}`;
-      // Staying on the active item: update safe-corridor origin and hold 100% still (ZERO repulsion!)
-      if (hitKey === activeHitKey && hoverPanel.classList.contains("is-vis") && !forceUpdate) {
-        if (corridorGuard && pointer) corridorGuard.noteOnActiveItem(pointer, getPanelRect());
-        return;
-      }
 
       const ds = DATASETS[activeDsKey];
-      hoverTitle.textContent = hit.tip.title || "";
-      hoverPath.textContent = hit.tip.path || "";
-      hoverMeta.innerHTML = hit.tip.html || "";
-
-      // Render Tall Long-Thumbnail Scroll-Strip whenever hovering a real file object!
-      const f = hit.idx != null ? ds.files[hit.idx] : null;
-      currentHoverFileIdx = f ? f.i : null;
-      if (hoverActions) hoverActions.classList.toggle("is-empty", !f);
-
-      if (f && global.AtlasViews.drawLongThumbnail) {
-        hoverThumbCol.classList.remove("is-empty");
-        const rawTxt = getCachedFullFileText(f);
-        const lodSig = activeLodPolicy ? activeLodPolicy.hash() : lodMode;
-        const tKey = `${activeDsKey}:${f.i}:${isDark}:${lodSig}:${rawTxt ? 1 : 0}`;
-        if (tKey !== lastThumbKey) {
-          lastThumbKey = tKey;
-          global.AtlasViews.drawLongThumbnail(hoverThumbCanvas, f, ds, getPalette(isDark), {
-            rawText: rawTxt,
-            lod: lodMode,
-            lodPolicy: activeLodPolicy,
-          });
-          hoverThumbCap.textContent =
-            f.cat === "doc"
-              ? `DOC PAGE · ${f.loc}L`
-              : f.cat === "data"
-                ? `DATA SCHEMA · ${f.loc}L`
-                : `${(f.ft || "CODE").toUpperCase()} OUTLINE · ${f.loc}L`;
-        }
-      } else {
-        hoverThumbCol.classList.add("is-empty");
-        lastThumbKey = null;
-      }
-
-      const wasVis = hoverPanel.classList.contains("is-vis");
-      const panelW = hoverPanel.offsetWidth || 380;
-      const panelH = hoverPanel.offsetHeight || 200;
-      const canvasRect = canvas.getBoundingClientRect();
       const preferredSide = hit.dock && (hit.dock.side === "left" || hit.dock.side === "right")
         ? hit.dock.side
         : (hit.preferSide === "left" || hit.preferSide === "right" ? hit.preferSide : null);
 
-      const placed = TD
-        ? TD.computeDockSlot({
-            stageRect: canvasRect,
-            panelW,
-            panelH,
-            pointer,
-            viewport: { w: window.innerWidth, h: window.innerHeight },
-            preferredSide,
-            currentSlot: wasVis ? activeDockSlot : null,
-            plateId,
-            vpMargin: VP_MARGIN,
-            pointerClear: POINTER_CLEAR,
-          })
-        : { x: VP_MARGIN, y: VP_MARGIN, side: "right", vert: "top", slotKey: `${plateId}:right:top`, plateId, moved: true };
+      dockCtrl.show({
+        hitId: hit.id,
+        plateId,
+        stageEl: canvas,
+        pointer,
+        preferredSide,
+        force: !!forceUpdate,
+        onRender: () => {
+          hoverTitle.textContent = hit.tip.title || "";
+          hoverPath.textContent = hit.tip.path || "";
+          hoverMeta.innerHTML = hit.tip.html || "";
 
-      activeHitKey = hitKey;
-      activeAnchorKey = placed.slotKey;
-      activeDockSlot = placed;
-      hoverPanel.dataset.hitId = hitKey;
-      hoverPanel.dataset.anchorKey = placed.slotKey;
+          // Render Tall Long-Thumbnail Scroll-Strip whenever hovering a real file object!
+          const f = hit.idx != null ? ds.files[hit.idx] : null;
+          currentHoverFileIdx = f ? f.i : null;
+          if (hoverActions) hoverActions.classList.toggle("is-empty", !f);
 
-      const posChanged = !lastPos || lastPos.x !== placed.x || lastPos.y !== placed.y;
-      lastPos = { x: placed.x, y: placed.y };
-
-      if (!wasVis) {
-        // Snap onto initial calm dock corner without flying in from (0, 0), then fade cleanly!
-        hoverPanel.classList.add("is-snap");
-        hoverPanel.style.transform = `translate3d(${placed.x}px, ${placed.y}px, 0)`;
-        void hoverPanel.offsetWidth;
-        hoverPanel.classList.remove("is-snap");
-        hoverPanel.classList.add("is-vis");
-      } else if (posChanged) {
-        // Calm single-slot glide only when pointer genuinely collides with the docked card!
-        hoverPanel.style.transform = `translate3d(${placed.x}px, ${placed.y}px, 0)`;
-      }
-
-      if (corridorGuard && pointer) {
-        corridorGuard.noteOnActiveItem(pointer, {
-          left: placed.x,
-          top: placed.y,
-          right: placed.x + panelW,
-          bottom: placed.y + panelH,
-        });
-      }
+          if (f && global.AtlasViews.drawLongThumbnail) {
+            hoverThumbCol.classList.remove("is-empty");
+            const rawTxt = getCachedFullFileText(f);
+            const lodSig = activeLodPolicy ? activeLodPolicy.hash() : lodMode;
+            const tKey = `${activeDsKey}:${f.i}:${isDark}:${lodSig}:${rawTxt !== null ? 1 : 0}`;
+            if (tKey !== lastThumbKey) {
+              lastThumbKey = tKey;
+              global.AtlasViews.drawLongThumbnail(hoverThumbCanvas, f, ds, getPalette(), {
+                rawText: rawTxt,
+                lod: lodMode,
+                lodPolicy: activeLodPolicy,
+              });
+              hoverThumbCap.textContent =
+                f.cat === "doc"
+                  ? `DOC PAGE · ${f.loc}L`
+                  : f.cat === "data"
+                    ? `DATA SCHEMA · ${f.loc}L`
+                    : `${(f.ft || "CODE").toUpperCase()} OUTLINE · ${f.loc}L`;
+            }
+          } else {
+            hoverThumbCol.classList.add("is-empty");
+            lastThumbKey = null;
+          }
+        },
+      });
     }
 
     // Dismiss anchored tooltip cleanly on page scroll so it never detaches from its plate
@@ -1753,7 +1604,7 @@
 
         const paint = (targetCtx) => {
           targetCtx.setTransform(dpr * viewZoom, 0, 0, dpr * viewZoom, panX * dpr, panY * dpr);
-          return fn(targetCtx, w, h, DATASETS[activeDsKey], st, getPalette(isDark));
+          return fn(targetCtx, w, h, DATASETS[activeDsKey], st, getPalette());
         };
 
         if (compositor) {
@@ -1815,10 +1666,7 @@
             draggingScrub = true;
             const prevT = st.timeT;
             if (lastCtrl.onDrag(wx, wy) && st.timeT !== prevT) {
-              stopPlay();
-              timeT = st.timeT;
-              syncTimeUI();
-              redrawAll(false);
+              playbackCtrl.seek(st.timeT, { pause: true });
             }
             return;
           }
@@ -1866,10 +1714,7 @@
         if (draggingScrub && lastCtrl && lastCtrl.onDrag) {
           const prevT = st.timeT;
           if (lastCtrl.onDrag(wx, wy) && st.timeT !== prevT) {
-            stopPlay();
-            timeT = st.timeT;
-            syncTimeUI();
-            redrawAll(false);
+            playbackCtrl.seek(st.timeT, { pause: true });
           }
           return;
         }
@@ -1906,13 +1751,13 @@
       });
 
       canvas.addEventListener("mouseleave", () => {
-        if (hoverPinned || panelHovered) return;
+        if (dockCtrl.isPinned() || dockCtrl.isPanelHovered()) return;
         scheduleHideHover(260);
         // Keep active mark highlighted during the brief crossing onto #hover-panel; clear if it actually hides
         if (leaveTimer != null) clearTimeout(leaveTimer);
         leaveTimer = setTimeout(() => {
           leaveTimer = null;
-          if (!destroyed && !panelHovered && !hoverPinned && !hoverPanel.classList.contains("is-vis")) {
+          if (!destroyed && !dockCtrl.isPanelHovered() && !dockCtrl.isPinned() && !dockCtrl.isVisible()) {
             if (st.hoverId != null || st.hoverIdx != null) {
               st.hoverId = null;
               st.hoverIdx = null;
@@ -1936,24 +1781,24 @@
         const consumed = lastCtrl.onClick ? lastCtrl.onClick(hit, wx, wy) : false;
         if (consumed) {
           if (st.timeT !== prevT) {
-            timeT = st.timeT;
-            syncTimeUI();
-            redrawAll(false);
+            playbackCtrl.seek(st.timeT, { pause: true });
           } else {
             hideHoverNow();
             draw({ animate: true, duration: 180 });
           }
-        } else if (hit && hit.idx != null) {
+        } else if (hit && hit.idx != null && hit.tip) {
           // Level 2 Pin: first click on a file mark pins its anchored thumbnail preview so
           // you can glide freely to the thumbnail and click it to expand the full document!
-          const samePinned = hoverPinned && currentHoverFileIdx === hit.idx;
+          const samePinned = dockCtrl.isPinned() && currentHoverFileIdx === hit.idx;
           if (samePinned) {
             expandFromThumbnail();
           } else {
-            setHoverPinned(true);
             showHover(projectHitToViewport(hit), canvas, plateId, true, { x: ev.clientX, y: ev.clientY });
+            if (dockCtrl.isVisible()) {
+              setHoverPinned(true);
+            }
           }
-        } else if (hoverPinned) {
+        } else if (dockCtrl.isPinned()) {
           hideHoverNow();
         }
       });
@@ -2142,7 +1987,7 @@
       if (ev.key !== "Escape") return;
       if (vdDrawer && vdDrawer.classList.contains("is-open")) { toggleVizDocDrawer(false); return; }
       if (readerOpen) { closeFileReader(); return; }
-      if (hoverPinned) { hideHoverNow(); return; }
+      if (dockCtrl.isPinned()) { hideHoverNow(); return; }
       if (modalPlate) closeModal();
     });
 
@@ -2166,40 +2011,35 @@
       }
     }
 
+    const playbackCtrl = Shell.createPlaybackController({
+      durationMs: 7143,
+      initialT: 1.0,
+      minT: 0.04,
+      maxT: 1.0,
+      restartT: 0.04,
+      onFrame: (nextT) => {
+        timeT = nextT;
+        syncTimeUI();
+        redrawAll(false);
+      },
+      onStateChange: (pbState) => {
+        playing = pbState.playing;
+        playBtn.classList.toggle("is-on", playing);
+        playBtn.textContent = playing ? "❚❚ Pause" : "▶ Play History";
+      },
+    });
+
     function stopPlay() {
-      playing = false;
-      playBtn.classList.remove("is-on");
-      playBtn.textContent = "▶ Play History";
-      if (playRaf != null) cancelAnimationFrame(playRaf);
-      playRaf = null;
+      playbackCtrl.pause();
     }
 
     playBtn.addEventListener("click", () => {
-      if (playing) { stopPlay(); return; }
-      hideHoverNow();
-      playing = true;
-      playBtn.classList.add("is-on");
-      playBtn.textContent = "❚❚ Pause";
-      if (timeT >= 0.98) timeT = 0.04;
-      let last = performance.now();
-      const step = (now) => {
-        if (!playing) return;
-        const dt = (now - last) / 1000;
-        last = now;
-        timeT = Math.min(1.0, timeT + dt * 0.14);
-        syncTimeUI();
-        redrawAll(false);
-        if (timeT >= 1.0) { stopPlay(); return; }
-        playRaf = requestAnimationFrame(step);
-      };
-      playRaf = requestAnimationFrame(step);
+      if (!playing) hideHoverNow();
+      playbackCtrl.toggle();
     });
 
     timeSlider.addEventListener("input", () => {
-      stopPlay();
-      timeT = Number(timeSlider.value) / 100;
-      syncTimeUI();
-      redrawAll(false);
+      playbackCtrl.seek(Number(timeSlider.value) / 100, { pause: true });
     });
 
     document.querySelectorAll("button[data-ds]").forEach((btn) => {
@@ -2370,17 +2210,7 @@
     });
 
     const themeBtn = document.getElementById("btn-theme");
-    themeBtn.addEventListener("click", () => {
-      isDark = !isDark;
-      document.documentElement.setAttribute("data-theme", isDark ? "dark" : "light");
-      themeBtn.textContent = isDark ? "☀ Light" : "☾ Dark";
-      hideHoverNow();
-      renderDistBar();
-      redrawAll(true);
-      if (readerOpen && readerActiveFile) {
-        renderReaderMinimap(readerActiveFile, DATASETS[activeDsKey], readerActiveRawText);
-      }
-    });
+    themeCtrl.bindToggleButton(themeBtn);
 
     window.addEventListener("resize", () => {
       hideHoverNow();
@@ -2397,7 +2227,7 @@
     const paintInitial = () =>
       requestAnimationFrame(() => {
         if (VZ && VZ.metrics) {
-          const p = getPalette(isDark);
+          const p = getPalette();
           VZ.metrics.calibrate({ sans: p.fontSans, serif: p.fontSerif, mono: p.fontMono });
         }
         redrawAll(false);
