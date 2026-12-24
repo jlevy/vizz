@@ -17,7 +17,7 @@
 // Exports cleanly as window.VizCanvas in browsers and module.exports in Node
 // without polluting globalThis.
 
-(function (global) {
+(function () {
   "use strict";
 
   const DEFAULT_FALLBACK_COLOR = "#64748b";
@@ -155,6 +155,13 @@
     return alphaByte >= 255 ? baseHex : baseHex + byteToHex(alphaByte);
   }
 
+  function formatAlpha(a) {
+    const c = clamp01(a);
+    if (c < 1e-6) return "0";
+    if (c >= 1) return "1";
+    return c.toFixed(6).replace(/\.?0+$/, "");
+  }
+
   /**
    * Convert perceptual OKLCH (`L` in [0, 1], `C` >= 0, `h` in degrees, optional `a` in [0, 1])
    * to a gamut-clamped `#rrggbb` (or `#rrggbbaa` when `a < 1`) hex string.
@@ -169,10 +176,13 @@
     if (safeL <= 0) return formatHexAlpha("#000000", a);
     if (safeL >= 1) return formatHexAlpha("#ffffff", a);
 
-    let rgb = oklchToLinearSrgb(safeL, safeC, safeH);
-    if (safeC > 0 && !inLinearSrgbGamut(rgb)) {
+    // Max sRGB OKLCH chroma across [0,1]^3 is ~0.322; capping at 0.5 avoids float
+    // overflow and guarantees < 3e-8 precision over 24 bisection iterations even for huge C.
+    const clampedC = Math.min(safeC, 0.5);
+    let rgb = oklchToLinearSrgb(safeL, clampedC, safeH);
+    if (clampedC > 0 && !inLinearSrgbGamut(rgb)) {
       let lo = 0;
-      let hi = safeC;
+      let hi = clampedC;
       let best = oklchToLinearSrgb(safeL, 0, safeH);
       for (let i = 0; i < 24; i++) {
         const mid = (lo + hi) * 0.5;
@@ -195,24 +205,26 @@
 
   /**
    * Convert a hex color and alpha in [0, 1] to a CSS `rgba(r,g,b,a)` string.
+   * Always formats alpha in fixed decimal (never scientific notation) so output
+   * composes cleanly with `safeCssColor`.
    */
   function hexWithAlpha(hex, alpha) {
     const parsed = parseHex(hex);
     const safeA = Number.isFinite(alpha) ? clamp01(alpha) : 1;
-    if (!parsed) return `rgba(100,116,139,${safeA})`;
+    if (!parsed) return `rgba(100,116,139,${formatAlpha(safeA)})`;
     const outA = parsed.a < 1 ? clamp01(parsed.a * safeA) : safeA;
-    return `rgba(${parsed.r},${parsed.g},${parsed.b},${outA})`;
+    return `rgba(${parsed.r},${parsed.g},${parsed.b},${formatAlpha(outA)})`;
   }
 
   /**
    * Design Principle §5 — Identity-Preserving Hover in perceptual OKLCH space.
    *
-   * - Light theme (`!isDark`): darkens lightness (`L' = clamp(L - 0.14, 0.18, 0.88)`,
-   *   adapting upward only for near-black colors `L < 0.24`) and modestly boosts
-   *   chroma (`C' = min(C * 1.18, 0.34)`), keeping hue `h` strictly invariant.
-   * - Dark theme (`isDark`): lifts lightness (`L' = clamp(L + 0.14, 0.24, 0.92)`,
-   *   adapting downward only for near-white colors `L > 0.90`) and modestly boosts
-   *   chroma (`C' = min(C * 1.15, 0.34)`), keeping hue `h` strictly invariant.
+   * - Light theme (`!isDark`): darkens lightness (`L' = clamp(L - 0.14, 0.14, 0.88)`,
+   *   adapting upward for near-black colors `L < 0.28` to `clamp(L + 0.16, 0.28, 0.44)`)
+   *   and modestly boosts chroma (`C' = min(C * 1.18, 0.34)`), keeping hue invariant.
+   * - Dark theme (`isDark`): lifts lightness (`L' = clamp(L + 0.12, 0.28, 0.96)`,
+   *   adapting downward for near-white colors `L > 0.88` to `max(0.74, L - 0.14)`)
+   *   and modestly boosts chroma (`C' = min(C * 1.15, 0.34)`), keeping hue invariant.
    */
   function hoverColor(hex, isDark) {
     const parsed = parseHex(hex);
@@ -221,10 +233,10 @@
     let nextL;
     let nextC;
     if (isDark) {
-      nextL = L > 0.90 ? Math.max(0.76, L - 0.12) : clamp(L + 0.14, 0.24, 0.92);
+      nextL = L > 0.88 ? Math.max(0.74, L - 0.14) : clamp(L + 0.12, 0.28, 0.96);
       nextC = Math.min(C * 1.15, 0.34);
     } else {
-      nextL = L < 0.24 ? Math.min(0.40, L + 0.16) : clamp(L - 0.14, 0.18, 0.88);
+      nextL = L < 0.28 ? clamp(L + 0.16, 0.28, 0.44) : clamp(L - 0.14, 0.14, 0.88);
       nextC = Math.min(C * 1.18, 0.34);
     }
     return oklchToHex(nextL, nextC, h, parsed.a < 1 ? parsed.a : undefined);
@@ -331,20 +343,21 @@
 
   // ── Structured TooltipSpec Renderer ───────────────────────────────────────
 
-  const TONE_CLASS = {
+  const TONE_CLASS = Object.assign(Object.create(null), {
     neutral: "",
     accent: " is-accent",
     ok: " is-ok",
     warn: " is-warn",
     danger: " is-danger",
-  };
+  });
 
-  const TONE_VAR = {
+  const TONE_VAR = Object.assign(Object.create(null), {
+    neutral: "",
     accent: "var(--accent)",
     ok: "var(--ok)",
     warn: "var(--warn)",
     danger: "var(--danger)",
-  };
+  });
 
   function normalizeTone(tone) {
     return typeof tone === "string" && Object.prototype.hasOwnProperty.call(TONE_CLASS, tone)
@@ -479,11 +492,16 @@
   /**
    * Size a Canvas2D backing store for HiDPI rendering with `dpr` clamped to [1, 3],
    * reset the transform cleanly to CSS pixels, and return `{ ctx, dpr, w, h, physW, physH }`
-   * or `null` if the canvas or dimensions are invalid.
+   * or `null` if the canvas, 2D context, or dimensions are invalid.
+   * Note: CSS layout sizing (`canvas.style.width` / `canvas.style.height`) remains the
+   * caller's responsibility.
    */
   function setupHiDpiCanvas(canvas, cssW, cssH, dpr) {
     if (!canvas || typeof canvas.getContext !== "function") return null;
     if (!Number.isFinite(cssW) || !Number.isFinite(cssH) || cssW <= 0 || cssH <= 0) return null;
+
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
 
     const rawDpr =
       dpr != null && Number.isFinite(dpr)
@@ -495,23 +513,49 @@
     const physW = Math.max(1, Math.round(cssW * clampedDpr));
     const physH = Math.max(1, Math.round(cssH * clampedDpr));
 
+    const resized = canvas.width !== physW || canvas.height !== physH;
     if (canvas.width !== physW) canvas.width = physW;
     if (canvas.height !== physH) canvas.height = physH;
-
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
 
     if (typeof ctx.setTransform === "function") {
       ctx.setTransform(clampedDpr, 0, 0, clampedDpr, 0, 0);
     } else if (typeof ctx.scale === "function") {
-      ctx.scale(clampedDpr, clampedDpr);
+      if (typeof ctx.resetTransform === "function") {
+        ctx.resetTransform();
+        ctx.scale(clampedDpr, clampedDpr);
+      } else if (resized) {
+        ctx.scale(clampedDpr, clampedDpr);
+      }
     }
 
     return { ctx, dpr: clampedDpr, w: cssW, h: cssH, physW, physH };
   }
 
   /**
-   * Fast O(1)-fast-path label truncation with ellipsis.
+   * Collect UTF-16 slice end indices aligned strictly to Unicode code-point boundaries
+   * so truncation never splits surrogate pairs (e.g. Mathlib4 mathematical Unicode or emoji).
+   */
+  function codePointEnds(s) {
+    const ends = [];
+    for (let i = 0; i < s.length; ) {
+      const cu = s.charCodeAt(i);
+      if (cu >= 0xd800 && cu <= 0xdbff && i + 1 < s.length) {
+        const next = s.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          i += 2;
+          ends.push(i);
+          continue;
+        }
+      }
+      i += 1;
+      ends.push(i);
+    }
+    return ends;
+  }
+
+  /**
+   * Fast O(1)-fast-path label truncation with ellipsis, surrogate-pair safety, and
+   * kerning-aware measurement of `prefix + "…"` directly against `maxWidth`.
    * Guarantees `result === "" || ctx.measureText(result).width <= maxWidth`.
    */
   function truncateLabel(ctx, text, maxWidth) {
@@ -522,8 +566,9 @@
     if (!ctx || typeof ctx.measureText !== "function") {
       const estChars = Math.floor(maxWidth / 6.5);
       if (estChars <= 0) return "";
-      if (s.length <= estChars) return s;
-      return estChars === 1 ? "…" : s.slice(0, estChars - 1) + "…";
+      const cpEnds = codePointEnds(s);
+      if (cpEnds.length <= estChars) return s;
+      return estChars <= 1 ? "" : s.slice(0, cpEnds[estChars - 2]) + "…";
     }
 
     const fullW = ctx.measureText(s).width;
@@ -532,33 +577,35 @@
 
     const ell = "…";
     const ellW = ctx.measureText(ell).width;
-    if (!Number.isFinite(ellW) || ellW > maxWidth) return "";
-    const avail = maxWidth - ellW;
-    if (avail <= 0) return "";
+    if (!Number.isFinite(ellW) || ellW >= maxWidth) return "";
+
+    const cpEnds = codePointEnds(s);
+    const cpCount = cpEnds.length;
+    if (cpCount <= 1) return "";
+
+    const fits = (k) => {
+      if (k <= 0) return true;
+      const w = ctx.measureText(s.slice(0, cpEnds[k - 1]) + ell).width;
+      return Number.isFinite(w) && w <= maxWidth;
+    };
 
     // O(1) proportional estimate check before binary search
-    const avgW = fullW / s.length;
-    if (avgW > 0) {
-      const est = Math.max(0, Math.min(s.length - 1, Math.floor(avail / avgW)));
-      if (est > 0) {
-        const wEst = ctx.measureText(s.slice(0, est)).width;
-        if (Number.isFinite(wEst) && wEst <= avail) {
-          if (est + 1 >= s.length || ctx.measureText(s.slice(0, est + 1)).width > avail) {
-            return s.slice(0, est) + ell;
-          }
-        }
+    const avail = maxWidth - ellW;
+    if (avail > 0 && fullW > 0) {
+      const est = Math.max(1, Math.min(cpCount - 1, Math.floor((avail / fullW) * cpCount)));
+      if (fits(est) && (est + 1 >= cpCount || !fits(est + 1))) {
+        return s.slice(0, cpEnds[est - 1]) + ell;
       }
     }
 
     let lo = 0;
-    let hi = s.length - 1;
+    let hi = cpCount - 1;
     while (lo < hi) {
       const mid = (lo + hi + 1) >> 1;
-      const w = ctx.measureText(s.slice(0, mid)).width;
-      if (Number.isFinite(w) && w <= avail) lo = mid;
+      if (fits(mid)) lo = mid;
       else hi = mid - 1;
     }
-    return lo > 0 ? s.slice(0, lo) + ell : "";
+    return lo > 0 ? s.slice(0, cpEnds[lo - 1]) + ell : "";
   }
 
   function traceRoundedRect(ctx, x, y, w, h, r) {
@@ -638,7 +685,7 @@
       if ("lineCap" in ctx) ctx.lineCap = typeof o.lineCap === "string" ? o.lineCap : "round";
       if (Array.isArray(o.dash) && typeof ctx.setLineDash === "function") {
         const cleanDash = o.dash.filter((n) => Number.isFinite(n) && n >= 0);
-        if (cleanDash.length > 0) ctx.setLineDash(cleanDash);
+        ctx.setLineDash(cleanDash);
       }
 
       ctx.beginPath();
@@ -665,20 +712,27 @@
           const bx = x1 - headLen * (ux * cosA + uy * sinA);
           const by = y1 - headLen * (uy * cosA - ux * sinA);
 
-          if (typeof ctx.setLineDash === "function") ctx.setLineDash([]);
-          ctx.beginPath();
-          if (arrowCfg.fill === false) {
-            ctx.moveTo(ax, ay);
-            ctx.lineTo(x1, y1);
-            ctx.lineTo(bx, by);
-            ctx.stroke();
-          } else {
-            ctx.moveTo(x1, y1);
-            ctx.lineTo(ax, ay);
-            ctx.lineTo(bx, by);
-            ctx.closePath();
-            ctx.fillStyle = strokeStyle;
-            ctx.fill();
+          if (
+            Number.isFinite(ax) &&
+            Number.isFinite(ay) &&
+            Number.isFinite(bx) &&
+            Number.isFinite(by)
+          ) {
+            if (typeof ctx.setLineDash === "function") ctx.setLineDash([]);
+            ctx.beginPath();
+            if (arrowCfg.fill === false) {
+              ctx.moveTo(ax, ay);
+              ctx.lineTo(x1, y1);
+              ctx.lineTo(bx, by);
+              ctx.stroke();
+            } else {
+              ctx.moveTo(x1, y1);
+              ctx.lineTo(ax, ay);
+              ctx.lineTo(bx, by);
+              ctx.closePath();
+              ctx.fillStyle = strokeStyle;
+              ctx.fill();
+            }
           }
         }
       }
@@ -771,8 +825,12 @@
   }
 
   /**
-   * Draw a pixel-aligned architectural rectangle (0.5px stroke snap for odd widths,
-   * 0px corners matching Design Principle §6 square frames).
+   * Draw a pixel-aligned architectural rectangle (0px corners matching Design Principle §6
+   * square frames). Strokes are strictly inset inside `[rx, ry, rw, rh]` by `lineWidth / 2`
+   * so odd widths (1px, 3px) land on `.5` centers and even widths (2px, 4px) land on integer
+   * centers without bleeding outside the snapped box. When `rw <= lineWidth` or `rh <= lineWidth`,
+   * the border fills the snapped rect without double-stroking or bleeding. Passing `lineWidth: 0`
+   * skips stroking cleanly (matching `drawPill`).
    * Returns `{ x, y, w, h }` of the snapped rect, or `false` on invalid geometry.
    */
   function drawCrispRect(ctx, x, y, w, h, opts) {
@@ -802,7 +860,7 @@
         : typeof o.stroke === "string"
           ? o.stroke
           : "";
-    const lineWidth = Number.isFinite(o.lineWidth) && o.lineWidth > 0 ? o.lineWidth : 1;
+    const lineWidth = Number.isFinite(o.lineWidth) && o.lineWidth >= 0 ? o.lineWidth : 1;
 
     const rx = Math.round(x);
     const ry = Math.round(y);
@@ -818,17 +876,22 @@
         ctx.fillRect(rx, ry, rw, rh);
       }
 
-      if (strokeStyle) {
-        const snap = Math.round(lineWidth) % 2 === 1 ? 0.5 : 0;
-        const sw = rw > snap * 2 ? rw - snap * 2 : rw;
-        const sh = rh > snap * 2 ? rh - snap * 2 : rh;
-        ctx.strokeStyle = strokeStyle;
-        ctx.lineWidth = lineWidth;
-        if (Array.isArray(o.dash) && typeof ctx.setLineDash === "function") {
-          const cleanDash = o.dash.filter((n) => Number.isFinite(n) && n >= 0);
-          if (cleanDash.length > 0) ctx.setLineDash(cleanDash);
+      if (strokeStyle && lineWidth > 0) {
+        const inset = lineWidth * 0.5;
+        const sw = Math.max(0, rw - lineWidth);
+        const sh = Math.max(0, rh - lineWidth);
+        if (sw > 0 && sh > 0) {
+          ctx.strokeStyle = strokeStyle;
+          ctx.lineWidth = lineWidth;
+          if (Array.isArray(o.dash) && typeof ctx.setLineDash === "function") {
+            const cleanDash = o.dash.filter((n) => Number.isFinite(n) && n >= 0);
+            ctx.setLineDash(cleanDash);
+          }
+          ctx.strokeRect(rx + inset, ry + inset, sw, sh);
+        } else {
+          ctx.fillStyle = strokeStyle;
+          ctx.fillRect(rx, ry, rw, rh);
         }
-        ctx.strokeRect(rx + snap, ry + snap, sw, sh);
       }
 
       return { x: rx, y: ry, w: rw, h: rh };
@@ -865,4 +928,4 @@
   if (typeof window !== "undefined") {
     window.VizCanvas = VizCanvas;
   }
-})(typeof window !== "undefined" ? window : globalThis);
+})();

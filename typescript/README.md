@@ -9,6 +9,7 @@ codebase and Lean 4 plates, and a JavaScript-only `metabrowser` plugin example.
 | File | Responsibility |
 | --- | --- |
 | `vizdoc.js`, `vizdoc.mjs`, `vizdoc.d.ts` | Standalone five-scale Retina document engine (`vizdoc-ir/1`, `LodPolicy`, `SurfaceBudget`, `CardAtlas`, `FitStrip`, `TileRibbon`, `L4` helpers) |
+| `viz_canvas.js`, `viz_canvas.d.ts` | Shared perceptual OKLCH color math, WCAG 2.1 contrast helpers, Canvas2D drawing primitives, and XSS-safe `TooltipSpec` renderer |
 | `code_river.js` | Standalone ThemeRiver / CodeRiver streamgraph layout, overlays, shockwave beacons, and hit-testing |
 | `tooltip_dock.js` | Calm 2-slot stage docking and velocity-gated safe-triangle hover corridor |
 | `canvas_motion.js` | Token-driven Canvas2D cross-dissolve stage compositor respecting `prefers-reduced-motion` |
