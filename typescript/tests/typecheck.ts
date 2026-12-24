@@ -876,7 +876,7 @@ export function checkPlateRegistry(
       baseCtx.fillRect(0, 0, layout.w, layout.h);
     },
     paintOverlay: (overlayCtx, layout, hover, palette) => {
-      if (hover.hoverIdx !== null) {
+      if (hover && hover.hoverIdx !== null) {
         overlayCtx.strokeStyle = palette.accent;
         overlayCtx.strokeRect(0, 0, layout.w, layout.h);
       }
