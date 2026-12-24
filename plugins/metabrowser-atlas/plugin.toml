@@ -1,0 +1,51 @@
+[plugin]
+id = "vizz-atlas"
+name = "Vizz Repository & Lean 4 Atlas"
+version = "0.1.0"
+sdk_version = "0.8"
+description = "Multi-scale repository and Lean 4 visualization atlas backed by vizz, fdu, and VizDoc."
+entry = "index.js"
+styles = "styles.css"
+requires = ["vizdoc"]
+extra_scripts = [
+  "vizdoc.js",
+  "viz_canvas.js",
+  "tooltip_dock.js",
+  "canvas_motion.js",
+  "atlas_shell.js",
+  "code_river.js",
+]
+
+[[view]]
+kind = "directory"
+id = "vizz-atlas"
+label = "Atlas"
+key = "a"
+order = 30
+container_class = "content-body mb-vizz-atlas-host"
+
+[[view]]
+kind = "repository"
+id = "vizz-atlas"
+label = "Atlas"
+key = "a"
+order = 30
+container_class = "content-body mb-vizz-atlas-host"
+
+[[view]]
+kind = "folder"
+id = "vizz-atlas"
+label = "Atlas"
+key = "a"
+order = 30
+container_class = "content-body mb-vizz-atlas-host"
+
+[[data_hook]]
+route = "dataset"
+sidekick = "sidekick:build_directory_atlas_payload"
+methods = ["GET"]
+
+[[data_hook]]
+route = "file"
+sidekick = "sidekick:read_plugin_file"
+methods = ["GET"]
