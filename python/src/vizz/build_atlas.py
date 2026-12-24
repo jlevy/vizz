@@ -414,6 +414,7 @@ def build_atlas(
     css = (font_css + "\n\n" if font_css else "") + load_atlas_css(WEB_DIR)
     js_files = (
         "vizdoc.js",
+        "viz_canvas.js",
         "tooltip_dock.js",
         "canvas_motion.js",
         "atlas_shell.js",

@@ -59,7 +59,13 @@ CODE_KIND_MAP = {
     "function": 2,
     "method": 2,
     "constructor": 2,
+    "theorem": 2,
+    "lemma": 2,
+    "def": 2,
+    "opaque": 2,
     "constant": 3,
+    "axiom": 3,
+    "field": 3,
 }
 
 DOC_TYPES = {"markdown", "text"}

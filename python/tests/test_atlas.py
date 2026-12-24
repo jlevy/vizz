@@ -147,6 +147,9 @@ class TestCodeVizAtlas(unittest.TestCase):
     def test_vizdoc_contract_suite(self) -> None:
         run_node_contract_suite(self, "test_vizdoc.mjs", min_passes=24)
 
+    def test_viz_canvas_contract_suite(self) -> None:
+        run_node_contract_suite(self, "test_viz_canvas.mjs", min_passes=16)
+
     def test_build_atlas_external_repo_with_placeholder_and_xss_filename(self) -> None:
         with tempfile.TemporaryDirectory(prefix="fdu-code-viz-ext-") as tmp:
             ext_repo = Path(tmp) / "ext-repo"

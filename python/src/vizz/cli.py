@@ -8,7 +8,7 @@ from pathlib import Path
 
 import fdu
 
-from vizz import __version__, build_atlas, build_mathlib4_atlas, extract_fdu_graph
+from vizz import __version__, build_atlas, build_mathlib4_atlas, extract_fdu_graph, serve
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -128,6 +128,59 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Maximum flagship .lean source files to embed gzipped.",
     )
 
+    p_serve = sub.add_parser(
+        "serve",
+        help="Launch a local HTTP server with on-demand file loading and open in the browser.",
+    )
+    p_serve.add_argument(
+        "path",
+        nargs="?",
+        type=Path,
+        default=Path.cwd(),
+        help="Folder or Git repository root to visualize (defaults to current directory).",
+    )
+    p_serve.add_argument(
+        "--host",
+        type=str,
+        default=serve.DEFAULT_HOST,
+        help="Bind host address (defaults to loopback 127.0.0.1).",
+    )
+    p_serve.add_argument(
+        "--port",
+        type=int,
+        default=serve.DEFAULT_PORT,
+        help="Bind port (defaults to 0 for an ephemeral free port).",
+    )
+    p_serve.add_argument(
+        "--mode",
+        choices=("atlas", "mathlib"),
+        default="atlas",
+        help="Visualization mode: 'atlas' (13-plate repo atlas, default) or 'mathlib' (6-plate Lean 4 atlas).",
+    )
+    p_serve.add_argument(
+        "--data-json",
+        type=Path,
+        default=None,
+        help="Optional pre-extracted mathlib4-data.json path (for --mode mathlib).",
+    )
+    p_serve.add_argument(
+        "--fonts-dir",
+        type=Path,
+        default=None,
+        help="Optional directory containing Source Sans 3 / PT Serif WOFF2 files.",
+    )
+    p_serve.add_argument(
+        "--no-fdu",
+        action="store_true",
+        help="Use pure Python os.walk discovery instead of fdu .gitignore-aware scanning.",
+    )
+    p_serve.add_argument(
+        "--open",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Open the local server URL in your default browser (pass --no-open to disable).",
+    )
+
     args = parser.parse_args(argv)
     if args.command == "atlas":
         repo_root = args.path.resolve()
@@ -167,6 +220,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_embed_files=args.max_embed,
         )
         return 0
+
+    if args.command == "serve":
+        if args.data_json is not None and args.mode != "mathlib":
+            p_serve.error("--data-json is only supported with --mode mathlib")
+        return serve.serve_forever(
+            repo_root=args.path.resolve(),
+            host=args.host,
+            port=args.port,
+            mode=args.mode,
+            data_json=args.data_json.resolve() if args.data_json is not None else None,
+            use_fdu=not args.no_fdu,
+            fonts_dir=args.fonts_dir,
+            open_browser=bool(args.open),
+        )
 
     return 2
 
