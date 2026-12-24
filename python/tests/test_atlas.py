@@ -122,6 +122,7 @@ class TestCodeVizAtlas(unittest.TestCase):
                 if p.is_file()
                 and "dist" not in p.parts
                 and ".venv" not in p.parts
+                and "node_modules" not in p.parts
                 and p.suffix in {".py", ".js", ".mjs", ".ts", ".css", ".md", ".toml"}
             )
         for doc_rel in (

@@ -72,10 +72,20 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: "10.26.1"
+
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
+
+      - name: Install locked TypeScript devDependencies and run strict tsc --noEmit
+        run: |
+          pnpm --dir typescript install --frozen-lockfile
+          pnpm --dir typescript run typecheck
 
       - name: Syntax check and Node contract tests
         run: |
@@ -85,6 +95,7 @@ jobs:
             typescript/tests/test_viz_canvas.mjs \
             typescript/tests/test_atlas_shell.mjs \
             typescript/tests/test_plate_registry.mjs \
+            typescript/tests/test_esm_exports.mjs \
             typescript/tests/test_code_river.mjs \
             typescript/tests/test_tooltip_dock.mjs \
             typescript/tests/test_canvas_motion.mjs

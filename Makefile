@@ -15,15 +15,16 @@ TS_DIR := typescript
 DIST_DIR := dist
 UV ?= uv
 NODE ?= node
+PNPM ?= pnpm
 
 .PHONY: help install install-locked fmt lint lint-check test check build verify-package demo clean \
 	python-install python-install-locked python-fmt python-fmt-check python-lint \
 	python-typecheck python-lint-check python-test python-check python-build python-verify-package \
-	ts-check ts-test
+	ts-install ts-lock-check ts-typecheck ts-check ts-test
 
 help:
-	@echo "make install        Sync python/.venv from python/uv.lock (including fdu>=0.8.0)"
-	@echo "make check          Verify-only handoff gate (uv lock --check, Python lint/typecheck, TS & Python tests)"
+	@echo "make install        Sync python/.venv (uv.lock) and typescript/node_modules (pnpm-lock.yaml)"
+	@echo "make check          Verify-only handoff gate (uv/pnpm lockfiles, ruff/basedpyright, tsc, TS & Python tests)"
 	@echo "make fmt            Format Python sources with ruff"
 	@echo "make lint           Run Python lint and strict BasedPyright checks"
 	@echo "make test           Run TypeScript/Node contract tests and Python pytest suite"
@@ -32,9 +33,9 @@ help:
 	@echo "make demo           Build standalone dist/vizz-atlas.html demo for this repository"
 	@echo "make clean          Remove generated dist/, fixtures/, and caches"
 
-install: python-install
+install: python-install ts-install
 
-install-locked: python-install-locked
+install-locked: python-install-locked ts-install
 
 fmt: python-fmt
 
@@ -95,7 +96,16 @@ python-verify-package: python-build
 
 # ---- TypeScript / JavaScript targets ----
 
-ts-check: ts-test
+ts-install:
+	$(PNPM) --dir $(TS_DIR) install --frozen-lockfile
+
+ts-lock-check:
+	$(PNPM) --dir $(TS_DIR) install --frozen-lockfile --lockfile-only --offline
+
+ts-typecheck:
+	$(PNPM) --dir $(TS_DIR) run typecheck
+
+ts-check: ts-lock-check ts-typecheck ts-test
 
 ts-test:
 	$(NODE) --check $(TS_DIR)/src/*.js $(TS_DIR)/src/*.mjs $(TS_DIR)/tests/*.mjs plugins/metabrowser-vizdoc/*.js
@@ -104,6 +114,7 @@ ts-test:
 		$(TS_DIR)/tests/test_viz_canvas.mjs \
 		$(TS_DIR)/tests/test_atlas_shell.mjs \
 		$(TS_DIR)/tests/test_plate_registry.mjs \
+		$(TS_DIR)/tests/test_esm_exports.mjs \
 		$(TS_DIR)/tests/test_code_river.mjs \
 		$(TS_DIR)/tests/test_tooltip_dock.mjs \
 		$(TS_DIR)/tests/test_canvas_motion.mjs

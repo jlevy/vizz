@@ -1,39 +1,67 @@
-# `vizz` Web & TypeScript Libraries (`typescript/`)
+# `vizz` Web and TypeScript Libraries (`typescript/`)
 
 Standalone, zero-runtime-dependency browser and Node.js modules for multi-scale Retina
 document rendering (**VizDoc**), Canvas2D visualization primitives, 19 full-scale
-codebase and Lean 4 plates, and a JavaScript-only `metabrowser` plugin example.
+codebase and Lean 4 plates, and reusable application shell controllers, packaged as the
+dual CJS/ESM `@vizz/web-kit` workspace.
 
 ## Modules (`typescript/src/`)
 
 | File | Responsibility |
 | --- | --- |
-| `vizdoc.js`, `vizdoc.mjs`, `vizdoc.d.ts` | Standalone five-scale Retina document engine (`vizdoc-ir/1`, `LodPolicy`, `SurfaceBudget`, `CardAtlas`, `FitStrip`, `TileRibbon`, `L4` helpers) |
-| `viz_canvas.js`, `viz_canvas.d.ts` | Shared perceptual OKLCH color math, WCAG 2.1 contrast helpers, Canvas2D drawing primitives, and XSS-safe `TooltipSpec` renderer |
-| `code_river.js` | Standalone ThemeRiver / CodeRiver streamgraph layout, overlays, shockwave beacons, and hit-testing |
-| `tooltip_dock.js` | Calm 2-slot stage docking and velocity-gated safe-triangle hover corridor |
-| `canvas_motion.js` | Token-driven Canvas2D cross-dissolve stage compositor respecting `prefers-reduced-motion` |
-| `atlas.css` | OKLCH UI/file-type design tokens, typography, motion curves, and colocated CSS design-system docs |
-| `atlas_views_{a,b,c,d}.js`, `atlas_app.js` | 13-plate Deep Code & Lean Visualization Atlas renderers and shell |
-| `mathlib4_views_{a,b}.js`, `mathlib4_app.js` | 6-plate Mathlib4 Code River & Multi-Granularity Lean 4 plates and shell |
+| `index.{js,mjs,d.ts,d.mts}` | Dual CJS/ESM barrel entry for `@vizz/web-kit` re-exporting all seven standalone modules and shared TypeScript definitions |
+| `vizdoc.{js,mjs,d.ts,d.mts}` | Standalone five-scale Retina document engine (`vizdoc-ir/1`, `LodPolicy`, `SurfaceBudget`, `CardAtlas`, `FitStrip`, `TileRibbon`, `L4` helpers) |
+| `viz_canvas.{js,mjs,d.ts,d.mts}` | Shared perceptual OKLCH color math, WCAG 2.1 contrast helpers, Canvas2D drawing primitives, and XSS-safe `TooltipSpec` renderer |
+| `atlas_shell.{js,mjs,d.ts,d.mts}` | Shared zero-dependency application shell runtime (`ThemeController`, `ContentLoader`, `DockController`, `PlaybackController`) |
+| `plate_registry.{js,mjs,d.ts,d.mts}` | Pluggable plate metadata registry (`core` vs. `experimental` maturities) and memoized two-stage Canvas2D plate renderer |
+| `code_river.{js,mjs,d.ts,d.mts}` | Standalone ThemeRiver and CodeRiver streamgraph layout, overlays, shockwave beacons, and hit-testing |
+| `tooltip_dock.{js,mjs,d.ts,d.mts}` | Calm 2-slot stage docking and velocity-gated safe-triangle hover corridor |
+| `canvas_motion.{js,mjs,d.ts,d.mts}` | Token-driven Canvas2D cross-dissolve stage compositor respecting `prefers-reduced-motion` |
+| `styles/{tokens,layout,components}.css`, `atlas.css` | OKLCH UI and file-type design tokens, layout, components, motion curves, and concatenated CSS bundle |
+| `atlas_views_{a,b,c,d}.js`, `atlas_app.js` | 13-plate Deep Code and Lean Visualization Atlas renderers and shell |
+| `mathlib4_views_{a,b}.js`, `mathlib4_app.js` | 6-plate Mathlib4 Code River and Multi-Granularity Lean 4 plates and shell |
 
 Host integrations (such as the JavaScript-only `metabrowser` plugin) live in
 [plugins/](../plugins/README.md).
 
-## Running Contract Tests
+## Package Exports
 
-Zero npm install is required today; all contract suites run directly on Node.js 24+:
+`@vizz/web-kit` exposes dual ESM (`.mjs` with `.d.mts`) and CommonJS (`.js` with `.d.ts`)
+entry points plus CSS layers:
+
+- `@vizz/web-kit`: barrel exporting `VizDoc`, `VizCanvas`, `AtlasShell`, `PlateRegistry`, `CodeRiver`, `TooltipDock`, and `CanvasMotion`
+- `@vizz/web-kit/vizdoc`, `@vizz/web-kit/viz-canvas`, `@vizz/web-kit/atlas-shell`, `@vizz/web-kit/plate-registry`, `@vizz/web-kit/code-river`, `@vizz/web-kit/tooltip-dock`, `@vizz/web-kit/canvas-motion`: individual module subpaths
+- `@vizz/web-kit/styles/tokens.css`, `@vizz/web-kit/styles/layout.css`, `@vizz/web-kit/styles/components.css`, `@vizz/web-kit/atlas.css`: stylesheet layers
+
+## Workspace, Typecheck, and Contract Tests
+
+The `typescript/` workspace uses `pnpm` with zero runtime dependencies, a 14-day
+release cool-off (`minimumReleaseAge: 20160` in `pnpm-workspace.yaml`), disabled
+lifecycle scripts (`ignoreScripts: true` and `.npmrc`), and a committed
+`pnpm-lock.yaml` per [SUPPLY-CHAIN-SECURITY.md](../SUPPLY-CHAIN-SECURITY.md).
+
+Run all browserless Node runtime contract tests directly on Node.js 22+ without any
+`npm` or `pnpm` install:
 
 ```shell
-make ts-check
+make ts-test
 ```
 
-## Planned TypeScript / npm Evolution
+Install the locked TypeScript dev toolchain (`pnpm >= 10.16.0`) to run strict
+`tsc --noEmit` typechecking (covering both CJS `.ts` and ESM `.mts` consumers) and the
+full combined gate:
 
-In Phase 3, `typescript/` will introduce a `pnpm` workspace (`minimumReleaseAge: 20160`,
-`ignoreScripts: true`, strict `tsc --noEmit`, `biome`, and `esbuild`) to publish
-standalone npm packages (`@vizz/vizdoc`, `@vizz/atlas`) and compiled browser bundles
-consumed by `python/` and `metabrowser`.
+```shell
+pnpm --dir typescript install --frozen-lockfile
+make ts-typecheck   # pnpm --dir typescript run typecheck
+make ts-check       # ts-typecheck and ts-test
+```
+
+## Planned Package Split
+
+Subsequent Phase 3 steps will expand `pnpm-workspace.yaml` into standalone subpackages
+(such as `@vizz/vizdoc` and `@vizz/atlas`) with `biome` linting and `esbuild` browser
+bundles consumed by `python/` and `metabrowser`.
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

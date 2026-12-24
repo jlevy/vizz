@@ -1,0 +1,115 @@
+{
+  "name": "@vizz/web-kit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Standalone zero-runtime-dependency Canvas2D, OKLCH, VizDoc, AtlasShell, PlateRegistry, CodeRiver, TooltipDock, and CanvasMotion libraries for vizz.",
+  "license": "AGPL-3.0-or-later",
+  "engines": {
+    "node": ">=22",
+    "pnpm": ">=10.16.0"
+  },
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "type": "commonjs",
+  "main": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "files": [
+    "src/",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./src/index.d.mts",
+        "default": "./src/index.mjs"
+      },
+      "require": {
+        "types": "./src/index.d.ts",
+        "default": "./src/index.js"
+      }
+    },
+    "./vizdoc": {
+      "import": {
+        "types": "./src/vizdoc.d.mts",
+        "default": "./src/vizdoc.mjs"
+      },
+      "require": {
+        "types": "./src/vizdoc.d.ts",
+        "default": "./src/vizdoc.js"
+      }
+    },
+    "./viz-canvas": {
+      "import": {
+        "types": "./src/viz_canvas.d.mts",
+        "default": "./src/viz_canvas.mjs"
+      },
+      "require": {
+        "types": "./src/viz_canvas.d.ts",
+        "default": "./src/viz_canvas.js"
+      }
+    },
+    "./atlas-shell": {
+      "import": {
+        "types": "./src/atlas_shell.d.mts",
+        "default": "./src/atlas_shell.mjs"
+      },
+      "require": {
+        "types": "./src/atlas_shell.d.ts",
+        "default": "./src/atlas_shell.js"
+      }
+    },
+    "./plate-registry": {
+      "import": {
+        "types": "./src/plate_registry.d.mts",
+        "default": "./src/plate_registry.mjs"
+      },
+      "require": {
+        "types": "./src/plate_registry.d.ts",
+        "default": "./src/plate_registry.js"
+      }
+    },
+    "./code-river": {
+      "import": {
+        "types": "./src/code_river.d.mts",
+        "default": "./src/code_river.mjs"
+      },
+      "require": {
+        "types": "./src/code_river.d.ts",
+        "default": "./src/code_river.js"
+      }
+    },
+    "./tooltip-dock": {
+      "import": {
+        "types": "./src/tooltip_dock.d.mts",
+        "default": "./src/tooltip_dock.mjs"
+      },
+      "require": {
+        "types": "./src/tooltip_dock.d.ts",
+        "default": "./src/tooltip_dock.js"
+      }
+    },
+    "./canvas-motion": {
+      "import": {
+        "types": "./src/canvas_motion.d.mts",
+        "default": "./src/canvas_motion.mjs"
+      },
+      "require": {
+        "types": "./src/canvas_motion.d.ts",
+        "default": "./src/canvas_motion.js"
+      }
+    },
+    "./styles/tokens.css": "./src/styles/tokens.css",
+    "./styles/layout.css": "./src/styles/layout.css",
+    "./styles/components.css": "./src/styles/components.css",
+    "./atlas.css": "./src/atlas.css"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test tests/test_*.mjs"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "typescript": "5.8.3"
+  }
+}
