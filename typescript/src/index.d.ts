@@ -1,23 +1,21 @@
 // Barrel TypeScript definitions for @vizz/web-kit.
 // Re-exports all seven standalone zero-dependency visualization modules and key types.
 
-import VizDoc from "./vizdoc.js";
-import VizCanvas from "./viz_canvas.js";
-import AtlasShell from "./atlas_shell.js";
-import PlateRegistry from "./plate_registry.js";
-import CodeRiver from "./code_river.js";
-import TooltipDock from "./tooltip_dock.js";
-import CanvasMotion from "./canvas_motion.js";
+import type { VizDocModule } from "./vizdoc.js";
+import type { VizCanvasModule } from "./viz_canvas.js";
+import type { AtlasShellModule } from "./atlas_shell.js";
+import type { PlateRegistryModule } from "./plate_registry.js";
+import type { CodeRiverModule } from "./code_river.js";
+import type { TooltipDockModule } from "./tooltip_dock.js";
+import type { CanvasMotionModule } from "./canvas_motion.js";
 
-export {
-  VizDoc,
-  VizCanvas,
-  AtlasShell,
-  PlateRegistry,
-  CodeRiver,
-  TooltipDock,
-  CanvasMotion,
-};
+export declare const VizDoc: VizDocModule;
+export declare const VizCanvas: VizCanvasModule;
+export declare const AtlasShell: AtlasShellModule;
+export declare const PlateRegistry: PlateRegistryModule;
+export declare const CodeRiver: CodeRiverModule;
+export declare const TooltipDock: TooltipDockModule;
+export declare const CanvasMotion: CanvasMotionModule;
 
 export type {
   VizDocModule,
@@ -152,7 +150,14 @@ export type {
   PlateMaturity,
   InvalidateScope,
   PlateDimensions,
+  PlateSurfaceLike,
   PlateDefinition,
+  RegisteredPlateDescriptor,
+  DefaultPlateCatalogEntry,
+  RegisterPlateOptions,
+  PlateListFilter,
+  PlateImplementationHooks,
+  RegisterDefaultDescriptorsOptions,
   PlateRegistryInstance,
   PlateRendererOptions,
   PlateRendererStats,
@@ -161,13 +166,13 @@ export type {
 } from "./plate_registry.js";
 
 export interface WebKitModule {
-  VizDoc: typeof VizDoc;
-  VizCanvas: typeof VizCanvas;
-  AtlasShell: typeof AtlasShell;
-  PlateRegistry: typeof PlateRegistry;
-  CodeRiver: typeof CodeRiver;
-  TooltipDock: typeof TooltipDock;
-  CanvasMotion: typeof CanvasMotion;
+  VizDoc: VizDocModule;
+  VizCanvas: VizCanvasModule;
+  AtlasShell: AtlasShellModule;
+  PlateRegistry: PlateRegistryModule;
+  CodeRiver: CodeRiverModule;
+  TooltipDock: TooltipDockModule;
+  CanvasMotion: CanvasMotionModule;
 }
 
 declare const WebKit: WebKitModule;

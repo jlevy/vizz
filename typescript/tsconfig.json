@@ -13,6 +13,8 @@
   },
   "include": [
     "src/**/*.d.ts",
-    "tests/typecheck.ts"
+    "src/**/*.d.mts",
+    "tests/typecheck.ts",
+    "tests/typecheck_esm.mts"
   ]
 }

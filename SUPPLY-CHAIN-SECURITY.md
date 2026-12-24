@@ -10,7 +10,7 @@ reviewed commit SHAs.
 | Ecosystem | Directory | Cool-Off Control | Lockfile and CI Rule |
 | --- | --- | --- | --- |
 | Python (`uv`) | `python/` | `exclude-newer = "14 days"` in [python/uv.toml](python/uv.toml) | Commit `python/uv.lock`; run `uv lock --project python --check` and `--locked` in CI; build wheels offline with `--no-build-isolation` from the locked `build` group |
-| TypeScript / JS (`node`, planned `pnpm`) | `typescript/` | Planned `minimumReleaseAge: 20160` (minutes) and `ignoreScripts: true` once npm dev tooling is added; currently zero npm dependencies | Zero third-party runtime dependencies; once `pnpm` is added, commit `typescript/pnpm-lock.yaml` and install with `--frozen-lockfile` |
+| TypeScript / JS (`node`, `pnpm`) | `typescript/` | `minimumReleaseAge: 20160` (minutes) and `ignoreScripts: true` in [typescript/pnpm-workspace.yaml](typescript/pnpm-workspace.yaml) (plus `ignore-scripts=true` in [typescript/.npmrc](typescript/.npmrc)) | Zero third-party runtime dependencies; exact devDependency pins in [typescript/package.json](typescript/package.json); commit `typescript/pnpm-lock.yaml` and install with `--frozen-lockfile` in CI |
 | Rust (`cargo`) *(planned)* | `rust/` | Manual 14-day review gate + `deny.toml` (`cargo-deny`) | Commit `rust/Cargo.lock`; run `--locked` in CI; pin toolchain in `rust-toolchain.toml` |
 | GitHub Actions | `.github/workflows/` | 14-day review before updating pins | Pin every `uses:` to a full 40-char commit SHA; verify `setup-uv` SHA-256 checksums with `require-checksums: true`; read-only top-level permissions; `persist-credentials: false` |
 

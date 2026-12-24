@@ -1,5 +1,5 @@
 // Strict TypeScript compile-time contract suite for @vizz/web-kit.
-// Exercises every exported constant, function, interface, and option across all six
+// Exercises every exported constant, function, interface, and option across all seven
 // standalone modules and the barrel index under `tsc --noEmit` (`strict: true`,
 // `skipLibCheck: false`, `noUnusedLocals: true`, `noUnusedParameters: true`).
 
@@ -7,6 +7,7 @@ import WebKit, {
   VizDoc as BarrelVizDoc,
   VizCanvas as BarrelVizCanvas,
   AtlasShell as BarrelAtlasShell,
+  PlateRegistry as BarrelPlateRegistry,
   CodeRiver as BarrelCodeRiver,
   TooltipDock as BarrelTooltipDock,
   CanvasMotion as BarrelCanvasMotion,
@@ -14,6 +15,15 @@ import WebKit, {
   type DisplayList as BarrelDisplayList,
   type TooltipSpec as BarrelTooltipSpec,
   type ShellPalette as BarrelShellPalette,
+  type PlateSurfaceLike as BarrelPlateSurfaceLike,
+  type RegisteredPlateDescriptor as BarrelRegisteredPlateDescriptor,
+  type DefaultPlateCatalogEntry as BarrelDefaultPlateCatalogEntry,
+  type RegisterPlateOptions as BarrelRegisterPlateOptions,
+  type PlateListFilter as BarrelPlateListFilter,
+  type PlateImplementationHooks as BarrelPlateImplementationHooks,
+  type RegisterDefaultDescriptorsOptions as BarrelRegisterDefaultDescriptorsOptions,
+  type PlateRegistryInstance as BarrelPlateRegistryInstance,
+  type PlateRenderer as BarrelPlateRenderer,
   type RiverLayout as BarrelRiverLayout,
   type CorridorGuard as BarrelCorridorGuard,
   type StageCompositor as BarrelStageCompositor,
@@ -155,6 +165,34 @@ import AtlasShellDefault, {
   type AtlasShellModule,
 } from "@vizz/web-kit/atlas-shell";
 
+import PlateRegistryDefault, {
+  VALID_MATURITIES,
+  INVALIDATE_SCOPES,
+  DEFAULT_PLATE_DESCRIPTORS,
+  defaultLayoutKey,
+  defaultPalKey,
+  createPlateRegistry,
+  registerDefaultDescriptors,
+  createPlateRenderer,
+  type PlateMaturity,
+  type InvalidateScope,
+  type PlateDimensions,
+  type PlateSurfaceLike,
+  type PlateDefinition,
+  type RegisteredPlateDescriptor,
+  type DefaultPlateCatalogEntry,
+  type RegisterPlateOptions,
+  type PlateListFilter,
+  type PlateImplementationHooks,
+  type RegisterDefaultDescriptorsOptions,
+  type PlateRegistryInstance,
+  type PlateRendererOptions,
+  type PlateRenderResult,
+  type PlateRendererStats,
+  type PlateRenderer,
+  type PlateRegistryModule,
+} from "@vizz/web-kit/plate-registry";
+
 import CodeRiverDefault, {
   safeCssColor as codeRiverSafeCssColor,
   computeRiverLayout,
@@ -226,6 +264,7 @@ import CanvasMotionDefault, {
 import type { VizDocModule as RelVizDoc } from "../src/vizdoc.js";
 import type { VizCanvasModule as RelVizCanvas } from "../src/viz_canvas.js";
 import type { AtlasShellModule as RelAtlasShell } from "../src/atlas_shell.js";
+import type { PlateRegistryModule as RelPlateRegistry } from "../src/plate_registry.js";
 import type { CodeRiverModule as RelCodeRiver } from "../src/code_river.js";
 import type { TooltipDockModule as RelTooltipDock } from "../src/tooltip_dock.js";
 import type { CanvasMotionModule as RelCanvasMotion } from "../src/canvas_motion.js";
@@ -244,6 +283,8 @@ export function checkBarrel(): void {
   assertType<RelVizCanvas>(VizCanvasDefault);
   assertType<AtlasShellModule>(BarrelAtlasShell);
   assertType<RelAtlasShell>(AtlasShellDefault);
+  assertType<PlateRegistryModule>(BarrelPlateRegistry);
+  assertType<RelPlateRegistry>(PlateRegistryDefault);
   assertType<CodeRiverModule>(BarrelCodeRiver);
   assertType<RelCodeRiver>(CodeRiverDefault);
   assertType<TooltipDockModule>(BarrelTooltipDock);
@@ -757,4 +798,223 @@ export function checkCanvasMotion(canvas: HTMLCanvasElement, rootEl: Element): v
   assertType<boolean>(comp.isAnimating());
   comp.cancel();
   comp.destroy();
+}
+
+// ── 7. PlateRegistry ─────────────────────────────────────────────────────────
+
+interface SamplePlateData {
+  id: string;
+  revision?: number;
+  items: number[];
+}
+
+interface SamplePlateState {
+  layoutKey?: string;
+  filter: string;
+}
+
+interface SamplePlateLayout {
+  w: number;
+  h: number;
+  count: number;
+}
+
+interface SamplePlateHover {
+  hoverIdx: number | null;
+}
+
+interface SamplePlateHit {
+  itemIdx: number;
+}
+
+export function checkPlateRegistry(
+  ctx: Canvas2DContext,
+  canvas: HTMLCanvasElement,
+  pal: ShellPalette
+): void {
+  const maturities: readonly ["core", "experimental"] = VALID_MATURITIES;
+  const scopes: readonly ["all", "base", "layout"] = INVALIDATE_SCOPES;
+  const catalog: readonly DefaultPlateCatalogEntry[] = DEFAULT_PLATE_DESCRIPTORS;
+  const firstCatalog: BarrelDefaultPlateCatalogEntry | undefined = catalog[0];
+  assertType<readonly PlateMaturity[]>(maturities);
+  assertType<readonly InvalidateScope[]>(scopes);
+  assertType<BarrelDefaultPlateCatalogEntry | undefined>(firstCatalog);
+
+  const dims: PlateDimensions = { w: 800, h: 480, dpr: 2 };
+  const sampleData: SamplePlateData = { id: "repo-1", revision: 3, items: [1, 2, 3] };
+  const sampleState: SamplePlateState = { layoutKey: "v1", filter: "all" };
+  assertType<string>(defaultLayoutKey(sampleData, sampleState, dims));
+  assertType<string>(defaultPalKey(pal));
+
+  const registry: PlateRegistryInstance = createPlateRegistry();
+  assertType<BarrelPlateRegistryInstance>(registry);
+
+  const plateDef: PlateDefinition<
+    SamplePlateData,
+    SamplePlateState,
+    SamplePlateLayout,
+    ShellPalette,
+    SamplePlateHover,
+    SamplePlateHit
+  > = {
+    id: "custom_plate",
+    title: "Custom Plate",
+    category: "architecture",
+    maturity: "core",
+    supportedProfiles: ["generic", "python"],
+    description: "Strict contract test plate",
+    badge: "Core",
+    kicker: "01",
+    num: "01",
+    surface: "atlas",
+    order: 1,
+    computeLayout(data, _state, reqDims) {
+      return { w: reqDims.w, h: reqDims.h, count: data.items.length };
+    },
+    paintBase(baseCtx, layout, palette) {
+      baseCtx.fillStyle = palette.surface;
+      baseCtx.fillRect(0, 0, layout.w, layout.h);
+    },
+    paintOverlay: (overlayCtx, layout, hover, palette) => {
+      if (hover.hoverIdx !== null) {
+        overlayCtx.strokeStyle = palette.accent;
+        overlayCtx.strokeRect(0, 0, layout.w, layout.h);
+      }
+    },
+    hitTest: (layout, x, y, _state) => (x >= 0 && y >= 0 && x <= layout.w ? { itemIdx: 0 } : null),
+    onClick: (_layout, hit, _state) => hit.itemIdx,
+    layoutKey: (data, state, reqDims) => `${data.id}:${state.filter}:${reqDims.w}x${reqDims.h}`,
+  };
+
+  const regOpts: RegisterPlateOptions = { replace: true };
+  assertType<BarrelRegisterPlateOptions>(regOpts);
+  const registered: RegisteredPlateDescriptor<
+    SamplePlateData,
+    SamplePlateState,
+    SamplePlateLayout,
+    ShellPalette,
+    SamplePlateHover,
+    SamplePlateHit
+  > = registry.register(plateDef, regOpts);
+  assertType<string>(registered.id + registered.title + registered.badge);
+
+  const lookedUp: BarrelRegisteredPlateDescriptor | null = registry.get("custom_plate");
+  assertType<BarrelRegisteredPlateDescriptor | null>(lookedUp);
+  assertType<boolean>(registry.has("custom_plate"));
+  assertType<number>(registry.count());
+
+  const filter: PlateListFilter = {
+    maturity: ["core", "experimental"],
+    category: "architecture",
+    profile: ["generic", "python"],
+    surface: "atlas",
+  };
+  assertType<BarrelPlateListFilter>(filter);
+  assertType<RegisteredPlateDescriptor[]>(registry.list(filter));
+  assertType<boolean>(registry.unregister("custom_plate"));
+  registry.clear();
+
+  const implHooks: PlateImplementationHooks = {
+    computeLayout: (_data: unknown, _state: unknown, reqDims: Required<PlateDimensions>) => ({
+      w: reqDims.w,
+      h: reqDims.h,
+    }),
+    paintBase: (baseCtx: Canvas2DContext, _layout: unknown, _palette: unknown) => {
+      baseCtx.clearRect(0, 0, 10, 10);
+    },
+    paintOverlay: (
+      overlayCtx: Canvas2DContext,
+      _layout: unknown,
+      _hover: unknown,
+      _palette: unknown
+    ) => {
+      overlayCtx.clearRect(0, 0, 10, 10);
+    },
+    hitTest: (_layout: unknown, _x: number, _y: number, _state?: unknown) => null,
+    onClick: (_layout: unknown, _hit: unknown, _state?: unknown) => undefined,
+    layoutKey: (_data: unknown, _state: unknown, reqDims: Required<PlateDimensions>) =>
+      `${reqDims.w}x${reqDims.h}`,
+  };
+  assertType<BarrelPlateImplementationHooks>(implHooks);
+
+  const defaultOpts: RegisterDefaultDescriptorsOptions = {
+    replace: true,
+    implementations: {
+      treemap: implHooks,
+    },
+  };
+  assertType<BarrelRegisterDefaultDescriptorsOptions>(defaultOpts);
+  assertType<RegisteredPlateDescriptor[]>(registry.registerDefaultDescriptors(defaultOpts));
+  assertType<PlateRegistryInstance>(registerDefaultDescriptors(registry, defaultOpts));
+  assertType<PlateRegistryInstance>(registerDefaultDescriptors(undefined, defaultOpts));
+  assertType<PlateRegistryInstance>(BarrelPlateRegistry.registerDefaultDescriptors());
+
+  const surfaceLike: PlateSurfaceLike = {
+    width: 1600,
+    height: 960,
+    getContext: (_id: "2d") => canvas.getContext("2d"),
+  };
+  assertType<BarrelPlateSurfaceLike>(surfaceLike);
+
+  const rendererOpts: PlateRendererOptions<SamplePlateData, SamplePlateState, ShellPalette> = {
+    surfaceFactory: (physW, physH, _cssW, _cssH, _dpr) => ({
+      width: physW,
+      height: physH,
+      getContext: (_id: "2d") => surfaceLike.getContext("2d"),
+    }),
+    layoutKey: (data, state, reqDims) => `${data.id}:${state.filter}:${reqDims.w}x${reqDims.h}`,
+    palKey: (palette) => `${palette.isDark ? "dark" : "light"}:${palette.surface}`,
+    clearOnRender: true,
+  };
+
+  const renderer: PlateRenderer<
+    SamplePlateData,
+    SamplePlateState,
+    SamplePlateLayout,
+    ShellPalette,
+    SamplePlateHover,
+    SamplePlateHit
+  > = createPlateRenderer(plateDef, rendererOpts);
+  assertType<
+    BarrelPlateRenderer<
+      SamplePlateData,
+      SamplePlateState,
+      SamplePlateLayout,
+      ShellPalette,
+      SamplePlateHover,
+      SamplePlateHit
+    >
+  >(renderer);
+
+  const renderRes: PlateRenderResult<SamplePlateLayout> | null = renderer.render(
+    ctx,
+    sampleData,
+    sampleState,
+    dims,
+    pal,
+    { hoverIdx: 0 }
+  );
+  if (renderRes) {
+    assertType<number>(renderRes.layout.count);
+    assertType<boolean>(renderRes.layoutHit || renderRes.baseHit || renderRes.usedFallback);
+  }
+  const invalidateScope: InvalidateScope = "base";
+  renderer.invalidate(invalidateScope);
+  assertType<SamplePlateLayout | null>(renderer.getLayout());
+  const hit: SamplePlateHit | null = renderer.hitTest(20, 20, sampleState);
+  if (hit) {
+    assertType<unknown>(renderer.onClick(hit, sampleState));
+  }
+  const stats: PlateRendererStats = renderer.getStats();
+  assertType<number>(
+    stats.layoutHits +
+      stats.layoutMisses +
+      stats.baseHits +
+      stats.baseMisses +
+      stats.overlayPaints +
+      stats.directFallbacks
+  );
+  assertType<boolean>(stats.disposed || renderer.isDisposed());
+  renderer.resetStats();
+  renderer.dispose();
 }

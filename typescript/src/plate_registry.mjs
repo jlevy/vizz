@@ -1,4 +1,5 @@
 // Thin Node ES-Module facade over standalone plate_registry.js.
+// Browser hosts load plate_registry.js directly (via <script>).
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
