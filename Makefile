@@ -16,9 +16,9 @@ DIST_DIR := dist
 UV ?= uv
 NODE ?= node
 
-.PHONY: help install install-locked fmt lint lint-check test check build demo clean \
+.PHONY: help install install-locked fmt lint lint-check test check build verify-package demo clean \
 	python-install python-install-locked python-fmt python-fmt-check python-lint \
-	python-typecheck python-lint-check python-test python-check python-build \
+	python-typecheck python-lint-check python-test python-check python-build python-verify-package \
 	ts-check ts-test
 
 help:
@@ -27,7 +27,8 @@ help:
 	@echo "make fmt            Format Python sources with ruff"
 	@echo "make lint           Run Python lint and strict BasedPyright checks"
 	@echo "make test           Run TypeScript/Node contract tests and Python pytest suite"
-	@echo "make build          Build offline locked Python wheel into dist/"
+	@echo "make build          Build offline locked Python sdist and wheel into dist/"
+	@echo "make verify-package Build and verify sdist hygiene, wheel contents, and isolated CLI smoke test"
 	@echo "make demo           Build standalone dist/vizz-atlas.html demo for this repository"
 	@echo "make clean          Remove generated dist/, fixtures/, and caches"
 
@@ -47,6 +48,8 @@ check: python-check ts-check
 
 build: python-build
 
+verify-package: python-verify-package
+
 demo:
 	$(UV) run --project $(PYTHON_DIR) --locked vizz atlas . --out $(DIST_DIR)/vizz-atlas.html
 
@@ -59,21 +62,22 @@ python-install-locked:
 	$(UV) sync --project $(PYTHON_DIR) --locked --all-extras --all-groups
 
 python-fmt:
-	$(UV) run --project $(PYTHON_DIR) --locked ruff format $(PYTHON_DIR)/src $(PYTHON_DIR)/tests
+	$(UV) run --project $(PYTHON_DIR) --locked ruff format $(PYTHON_DIR)/src $(PYTHON_DIR)/tests $(PYTHON_DIR)/hatch_build.py devtools
 
 python-fmt-check:
-	$(UV) run --project $(PYTHON_DIR) --locked ruff format --check $(PYTHON_DIR)/src $(PYTHON_DIR)/tests
+	$(UV) run --project $(PYTHON_DIR) --locked ruff format --check $(PYTHON_DIR)/src $(PYTHON_DIR)/tests $(PYTHON_DIR)/hatch_build.py devtools
 
 python-lint:
-	$(UV) run --project $(PYTHON_DIR) --locked ruff check $(PYTHON_DIR)/src $(PYTHON_DIR)/tests
+	$(UV) run --project $(PYTHON_DIR) --locked ruff check $(PYTHON_DIR)/src $(PYTHON_DIR)/tests $(PYTHON_DIR)/hatch_build.py devtools
 
 python-typecheck:
 	$(UV) run --project $(PYTHON_DIR) --locked basedpyright --project $(PYTHON_DIR)/pyproject.toml
+	$(UV) run --project $(PYTHON_DIR) --locked --all-groups basedpyright --project $(PYTHON_DIR)/pyproject.toml $(PYTHON_DIR)/hatch_build.py devtools
 
 python-lint-check: python-fmt-check python-lint python-typecheck
 
 python-test:
-	$(UV) run --project $(PYTHON_DIR) --locked pytest $(PYTHON_DIR)/tests
+	$(UV) run --project $(PYTHON_DIR) --locked --all-groups pytest $(PYTHON_DIR)/tests
 
 python-check:
 	$(UV) lock --project $(PYTHON_DIR) --check
@@ -83,8 +87,11 @@ python-check:
 python-build:
 	$(UV) sync --project $(PYTHON_DIR) --locked --only-group build
 	py="$$($(UV) run --project $(PYTHON_DIR) --no-sync python -c 'import sys; sys.stdout.write(sys.executable)')" && \
-		$(UV) build --wheel --clear --no-build-isolation --offline --python "$$py" --out-dir $(DIST_DIR) $(PYTHON_DIR)
+		$(UV) build --clear --no-build-isolation --offline --python "$$py" --out-dir $(DIST_DIR) $(PYTHON_DIR)
 	rm -f $(DIST_DIR)/.gitignore
+
+python-verify-package: python-build
+	$(UV) run --project $(PYTHON_DIR) --no-sync python devtools/verify_package.py --dist-dir $(DIST_DIR)
 
 # ---- TypeScript / JavaScript targets ----
 

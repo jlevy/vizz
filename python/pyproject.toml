@@ -46,8 +46,27 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["src/vizz"]
 
-[tool.hatch.build.targets.wheel.force-include]
-"../typescript/src" = "vizz/web"
+[tool.hatch.build.targets.sdist]
+# Publish only package sources, build hook, and metadata without uv lock/config files,
+# repo-only test fixtures, or repository-management/tooling artifacts.
+include = [
+    "/src",
+    "/hatch_build.py",
+    "/README.md",
+    "/LICENSE",
+    "/pyproject.toml",
+]
+exclude = [
+    "/uv.lock",
+    "/uv.toml",
+    "/.venv",
+    "/.gitignore",
+    "**/__pycache__",
+    "**/*.pyc",
+]
+
+[tool.hatch.build.hooks.custom]
+path = "hatch_build.py"
 
 [tool.pytest.ini_options]
 addopts = ["--strict-config", "--strict-markers"]
