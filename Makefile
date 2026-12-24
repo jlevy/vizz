@@ -1,0 +1,106 @@
+# Makefile for vizz multi-language development and demo workflows.
+# See docs/architecture.md for layout details.
+# `make check` is the verify-only handoff gate: if it passes locally, CI should pass.
+
+.DEFAULT_GOAL := help
+
+# Use only the checked-in python/uv.toml (which sets required-version, exclude-newer,
+# and the first-party fdu exemption) so ambient uv settings cannot contaminate python/uv.lock.
+UV_CONFIG_FILE := $(CURDIR)/python/uv.toml
+export UV_CONFIG_FILE
+unexport UV_EXCLUDE_NEWER
+
+PYTHON_DIR := python
+TS_DIR := typescript
+DIST_DIR := dist
+UV ?= uv
+NODE ?= node
+
+.PHONY: help install install-locked fmt lint lint-check test check build demo clean \
+	python-install python-install-locked python-fmt python-fmt-check python-lint \
+	python-typecheck python-lint-check python-test python-check python-build \
+	ts-check ts-test
+
+help:
+	@echo "make install        Sync python/.venv from python/uv.lock (including fdu>=0.8.0)"
+	@echo "make check          Verify-only handoff gate (uv lock --check, Python lint/typecheck, TS & Python tests)"
+	@echo "make fmt            Format Python sources with ruff"
+	@echo "make lint           Run Python lint and strict BasedPyright checks"
+	@echo "make test           Run TypeScript/Node contract tests and Python pytest suite"
+	@echo "make build          Build offline locked Python wheel into dist/"
+	@echo "make demo           Build standalone dist/vizz-atlas.html demo for this repository"
+	@echo "make clean          Remove generated dist/, fixtures/, and caches"
+
+install: python-install
+
+install-locked: python-install-locked
+
+fmt: python-fmt
+
+lint: python-lint-check
+
+lint-check: python-lint-check
+
+test: ts-test python-test
+
+check: python-check ts-check
+
+build: python-build
+
+demo:
+	$(UV) run --project $(PYTHON_DIR) --locked vizz atlas . --out $(DIST_DIR)/vizz-atlas.html
+
+# ---- Python targets (simple-modern-uv) ----
+
+python-install:
+	$(UV) sync --project $(PYTHON_DIR) --all-extras --all-groups
+
+python-install-locked:
+	$(UV) sync --project $(PYTHON_DIR) --locked --all-extras --all-groups
+
+python-fmt:
+	$(UV) run --project $(PYTHON_DIR) --locked ruff format $(PYTHON_DIR)/src $(PYTHON_DIR)/tests
+
+python-fmt-check:
+	$(UV) run --project $(PYTHON_DIR) --locked ruff format --check $(PYTHON_DIR)/src $(PYTHON_DIR)/tests
+
+python-lint:
+	$(UV) run --project $(PYTHON_DIR) --locked ruff check $(PYTHON_DIR)/src $(PYTHON_DIR)/tests
+
+python-typecheck:
+	$(UV) run --project $(PYTHON_DIR) --locked basedpyright --project $(PYTHON_DIR)/pyproject.toml
+
+python-lint-check: python-fmt-check python-lint python-typecheck
+
+python-test:
+	$(UV) run --project $(PYTHON_DIR) --locked pytest $(PYTHON_DIR)/tests
+
+python-check:
+	$(UV) lock --project $(PYTHON_DIR) --check
+	$(MAKE) python-lint-check
+	$(MAKE) python-test
+
+python-build:
+	$(UV) sync --project $(PYTHON_DIR) --locked --only-group build
+	py="$$($(UV) run --project $(PYTHON_DIR) --no-sync python -c 'import sys; sys.stdout.write(sys.executable)')" && \
+		$(UV) build --wheel --clear --no-build-isolation --offline --python "$$py" --out-dir $(DIST_DIR) $(PYTHON_DIR)
+	rm -f $(DIST_DIR)/.gitignore
+
+# ---- TypeScript / JavaScript targets ----
+
+ts-check: ts-test
+
+ts-test:
+	$(NODE) --check $(TS_DIR)/src/*.js $(TS_DIR)/src/*.mjs $(TS_DIR)/tests/*.mjs plugins/metabrowser-vizdoc/*.js
+	$(NODE) --test \
+		$(TS_DIR)/tests/test_vizdoc.mjs \
+		$(TS_DIR)/tests/test_code_river.mjs \
+		$(TS_DIR)/tests/test_tooltip_dock.mjs \
+		$(TS_DIR)/tests/test_canvas_motion.mjs
+
+clean:
+	rm -rf $(DIST_DIR) fixtures \
+		$(PYTHON_DIR)/dist $(PYTHON_DIR)/*.egg-info \
+		$(PYTHON_DIR)/.pytest_cache $(PYTHON_DIR)/.ruff_cache \
+		.pytest_cache .ruff_cache
+	find $(PYTHON_DIR) -type d -name "__pycache__" -exec rm -rf {} +

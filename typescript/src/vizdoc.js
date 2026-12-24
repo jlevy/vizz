@@ -1,0 +1,3791 @@
+// VizDoc — Standalone Multi-Scale Retina Document Rendering Engine
+//
+// Zero-dependency, host-agnostic module implementing the VizDoc object graph:
+//   VizDocRegistry -> SurfaceBudget, CardAtlas (L1), VizDoc (per document)
+//   VizDoc         -> DisplayList (vizdoc-ir/1), LodPolicy (physPx ElementRules),
+//                     LineWindow sync, and L0..L4 scale renderers:
+//                     Mark -> Card -> FitStrip -> TileRibbon -> DomReader
+//
+// Decoupled from fdu internals and visualization plate code so it can stay
+// contained here, extract into a standalone package, or serve as a metabrowser
+// plugin. Exports cleanly as window.VizDoc in browsers and module.exports in Node.
+
+((global) => {
+  "use strict";
+
+  // ---------------------------------------------------------------------------
+  // 1. MEASURED LIMITS & CONSTANTS
+  // Bounds follow metabrowser's empirical Chromium + macOS WebKit cost model
+  // (docs/arch-large-content-rendering.md) and Canvas2D GPU backing-store limits.
+  // ---------------------------------------------------------------------------
+  const SCHEMA_VERSION = "vizdoc-ir/1";
+
+  // WebKit lays out a single multi-megabyte text node 2.5-4.5x slower than nodes
+  // split at its HTML parser's 65,536 UTF-16 code-unit chunk boundary.
+  const TEXT_NODE_MAX_LENGTH = 65536;
+
+  // Uniform syntax-highlight ceiling to bound DOM span count and main-thread lexing.
+  const SYNTAX_HIGHLIGHT_MAX_BYTES = 256 * 1024;
+
+  // Deferred-layout chunk size for content-visibility: auto Markdown sections
+  // (128 lines measured as the scroll-to-middle sweet spot on 8 MiB payloads).
+  const MARKDOWN_SECTION_LINES = 128;
+
+  // Fixed Tier/L3 tile height: 512 CSS px = 1,024 device px at 2x, 1,536 at 3x
+  // (an order of magnitude below Chrome/WebKit's ~16,384 device px Canvas2D cap).
+  const TILE_CSS_HEIGHT = 512;
+  const MAX_CACHED_TILES = 16;
+  const MAX_DISPLAY_LISTS = 64;
+  const CODE_RUN_BLOCK_LINES = 32;
+
+  const DEFAULT_BUDGET_LIMITS = Object.freeze({
+    atlasBytes: 64 * 1024 * 1024, // L1 CardAtlas shared GPU texture pages
+    tileBytes: 24 * 1024 * 1024,  // L3 TileRibbon active RetinaTile LRU
+    fitBytes: 8 * 1024 * 1024,    // L2 FitStrip cached overview bitmaps
+  });
+
+  const MIP_STEPS = Object.freeze([1.0, 1.5, 2.25, 3.5]);
+  const ZOOM_BUCKET_RATIO = 1.2;
+
+  // Priority metadata keys elevated into MetaField[] strips
+  const IMPORTANT_FM_KEYS = Object.freeze([
+    "status", "verdict", "outcome", "date", "type", "bead",
+    "issue", "regime", "target", "delta", "effect", "author",
+  ]);
+
+  // Compact semantic tint codes for pre-classified code lines (zero regexes at paint time)
+  const TINT = Object.freeze({
+    PLAIN: 0,
+    COMMENT: 1,
+    TYPE: 2,
+    FN: 3,
+    KEYWORD: 4,
+    KEY: 5,
+    ALERT: 6,
+  });
+
+  // ---------------------------------------------------------------------------
+  // 2. PHYSICAL-PIXEL LOD POLICY & ELEMENT RULES
+  // physPx = cssFontPx * zoom * dpr
+  // Smooth four-state progression: omit -> sketch -> blend -> text
+  // ---------------------------------------------------------------------------
+  const ELEMENT_CLASSES = Object.freeze([
+    "title",
+    "frontmatter",
+    "heading",
+    "codeLandmark",
+    "table",
+    "diagram",
+    "prose",
+    "code",
+  ]);
+
+  const LOD_PRESETS = Object.freeze({
+    retina: Object.freeze({
+      label: "Retina Text",
+      rampPhysPx: 1.5,
+      minLinePitchPx: 2.8,
+      rules: Object.freeze({
+        title:        Object.freeze({ sketchPhysPx: 1.5, textPhysPx: 3.6 }),
+        frontmatter:  Object.freeze({ sketchPhysPx: 1.8, textPhysPx: 4.0 }),
+        heading:      Object.freeze({ sketchPhysPx: 1.6, textPhysPx: 4.0 }),
+        codeLandmark: Object.freeze({ sketchPhysPx: 1.6, textPhysPx: 3.8 }),
+        table:        Object.freeze({ sketchPhysPx: 2.0, textPhysPx: 4.2 }),
+        diagram:      Object.freeze({ sketchPhysPx: 4.0, textPhysPx: 4.6 }),
+        prose:        Object.freeze({ sketchPhysPx: 1.6, textPhysPx: 4.4 }),
+        code:         Object.freeze({ sketchPhysPx: 1.6, textPhysPx: 4.4 }),
+      }),
+    }),
+    ultra: Object.freeze({
+      label: "Ultra Micro",
+      rampPhysPx: 1.2,
+      minLinePitchPx: 2.2,
+      rules: Object.freeze({
+        title:        Object.freeze({ sketchPhysPx: 1.2, textPhysPx: 2.8 }),
+        frontmatter:  Object.freeze({ sketchPhysPx: 1.5, textPhysPx: 3.2 }),
+        heading:      Object.freeze({ sketchPhysPx: 1.4, textPhysPx: 3.2 }),
+        codeLandmark: Object.freeze({ sketchPhysPx: 1.4, textPhysPx: 3.0 }),
+        table:        Object.freeze({ sketchPhysPx: 1.8, textPhysPx: 3.4 }),
+        diagram:      Object.freeze({ sketchPhysPx: 3.2, textPhysPx: 3.8 }),
+        prose:        Object.freeze({ sketchPhysPx: 1.4, textPhysPx: 3.4 }),
+        code:         Object.freeze({ sketchPhysPx: 1.4, textPhysPx: 3.4 }),
+      }),
+    }),
+    sketch: Object.freeze({
+      label: "Editorial Sketch",
+      rampPhysPx: 1.8,
+      minLinePitchPx: 3.0,
+      rules: Object.freeze({
+        title:        Object.freeze({ sketchPhysPx: 1.5, textPhysPx: 6.8 }),
+        frontmatter:  Object.freeze({ sketchPhysPx: 1.8, textPhysPx: 9.0 }),
+        heading:      Object.freeze({ sketchPhysPx: 1.6, textPhysPx: 6.4 }),
+        codeLandmark: Object.freeze({ sketchPhysPx: 1.6, textPhysPx: 7.2 }),
+        table:        Object.freeze({ sketchPhysPx: 2.0, textPhysPx: 9.6 }),
+        diagram:      Object.freeze({ sketchPhysPx: 4.0, textPhysPx: 10.0 }),
+        prose:        Object.freeze({ sketchPhysPx: 1.6, textPhysPx: 11.6 }),
+        code:         Object.freeze({ sketchPhysPx: 1.6, textPhysPx: 9.6 }),
+      }),
+    }),
+  });
+
+  function fnv1aHash(str) {
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return h.toString(36);
+  }
+
+  function resolveDevicePixelRatio(explicitDpr) {
+    if (typeof explicitDpr === "number" && Number.isFinite(explicitDpr) && explicitDpr > 0) {
+      return Math.min(3, Math.max(1, explicitDpr));
+    }
+    const raw =
+      typeof global.devicePixelRatio === "number" && Number.isFinite(global.devicePixelRatio)
+        ? global.devicePixelRatio
+        : 1;
+    return Math.min(3, Math.max(1, raw > 0 ? raw : 1));
+  }
+
+  function createLodPolicy(presetOrOpt, explicitDpr) {
+    let presetKey = "retina";
+    let customOverrides = null;
+    let rampOverride = null;
+    let pitchOverride = null;
+
+    if (typeof presetOrOpt === "string") {
+      if (LOD_PRESETS[presetOrOpt]) presetKey = presetOrOpt;
+    } else if (presetOrOpt && typeof presetOrOpt === "object") {
+      if (typeof presetOrOpt.preset === "string" && LOD_PRESETS[presetOrOpt.preset]) {
+        presetKey = presetOrOpt.preset;
+      }
+      if (presetOrOpt.rules && typeof presetOrOpt.rules === "object") {
+        customOverrides = presetOrOpt.rules;
+      }
+      if (
+        typeof presetOrOpt.rampPhysPx === "number" &&
+        Number.isFinite(presetOrOpt.rampPhysPx) &&
+        presetOrOpt.rampPhysPx > 0
+      ) {
+        rampOverride = presetOrOpt.rampPhysPx;
+      }
+      if (
+        typeof presetOrOpt.minLinePitchPx === "number" &&
+        Number.isFinite(presetOrOpt.minLinePitchPx) &&
+        presetOrOpt.minLinePitchPx > 0
+      ) {
+        pitchOverride = presetOrOpt.minLinePitchPx;
+      }
+    }
+
+    const base = LOD_PRESETS[presetKey];
+    const optDpr =
+      presetOrOpt && typeof presetOrOpt === "object" && typeof presetOrOpt.dpr === "number"
+        ? presetOrOpt.dpr
+        : undefined;
+    const dpr = resolveDevicePixelRatio(explicitDpr != null ? explicitDpr : optDpr);
+    const rampPhysPx = rampOverride != null ? rampOverride : base.rampPhysPx;
+    const minLinePitchPx = pitchOverride != null ? pitchOverride : base.minLinePitchPx;
+
+    const rules = {};
+    for (let i = 0; i < ELEMENT_CLASSES.length; i++) {
+      const k = ELEMENT_CLASSES[i];
+      const br = base.rules[k];
+      const ov = customOverrides && customOverrides[k];
+      const sketchPhysPx =
+        ov && typeof ov.sketchPhysPx === "number" && Number.isFinite(ov.sketchPhysPx)
+          ? Math.max(0.5, ov.sketchPhysPx)
+          : br.sketchPhysPx;
+      const rawText =
+        ov && typeof ov.textPhysPx === "number" && Number.isFinite(ov.textPhysPx)
+          ? ov.textPhysPx
+          : br.textPhysPx;
+      const textPhysPx = Math.max(sketchPhysPx, rawText);
+      rules[k] = { sketchPhysPx, textPhysPx };
+    }
+
+    function safeDpr() {
+      return resolveDevicePixelRatio(policy.dpr);
+    }
+
+    function safeRamp() {
+      return typeof policy.rampPhysPx === "number" && Number.isFinite(policy.rampPhysPx) && policy.rampPhysPx > 0
+        ? policy.rampPhysPx
+        : base.rampPhysPx;
+    }
+
+    function safePitch() {
+      return typeof policy.minLinePitchPx === "number" &&
+        Number.isFinite(policy.minLinePitchPx) &&
+        policy.minLinePitchPx > 0
+        ? policy.minLinePitchPx
+        : base.minLinePitchPx;
+    }
+
+    function computeHash() {
+      const parts = [presetKey, safeDpr().toFixed(2), safeRamp().toFixed(2), safePitch().toFixed(2)];
+      for (let i = 0; i < ELEMENT_CLASSES.length; i++) {
+        const k = ELEMENT_CLASSES[i];
+        const r = rules[k];
+        const br = base.rules[k];
+        const sk = Number.isFinite(r.sketchPhysPx) ? Math.max(0.5, r.sketchPhysPx) : br.sketchPhysPx;
+        const tx = Number.isFinite(r.textPhysPx) ? Math.max(sk, r.textPhysPx) : Math.max(sk, br.textPhysPx);
+        parts.push(`${sk.toFixed(2)}:${tx.toFixed(2)}`);
+      }
+      return parts.join("|");
+    }
+
+    const policy = {
+      preset: presetKey,
+      label: customOverrides ? `${base.label} (Custom)` : base.label,
+      dpr,
+      rampPhysPx,
+      minLinePitchPx,
+      rules,
+
+      resolve(elementClass, cssFontPx, zoom) {
+        const z = typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+        const rule = rules[elementClass] || rules.prose;
+        const fontPx = typeof cssFontPx === "number" && Number.isFinite(cssFontPx) && cssFontPx > 0 ? cssFontPx : 0;
+        const physPx = Math.max(0, fontPx * z * safeDpr());
+        if (physPx < rule.sketchPhysPx) {
+          return { mode: "omit", textAlpha: 0, sketchAlpha: 0, physPx };
+        }
+        if (physPx < rule.textPhysPx) {
+          return { mode: "sketch", textAlpha: 0, sketchAlpha: 1, physPx };
+        }
+        const ramp = Math.max(0.01, safeRamp());
+        if (physPx < rule.textPhysPx + ramp) {
+          const t = (physPx - rule.textPhysPx) / ramp;
+          return { mode: "blend", textAlpha: t, sketchAlpha: 1 - t, physPx };
+        }
+        return { mode: "text", textAlpha: 1, sketchAlpha: 0, physPx };
+      },
+
+      setRule(elementClass, patch) {
+        if (!rules[elementClass] || !patch) return policy;
+        const cur = rules[elementClass];
+        const nextSketch =
+          typeof patch.sketchPhysPx === "number" && Number.isFinite(patch.sketchPhysPx)
+            ? Math.max(0.5, patch.sketchPhysPx)
+            : cur.sketchPhysPx;
+        const rawNextText =
+          typeof patch.textPhysPx === "number" && Number.isFinite(patch.textPhysPx)
+            ? patch.textPhysPx
+            : cur.textPhysPx;
+        const nextText = Math.max(nextSketch, rawNextText);
+        rules[elementClass] = { sketchPhysPx: nextSketch, textPhysPx: nextText };
+        return policy;
+      },
+
+      cloneWith(patch) {
+        const merged = {};
+        for (let i = 0; i < ELEMENT_CLASSES.length; i++) {
+          const k = ELEMENT_CLASSES[i];
+          merged[k] = { ...rules[k], ...(patch && patch.rules && patch.rules[k]) };
+        }
+        return createLodPolicy(
+          {
+            preset: (patch && patch.preset) || presetKey,
+            rules: merged,
+            rampPhysPx: patch && patch.rampPhysPx != null ? patch.rampPhysPx : safeRamp(),
+            minLinePitchPx: patch && patch.minLinePitchPx != null ? patch.minLinePitchPx : safePitch(),
+          },
+          patch && patch.dpr != null ? patch.dpr : safeDpr()
+        );
+      },
+
+      toJSON() {
+        const rulesCopy = {};
+        for (let i = 0; i < ELEMENT_CLASSES.length; i++) {
+          const k = ELEMENT_CLASSES[i];
+          rulesCopy[k] = { sketchPhysPx: rules[k].sketchPhysPx, textPhysPx: rules[k].textPhysPx };
+        }
+        return {
+          preset: presetKey,
+          dpr: safeDpr(),
+          rampPhysPx: safeRamp(),
+          minLinePitchPx: safePitch(),
+          rules: rulesCopy,
+        };
+      },
+
+      hash() {
+        return computeHash();
+      },
+    };
+
+    return policy;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3. CALIBRATED O(1) MICRO-TEXT CLIPPER & FONT-BATCHED CANVAS2D DRAW HELPER
+  // Measures average glyph advance once per font family; zero measureText() in
+  // inner raster loops.
+  // ---------------------------------------------------------------------------
+  const DEFAULT_CHAR_RATIO = Object.freeze({
+    mono: 0.60,
+    sans: 0.49,
+    serif: 0.48,
+  });
+
+  function createTextMetricsCache() {
+    const ratios = { ...DEFAULT_CHAR_RATIO };
+    const sample = "etaoin shrdlu 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+    function calibrate(fontMap) {
+      if (!fontMap || typeof document === "undefined") return;
+      try {
+        const c = document.createElement("canvas");
+        const ctx = c.getContext("2d");
+        if (!ctx) return;
+        const probePx = 20;
+        for (const key of ["mono", "sans", "serif"]) {
+          const fam = fontMap[key];
+          if (!fam) continue;
+          ctx.font = `400 ${probePx}px ${fam}`;
+          const m = ctx.measureText(sample);
+          if (m && m.width > 0) {
+            const r = m.width / (sample.length * probePx);
+            if (r >= 0.32 && r <= 0.85) ratios[key] = r;
+          }
+        }
+      } catch (_err) {
+        // Keep deterministic defaults when running headless/non-DOM
+      }
+    }
+
+    function clipMicro(str, maxW, pxSize, familyKind) {
+      if (!str || maxW <= 3 || pxSize <= 0) return "";
+      const k = familyKind === true ? "mono" : familyKind === false || !familyKind ? "serif" : familyKind;
+      const r = ratios[k] || DEFAULT_CHAR_RATIO.sans;
+      const chW = Math.max(0.65, pxSize * r);
+      const maxCh = Math.max(2, Math.floor(maxW / chW));
+      return str.length > maxCh ? str.slice(0, maxCh) : str;
+    }
+
+    return { ratios, calibrate, clipMicro };
+  }
+
+  const sharedMetrics = createTextMetricsCache();
+
+  // Font-batched Canvas2D text queue: reduces ctx.font assignments from O(lines)
+  // to O(unique style groups) within each tile or thumbnail raster pass.
+  function createDrawBatch() {
+    const buckets = new Map();
+    let opCount = 0;
+
+    return {
+      push(font, fillStyle, alpha, baseline, align, text, x, y) {
+        if (!text || alpha <= 0.01) return;
+        const aQuant = Math.round(Math.min(1, Math.max(0, alpha)) * 20) / 20;
+        const key = `${font}\0${fillStyle}\0${aQuant}\0${baseline || "middle"}\0${align || "left"}`;
+        let list = buckets.get(key);
+        if (!list) {
+          list = { font, fillStyle, alpha: aQuant, baseline: baseline || "middle", align: align || "left", items: [] };
+          buckets.set(key, list);
+        }
+        list.items.push(text, x, y);
+        opCount++;
+      },
+
+      flush(ctx) {
+        let stateSwitches = 0;
+        let lastFont = "";
+        let lastFill = "";
+        let lastAlpha = -1;
+        let lastBase = "";
+        let lastAlign = "";
+
+        for (const group of buckets.values()) {
+          if (group.font !== lastFont) {
+            ctx.font = group.font;
+            lastFont = group.font;
+            stateSwitches++;
+          }
+          if (group.fillStyle !== lastFill) {
+            ctx.fillStyle = group.fillStyle;
+            lastFill = group.fillStyle;
+          }
+          if (group.alpha !== lastAlpha) {
+            ctx.globalAlpha = group.alpha;
+            lastAlpha = group.alpha;
+          }
+          if (group.baseline !== lastBase) {
+            ctx.textBaseline = group.baseline;
+            lastBase = group.baseline;
+          }
+          if (group.align !== lastAlign) {
+            ctx.textAlign = group.align;
+            lastAlign = group.align;
+          }
+          const items = group.items;
+          for (let i = 0; i < items.length; i += 3) {
+            ctx.fillText(items[i], items[i + 1], items[i + 2]);
+          }
+        }
+        ctx.globalAlpha = 1;
+        buckets.clear();
+        const result = { opCount, stateSwitches };
+        opCount = 0;
+        return result;
+      },
+
+      size() {
+        return opCount;
+      },
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 4. SURFACE BUDGET (EXPLICIT GPU VRAM TRACKING & DETERMINISTIC LRU EVICTION)
+  // Every OffscreenCanvas / <canvas> allocated by CardAtlas, FitStrip, or
+  // TileCache registers its byte footprint (w * h * 4). Eviction zeroes canvas
+  // dimensions so Chromium and WebKit release GPU backing stores promptly.
+  // ---------------------------------------------------------------------------
+  function releaseCanvasBackingStore(surface) {
+    if (!surface || typeof surface !== "object") return;
+    try {
+      if ("width" in surface && typeof surface.width === "number") surface.width = 0;
+      if ("height" in surface && typeof surface.height === "number") surface.height = 0;
+    } catch (_err) {
+      // Ignore read-only mock surfaces in non-DOM tests
+    }
+  }
+
+  function createSurfaceBudget(limits) {
+    const caps = {
+      atlas: (limits && limits.atlasBytes) || DEFAULT_BUDGET_LIMITS.atlasBytes,
+      tile:  (limits && limits.tileBytes)  || DEFAULT_BUDGET_LIMITS.tileBytes,
+      fit:   (limits && limits.fitBytes)   || DEFAULT_BUDGET_LIMITS.fitBytes,
+    };
+
+    const pools = {
+      atlas: { bytes: 0, entries: new Map(), evictions: 0 },
+      tile:  { bytes: 0, entries: new Map(), evictions: 0 },
+      fit:   { bytes: 0, entries: new Map(), evictions: 0 },
+    };
+
+    function getPool(name) {
+      const p = pools[name];
+      if (!p) throw new Error(`VizDoc SurfaceBudget: unknown pool "${name}"`);
+      return p;
+    }
+
+    function evictKey(poolName, key) {
+      const p = getPool(poolName);
+      const rec = p.entries.get(key);
+      if (!rec) return false;
+      p.entries.delete(key);
+      p.bytes = Math.max(0, p.bytes - rec.bytes);
+      releaseCanvasBackingStore(rec.surface);
+      if (typeof rec.onEvict === "function") rec.onEvict(key, rec);
+      return true;
+    }
+
+    function enforceCap(poolName, incomingBytes) {
+      const p = getPool(poolName);
+      const cap = caps[poolName];
+      while (p.entries.size > 0 && p.bytes + incomingBytes > cap) {
+        const oldestKey = p.entries.keys().next().value;
+        evictKey(poolName, oldestKey);
+        p.evictions++;
+      }
+    }
+
+    return {
+      caps: Object.freeze({ ...caps }),
+
+      put(poolName, key, surface, bytes, onEvict, meta) {
+        const p = getPool(poolName);
+        const sz = Math.max(0, Math.round(bytes || 0));
+        if (p.entries.has(key)) {
+          evictKey(poolName, key);
+        }
+        if (sz > caps[poolName]) {
+          // Single surface exceeds entire pool cap: refuse silently without blowing budget
+          releaseCanvasBackingStore(surface);
+          return false;
+        }
+        enforceCap(poolName, sz);
+        p.entries.set(key, { key, surface, bytes: sz, onEvict: onEvict || null, meta: meta !== undefined ? meta : null });
+        p.bytes += sz;
+        return true;
+      },
+
+      get(poolName, key) {
+        const p = getPool(poolName);
+        const rec = p.entries.get(key);
+        if (!rec) return null;
+        // Refresh LRU order in O(1)
+        p.entries.delete(key);
+        p.entries.set(key, rec);
+        return rec.surface;
+      },
+
+      getMeta(poolName, key) {
+        const p = getPool(poolName);
+        const rec = p.entries.get(key);
+        return rec ? rec.meta : null;
+      },
+
+      has(poolName, key) {
+        return getPool(poolName).entries.has(key);
+      },
+
+      delete(poolName, key) {
+        return evictKey(poolName, key);
+      },
+
+      clearPool(poolName) {
+        const p = getPool(poolName);
+        for (const key of Array.from(p.entries.keys())) {
+          evictKey(poolName, key);
+        }
+      },
+
+      clearAll() {
+        this.clearPool("atlas");
+        this.clearPool("tile");
+        this.clearPool("fit");
+      },
+
+      dispose() {
+        this.clearAll();
+      },
+
+      stats() {
+        return {
+          atlasBytes: pools.atlas.bytes,
+          tileBytes: pools.tile.bytes,
+          fitBytes: pools.fit.bytes,
+          totalBytes: pools.atlas.bytes + pools.tile.bytes + pools.fit.bytes,
+          atlasCount: pools.atlas.entries.size,
+          tileCount: pools.tile.entries.size,
+          fitCount: pools.fit.entries.size,
+          evictions: pools.atlas.evictions + pools.tile.evictions + pools.fit.evictions,
+          caps: { ...caps },
+        };
+      },
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 5. DISPLAY LIST IR BUILDER (vizdoc-ir/1)
+  // Single lazy parse per document producing:
+  //   - meta: MetaField[] + document counts
+  //   - blocks[]: monotonic non-overlapping DocBlock[] covering lines [1 .. N]
+  //   - lineIndex: Float32Array prefix sums for O(log B) line <-> Y mapping
+  // ---------------------------------------------------------------------------
+  function cleanMdText(raw) {
+    return String(raw || "")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/[`*_~]/g, "")
+      .trim();
+  }
+
+  function inferDocKind(docDesc) {
+    if (!docDesc) return "code";
+    if (docDesc.kind === "doc" || docDesc.kind === "code" || docDesc.kind === "data") return docDesc.kind;
+    const cat = docDesc.cat;
+    if (cat === "doc" || (docDesc.doc && docDesc.doc.length > 0)) return "doc";
+    if (cat === "data" || docDesc.dat) return "data";
+    const ft = String(docDesc.ft || "").toLowerCase();
+    if (ft === "markdown" || ft === "md" || ft === "text" || ft === "txt") return "doc";
+    if (ft === "json" || ft === "jsonl" || ft === "yaml" || ft === "yml" || ft === "toml" || ft === "csv") return "data";
+    return "code";
+  }
+
+  function classifyMetaTone(keyLower, val) {
+    const vl = String(val || "").toLowerCase();
+    if (keyLower === "status" || keyLower === "verdict" || keyLower === "outcome") {
+      if (/kept|pass|active|proved|complete|done|accept|approved/.test(vl)) return "ok";
+      if (/reject|fail|block|regress|sorry|error/.test(vl)) return "danger";
+      if (/draft|pending|inconclusive|partial|warn/.test(vl)) return "warn";
+      return "accent";
+    }
+    if (keyLower === "bead" || keyLower === "issue") return "accent";
+    return "neutral";
+  }
+
+  function scanLeanLine(raw, leanState) {
+    const trimmed = raw.trimStart();
+    if (!trimmed) return [0, TINT.PLAIN, false, ""];
+    const indent = raw.length - trimmed.length;
+    let depth = leanState ? leanState.blockCommentDepth : 0;
+    let inStr = !!(leanState && leanState.inString);
+    let escaped = false;
+    let sawCodeToken = inStr;
+    let codeOut = "";
+
+    for (let i = 0; i < trimmed.length; i++) {
+      const ch = trimmed[i];
+      const next = i + 1 < trimmed.length ? trimmed[i + 1] : "";
+      if (depth > 0) {
+        if (ch === "/" && next === "-") {
+          depth++;
+          i++;
+        } else if (ch === "-" && next === "/") {
+          depth--;
+          i++;
+        }
+        continue;
+      }
+      if (inStr) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === "\\") {
+          escaped = true;
+        } else if (ch === '"') {
+          inStr = false;
+        }
+        continue;
+      }
+      if (ch === "-" && next === "-") {
+        break;
+      }
+      if (ch === "/" && next === "-") {
+        depth++;
+        i++;
+        continue;
+      }
+      // Skip Lean character literals ('a', '\n', '"') so '"' does not enter string mode
+      if (ch === "'" && (i === 0 || !/[A-Za-z0-9_']/.test(trimmed[i - 1]))) {
+        if (next === "\\" && i + 3 < trimmed.length && trimmed[i + 3] === "'") {
+          sawCodeToken = true;
+          codeOut += " ";
+          i += 3;
+          continue;
+        }
+        if (next !== "'" && i + 2 < trimmed.length && trimmed[i + 2] === "'") {
+          sawCodeToken = true;
+          codeOut += " ";
+          i += 2;
+          continue;
+        }
+      }
+      if (ch === '"') {
+        inStr = true;
+        sawCodeToken = true;
+        codeOut += " ";
+        continue;
+      }
+      if (ch !== " " && ch !== "\t") sawCodeToken = true;
+      codeOut += ch;
+    }
+
+    if (leanState) {
+      leanState.blockCommentDepth = depth;
+      leanState.inString = inStr;
+    }
+    const codeTrim = codeOut.trim();
+    if (!codeTrim) {
+      return [indent, sawCodeToken ? TINT.PLAIN : TINT.COMMENT, false, trimmed];
+    }
+    if (/(?<![A-Za-z0-9_'])(?:sorry|admit)(?![A-Za-z0-9_'])/.test(codeTrim)) {
+      return [indent, TINT.ALERT, true, trimmed];
+    }
+    let declHead = codeTrim;
+    let unclosedAttr = false;
+    while (declHead.startsWith("@[")) {
+      let bDepth = 0;
+      let endIdx = -1;
+      for (let j = 1; j < declHead.length; j++) {
+        if (declHead[j] === "[") bDepth++;
+        else if (declHead[j] === "]") {
+          bDepth--;
+          if (bDepth === 0) {
+            endIdx = j;
+            break;
+          }
+        }
+      }
+      if (endIdx < 0) {
+        unclosedAttr = true;
+        break;
+      }
+      declHead = declHead.slice(endIdx + 1).trimStart();
+    }
+    if (unclosedAttr || (!declHead && codeTrim.startsWith("@["))) {
+      return [indent, TINT.KEYWORD, false, trimmed];
+    }
+    if (/^(?:(?:private|protected|noncomputable|unsafe|partial|scoped|local|meta|public)\s+)*(?:structure|inductive|class|abbrev|opaque)\b/.test(declHead)) {
+      return [indent, TINT.TYPE, true, trimmed];
+    }
+    if (/^(?:(?:private|protected|noncomputable|unsafe|partial|scoped|local|meta|public)\s+)*(?:theorem|lemma|def|instance|axiom|macro|syntax|elab|simproc)\b/.test(declHead)) {
+      return [indent, TINT.FN, true, trimmed];
+    }
+    if (/^(?:(?:public|meta)\s+)*import(?:\s+all)?\b|^module\b|^(?:namespace|section|end|open|variable|universe|set_option)\b/.test(declHead)) {
+      return [indent, TINT.KEYWORD, false, trimmed];
+    }
+    return [indent, TINT.PLAIN, false, trimmed];
+  }
+
+  function classifyCodeLine(raw, ft, leanState) {
+    const trimmed = raw.trimStart();
+    if (!trimmed) return [0, TINT.PLAIN, false, ""];
+    const indent = raw.length - trimmed.length;
+    const lang = String(ft || "").toLowerCase();
+    if (lang === "lean" || lang === "lean4") {
+      return scanLeanLine(raw, leanState);
+    }
+    if (
+      trimmed.startsWith("//") ||
+      trimmed.startsWith("--") ||
+      (trimmed.startsWith("#") && (lang === "python" || lang === "shell" || lang === "toml" || lang === "yaml" || lang === "make"))
+    ) {
+      return [indent, TINT.COMMENT, false, trimmed];
+    }
+    if (/^(pub(\([^)]*\))?\s+)?(struct|enum|trait|class|interface|type|structure|inductive)\b/.test(trimmed)) {
+      return [indent, TINT.TYPE, true, trimmed];
+    }
+    if (/^(pub(\([^)]*\))?\s+)?(async\s+)?(fn|def|function|theorem|lemma|axiom)\b/.test(trimmed)) {
+      return [indent, TINT.FN, true, trimmed];
+    }
+    if (/^(impl|mod|use|import|from|export|namespace)\b/.test(trimmed)) {
+      return [indent, TINT.KEYWORD, false, trimmed];
+    }
+    if (lang === "toml" && /^\[+[^\]]+\]+/.test(trimmed)) {
+      return [indent, TINT.TYPE, true, trimmed];
+    }
+    if ((lang === "json" || lang === "jsonl" || lang === "yaml" || lang === "toml") && /^("[^"]+"|[A-Za-z0-9_.-]+)\s*[:=]/.test(trimmed)) {
+      return [indent, TINT.KEY, false, trimmed];
+    }
+    return [indent, TINT.PLAIN, false, trimmed];
+  }
+
+  function parseMarkdownBlocks(rawLines) {
+    const n = rawLines.length;
+    const blocks = [];
+    const metaFields = [];
+    const stats = { headings: 0, tables: 0, codeBlocks: 0, images: 0, symbols: 0, alerts: 0 };
+
+    let idx = 0;
+
+    // YAML Frontmatter
+    if (n > 0 && rawLines[0].trim() === "---") {
+      let fmEnd = -1;
+      for (let j = 1; j < Math.min(n, 90); j++) {
+        if (rawLines[j].trim() === "---") {
+          fmEnd = j;
+          break;
+        }
+      }
+      if (fmEnd > 0) {
+        const fmLines = [];
+        for (let j = 1; j < fmEnd; j++) {
+          const s = rawLines[j].trim();
+          if (!s) continue;
+          fmLines.push(s);
+          const m = s.match(/^([A-Za-z0-9_-]+):\s*(.+)$/);
+          if (m) {
+            const k = m[1].trim();
+            const kl = k.toLowerCase();
+            const v = m[2].trim().replace(/^['"]|['"]$/g, "");
+            if (v && IMPORTANT_FM_KEYS.includes(kl)) {
+              metaFields.push({ key: k, value: v, tone: classifyMetaTone(kl, v) });
+            }
+          }
+        }
+        blocks.push({
+          kind: "fm",
+          l0: 1,
+          l1: fmEnd + 1,
+          weight: 5,
+          baseH: Math.max(20, Math.min(72, 16 + Math.min(4, metaFields.length || fmLines.length) * 11)),
+          fields: metaFields.slice(0, 8),
+          lines: fmLines,
+          text: metaFields.slice(0, 3).map((x) => `${x.key}: ${x.value}`).join(" · ") || "frontmatter",
+        });
+        idx = fmEnd + 1;
+      }
+    }
+
+    let inCode = false;
+    let codeFenceChar = "";
+    let codeFenceLen = 0;
+    let codeLang = "";
+    let codeL0 = 1;
+    let codeLines = [];
+
+    let inHtmlComment = false;
+
+    let paraL0 = 0;
+    let paraLines = [];
+
+    let listL0 = 0;
+    let listItems = [];
+
+    let quoteL0 = 0;
+    let quoteLines = [];
+
+    let tableL0 = 0;
+    let tableRows = [];
+
+    let spacerL0 = 0;
+
+    function flushSpacer(endLn) {
+      if (spacerL0 > 0 && endLn >= spacerL0) {
+        const cnt = endLn - spacerL0 + 1;
+        blocks.push({
+          kind: "spacer",
+          l0: spacerL0,
+          l1: endLn,
+          weight: 0,
+          baseH: Math.min(18, 5 + cnt * 2),
+        });
+        spacerL0 = 0;
+      }
+    }
+
+    function flushPara(endLn) {
+      if (!paraLines.length) return;
+      blocks.push({
+        kind: "para",
+        l0: paraL0,
+        l1: Math.max(paraL0, endLn),
+        weight: 3,
+        baseH: Math.max(14, paraLines.length * 13.5 + 4),
+        lines: paraLines,
+        text: paraLines[0] || "",
+      });
+      paraLines = [];
+      paraL0 = 0;
+    }
+
+    function flushList(endLn) {
+      if (!listItems.length) return;
+      blocks.push({
+        kind: "list",
+        l0: listL0,
+        l1: Math.max(listL0, endLn),
+        weight: 3,
+        baseH: Math.max(14, listItems.length * 13.5 + 4),
+        lines: listItems,
+        text: listItems[0] || "",
+      });
+      listItems = [];
+      listL0 = 0;
+    }
+
+    function flushQuote(endLn) {
+      if (!quoteLines.length) return;
+      blocks.push({
+        kind: "quote",
+        l0: quoteL0,
+        l1: Math.max(quoteL0, endLn),
+        weight: 3,
+        baseH: Math.max(16, quoteLines.length * 13.5 + 6),
+        lines: quoteLines,
+        text: quoteLines[0] || "",
+      });
+      quoteLines = [];
+      quoteL0 = 0;
+    }
+
+    function flushTable(endLn) {
+      if (!tableRows.length) return;
+      const parsedRows = [];
+      let maxCols = 2;
+      for (let r = 0; r < tableRows.length; r++) {
+        const raw = tableRows[r];
+        if (/^\|?[\s:|-]+\|?$/.test(raw) && raw.includes("-")) continue;
+        const cells = raw.replace(/^\||\|$/g, "").split("|").map((c) => cleanMdText(c));
+        if (cells.length > maxCols) maxCols = cells.length;
+        parsedRows.push(cells);
+      }
+      const nRows = Math.max(1, parsedRows.length);
+      stats.tables++;
+      blocks.push({
+        kind: "table",
+        l0: tableL0,
+        l1: Math.max(tableL0, endLn),
+        weight: 6,
+        cols: Math.min(8, maxCols),
+        rows: parsedRows,
+        text: (parsedRows[0] || []).filter(Boolean).slice(0, 4).join(" | ") || "table",
+        baseH: Math.max(22, nRows * 14.5 + 8),
+      });
+      tableRows = [];
+      tableL0 = 0;
+    }
+
+    function flushAll(endLn) {
+      flushPara(endLn);
+      flushList(endLn);
+      flushQuote(endLn);
+      flushTable(endLn);
+    }
+
+    for (; idx < n; idx++) {
+      const raw = rawLines[idx];
+      const ln = idx + 1;
+      const t = raw.trim();
+
+      if (inCode) {
+        const isCloseFence =
+          t.length >= codeFenceLen &&
+          t[0] === codeFenceChar &&
+          (codeFenceChar === "`" ? /^`+$/.test(t) : /^~+$/.test(t));
+        if (isCloseFence) {
+          inCode = false;
+          codeFenceChar = "";
+          codeFenceLen = 0;
+          if (codeLang === "mermaid") {
+            stats.images++;
+            blocks.push({
+              kind: "diagram",
+              l0: codeL0,
+              l1: ln,
+              weight: 7,
+              lang: "mermaid",
+              text: "mermaid diagram",
+              lines: codeLines,
+              baseH: Math.max(36, Math.min(120, 26 + codeLines.length * 6)),
+            });
+          } else {
+            stats.codeBlocks++;
+            const fenceLeanState = { blockCommentDepth: 0, inString: false };
+            const classified = codeLines.map((cl) => classifyCodeLine(cl, codeLang, fenceLeanState));
+            blocks.push({
+              kind: "code_fence",
+              l0: codeL0,
+              l1: ln,
+              weight: 4,
+              lang: codeLang,
+              lines: classified,
+              text: codeLines[0] ? codeLines[0].trim() : codeLang,
+              baseH: Math.max(20, Math.max(1, codeLines.length) * 12.5 + 10),
+            });
+          }
+          codeLines = [];
+          codeLang = "";
+        } else {
+          codeLines.push(raw);
+        }
+        continue;
+      }
+
+      if (inHtmlComment) {
+        flushAll(ln - 1);
+        if (spacerL0 === 0) spacerL0 = ln;
+        if (t.includes("-->")) inHtmlComment = false;
+        continue;
+      }
+
+      const openFenceMatch = t.match(/^(`{3,})([^`]*)$/) || t.match(/^(~{3,})(.*)$/);
+      if (openFenceMatch) {
+        flushAll(ln - 1);
+        flushSpacer(ln - 1);
+        inCode = true;
+        codeFenceChar = openFenceMatch[1][0];
+        codeFenceLen = openFenceMatch[1].length;
+        codeL0 = ln;
+        const infoTrim = openFenceMatch[2].trim();
+        const firstTok = infoTrim ? infoTrim.split(/\s+/)[0] : "";
+        codeLang = firstTok.toLowerCase() || "code";
+        codeLines = [];
+        continue;
+      }
+
+      if (!t) {
+        flushAll(ln - 1);
+        if (spacerL0 === 0) spacerL0 = ln;
+        continue;
+      }
+
+      if (t.startsWith("<!--")) {
+        flushAll(ln - 1);
+        if (spacerL0 === 0) spacerL0 = ln;
+        if (t.indexOf("-->", 4) < 0) inHtmlComment = true;
+        continue;
+      }
+
+      flushSpacer(ln - 1);
+
+      if (/^([-*_]){3,}$/.test(t)) {
+        flushAll(ln - 1);
+        blocks.push({ kind: "hr", l0: ln, l1: ln, weight: 1, baseH: 10 });
+        continue;
+      }
+
+      const hm = t.match(/^(#{1,6})\s+(.+)$/);
+      if (hm) {
+        flushAll(ln - 1);
+        const lvl = hm[1].length;
+        const kindLvl = Math.min(4, lvl);
+        const txt = cleanMdText(hm[2]);
+        stats.headings++;
+        blocks.push({
+          kind: `h${kindLvl}`,
+          level: lvl,
+          l0: ln,
+          l1: ln,
+          weight: lvl === 1 ? 10 : lvl === 2 ? 9 : 8,
+          text: txt,
+          baseH: lvl === 1 ? 30 : lvl === 2 ? 23 : lvl === 3 ? 19 : 16,
+        });
+        continue;
+      }
+
+      if (t.startsWith("![")) {
+        flushAll(ln - 1);
+        const m = t.match(/^!\[([^\]]*)\]/);
+        stats.images++;
+        blocks.push({
+          kind: "diagram",
+          l0: ln,
+          l1: ln,
+          weight: 7,
+          lang: "image",
+          text: (m && m[1]) || "image",
+          baseH: 48,
+        });
+        continue;
+      }
+
+      if (t.startsWith("|") && t.includes("|", 1)) {
+        flushPara(ln - 1);
+        flushList(ln - 1);
+        flushQuote(ln - 1);
+        if (!tableL0) tableL0 = ln;
+        tableRows.push(t);
+        continue;
+      }
+      flushTable(ln - 1);
+
+      if (t.startsWith(">")) {
+        flushPara(ln - 1);
+        flushList(ln - 1);
+        if (!quoteL0) quoteL0 = ln;
+        quoteLines.push(cleanMdText(t.replace(/^>\s?/, "")));
+        continue;
+      }
+      flushQuote(ln - 1);
+
+      const lm = t.match(/^([-*+]|\d+\.)\s+(.+)$/);
+      if (lm) {
+        flushPara(ln - 1);
+        if (!listL0) listL0 = ln;
+        listItems.push(cleanMdText(lm[2]));
+        continue;
+      }
+      flushList(ln - 1);
+
+      if (!paraL0) paraL0 = ln;
+      paraLines.push(cleanMdText(t));
+    }
+
+    flushAll(n);
+    flushSpacer(n);
+    if (inCode) {
+      if (codeLang === "mermaid") {
+        stats.images++;
+        blocks.push({
+          kind: "diagram",
+          l0: codeL0,
+          l1: n,
+          weight: 7,
+          lang: "mermaid",
+          text: "mermaid diagram",
+          lines: codeLines,
+          baseH: Math.max(36, Math.min(120, 26 + codeLines.length * 6)),
+        });
+      } else {
+        stats.codeBlocks++;
+        const fenceLeanState = { blockCommentDepth: 0, inString: false };
+        blocks.push({
+          kind: "code_fence",
+          l0: codeL0,
+          l1: n,
+          weight: 4,
+          lang: codeLang || "code",
+          lines: codeLines.map((cl) => classifyCodeLine(cl, codeLang, fenceLeanState)),
+          text: codeLines[0] ? codeLines[0].trim() : codeLang,
+          baseH: Math.max(20, Math.max(1, codeLines.length) * 12.5 + 10),
+        });
+      }
+    }
+
+    return { blocks, metaFields, stats };
+  }
+
+  function parseCodeOrDataBlocks(rawLines, kind, ft) {
+    const n = rawLines.length;
+    const blocks = [];
+    const metaFields = [];
+    const stats = { headings: 0, tables: 0, codeBlocks: 0, images: 0, symbols: 0, alerts: 0 };
+    const leanState = { blockCommentDepth: 0, inString: false };
+
+    for (let start = 0; start < n; start += CODE_RUN_BLOCK_LINES) {
+      const end = Math.min(n, start + CODE_RUN_BLOCK_LINES);
+      const classified = new Array(end - start);
+      let hasLandmark = false;
+      let hasAlert = false;
+      let landmarkText = "";
+
+      for (let i = start; i < end; i++) {
+        const entry = classifyCodeLine(rawLines[i], ft, leanState);
+        classified[i - start] = entry;
+        if (entry[2]) {
+          hasLandmark = true;
+          stats.symbols++;
+          if (!landmarkText) landmarkText = entry[3];
+        }
+        if (entry[1] === TINT.ALERT) {
+          hasAlert = true;
+          stats.alerts++;
+        }
+      }
+
+      blocks.push({
+        kind: kind === "data" ? "data_run" : "code_run",
+        l0: start + 1,
+        l1: end,
+        weight: hasAlert ? 10 : hasLandmark ? 7 : 3,
+        lang: ft || kind,
+        lines: classified,
+        text: landmarkText || (classified[0] ? classified[0][3] : ""),
+        hasLandmark,
+        hasAlert,
+        baseH: (end - start) * 12.5,
+      });
+    }
+
+    return { blocks, metaFields, stats };
+  }
+
+  function buildCoarseFallbackBlocks(docDesc, kind) {
+    const totalLines = Math.max(1, (docDesc && docDesc.loc) || 1);
+    const blocks = [];
+    const metaFields = [];
+    const stats = { headings: 0, tables: 0, codeBlocks: 0, images: 0, symbols: (docDesc && docDesc.sc) || 0, alerts: 0 };
+
+    if (kind === "doc" && docDesc && Array.isArray(docDesc.doc) && docDesc.doc.length > 0) {
+      const kindMap = { 0: "h1", 1: "h2", 2: "h3", 3: "para", 4: "code_fence", 5: "table", 6: "list", 7: "diagram", 8: "fm" };
+      const weightMap = { 0: 10, 1: 9, 2: 8, 3: 3, 4: 4, 5: 6, 6: 3, 7: 7, 8: 5 };
+      const sorted = docDesc.doc.slice().sort((a, b) => a[1] - b[1]);
+      let cursor = 1;
+
+      for (let i = 0; i < sorted.length; i++) {
+        if (cursor > totalLines) break;
+        const [bt, rawL0, rawL1, txt] = sorted[i];
+        const l0 = Math.max(cursor, Math.min(totalLines, rawL0 || cursor));
+        const l1 = Math.max(l0, Math.min(totalLines, rawL1 || l0));
+        if (l0 > cursor) {
+          blocks.push({
+            kind: "para",
+            l0: cursor,
+            l1: l0 - 1,
+            weight: 2,
+            lines: [],
+            text: "",
+            baseH: Math.max(14, (l0 - cursor) * 13.0),
+          });
+        }
+        const bk = kindMap[bt] || "para";
+        if (bt <= 2) stats.headings++;
+        if (bt === 5) stats.tables++;
+        if (bt === 4) stats.codeBlocks++;
+        if (bt === 7) stats.images++;
+        blocks.push({
+          kind: bk,
+          level: bt <= 2 ? bt + 1 : undefined,
+          l0,
+          l1,
+          weight: weightMap[bt] || 3,
+          text: txt || "",
+          lines: txt ? [txt] : [],
+          baseH: bt === 0 ? 30 : bt === 1 ? 23 : bt === 2 ? 19 : Math.max(16, (l1 - l0 + 1) * 13.0),
+        });
+        cursor = l1 + 1;
+      }
+      if (cursor <= totalLines) {
+        blocks.push({
+          kind: "para",
+          l0: cursor,
+          l1: totalLines,
+          weight: 2,
+          lines: [],
+          text: "",
+          baseH: Math.max(14, (totalLines - cursor + 1) * 13.0),
+        });
+      }
+    } else if (docDesc && Array.isArray(docDesc.syms) && docDesc.syms.length > 0) {
+      const sorted = docDesc.syms.slice().sort((a, b) => a[1] - b[1]);
+      let cursor = 1;
+      for (let i = 0; i < sorted.length; i++) {
+        if (cursor > totalLines) break;
+        const [code, rawL0, rawL1, name] = sorted[i];
+        const l0 = Math.max(cursor, Math.min(totalLines, rawL0 || cursor));
+        const l1 = Math.max(l0, Math.min(totalLines, rawL1 || l0));
+        if (l0 > cursor) {
+          blocks.push({
+            kind: "code_run",
+            l0: cursor,
+            l1: l0 - 1,
+            weight: 2,
+            lines: [],
+            text: "",
+            hasLandmark: false,
+            baseH: (l0 - cursor) * 12.5,
+          });
+        }
+        blocks.push({
+          kind: "code_run",
+          l0,
+          l1,
+          weight: code === 0 || (docDesc.isDag && code === 4) ? 8 : 5,
+          lines: [],
+          text: name || "",
+          symCode: code,
+          hasLandmark: true,
+          hasAlert: !!(docDesc.isDag && code === 4),
+          baseH: Math.max(14, (l1 - l0 + 1) * 12.5),
+        });
+        cursor = l1 + 1;
+      }
+      if (cursor <= totalLines) {
+        blocks.push({
+          kind: "code_run",
+          l0: cursor,
+          l1: totalLines,
+          weight: 2,
+          lines: [],
+          text: "",
+          hasLandmark: false,
+          baseH: (totalLines - cursor + 1) * 12.5,
+        });
+      }
+    } else {
+      blocks.push({
+        kind: kind === "doc" ? "para" : kind === "data" ? "data_run" : "code_run",
+        l0: 1,
+        l1: totalLines,
+        weight: 2,
+        lines: [],
+        text: (docDesc && (docDesc.lead || docDesc.name || docDesc.n)) || "",
+        baseH: Math.max(24, totalLines * 12.5),
+      });
+    }
+
+    return { blocks, metaFields, stats, totalLines };
+  }
+
+  function buildLineIndex(blocks) {
+    const n = blocks.length;
+    const prefix = new Float32Array(n + 1);
+    let acc = 0;
+    for (let i = 0; i < n; i++) {
+      prefix[i] = acc;
+      acc += Math.max(1, blocks[i].baseH || 12);
+    }
+    prefix[n] = acc;
+    return { prefix, totalBaseH: Math.max(1, acc) };
+  }
+
+  function computeContentStamp(docDesc, rawText) {
+    const hasRaw = typeof rawText === "string";
+    const explicitStamp = docDesc && docDesc.contentStamp != null ? String(docDesc.contentStamp) : null;
+    if (explicitStamp) return `${hasRaw ? "full" : "coarse"}:${explicitStamp}`;
+    if (!hasRaw) return `coarse:${(docDesc && docDesc.loc) || 0}`;
+    return `full:${rawText.length}:${fnv1aHash(rawText)}`;
+  }
+
+  function buildDisplayList(docDesc, rawText, precomputedStamp) {
+    const t0 = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+    const desc = docDesc || {};
+    const kind = inferDocKind(desc);
+    const ft = String(desc.ft || (kind === "doc" ? "markdown" : kind)).toLowerCase();
+    const hasRaw = typeof rawText === "string";
+    const contentStamp = precomputedStamp != null ? String(precomputedStamp) : computeContentStamp(desc, rawText);
+
+    let parsed;
+    let totalLines;
+    let byteLen;
+
+    if (hasRaw) {
+      const normalized = rawText.indexOf("\r") >= 0 ? rawText.replace(/\r\n?/g, "\n") : rawText;
+      const rawLines = normalized.split("\n");
+      totalLines = Math.max(1, rawLines.length);
+      byteLen = rawText.length;
+      parsed = kind === "doc" ? parseMarkdownBlocks(rawLines) : parseCodeOrDataBlocks(rawLines, kind, ft);
+    } else {
+      parsed = buildCoarseFallbackBlocks(desc, kind);
+      totalLines = parsed.totalLines;
+      byteLen = desc.bytes || desc.b || 0;
+    }
+
+    const blocks = parsed.blocks;
+    if (blocks.length === 0) {
+      blocks.push({ kind: "spacer", l0: 1, l1: totalLines, weight: 0, baseH: 20 });
+    }
+
+    const { prefix: lineIndex, totalBaseH } = buildLineIndex(blocks);
+    const parseMs = (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()) - t0;
+
+    const dl = {
+      schema: SCHEMA_VERSION,
+      complete: hasRaw,
+      contentStamp,
+      docId: desc.id != null ? String(desc.id) : String(desc.p || desc.path || desc.n || desc.name || "doc"),
+      kind,
+      ft,
+      totalLines,
+      totalBaseH,
+      parseMs,
+      meta: {
+        name: desc.name || desc.n || "",
+        path: desc.path || desc.p || "",
+        kind,
+        ft,
+        totalLines,
+        byteLen,
+        fields: parsed.metaFields,
+        stats: parsed.stats,
+      },
+      blocks,
+      lineIndex,
+
+      // O(log B) mapping: 1-based source line -> virtual Y pixel at given zoom
+      lineToY(line, zoom) {
+        const z = typeof zoom === "number" && zoom > 0 ? zoom : 1;
+        const n = blocks.length;
+        if (n === 0) return 0;
+        const ln = Math.max(1, Math.min(totalLines, line));
+        let lo = 0;
+        let hi = n - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (blocks[mid].l1 < ln) lo = mid + 1;
+          else hi = mid;
+        }
+        const b = blocks[lo];
+        const y0 = lineIndex[lo];
+        const bH = lineIndex[lo + 1] - y0;
+        const span = Math.max(1, b.l1 - b.l0 + 1);
+        const frac = Math.max(0, Math.min(1, (ln - b.l0) / span));
+        return (y0 + frac * bH) * z;
+      },
+
+      // O(log B) mapping: virtual Y pixel at given zoom -> 1-based source line (float)
+      yToLine(y, zoom) {
+        const z = typeof zoom === "number" && zoom > 0 ? zoom : 1;
+        const n = blocks.length;
+        if (n === 0) return 1;
+        const baseY = Math.max(0, Math.min(totalBaseH, y / z));
+        let lo = 0;
+        let hi = n - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (lineIndex[mid + 1] <= baseY) lo = mid + 1;
+          else hi = mid;
+        }
+        const b = blocks[lo];
+        const y0 = lineIndex[lo];
+        const bH = Math.max(0.001, lineIndex[lo + 1] - y0);
+        const frac = Math.max(0, Math.min(1, (baseY - y0) / bH));
+        const span = Math.max(1, b.l1 - b.l0 + 1);
+        return Math.max(1, Math.min(totalLines, b.l0 + frac * span));
+      },
+
+      // O(log B) block slice intersecting [y0, y1] at zoom (for virtualized TileRibbon)
+      findBlockRangeForY(y0, y1, zoom) {
+        const z = typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+        const n = blocks.length;
+        if (n === 0 || y1 <= 0 || y0 >= totalBaseH * z || y1 < y0) return [0, -1];
+        const by0 = Math.max(0, y0 / z);
+        const by1 = Math.max(by0, y1 / z);
+
+        let lo = 0;
+        let hi = n - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (lineIndex[mid + 1] <= by0) lo = mid + 1;
+          else hi = mid;
+        }
+        const startIdx = lo;
+
+        lo = startIdx;
+        hi = n - 1;
+        while (lo < hi) {
+          const mid = (lo + hi + 1) >> 1;
+          if (lineIndex[mid] < by1) lo = mid;
+          else hi = mid - 1;
+        }
+        return [startIdx, Math.max(startIdx, lo)];
+      },
+    };
+
+    return dl;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6. ZOOM BUCKETING & DOM READER HELPERS (WEBKIT-SAFE CHUNKING + SECTIONS)
+  // ---------------------------------------------------------------------------
+  function quantizeZoomBucket(zoom) {
+    const z = Math.max(0.05, zoom || 1);
+    return Math.round(Math.log(z) / Math.log(ZOOM_BUCKET_RATIO));
+  }
+
+  function zoomForBucket(bucket) {
+    return Math.pow(ZOOM_BUCKET_RATIO, bucket);
+  }
+
+  function selectMipStep(scaleFactor) {
+    const s = Math.max(0.5, scaleFactor || 1);
+    for (let i = 0; i < MIP_STEPS.length; i++) {
+      if (s <= MIP_STEPS[i] * 1.08) return MIP_STEPS[i];
+    }
+    return MIP_STEPS[MIP_STEPS.length - 1];
+  }
+
+  let sharedGraphemeSegmenter = null;
+  function getGraphemeSegmenter() {
+    if (sharedGraphemeSegmenter !== null) return sharedGraphemeSegmenter;
+    if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+      try {
+        sharedGraphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+        return sharedGraphemeSegmenter;
+      } catch (_err) {
+        sharedGraphemeSegmenter = false;
+        return false;
+      }
+    }
+    sharedGraphemeSegmenter = false;
+    return false;
+  }
+
+  // Split text into WebKit-safe UTF-16 bounded chunks (<= 65,536 code units),
+  // preferring newline boundaries and keeping grapheme clusters & UTF-16 surrogate pairs intact.
+  function splitTextChunks(text, maxCodeUnits) {
+    const s = String(text || "");
+    const maxLen =
+      typeof maxCodeUnits === "number" && Number.isFinite(maxCodeUnits) && maxCodeUnits > 0
+        ? Math.max(2, Math.floor(maxCodeUnits))
+        : TEXT_NODE_MAX_LENGTH;
+    if (s.length <= maxLen) return [s];
+
+    const segmenter = getGraphemeSegmenter();
+    const out = [];
+    let pos = 0;
+    while (pos < s.length) {
+      let end = Math.min(s.length, pos + maxLen);
+      if (end < s.length) {
+        // Prefer cutting cleanly right after the last newline inside the window
+        const nl = s.lastIndexOf("\n", end - 1);
+        if (nl >= pos) {
+          end = nl + 1;
+        } else if (segmenter) {
+          // Walk back to a safe ASCII sync point (including its base char) or chunk start `pos`
+          // so Regional Indicator flag runs and long combining-mark clusters never lose parity.
+          let winStart = end;
+          while (winStart > pos) {
+            const code = s.charCodeAt(winStart - 1);
+            if (code >= 0x20 && code <= 0x7e) break;
+            winStart--;
+          }
+          if (winStart > pos) winStart--;
+          let winEnd = Math.min(s.length, end + 64);
+          while (winEnd < s.length && s.charCodeAt(winEnd) > 0x7e && winEnd - end < 4096) {
+            winEnd++;
+          }
+          const slice = s.slice(winStart, winEnd);
+          let safeEnd = end;
+          for (const seg of segmenter.segment(slice)) {
+            const gStart = winStart + seg.index;
+            const gEnd = gStart + seg.segment.length;
+            if (gStart < end && gEnd > end) {
+              if (gStart > pos) {
+                safeEnd = gStart;
+              } else {
+                // Single grapheme exceeds maxLen: still avoid splitting a UTF-16 surrogate pair
+                const prevCode = s.charCodeAt(end - 1);
+                if (prevCode >= 0xd800 && prevCode <= 0xdbff && end < s.length) {
+                  safeEnd = end - 1;
+                }
+              }
+              break;
+            }
+          }
+          end = safeEnd;
+        } else {
+          // Fallback: avoid splitting a UTF-16 high/low surrogate pair
+          const prevCode = s.charCodeAt(end - 1);
+          if (prevCode >= 0xd800 && prevCode <= 0xdbff && end < s.length) {
+            end -= 1;
+          }
+        }
+      }
+      if (end <= pos) end = Math.min(s.length, pos + maxLen);
+      out.push(s.slice(pos, end));
+      pos = end;
+    }
+    return out;
+  }
+
+  // Partition Markdown DisplayList blocks into ~128-line content-visibility: auto
+  // sections with deterministic intrinsic height estimates.
+  function groupMarkdownSections(displayList, targetLines) {
+    const blocks = (displayList && displayList.blocks) || [];
+    const target = Math.max(16, targetLines || MARKDOWN_SECTION_LINES);
+    const sections = [];
+    if (blocks.length === 0) return sections;
+
+    let startIdx = 0;
+    let secL0 = blocks[0].l0;
+    let estPx = 0;
+
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      estPx += Math.max(14, (b.baseH || 14) * 1.45);
+      const span = b.l1 - secL0 + 1;
+      const nextIsHeading = i + 1 < blocks.length && (blocks[i + 1].kind === "h1" || blocks[i + 1].kind === "h2");
+      const shouldBreak = i === blocks.length - 1 || span >= target || (span >= target * 0.6 && nextIsHeading);
+      if (shouldBreak) {
+        sections.push({
+          startIdx,
+          endIdx: i,
+          l0: secL0,
+          l1: b.l1,
+          estHeightPx: Math.max(48, Math.round(estPx)),
+        });
+        if (i + 1 < blocks.length) {
+          startIdx = i + 1;
+          secL0 = blocks[i + 1].l0;
+          estPx = 0;
+        }
+      }
+    }
+    return sections;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 7. CANVAS SURFACE FACTORY & THEME PALETTE HELPERS
+  // OffscreenCanvas preferred with safe HTMLCanvasElement fallback for WebKit.
+  // ---------------------------------------------------------------------------
+  function createSurfaceCanvas(widthPx, heightPx, customFactory) {
+    const w = Math.max(1, Math.round(widthPx || 1));
+    const h = Math.max(1, Math.round(heightPx || 1));
+    if (typeof customFactory === "function") return customFactory(w, h);
+    if (typeof OffscreenCanvas !== "undefined") {
+      try {
+        const oc = new OffscreenCanvas(w, h);
+        if (oc.getContext("2d")) return oc;
+      } catch (_err) {
+        // Fall back to regular canvas element
+      }
+    }
+    if (typeof document !== "undefined" && document.createElement) {
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      return c;
+    }
+    return null;
+  }
+
+  function hexAlpha(hex, alpha) {
+    const h = String(hex || "#64748b").replace("#", "");
+    const full = h.length === 3 ? h[0] + h[0] + h[1] + h[1] + h[2] + h[2] : h;
+    const n = parseInt(full, 16);
+    if (Number.isNaN(n)) return `rgba(100,116,139,${alpha})`;
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
+  }
+
+  function resolveTheme(pal) {
+    const isDark = !!(pal && pal.isDark);
+    const resolved = {
+      isDark,
+      themeKey: "",
+      fontSans: (pal && pal.fontSans) || 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+      fontSerif: (pal && pal.fontSerif) || '"PT Serif", Georgia, serif',
+      fontMono: (pal && pal.fontMono) || 'ui-monospace, "SF Mono", Menlo, monospace',
+      surface: (pal && pal.surface) || (isDark ? "#1f232d" : "#ffffff"),
+      bg: (pal && pal.bg) || (isDark ? "#15171e" : "#f8fafc"),
+      border: (pal && pal.border) || (isDark ? "#373d48" : "#cbd5e1"),
+      borderStrong: (pal && pal.borderStrong) || (isDark ? "#49515f" : "#94a3b8"),
+      text: (pal && pal.text) || (isDark ? "#e7ebef" : "#16161a"),
+      textMeta: (pal && pal.textMeta) || (isDark ? "#b9c0cb" : "#3b3b42"),
+      textMuted: (pal && pal.textMuted) || (isDark ? "#a4acb7" : "#64748b"),
+      accent: (pal && pal.accent) || (isDark ? "#68b5f8" : "#1474b8"),
+      statusError: (pal && pal.statusError) || (isDark ? "#ff7064" : "#dc2828"),
+      ftMdBg: (pal && pal.ftMdBg) || (isDark ? "#202e3c" : "#edf2f8"),
+      ftMdBorder: (pal && pal.ftMdBorder) || (isDark ? "#3f5263" : "#c3d1df"),
+      inkStrong: isDark ? "#e7ebef" : "#121212",
+      inkMid: isDark ? "#bcc4d0" : "#384252",
+      inkBody: isDark ? "rgba(226,232,240,0.72)" : "rgba(28,36,48,0.68)",
+      inkSketch: isDark ? "rgba(231,235,239,0.22)" : "rgba(18,18,18,0.18)",
+      codeBg: (pal && pal.codeBg) || (isDark ? "#262b36" : "#f1f4f8"),
+      tintColors:
+        (pal && Array.isArray(pal.tintColors) && pal.tintColors.length >= 7)
+          ? pal.tintColors
+          : isDark
+            ? ["#c8d0dc", "#7c8899", "#b99ff5", "#81bbf2", "#f1807d", "#81bbf2", "#ff7064"]
+            : ["#2d3748", "#6b7685", "#6b35b6", "#245d8f", "#b92733", "#1e5686", "#dc2828"],
+    };
+    const sig = [
+      isDark ? "d" : "l",
+      resolved.fontSans,
+      resolved.fontSerif,
+      resolved.fontMono,
+      resolved.surface,
+      resolved.bg,
+      resolved.border,
+      resolved.borderStrong,
+      resolved.text,
+      resolved.textMeta,
+      resolved.textMuted,
+      resolved.accent,
+      resolved.statusError,
+      resolved.ftMdBg,
+      resolved.ftMdBorder,
+      resolved.codeBg,
+      resolved.tintColors.slice(0, 7).join(","),
+    ].join("\0");
+    resolved.themeKey = `${isDark ? "dark" : "light"}:${fnv1aHash(sig)}`;
+    return resolved;
+  }
+
+  function formatCompact(n) {
+    if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+    if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+    return String(n);
+  }
+
+  function drawFoldedPage(ctx, x, y, w, h, fold) {
+    const f = Math.min(fold, w * 0.35, h * 0.25);
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + w - f, y);
+    ctx.lineTo(x + w, y + f);
+    ctx.lineTo(x + w, y + h);
+    ctx.lineTo(x, y + h);
+    ctx.closePath();
+  }
+
+  // ---------------------------------------------------------------------------
+  // 8. L1: CARD ATLAS (SHARED MIP-CACHED GPU TEXTURE PAGES FOR CONTACT SHEETS)
+  // Packs contact-sheet card thumbnails into 1024x1024 device-px AtlasPages
+  // managed by SurfaceBudget ("atlas" pool, <= 64 MiB default). Supports
+  // quantized MipSteps, instant fallback blitting on zoom, and 6ms idle slicing.
+  // ---------------------------------------------------------------------------
+  function createCardAtlas(budget, telemetry, opts) {
+    const pageSize = Math.max(256, Math.min(2048, (opts && opts.pageSize) || 1024));
+    const rawBudget = opts && typeof opts.frameBudgetMs === "number" ? opts.frameBudgetMs : 6.0;
+    const frameBudgetMs = Number.isFinite(rawBudget) ? Math.max(0, rawBudget) : 6.0;
+    const surfaceFactory = opts && opts.surfaceFactory;
+
+    let pageSeq = 0;
+    const pages = new Map();       // pageKey -> { key, canvas, ctx, shelfX, shelfY, shelfH, slotKeys: Set }
+    const slots = new Map();       // cacheKey -> { pageKey, x, y, w, h, cssW, cssH, mipStep, docKey }
+    const docFallbacks = new Map(); // docKey -> cacheKey (most recent rendered slot for instant zoom fallback)
+    const pendingQueue = new Map(); // cacheKey -> { docKey, cssW, cssH, mipStep, dpr, drawBaseFn, onDirty }
+
+    let activePageKey = null;
+    let frameStartMs = 0;
+    let frameRastered = 0;
+    let pumpScheduled = false;
+    let pumpRafId = null;
+
+    function nowMs() {
+      return typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+    }
+
+    function onPageEvicted(pageKey) {
+      const page = pages.get(pageKey);
+      if (!page) return;
+      for (const sk of page.slotKeys) {
+        const rec = slots.get(sk);
+        slots.delete(sk);
+        if (rec && docFallbacks.get(rec.docKey) === sk) {
+          docFallbacks.delete(rec.docKey);
+        }
+      }
+      pages.delete(pageKey);
+      if (activePageKey === pageKey) activePageKey = null;
+    }
+
+    function allocatePage() {
+      const canvas = createSurfaceCanvas(pageSize, pageSize, surfaceFactory);
+      if (!canvas) return null;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        releaseCanvasBackingStore(canvas);
+        return null;
+      }
+      const pageKey = `atlas-p${++pageSeq}`;
+      const bytes = pageSize * pageSize * 4;
+      const page = {
+        key: pageKey,
+        canvas,
+        ctx,
+        shelfX: 1,
+        shelfY: 1,
+        shelfH: 0,
+        slotKeys: new Set(),
+      };
+      pages.set(pageKey, page);
+      const ok = budget.put("atlas", pageKey, canvas, bytes, () => onPageEvicted(pageKey));
+      if (!ok) {
+        pages.delete(pageKey);
+        return null;
+      }
+      activePageKey = pageKey;
+      return page;
+    }
+
+    function allocateSlot(slotW, slotH) {
+      const wPx = Math.min(pageSize - 2, Math.max(8, Math.ceil(slotW)));
+      const hPx = Math.min(pageSize - 2, Math.max(8, Math.ceil(slotH)));
+      let page = activePageKey ? pages.get(activePageKey) : null;
+
+      if (page) {
+        if (page.shelfX + wPx + 1 > pageSize) {
+          page.shelfX = 1;
+          page.shelfY += page.shelfH + 1;
+          page.shelfH = 0;
+        }
+        if (page.shelfY + hPx + 1 > pageSize) {
+          page = null;
+        }
+      }
+      if (!page) {
+        page = allocatePage();
+        if (!page) return null;
+      }
+
+      const x = page.shelfX;
+      const y = page.shelfY;
+      page.shelfX += wPx + 1;
+      if (hPx > page.shelfH) page.shelfH = hPx;
+      return { page, x, y, w: wPx, h: hPx };
+    }
+
+    function rasterSlot(cacheKey, docKey, cssW, cssH, mipStep, dpr, drawBaseFn) {
+      const scale = mipStep * dpr;
+      const wPx = Math.min(pageSize - 2, Math.max(8, Math.ceil(cssW * scale)));
+      const hPx = Math.min(pageSize - 2, Math.max(8, Math.ceil(cssH * scale)));
+      const alloc = allocateSlot(wPx, hPx);
+      if (!alloc) return null;
+
+      const t0 = nowMs();
+      const sCtx = alloc.page.ctx;
+      sCtx.save();
+      sCtx.setTransform(1, 0, 0, 1, 0, 0);
+      sCtx.clearRect(alloc.x, alloc.y, alloc.w, alloc.h);
+      sCtx.beginPath();
+      sCtx.rect(alloc.x, alloc.y, alloc.w, alloc.h);
+      sCtx.clip();
+      const sx = alloc.w / Math.max(1, cssW);
+      const sy = alloc.h / Math.max(1, cssH);
+      sCtx.setTransform(sx, 0, 0, sy, alloc.x, alloc.y);
+      drawBaseFn(sCtx, cssW, cssH, mipStep);
+      sCtx.restore();
+
+      const slot = {
+        pageKey: alloc.page.key,
+        x: alloc.x,
+        y: alloc.y,
+        w: alloc.w,
+        h: alloc.h,
+        cssW,
+        cssH,
+        mipStep,
+        docKey,
+      };
+      alloc.page.slotKeys.add(cacheKey);
+      slots.set(cacheKey, slot);
+      docFallbacks.set(docKey, cacheKey);
+
+      if (telemetry) {
+        telemetry.atlasMisses++;
+        telemetry.atlasRasterMs += nowMs() - t0;
+      }
+      return slot;
+    }
+
+    function schedulePump() {
+      if (frameBudgetMs <= 0 || pumpScheduled || pendingQueue.size === 0) return;
+      const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : null;
+      if (!raf) return;
+      pumpScheduled = true;
+      pumpRafId = raf(() => {
+        pumpRafId = null;
+        pumpScheduled = false;
+        const start = nowMs();
+        const dirtyCallbacks = new Set();
+        let processed = 0;
+        let allocFailed = false;
+        while (pendingQueue.size > 0 && (processed === 0 || nowMs() - start < frameBudgetMs)) {
+          const entry = pendingQueue.entries().next().value;
+          const [ck, job] = entry;
+          pendingQueue.delete(ck);
+          if (!slots.has(ck)) {
+            processed++;
+            const slot = rasterSlot(ck, job.docKey, job.cssW, job.cssH, job.mipStep, job.dpr, job.drawBaseFn);
+            if (slot !== null) {
+              if (typeof job.onDirty === "function") dirtyCallbacks.add(job.onDirty);
+            } else {
+              allocFailed = true;
+              pendingQueue.clear();
+              break;
+            }
+          }
+        }
+        for (const cb of dirtyCallbacks) cb();
+        if (!allocFailed && pendingQueue.size > 0) schedulePump();
+      });
+    }
+
+    let currentOwner = "default";
+
+    return {
+      pageSize,
+
+      beginFrame(activeMipStep, ownerId) {
+        currentOwner = ownerId || "default";
+        frameStartMs = nowMs();
+        frameRastered = 0;
+        if (typeof activeMipStep === "number" && pendingQueue.size > 0) {
+          for (const [ck, job] of pendingQueue.entries()) {
+            if (job.owner === currentOwner && job.mipStep !== activeMipStep) {
+              pendingQueue.delete(ck);
+            }
+          }
+        }
+      },
+
+      drawCard(ctx, destX, destY, destW, destH, docKey, mipStep, cacheKey, dpr, drawBaseFn, onDirty) {
+        const hit = slots.get(cacheKey);
+        if (hit) {
+          const page = pages.get(hit.pageKey);
+          if (page) {
+            budget.get("atlas", hit.pageKey); // Touch page LRU
+            ctx.drawImage(page.canvas, hit.x, hit.y, hit.w, hit.h, destX, destY, destW, destH);
+            if (telemetry) telemetry.atlasHits++;
+            return true;
+          }
+          slots.delete(cacheKey);
+        }
+
+        const withinBudget = nowMs() - frameStartMs < frameBudgetMs || frameRastered < 4;
+        let attemptedFailed = false;
+        if (withinBudget) {
+          const created = rasterSlot(cacheKey, docKey, destW, destH, mipStep, dpr, drawBaseFn);
+          frameRastered++;
+          if (created) {
+            const page = pages.get(created.pageKey);
+            if (page) {
+              ctx.drawImage(page.canvas, created.x, created.y, created.w, created.h, destX, destY, destW, destH);
+              return true;
+            }
+          } else {
+            attemptedFailed = true;
+          }
+        }
+
+        // Over per-frame raster slice: blit best fallback mip slot if cached and queue target mip!
+        const fbKey = docFallbacks.get(docKey);
+        const fbSlot = fbKey ? slots.get(fbKey) : null;
+        if (fbSlot) {
+          const fbPage = pages.get(fbSlot.pageKey);
+          if (fbPage) {
+            ctx.drawImage(fbPage.canvas, fbSlot.x, fbSlot.y, fbSlot.w, fbSlot.h, destX, destY, destW, destH);
+          }
+        } else {
+          // Cold fallback: draw synchronously so card never appears blank on first paint
+          ctx.save();
+          ctx.translate(destX, destY);
+          drawBaseFn(ctx, destW, destH, mipStep);
+          ctx.restore();
+        }
+
+        const pageFitsBudget = !(budget.caps && pageSize * pageSize * 4 > budget.caps.atlas);
+        const MAX_PENDING_CARDS = 256;
+        if (!attemptedFailed && pageFitsBudget && !pendingQueue.has(cacheKey)) {
+          while (pendingQueue.size >= MAX_PENDING_CARDS) {
+            const oldestKey = pendingQueue.keys().next().value;
+            pendingQueue.delete(oldestKey);
+          }
+          pendingQueue.set(cacheKey, { owner: currentOwner, docKey, cssW: destW, cssH: destH, mipStep, dpr, drawBaseFn, onDirty });
+          schedulePump();
+        }
+        return false;
+      },
+
+      cancelPending() {
+        pendingQueue.clear();
+        if (pumpRafId != null && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(pumpRafId);
+        }
+        pumpRafId = null;
+        pumpScheduled = false;
+      },
+
+      invalidate() {
+        this.cancelPending();
+        budget.clearPool("atlas");
+        pages.clear();
+        slots.clear();
+        docFallbacks.clear();
+        activePageKey = null;
+      },
+
+      dispose() {
+        this.invalidate();
+      },
+
+      stats() {
+        return {
+          pages: pages.size,
+          slots: slots.size,
+          pending: pendingQueue.size,
+        };
+      },
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 9. L2: FIT STRIP (MONOTONIC WHOLE-DOCUMENT OVERVIEW & TOOLTIP RENDERER)
+  // Renders 100% of DisplayList lines [1 .. totalLines] monotonically with
+  // physical-pixel LodPolicy cross-fades, font-batched DrawBatch, zero blank
+  // bands, and SurfaceBudget ("fit" pool) bitmap caching.
+  // ---------------------------------------------------------------------------
+  function hash01(seed) {
+    let x = Math.imul(seed ^ 0x9e3779b9, 0x85ebca6b);
+    x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35);
+    return ((x ^ (x >>> 16)) >>> 0) / 4294967295;
+  }
+
+  function heatColor(deg, T) {
+    if (deg >= 25) return "#dc2626";
+    if (deg >= 12) return "#ea580c";
+    if (deg >= 5) return "#d97706";
+    if (deg >= 1) return "#2563eb";
+    return T.isDark ? "#334155" : "#cbd5e1";
+  }
+
+  function shortTitle(name) {
+    return String(name || "").replace(/\.(rs|lean|py|ts|tsx|js|jsx|md|json|jsonl|toml|yaml|yml|txt|sh)$/i, "");
+  }
+
+  function drawFitStripDocument(ctx, dl, T, lod, opts) {
+    const cssW = opts.cssW;
+    const cssH = opts.cssH;
+    const isMinimap = !!opts.isMinimap;
+    const accent = opts.accentColor || T.accent;
+    const px = 4;
+    const py = 4;
+    const pw = cssW - 8;
+    const ph = cssH - 8;
+    const fold = isMinimap ? 10 : 13;
+
+    // Folded archival page frame
+    ctx.save();
+    ctx.shadowColor = T.isDark ? "rgba(0,0,0,0.45)" : "rgba(0,0,0,0.12)";
+    ctx.shadowBlur = 5;
+    ctx.shadowOffsetY = 2;
+    drawFoldedPage(ctx, px, py, pw, ph, fold);
+    ctx.fillStyle = T.surface;
+    ctx.fill();
+    ctx.restore();
+
+    drawFoldedPage(ctx, px, py, pw, ph, fold);
+    ctx.fillStyle = hexAlpha(T.ftMdBg, 0.42);
+    ctx.fill();
+    ctx.strokeStyle = T.ftMdBorder;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = accent;
+    ctx.fillRect(px + 1, py + 1, 22, 3);
+
+    ctx.beginPath();
+    ctx.moveTo(px + pw - fold, py);
+    ctx.lineTo(px + pw - fold, py + fold);
+    ctx.lineTo(px + pw, py + fold);
+    ctx.closePath();
+    ctx.fillStyle = T.ftMdBorder;
+    ctx.fill();
+    ctx.strokeStyle = T.borderStrong;
+    ctx.lineWidth = 0.75;
+    ctx.stroke();
+
+    const ix = px + 6;
+    const iw = pw - 12;
+    const batch = createDrawBatch();
+
+    batch.push(
+      `700 6.2px ${T.fontMono}`,
+      T.textMuted,
+      1,
+      "top",
+      "left",
+      sharedMetrics.clipMicro(shortTitle(dl.meta.name).toUpperCase(), iw - fold, 6.2, "mono"),
+      ix,
+      py + 5.5
+    );
+
+    ctx.strokeStyle = T.isDark ? "rgba(148,163,184,0.18)" : "rgba(15,23,42,0.10)";
+    ctx.lineWidth = 0.6;
+    ctx.beginPath();
+    ctx.moveTo(ix, py + 15);
+    ctx.lineTo(px + pw - 6, py + 15);
+    ctx.stroke();
+
+    const bodyY0 = py + 18;
+    const bodyY1 = py + ph - 15;
+    const bodyH = Math.max(24, bodyY1 - bodyY0);
+    const totalLines = Math.max(1, dl.totalLines);
+    const blocks = dl.blocks;
+
+    // Partition [bodyY0 .. bodyY1] into monotonic vertical Bands mapped 1:1 to source lines
+    const pitch = Math.max(lod.minLinePitchPx, bodyH / Math.max(1, Math.min(totalLines, Math.floor(bodyH / lod.minLinePitchPx))));
+    const nBands = Math.max(1, Math.min(totalLines, Math.floor(bodyH / pitch)));
+    const bandH = bodyH / nBands;
+    const bodyPx = Math.max(2.1, Math.min(4.8, bandH * 0.86));
+    const h1Px = Math.max(bodyPx + 2.2, Math.min(8.4, bodyPx * 2.0));
+    const h2Px = Math.max(bodyPx + 1.2, Math.min(6.6, bodyPx * 1.55));
+    const h3Px = Math.max(bodyPx + 0.6, Math.min(5.5, bodyPx * 1.25));
+
+    const rTitle = lod.resolve("title", h1Px, 1);
+    const rHead2 = lod.resolve("heading", h2Px, 1);
+    const rHead3 = lod.resolve("heading", h3Px, 1);
+    const rFm = lod.resolve("frontmatter", Math.min(3.8, bodyPx * 0.92), 1);
+    const rTable = lod.resolve("table", Math.min(4.0, bodyPx * 0.92), 1);
+    const rDiag = lod.resolve("diagram", Math.min(4.8, bodyPx + 0.6), 1);
+    const rProse = lod.resolve("prose", bodyPx, 1);
+    const rCode = lod.resolve("code", Math.min(3.9, bodyPx * 0.92), 1);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(ix - 1, bodyY0, iw + 2, bodyH);
+    ctx.clip();
+
+    // Advance block cursor linearly (O(nBands + blocks.length) total!)
+    let bPtr = 0;
+    let skipUntilY = bodyY0;
+
+    for (let b = 0; b < nBands; b++) {
+      const y = bodyY0 + b * bandH;
+      if (y < skipUntilY - 0.5) continue;
+
+      const l0 = 1 + Math.floor((b / nBands) * totalLines);
+      const l1 = Math.max(l0, Math.min(totalLines, Math.floor(((b + 1) / nBands) * totalLines)));
+
+      while (bPtr < blocks.length && blocks[bPtr].l1 < l0) bPtr++;
+
+      // Pick highest-weight non-spacer block overlapping [l0 .. l1]
+      let pick = null;
+      let pickPri = -1;
+      for (let bi = bPtr; bi < blocks.length && blocks[bi].l0 <= l1; bi++) {
+        const blk = blocks[bi];
+        if (blk.kind === "spacer" || blk.kind === "hr") continue;
+        if (blk.weight > pickPri) {
+          pick = blk;
+          pickPri = blk.weight;
+        }
+      }
+      if (!pick) continue;
+
+      // Choose the exact intra-block line corresponding to band midpoint for zero repetition
+      const midLn = Math.floor((l0 + l1) * 0.5);
+      const relIdx = Math.max(0, midLn - pick.l0);
+
+      if (pick.kind === "h1") {
+        const bh = Math.min(bodyY1 - y, Math.max(bandH, h1Px + 3.4));
+        ctx.fillStyle = hexAlpha(accent, T.isDark ? 0.22 : 0.11);
+        ctx.fillRect(ix, y, iw, bh);
+        ctx.fillStyle = accent;
+        ctx.fillRect(ix, y, 2.2, bh);
+        if (rTitle.sketchAlpha > 0.02) {
+          ctx.fillStyle = T.inkStrong;
+          ctx.globalAlpha = rTitle.sketchAlpha;
+          ctx.fillRect(ix + 4, y + bh * 0.3, iw * 0.72, Math.max(2, bh * 0.4));
+          ctx.globalAlpha = 1;
+        }
+        if (rTitle.textAlpha > 0.02 && pick.text) {
+          batch.push(
+            `700 ${h1Px.toFixed(1)}px ${T.fontSerif}`,
+            T.inkStrong,
+            rTitle.textAlpha,
+            "middle",
+            "left",
+            sharedMetrics.clipMicro(pick.text, iw - 5, h1Px, "serif"),
+            ix + 4,
+            y + bh / 2
+          );
+        }
+        skipUntilY = y + bh + 1.2;
+      } else if (pick.kind === "h2") {
+        const bh = Math.min(bodyY1 - y, Math.max(bandH, h2Px + 2.4));
+        if (rHead2.sketchAlpha > 0.02) {
+          ctx.fillStyle = T.inkStrong;
+          ctx.globalAlpha = rHead2.sketchAlpha;
+          ctx.fillRect(ix, y + 0.8, iw * 0.62, Math.max(1.6, bh * 0.45));
+          ctx.globalAlpha = 1;
+        }
+        if (rHead2.textAlpha > 0.02 && pick.text) {
+          batch.push(
+            `700 ${h2Px.toFixed(1)}px ${T.fontSerif}`,
+            T.inkStrong,
+            rHead2.textAlpha,
+            "top",
+            "left",
+            sharedMetrics.clipMicro(pick.text, iw, h2Px, "serif"),
+            ix,
+            y + 0.4
+          );
+        }
+        ctx.fillStyle = T.isDark ? "rgba(148,163,184,0.20)" : "rgba(15,23,42,0.12)";
+        ctx.fillRect(ix, y + bh - 0.8, iw, 0.6);
+        skipUntilY = y + bh + 0.8;
+      } else if (pick.kind === "h3" || pick.kind === "h4") {
+        const bh = Math.min(bodyY1 - y, Math.max(bandH, h3Px + 1.6));
+        if (rHead3.sketchAlpha > 0.02) {
+          ctx.fillStyle = T.inkMid;
+          ctx.globalAlpha = rHead3.sketchAlpha;
+          ctx.fillRect(ix + 1.5, y + 0.8, iw * 0.48, Math.max(1.3, bh * 0.4));
+          ctx.globalAlpha = 1;
+        }
+        if (rHead3.textAlpha > 0.02 && pick.text) {
+          batch.push(
+            `700 ${h3Px.toFixed(1)}px ${T.fontSans}`,
+            T.inkMid,
+            rHead3.textAlpha,
+            "top",
+            "left",
+            sharedMetrics.clipMicro(pick.text, iw - 2, h3Px, "sans"),
+            ix + 1.5,
+            y + 0.3
+          );
+        }
+        skipUntilY = y + bh + 0.5;
+      } else if (pick.kind === "diagram") {
+        const bh = Math.min(bodyY1 - y, Math.max(5.0, Math.min(18, bandH * 3)));
+        ctx.fillStyle = T.isDark ? "rgba(104,181,248,0.10)" : "rgba(20,116,184,0.07)";
+        ctx.fillRect(ix, y, iw, bh);
+        ctx.strokeStyle = hexAlpha(accent, 0.45);
+        ctx.lineWidth = 0.6;
+        ctx.strokeRect(ix + 0.3, y + 0.3, iw - 0.6, bh - 0.6);
+        if (bh >= 8 && rDiag.textAlpha > 0.02 && pick.text) {
+          const dPx = Math.min(4.8, bodyPx + 0.6);
+          batch.push(
+            `600 ${dPx.toFixed(1)}px ${T.fontSans}`,
+            T.inkMid,
+            rDiag.textAlpha,
+            "middle",
+            "left",
+            sharedMetrics.clipMicro(`▣ ${pick.text}`, iw - 4, dPx, "sans"),
+            ix + 2.5,
+            y + bh / 2
+          );
+        }
+        skipUntilY = y + bh + 1;
+      } else if (pick.kind === "table") {
+        const rh = Math.max(bandH, 2.4);
+        ctx.fillStyle = b % 2 === 0
+          ? (T.isDark ? "rgba(148,163,184,0.09)" : "rgba(15,23,42,0.045)")
+          : (T.isDark ? "rgba(148,163,184,0.03)" : "rgba(15,23,42,0.015)");
+        ctx.fillRect(ix, y, iw, rh);
+        ctx.strokeStyle = T.isDark ? "rgba(148,163,184,0.28)" : "rgba(15,23,42,0.18)";
+        ctx.lineWidth = 0.45;
+        ctx.strokeRect(ix, y, iw, rh);
+        const rows = pick.rows || [];
+        const rowCells = rows.length > 0 ? rows[Math.min(rows.length - 1, relIdx)] : [];
+        const nCols = Math.max(2, Math.min(4, pick.cols || (rowCells && rowCells.length) || 3));
+        for (let c = 1; c < nCols; c++) {
+          const cx = ix + (iw * c) / nCols;
+          ctx.beginPath();
+          ctx.moveTo(cx, y);
+          ctx.lineTo(cx, y + rh);
+          ctx.stroke();
+        }
+        if (rTable.textAlpha > 0.02 && rowCells && rowCells.length > 0) {
+          const tPx = Math.max(2.1, Math.min(4.0, bodyPx * 0.92));
+          const colW = iw / nCols;
+          const font = `500 ${tPx.toFixed(1)}px ${T.fontSans}`;
+          for (let c = 0; c < Math.min(nCols, rowCells.length); c++) {
+            if (!rowCells[c]) continue;
+            batch.push(
+              font,
+              T.inkMid,
+              rTable.textAlpha,
+              "middle",
+              "left",
+              sharedMetrics.clipMicro(rowCells[c], colW - 2.5, tPx, "sans"),
+              ix + c * colW + 1.5,
+              y + rh / 2
+            );
+          }
+        }
+      } else if (pick.kind === "fm") {
+        ctx.fillStyle = T.isDark ? "rgba(148,163,184,0.10)" : "rgba(15,23,42,0.05)";
+        ctx.fillRect(ix, y, iw, Math.max(bandH, 2.2));
+        const fmLine = (pick.lines && pick.lines[Math.min(pick.lines.length - 1, relIdx)]) || pick.text;
+        if (rFm.textAlpha > 0.02 && fmLine) {
+          const mPx = Math.max(2.1, Math.min(3.8, bodyPx * 0.92));
+          batch.push(
+            `600 ${mPx.toFixed(1)}px ${T.fontMono}`,
+            T.textMuted,
+            rFm.textAlpha,
+            "middle",
+            "left",
+            sharedMetrics.clipMicro(fmLine, iw - 3, mPx, "mono"),
+            ix + 2,
+            y + bandH / 2
+          );
+        }
+      } else if (pick.kind === "code_fence") {
+        ctx.fillStyle = T.codeBg;
+        ctx.fillRect(ix, y, iw, Math.max(bandH, 2.2));
+        ctx.fillStyle = hexAlpha(accent, 0.35);
+        ctx.fillRect(ix, y, 1.2, Math.max(bandH, 2.2));
+        const cEntry = pick.lines && pick.lines.length > 0 ? pick.lines[Math.min(pick.lines.length - 1, Math.max(0, relIdx - 1))] : null;
+        if (cEntry && cEntry[3]) {
+          const ind = Math.min(18, cEntry[0] * 1.4);
+          if (rCode.sketchAlpha > 0.02) {
+            ctx.fillStyle = T.textMuted;
+            ctx.globalAlpha = 0.36 * rCode.sketchAlpha;
+            ctx.fillRect(ix + 2.5 + ind, y + bandH * 0.3, Math.min(iw - ind - 4, Math.max(6, cEntry[3].length * 1.3)), Math.max(1, bandH * 0.4));
+            ctx.globalAlpha = 1;
+          }
+          if (rCode.textAlpha > 0.02) {
+            const cPx = Math.max(2.0, Math.min(3.9, bodyPx * 0.92));
+            batch.push(
+              `500 ${cPx.toFixed(1)}px ${T.fontMono}`,
+              T.tintColors[cEntry[1]] || T.inkMid,
+              rCode.textAlpha,
+              "middle",
+              "left",
+              sharedMetrics.clipMicro(cEntry[3], iw - ind - 3, cPx, "mono"),
+              ix + 2.5 + ind,
+              y + bandH / 2
+            );
+          }
+        }
+      } else {
+        // para / list / quote -> proportional sketch + smooth Retina micro-text crossfade!
+        const isList = pick.kind === "list";
+        const isQuote = pick.kind === "quote";
+        const xOff = isList ? 4.5 : isQuote ? 4.0 : 0;
+        if (isList) {
+          ctx.fillStyle = accent;
+          ctx.fillRect(ix + 1.2, y + bandH * 0.35, 1.5, 1.5);
+        } else if (isQuote) {
+          ctx.fillStyle = T.borderStrong;
+          ctx.fillRect(ix, y, 1.5, Math.max(bandH, 2.2));
+        }
+        const txt = (pick.lines && pick.lines.length > 0 ? pick.lines[Math.min(pick.lines.length - 1, relIdx)] : pick.text) || "";
+        if (rProse.sketchAlpha > 0.02 || !txt) {
+          const frac = txt ? Math.min(0.96, Math.max(0.28, txt.length / 72)) : 0.62 + hash01(b * 19 + l0) * 0.32;
+          ctx.fillStyle = T.inkSketch;
+          ctx.globalAlpha = txt ? rProse.sketchAlpha : 0.85;
+          ctx.fillRect(ix + xOff, y + bandH * 0.3, (iw - xOff) * frac, Math.max(1.1, bandH * 0.42));
+          ctx.globalAlpha = 1;
+        }
+        if (rProse.textAlpha > 0.02 && txt) {
+          batch.push(
+            `400 ${bodyPx.toFixed(1)}px ${T.fontSerif}`,
+            T.inkBody,
+            rProse.textAlpha,
+            "middle",
+            "left",
+            sharedMetrics.clipMicro(txt, iw - xOff, bodyPx, "serif"),
+            ix + xOff,
+            y + bandH / 2
+          );
+        }
+      }
+    }
+
+    batch.flush(ctx);
+    ctx.restore();
+
+    // Footer metadata line
+    ctx.strokeStyle = T.isDark ? "rgba(148,163,184,0.18)" : "rgba(15,23,42,0.10)";
+    ctx.lineWidth = 0.6;
+    ctx.beginPath();
+    ctx.moveTo(ix, py + ph - 13);
+    ctx.lineTo(px + pw - 6, py + ph - 13);
+    ctx.stroke();
+
+    ctx.fillStyle = T.textMuted;
+    ctx.font = `600 6.2px ${T.fontMono}`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "bottom";
+    ctx.fillText((dl.ft || "DOC").toUpperCase(), ix, py + ph - 3);
+    ctx.textAlign = "right";
+    ctx.fillText(`${formatCompact(totalLines)}L · ${formatCompact(dl.meta.byteLen || 0)}B`, px + pw - 6, py + ph - 3);
+
+    return { contentTop: bodyY0, contentBottom: bodyY1, totalLines };
+  }
+
+  function drawFitStripCodeOrData(ctx, dl, T, lod, opts) {
+    const cssW = opts.cssW;
+    const cssH = opts.cssH;
+    const accent = opts.accentColor || T.accent;
+    const hasAlert = !!(opts.isSorry || dl.meta.stats.alerts > 0);
+    const hasCycle = !!opts.isCycle;
+    const gCol = hasAlert ? T.statusError : accent;
+
+    const px = 4;
+    const py = 4;
+    const pw = cssW - 8;
+    const ph = cssH - 8;
+    const bgCol = T.isDark ? "#1b1e27" : "#ffffff";
+    const gutterBg = T.isDark ? "#15171e" : "#f9fafb";
+
+    ctx.save();
+    ctx.shadowColor = T.isDark ? "rgba(0,0,0,0.55)" : "rgba(15,23,42,0.14)";
+    ctx.shadowBlur = 6;
+    ctx.shadowOffsetY = 2;
+    ctx.fillStyle = bgCol;
+    ctx.fillRect(px, py, pw, ph);
+    ctx.restore();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(px, py, pw, ph);
+    ctx.clip();
+
+    const headH = 18;
+    ctx.fillStyle = hexAlpha(gCol, T.isDark ? 0.28 : 0.14);
+    ctx.fillRect(px, py, pw, headH);
+    ctx.fillStyle = gCol;
+    ctx.fillRect(px, py, pw, 2.5);
+
+    const ftTag = String(opts.ftTag || dl.ft || "FILE").toUpperCase().slice(0, 6);
+    ctx.fillStyle = T.text;
+    ctx.font = `800 7px ${T.fontMono}`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(ftTag, px + 5, py + 10.5);
+
+    ctx.textAlign = "right";
+    if (hasAlert) {
+      ctx.fillStyle = T.statusError;
+      ctx.fillText("★ SORRY", px + pw - 5, py + 10.5);
+    } else if (hasCycle) {
+      ctx.fillStyle = T.statusError;
+      ctx.fillText("↻ CYCLE", px + pw - 5, py + 10.5);
+    } else {
+      ctx.fillStyle = T.textMuted;
+      ctx.font = `600 6.5px ${T.fontMono}`;
+      const symCnt = opts.symCount != null ? opts.symCount : dl.meta.stats.symbols;
+      ctx.fillText(`${symCnt} sym`, px + pw - 5, py + 10.5);
+    }
+
+    const footerH = 14;
+    const trackY0 = py + headH + 2;
+    const trackY1 = py + ph - footerH - 2;
+    const trackH = Math.max(20, trackY1 - trackY0);
+    const totalLines = Math.max(1, dl.totalLines);
+
+    const gutterW = 13;
+    ctx.fillStyle = gutterBg;
+    ctx.fillRect(px, py + headH, gutterW, trackH + 4);
+    ctx.fillStyle = heatColor(opts.couplingDeg || 0, T);
+    ctx.fillRect(px, py + headH, 2.5, trackH + 4);
+    ctx.strokeStyle = T.border;
+    ctx.lineWidth = 0.6;
+    ctx.beginPath();
+    ctx.moveTo(px + gutterW, py + headH);
+    ctx.lineTo(px + gutterW, trackY1 + 2);
+    ctx.stroke();
+
+    ctx.fillStyle = T.textMuted;
+    ctx.font = `600 5.5px ${T.fontMono}`;
+    ctx.textAlign = "right";
+    ctx.textBaseline = "top";
+    ctx.fillText("1", px + gutterW - 1.5, trackY0 + 1);
+    ctx.textBaseline = "bottom";
+    ctx.fillText(formatCompact(totalLines), px + gutterW - 1.5, trackY1 - 1);
+
+    const codeX = px + gutterW + 2.5;
+    const fullCodeW = pw - gutterW - 5.5;
+    const batch = createDrawBatch();
+
+    if (dl.complete) {
+      const pitch = Math.max(lod.minLinePitchPx, trackH / Math.max(1, Math.min(totalLines, Math.floor(trackH / lod.minLinePitchPx))));
+      const nBands = Math.max(1, Math.min(totalLines, Math.floor(trackH / pitch)));
+      const bandH = trackH / nBands;
+      const codePx = Math.max(2.0, Math.min(4.2, bandH * 0.86));
+      const rCode = lod.resolve("code", codePx, 1);
+      const rLand = lod.resolve("codeLandmark", codePx, 1);
+      const blocks = dl.blocks;
+      let bPtr = 0;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(codeX, trackY0, fullCodeW, trackH);
+      ctx.clip();
+
+      const font = `500 ${codePx.toFixed(1)}px ${T.fontMono}`;
+      for (let b = 0; b < nBands; b++) {
+        const l0 = 1 + Math.floor((b / nBands) * totalLines);
+        const l1 = Math.max(l0, Math.min(totalLines, Math.floor(((b + 1) / nBands) * totalLines)));
+        while (bPtr < blocks.length && blocks[bPtr].l1 < l0) bPtr++;
+
+        let best = null;
+        let bestPri = -1;
+        for (let bi = bPtr; bi < blocks.length && blocks[bi].l0 <= l1; bi++) {
+          const blk = blocks[bi];
+          const lines = blk.lines || [];
+          const startOff = Math.max(0, l0 - blk.l0);
+          const endOff = Math.min(lines.length - 1, l1 - blk.l0);
+          for (let oi = startOff; oi <= endOff; oi++) {
+            const entry = lines[oi];
+            if (!entry || !entry[3]) continue;
+            const pri = entry[2] ? 3 : entry[1] === TINT.COMMENT ? 1 : 2;
+            if (pri > bestPri) {
+              best = entry;
+              bestPri = pri;
+              if (pri === 3) break;
+            }
+          }
+          if (bestPri === 3) break;
+        }
+        if (!best) continue;
+
+        const y = trackY0 + b * bandH + bandH / 2;
+        const ind = Math.min(20, best[0] * 1.35);
+        const tint = T.tintColors[best[1]] || T.textMeta;
+        const res = best[2] ? rLand : rCode;
+
+        if (res.sketchAlpha > 0.02) {
+          ctx.fillStyle = tint;
+          ctx.globalAlpha = (best[2] ? 0.72 : 0.34) * res.sketchAlpha;
+          const lw = Math.min(fullCodeW - ind - 2, Math.max(5, best[3].length * 1.4));
+          ctx.fillRect(codeX + ind, y - bandH * 0.3, lw, Math.max(1.1, bandH * 0.55));
+          ctx.globalAlpha = 1;
+        }
+        if (res.textAlpha > 0.02) {
+          const alpha = (best[2] ? 0.94 : best[1] === TINT.COMMENT ? 0.56 : 0.80) * res.textAlpha;
+          batch.push(
+            font,
+            tint,
+            alpha,
+            "middle",
+            "left",
+            sharedMetrics.clipMicro(best[3], fullCodeW - ind - 2, codePx, "mono"),
+            codeX + ind,
+            y
+          );
+        }
+      }
+      batch.flush(ctx);
+      ctx.restore();
+    } else {
+      // Coarse fallback stripes
+      const nBg = Math.max(12, Math.floor(trackH / 3.4));
+      ctx.fillStyle = T.isDark ? "rgba(148,163,184,0.12)" : "rgba(15,23,42,0.085)";
+      for (let li = 0; li < nBg; li++) {
+        const ly = trackY0 + (li / nBg) * trackH;
+        const ind = (li % 3) * 3;
+        const lw = Math.max(6, (fullCodeW * 0.55 - ind) * (0.35 + hash01(li * 13 + totalLines) * 0.6));
+        ctx.fillRect(codeX + ind, ly, lw, 1.3);
+      }
+    }
+
+    // Optional symbol spine ticks & anti-overlapped right-margin landmarks
+    const syms = opts.syms;
+    const kindColors = opts.kindColors;
+    const isDag = !!opts.isDag;
+    if (Array.isArray(syms) && syms.length > 0) {
+      const maxL = Math.max(totalLines, syms[syms.length - 1][2] || 1, 1);
+      const codeW = Math.min(54, Math.max(36, Math.round(pw * 0.42)));
+      const annoX = codeX + codeW + 3.5;
+      const annoW = px + pw - annoX - 2.5;
+
+      for (let si = 0; si < syms.length; si++) {
+        const [code, sl0, sl1] = syms[si];
+        const sy = trackY0 + ((sl0 - 1) / maxL) * trackH;
+        const sh = Math.max(2.0, ((Math.max(1, sl1 - sl0 + 1)) / maxL) * trackH);
+        const isPrimary = code === 0 || (isDag && (code === 3 || code === 4 || code === 5));
+        ctx.fillStyle = (kindColors && kindColors[code]) || gCol;
+        if (dl.complete) {
+          ctx.globalAlpha = code === 4 && isDag ? 0.95 : isPrimary ? 0.78 : 0.42;
+          ctx.fillRect(codeX - 2, sy, isPrimary ? 2.6 : 1.5, Math.min(sh, trackY1 - sy));
+        } else {
+          const ind = isPrimary ? 0 : code === 1 ? 2.5 : 5;
+          ctx.globalAlpha = code === 4 && isDag ? 1 : isPrimary ? 0.92 : 0.76;
+          ctx.fillRect(codeX + ind, sy, Math.max(4, codeW - ind), Math.min(sh, trackY1 - sy));
+        }
+      }
+      ctx.globalAlpha = 1;
+
+      const scored = syms.map((s) => {
+        const [code, sl0, sl1, name] = s;
+        let pri = Math.max(1, sl1 - sl0 + 1) * 0.15;
+        if (isDag) {
+          pri += code === 4 ? 500 : code === 5 ? 240 : code === 3 ? 160 : code === 0 ? 110 : 40;
+        } else {
+          pri += code === 0 ? 160 : code === 4 ? 90 : code === 1 ? 70 : 45;
+        }
+        return { code, name, pri, rawY: trackY0 + ((sl0 - 1) / maxL) * trackH };
+      });
+      scored.sort((a, b) => b.pri - a.pri);
+
+      const maxLandmarks = Math.min(10, Math.max(4, Math.floor(trackH / 20)));
+      const picked = [];
+      for (const cand of scored) {
+        if (picked.length >= maxLandmarks) break;
+        if (!cand.name) continue;
+        if (!(isDag && cand.code === 4) && picked.some((p) => Math.abs(p.rawY - cand.rawY) < trackH / (maxLandmarks * 2.1))) {
+          continue;
+        }
+        picked.push(cand);
+      }
+      picked.sort((a, b) => a.rawY - b.rawY);
+
+      const minGap = 11.5;
+      const ly = picked.map((p) => Math.max(trackY0 + 5, Math.min(trackY1 - 5, p.rawY)));
+      for (let pass = 0; pass < 6; pass++) {
+        for (let i = 1; i < ly.length; i++) {
+          if (ly[i] - ly[i - 1] < minGap) {
+            const mid = (ly[i] + ly[i - 1]) / 2;
+            ly[i - 1] = mid - minGap / 2;
+            ly[i] = mid + minGap / 2;
+          }
+        }
+        for (let i = 0; i < ly.length; i++) {
+          ly[i] = Math.max(trackY0 + 5, Math.min(trackY1 - 5, ly[i]));
+        }
+      }
+
+      const annoBatch = createDrawBatch();
+      for (let i = 0; i < picked.length; i++) {
+        const p = picked[i];
+        const col = (kindColors && kindColors[p.code]) || gCol;
+        const yLab = ly[i];
+        if (dl.complete) {
+          ctx.fillStyle = T.isDark ? "rgba(27,30,39,0.86)" : "rgba(255,255,255,0.88)";
+          ctx.fillRect(annoX - 1, yLab - 4.8, annoW + 1, 9.6);
+        } else {
+          ctx.strokeStyle = hexAlpha(col, T.isDark ? 0.72 : 0.62);
+          ctx.lineWidth = 0.75;
+          ctx.beginPath();
+          ctx.moveTo(codeX + codeW + 0.5, p.rawY);
+          ctx.lineTo(annoX - 2, yLab);
+          ctx.lineTo(annoX, yLab);
+          ctx.stroke();
+        }
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(annoX + 1.5, yLab, 1.7, 0, Math.PI * 2);
+        ctx.fill();
+        annoBatch.push(
+          `${isDag && p.code === 4 ? "700" : "600"} 6.2px ${T.fontMono}`,
+          isDag && p.code === 4 ? T.statusError : T.text,
+          1,
+          "middle",
+          "left",
+          sharedMetrics.clipMicro(p.name, annoW - 4, 6.2, "mono"),
+          annoX + 4.5,
+          yLab
+        );
+      }
+      annoBatch.flush(ctx);
+    }
+
+    // Footer with symbol-kind composition bar
+    const fy = py + ph - footerH;
+    ctx.fillStyle = gutterBg;
+    ctx.fillRect(px, fy, pw, footerH);
+    const kc = opts.kindCounts;
+    const kSum = Array.isArray(kc) ? kc.reduce((a, b) => a + b, 0) : 0;
+    if (kSum > 0) {
+      let kx = px + 4;
+      const kw = pw - 8;
+      for (let k = 0; k < kc.length; k++) {
+        if (!kc[k]) continue;
+        const sw = (kc[k] / kSum) * kw;
+        ctx.fillStyle = (kindColors && kindColors[k]) || gCol;
+        ctx.fillRect(kx, fy + 2.5, Math.max(1, sw), 3.2);
+        kx += sw;
+      }
+    }
+    ctx.fillStyle = T.textMuted;
+    ctx.font = `600 6px ${T.fontMono}`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "bottom";
+    ctx.fillText(opts.footerLeft || `${formatCompact(totalLines)}L`, px + 4, py + ph - 1.5);
+    ctx.textAlign = "right";
+    ctx.fillText(opts.footerRight || `${formatCompact(dl.meta.byteLen || 0)}B`, px + pw - 4, py + ph - 1.5);
+    ctx.restore();
+
+    ctx.strokeStyle = hasAlert ? T.statusError : T.borderStrong;
+    ctx.lineWidth = hasAlert ? 1.4 : 1;
+    ctx.strokeRect(px + 0.5, py + 0.5, pw - 1, ph - 1);
+
+    return { contentTop: trackY0, contentBottom: trackY1, totalLines };
+  }
+
+  const fitSurfaceGeoms = new WeakMap();
+
+  function computeSymsSig(syms) {
+    if (!Array.isArray(syms) || syms.length === 0) return "";
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < syms.length; i++) {
+      const s = syms[i];
+      const part = Array.isArray(s) ? `${s[0]}:${s[1]}:${s[2]}:${s[3] || ""};` : `${String(s)};`;
+      for (let j = 0; j < part.length; j++) {
+        h ^= part.charCodeAt(j);
+        h = Math.imul(h, 16777619) >>> 0;
+      }
+    }
+    return `${syms.length}:${h.toString(36)}`;
+  }
+
+  function renderFitStrip(canvas, displayList, theme, lodPolicy, opts) {
+    if (!canvas || !displayList) return null;
+    const o = opts || {};
+    const T = resolveTheme(theme);
+    const dpr = resolveDevicePixelRatio(o.dpr || (lodPolicy && lodPolicy.dpr));
+    const lod = lodPolicy || createLodPolicy(o.lod || "retina", dpr);
+    const cssW = Math.max(60, Math.round(o.width || 148));
+    const cssH = Math.max(120, Math.round(o.height || 260));
+    const tw = Math.round(cssW * dpr);
+    const th = Math.round(cssH * dpr);
+
+    if (canvas.style) {
+      canvas.style.width = `${cssW}px`;
+      canvas.style.height = `${cssH}px`;
+    }
+    if (canvas.width !== tw || canvas.height !== th) {
+      canvas.width = tw;
+      canvas.height = th;
+    }
+
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+
+    const registry = o.registry || null;
+    const budget = (registry && registry.budget) || o.budget || null;
+    const telemetry = (registry && registry.telemetry) || null;
+    const accentKey = o.accentColor || T.accent;
+    const symsSig = computeSymsSig(o.syms);
+    const kcSig = Array.isArray(o.kindCounts) && o.kindCounts.length > 0 ? o.kindCounts.join(",") : "";
+    const kColSig = Array.isArray(o.kindColors) && o.kindColors.length > 0 ? fnv1aHash(o.kindColors.join(",")) : "";
+    const visualOptsSig = fnv1aHash(
+      [
+        o.isMinimap ? "1" : "0",
+        o.isSorry ? "1" : "0",
+        o.isCycle ? "1" : "0",
+        o.isDag ? "1" : "0",
+        o.ftTag != null ? String(o.ftTag) : "",
+        o.symCount != null ? String(o.symCount) : "",
+        o.couplingDeg != null ? String(o.couplingDeg) : "",
+        o.footerLeft != null ? String(o.footerLeft) : "",
+        o.footerRight != null ? String(o.footerRight) : "",
+        symsSig,
+        kcSig,
+        kColSig,
+      ].join("\0")
+    );
+    const cacheKey = `${displayList.docId}|${displayList.complete ? 1 : 0}|${displayList.contentStamp || ""}|${cssW}x${cssH}@${dpr}|${lod.hash()}|${T.themeKey}|${accentKey}|${visualOptsSig}`;
+    const geomMap = registry && registry._fitGeoms;
+
+    const t0 = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+    if (budget) {
+      const cachedSurface = budget.get("fit", cacheKey);
+      const cachedGeom = cachedSurface
+        ? (typeof budget.getMeta === "function" ? budget.getMeta("fit", cacheKey) : null) ||
+          (geomMap && geomMap.get(cacheKey)) ||
+          fitSurfaceGeoms.get(cachedSurface)
+        : null;
+      if (cachedSurface && cachedGeom) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, tw, th);
+        ctx.drawImage(cachedSurface, 0, 0);
+        if (telemetry) telemetry.fitHits++;
+        return {
+          ...cachedGeom,
+          rasterMs: (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()) - t0,
+          cacheHit: true,
+        };
+      }
+    }
+
+    let off = budget ? createSurfaceCanvas(tw, th, o.surfaceFactory) : null;
+    let targetCtx = off ? off.getContext("2d") : null;
+    if (off && !targetCtx) {
+      releaseCanvasBackingStore(off);
+      off = null;
+    }
+    if (!targetCtx) targetCtx = ctx;
+    targetCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    targetCtx.clearRect(0, 0, cssW, cssH);
+
+    const drawOpts = { ...o, cssW, cssH };
+    const geom =
+      displayList.kind === "doc"
+        ? drawFitStripDocument(targetCtx, displayList, T, lod, drawOpts)
+        : drawFitStripCodeOrData(targetCtx, displayList, T, lod, drawOpts);
+
+    if (off) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, tw, th);
+      ctx.drawImage(off, 0, 0);
+      let stored = false;
+      if (budget) {
+        const onEvict = geomMap ? () => geomMap.delete(cacheKey) : null;
+        stored = budget.put("fit", cacheKey, off, tw * th * 4, onEvict, geom);
+        if (stored) {
+          fitSurfaceGeoms.set(off, geom);
+          if (geomMap) geomMap.set(cacheKey, geom);
+        }
+      }
+      if (!stored) {
+        releaseCanvasBackingStore(off);
+      }
+    }
+
+    const rasterMs = (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()) - t0;
+    if (telemetry) {
+      telemetry.fitMisses++;
+      telemetry.fitRasterMs = rasterMs;
+    }
+    return { ...geom, rasterMs, cacheHit: false };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 10. L3: VIRTUALIZED 512px RETINA TILE RIBBON (LOSSLESS SCROLLABLE ZOOM)
+  // Renders 100% of DisplayList blocks with zero sampling loss across continuous
+  // zoom (0.15x -> 0.85x), partitioned into fixed 512 CSS px RetinaTiles cached
+  // in SurfaceBudget ("tile" pool, <= 16 tiles, <= 24 MiB VRAM).
+  // ---------------------------------------------------------------------------
+  function renderRetinaTile(displayList, tileIdx, tileCssW, zoom, theme, lodPolicy, opts) {
+    const o = opts || {};
+    const T = resolveTheme(theme);
+    const dpr = resolveDevicePixelRatio(o.dpr || (lodPolicy && lodPolicy.dpr));
+    const lod = lodPolicy || createLodPolicy("retina", dpr);
+    const wCss = Math.max(80, Math.round(tileCssW || 260));
+    const hCss = TILE_CSS_HEIGHT;
+    const tw = Math.round(wCss * dpr);
+    const th = Math.round(hCss * dpr);
+    const surface = createSurfaceCanvas(tw, th, o.surfaceFactory);
+    if (!surface) return null;
+
+    const ctx = surface.getContext("2d");
+    if (!ctx) {
+      releaseCanvasBackingStore(surface);
+      return null;
+    }
+
+    const t0 = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // Archival page background
+    const isDoc = displayList.kind === "doc";
+    ctx.fillStyle = isDoc ? (T.isDark ? "#1c222d" : "#fcfdff") : (T.isDark ? "#171a22" : "#ffffff");
+    ctx.fillRect(0, 0, wCss, hCss);
+
+    const accent = o.accentColor || T.accent;
+    const y0 = tileIdx * hCss;
+    const y1 = y0 + hCss;
+    const [startIdx, endIdx] = displayList.findBlockRangeForY(y0, y1, zoom);
+    const blocks = displayList.blocks;
+    const lineIndex = displayList.lineIndex;
+    const batch = createDrawBatch();
+
+    const padX = isDoc ? 10 : 6;
+    const gutterW = isDoc ? 0 : Math.max(18, Math.min(34, Math.round(28 * Math.max(0.65, zoom * 1.35))));
+    const ix = padX + gutterW;
+    const iw = Math.max(24, wCss - ix - padX);
+
+    // Draw continuous code gutter strip for code / data files
+    if (!isDoc) {
+      ctx.fillStyle = T.isDark ? "#13161d" : "#f6f8fa";
+      ctx.fillRect(0, 0, gutterW + padX - 2, hCss);
+      ctx.strokeStyle = T.border;
+      ctx.lineWidth = 0.6;
+      ctx.beginPath();
+      ctx.moveTo(gutterW + padX - 2, 0);
+      ctx.lineTo(gutterW + padX - 2, hCss);
+      ctx.stroke();
+    }
+
+    // Clamp zoom-derived font sizes cleanly so micro-text scales smoothly from 0.15x to 0.85x
+    const z = Math.max(0.12, zoom);
+    const h1Px = Math.max(3.2, 15.5 * z);
+    const h2Px = Math.max(2.8, 12.4 * z);
+    const h3Px = Math.max(2.4, 10.2 * z);
+    const bodyPx = Math.max(1.8, 9.4 * z);
+    const codePx = Math.max(1.7, 9.0 * z);
+    const tblPx = Math.max(1.8, 8.6 * z);
+    const fmPx = Math.max(1.8, 8.4 * z);
+    const diagPx = Math.max(2.0, 9.0 * z);
+
+    // Note: font sizes above already include zoom (`* z`), so pass zoom=1 to LodPolicy!
+    const rTitle = lod.resolve("title", h1Px, 1);
+    const rHead2 = lod.resolve("heading", h2Px, 1);
+    const rHead3 = lod.resolve("heading", h3Px, 1);
+    const rFm = lod.resolve("frontmatter", fmPx, 1);
+    const rTbl = lod.resolve("table", tblPx, 1);
+    const rDiag = lod.resolve("diagram", diagPx, 1);
+    const rProse = lod.resolve("prose", bodyPx, 1);
+    const rCode = lod.resolve("code", codePx, 1);
+    const rLand = lod.resolve("codeLandmark", codePx, 1);
+
+    const toneColor = (tone) => {
+      if (tone === "ok") return T.isDark ? "#4dbf6b" : "#15803d";
+      if (tone === "danger") return T.statusError;
+      if (tone === "warn") return T.isDark ? "#ff9858" : "#b45309";
+      if (tone === "accent") return accent;
+      return T.textMuted;
+    };
+
+    for (let bi = startIdx; bi <= endIdx && bi < blocks.length; bi++) {
+      const blk = blocks[bi];
+      const by = lineIndex[bi] * z - y0;
+      const bh = Math.max(1, (lineIndex[bi + 1] - lineIndex[bi]) * z);
+      if (by + bh < -4 || by > hCss + 4) continue;
+
+      if (blk.kind === "spacer") continue;
+
+      if (blk.kind === "hr") {
+        ctx.fillStyle = T.border;
+        ctx.fillRect(ix, by + bh * 0.5, iw, Math.max(0.6, 0.8 * z));
+        continue;
+      }
+
+      if (blk.kind === "fm") {
+        ctx.fillStyle = T.isDark ? "rgba(148,163,184,0.09)" : "rgba(15,23,42,0.045)";
+        ctx.fillRect(ix, by + 1, iw, Math.max(4, bh - 2));
+        ctx.fillStyle = accent;
+        ctx.fillRect(ix, by + 1, 2, Math.max(4, bh - 2));
+        const fields = blk.fields || [];
+        const lines = blk.lines || [];
+        if (fields.length > 0) {
+          let fx = ix + 5;
+          let fy = by + Math.min(4, bh * 0.2);
+          const chipH = Math.max(3, fmPx + 2.5);
+          for (let fi = 0; fi < fields.length && fy < by + bh - 2; fi++) {
+            const fld = fields[fi];
+            const label = `${fld.key}: ${fld.value}`;
+            const col = toneColor(fld.tone);
+            const estW = Math.min(iw - 10, Math.max(16, label.length * fmPx * 0.62 + 6));
+            if (fx + estW > ix + iw - 4 && fx > ix + 5) {
+              fx = ix + 5;
+              fy += chipH + 2;
+              if (fy + chipH > by + bh) break;
+            }
+            ctx.fillStyle = hexAlpha(col, T.isDark ? 0.20 : 0.11);
+            ctx.fillRect(fx, fy, estW, chipH);
+            if (rFm.textAlpha > 0.02) {
+              batch.push(
+                `600 ${fmPx.toFixed(1)}px ${T.fontMono}`,
+                col,
+                rFm.textAlpha,
+                "middle",
+                "left",
+                sharedMetrics.clipMicro(label, estW - 4, fmPx, "mono"),
+                fx + 2,
+                fy + chipH / 2
+              );
+            }
+            fx += estW + 3;
+          }
+        } else if (lines.length > 0 && rFm.textAlpha > 0.02) {
+          const step = bh / Math.max(1, lines.length);
+          for (let li = 0; li < lines.length; li++) {
+            batch.push(
+              `500 ${fmPx.toFixed(1)}px ${T.fontMono}`,
+              T.textMuted,
+              rFm.textAlpha,
+              "middle",
+              "left",
+              sharedMetrics.clipMicro(lines[li], iw - 6, fmPx, "mono"),
+              ix + 4,
+              by + (li + 0.5) * step
+            );
+          }
+        }
+        continue;
+      }
+
+      if (blk.kind === "h1") {
+        ctx.fillStyle = hexAlpha(accent, T.isDark ? 0.20 : 0.10);
+        ctx.fillRect(ix, by + 1, iw, Math.max(3, bh - 2));
+        ctx.fillStyle = accent;
+        ctx.fillRect(ix, by + 1, Math.max(2, 3 * z), Math.max(3, bh - 2));
+        if (rTitle.sketchAlpha > 0.02) {
+          ctx.fillStyle = T.inkStrong;
+          ctx.globalAlpha = rTitle.sketchAlpha;
+          ctx.fillRect(ix + 5, by + bh * 0.28, iw * 0.75, Math.max(2, bh * 0.44));
+          ctx.globalAlpha = 1;
+        }
+        if (rTitle.textAlpha > 0.02 && blk.text) {
+          batch.push(
+            `700 ${h1Px.toFixed(1)}px ${T.fontSerif}`,
+            T.inkStrong,
+            rTitle.textAlpha,
+            "middle",
+            "left",
+            sharedMetrics.clipMicro(blk.text, iw - 8, h1Px, "serif"),
+            ix + Math.max(4, 5 * z),
+            by + bh * 0.5
+          );
+        }
+        continue;
+      }
+
+      if (blk.kind === "h2") {
+        if (rHead2.sketchAlpha > 0.02) {
+          ctx.fillStyle = T.inkStrong;
+          ctx.globalAlpha = rHead2.sketchAlpha;
+          ctx.fillRect(ix, by + bh * 0.26, iw * 0.62, Math.max(1.6, bh * 0.42));
+          ctx.globalAlpha = 1;
+        }
+        if (rHead2.textAlpha > 0.02 && blk.text) {
+          batch.push(
+            `700 ${h2Px.toFixed(1)}px ${T.fontSerif}`,
+            T.inkStrong,
+            rHead2.textAlpha,
+            "middle",
+            "left",
+            sharedMetrics.clipMicro(blk.text, iw - 2, h2Px, "serif"),
+            ix,
+            by + bh * 0.46
+          );
+        }
+        ctx.fillStyle = T.isDark ? "rgba(148,163,184,0.22)" : "rgba(15,23,42,0.13)";
+        ctx.fillRect(ix, by + bh - 1, iw, 0.7);
+        continue;
+      }
+
+      if (blk.kind === "h3" || blk.kind === "h4") {
+        if (rHead3.sketchAlpha > 0.02) {
+          ctx.fillStyle = T.inkMid;
+          ctx.globalAlpha = rHead3.sketchAlpha;
+          ctx.fillRect(ix + 2, by + bh * 0.28, iw * 0.48, Math.max(1.3, bh * 0.38));
+          ctx.globalAlpha = 1;
+        }
+        if (rHead3.textAlpha > 0.02 && blk.text) {
+          batch.push(
+            `700 ${h3Px.toFixed(1)}px ${T.fontSans}`,
+            T.inkMid,
+            rHead3.textAlpha,
+            "middle",
+            "left",
+            sharedMetrics.clipMicro(blk.text, iw - 4, h3Px, "sans"),
+            ix + 2,
+            by + bh * 0.5
+          );
+        }
+        continue;
+      }
+
+      if (blk.kind === "diagram") {
+        ctx.fillStyle = T.isDark ? "rgba(104,181,248,0.10)" : "rgba(20,116,184,0.065)";
+        ctx.fillRect(ix, by + 1, iw, Math.max(5, bh - 2));
+        ctx.strokeStyle = hexAlpha(accent, 0.48);
+        ctx.lineWidth = 0.75;
+        ctx.strokeRect(ix + 0.4, by + 1.4, iw - 0.8, Math.max(4, bh - 2.8));
+        // Miniature schematic node-edge motif for Mermaid diagrams
+        if (blk.lang === "mermaid" && bh >= 16) {
+          const midY = by + bh * 0.58;
+          const bw = Math.min(26, iw * 0.22);
+          const nh = Math.min(10, bh * 0.28);
+          ctx.strokeStyle = hexAlpha(accent, 0.55);
+          ctx.strokeRect(ix + 8, midY - nh / 2, bw, nh);
+          ctx.strokeRect(ix + iw * 0.5 - bw / 2, midY - nh / 2, bw, nh);
+          ctx.strokeRect(ix + iw - bw - 8, midY - nh / 2, bw, nh);
+          ctx.beginPath();
+          ctx.moveTo(ix + 8 + bw, midY);
+          ctx.lineTo(ix + iw * 0.5 - bw / 2, midY);
+          ctx.moveTo(ix + iw * 0.5 + bw / 2, midY);
+          ctx.lineTo(ix + iw - bw - 8, midY);
+          ctx.stroke();
+        }
+        if (rDiag.textAlpha > 0.02 && blk.text) {
+          batch.push(
+            `600 ${diagPx.toFixed(1)}px ${T.fontSans}`,
+            T.inkMid,
+            rDiag.textAlpha,
+            "top",
+            "left",
+            sharedMetrics.clipMicro(`▣ ${blk.text}`, iw - 8, diagPx, "sans"),
+            ix + 4,
+            by + 3
+          );
+        }
+        continue;
+      }
+
+      if (blk.kind === "table") {
+        const rows = blk.rows || [];
+        const nRows = Math.max(1, rows.length);
+        const nCols = Math.max(2, Math.min(6, blk.cols || (rows[0] && rows[0].length) || 3));
+        const rowH = Math.max(1.8, (bh - 2) / nRows);
+        const colW = iw / nCols;
+
+        ctx.strokeStyle = T.isDark ? "rgba(148,163,184,0.28)" : "rgba(15,23,42,0.20)";
+        ctx.lineWidth = 0.55;
+        ctx.strokeRect(ix, by + 1, iw, Math.max(3, bh - 2));
+
+        for (let r = 0; r < nRows; r++) {
+          const ry = by + 1 + r * rowH;
+          if (ry > hCss || ry + rowH < 0) continue;
+          if (r === 0) {
+            ctx.fillStyle = hexAlpha(accent, T.isDark ? 0.18 : 0.09);
+            ctx.fillRect(ix, ry, iw, rowH);
+          } else if (r % 2 === 1) {
+            ctx.fillStyle = T.isDark ? "rgba(148,163,184,0.05)" : "rgba(15,23,42,0.028)";
+            ctx.fillRect(ix, ry, iw, rowH);
+          }
+          if (r > 0 && rowH >= 3) {
+            ctx.fillStyle = T.isDark ? "rgba(148,163,184,0.16)" : "rgba(15,23,42,0.10)";
+            ctx.fillRect(ix, ry, iw, 0.45);
+          }
+          const cells = rows[r] || [];
+          if (rTbl.textAlpha > 0.02 && rowH >= 2.2) {
+            const cFont = `${r === 0 ? "700" : "400"} ${tblPx.toFixed(1)}px ${T.fontSans}`;
+            const cFill = r === 0 ? T.inkStrong : T.inkMid;
+            for (let c = 0; c < Math.min(nCols, cells.length); c++) {
+              if (!cells[c]) continue;
+              batch.push(
+                cFont,
+                cFill,
+                rTbl.textAlpha,
+                "middle",
+                "left",
+                sharedMetrics.clipMicro(cells[c], colW - 3, tblPx, "sans"),
+                ix + c * colW + 2,
+                ry + rowH * 0.5
+              );
+            }
+          }
+        }
+        // Vertical column dividers
+        ctx.strokeStyle = T.isDark ? "rgba(148,163,184,0.20)" : "rgba(15,23,42,0.13)";
+        ctx.lineWidth = 0.45;
+        for (let c = 1; c < nCols; c++) {
+          const cx = ix + c * colW;
+          ctx.beginPath();
+          ctx.moveTo(cx, by + 1);
+          ctx.lineTo(cx, by + Math.max(3, bh - 1));
+          ctx.stroke();
+        }
+        continue;
+      }
+
+      if (blk.kind === "code_fence") {
+        ctx.fillStyle = T.codeBg;
+        ctx.fillRect(ix, by + 1, iw, Math.max(3, bh - 2));
+        ctx.fillStyle = hexAlpha(accent, 0.55);
+        ctx.fillRect(ix, by + 1, 1.8, Math.max(3, bh - 2));
+        const lines = blk.lines || [];
+        const nL = Math.max(1, lines.length);
+        const lineH = Math.max(1.6, (bh - 4) / nL);
+        const font = `500 ${codePx.toFixed(1)}px ${T.fontMono}`;
+        for (let li = 0; li < lines.length; li++) {
+          const ly = by + 2 + (li + 0.5) * lineH;
+          if (ly < -4 || ly > hCss + 4) continue;
+          const entry = lines[li];
+          if (!entry || !entry[3]) continue;
+          const ind = Math.min(iw * 0.45, entry[0] * 3.2 * z);
+          const tint = T.tintColors[entry[1]] || T.inkMid;
+          if (rCode.sketchAlpha > 0.02) {
+            ctx.fillStyle = tint;
+            ctx.globalAlpha = 0.34 * rCode.sketchAlpha;
+            ctx.fillRect(ix + 4 + ind, ly - lineH * 0.25, Math.min(iw - ind - 6, Math.max(5, entry[3].length * codePx * 0.58)), Math.max(1, lineH * 0.5));
+            ctx.globalAlpha = 1;
+          }
+          if (rCode.textAlpha > 0.02) {
+            batch.push(
+              font,
+              tint,
+              rCode.textAlpha,
+              "middle",
+              "left",
+              sharedMetrics.clipMicro(entry[3], iw - ind - 6, codePx, "mono"),
+              ix + 4 + ind,
+              ly
+            );
+          }
+        }
+        continue;
+      }
+
+      if (blk.kind === "code_run" || blk.kind === "data_run") {
+        const lines = blk.lines || [];
+        const nL = Math.max(1, lines.length || (blk.l1 - blk.l0 + 1));
+        const lineH = Math.max(1.4, bh / nL);
+
+        // Periodic line number marker in left gutter at block boundary
+        if (bh >= 5 && gutterW >= 16) {
+          const gPx = Math.max(4.5, Math.min(8.5, codePx * 0.92));
+          batch.push(
+            `600 ${gPx.toFixed(1)}px ${T.fontMono}`,
+            T.textMuted,
+            0.75,
+            "top",
+            "right",
+            String(blk.l0),
+            gutterW + padX - 5,
+            by + 1
+          );
+        }
+
+        const font = `500 ${codePx.toFixed(1)}px ${T.fontMono}`;
+        const boldFont = `700 ${codePx.toFixed(1)}px ${T.fontMono}`;
+
+        if (lines.length > 0) {
+          for (let li = 0; li < lines.length; li++) {
+            const ly = by + (li + 0.5) * lineH;
+            if (ly < -4 || ly > hCss + 4) continue;
+            const entry = lines[li];
+            if (!entry || !entry[3]) continue;
+            const isLand = !!entry[2];
+            const isAlert = entry[1] === TINT.ALERT;
+            const ind = Math.min(iw * 0.48, entry[0] * 3.4 * z);
+            const tint = T.tintColors[entry[1]] || T.textMeta;
+            const res = isLand ? rLand : rCode;
+
+            if (isAlert) {
+              ctx.fillStyle = hexAlpha(T.statusError, T.isDark ? 0.24 : 0.14);
+              ctx.fillRect(ix - 2, ly - lineH * 0.5, iw + 2, lineH);
+            } else if (isLand) {
+              ctx.fillStyle = hexAlpha(tint, T.isDark ? 0.13 : 0.07);
+              ctx.fillRect(ix - 2, ly - lineH * 0.5, iw + 2, lineH);
+              ctx.fillStyle = tint;
+              ctx.fillRect(ix - 2, ly - lineH * 0.5, 1.8, lineH);
+            }
+
+            if (res.sketchAlpha > 0.02) {
+              ctx.fillStyle = tint;
+              ctx.globalAlpha = (isLand ? 0.72 : 0.32) * res.sketchAlpha;
+              ctx.fillRect(ix + ind, ly - lineH * 0.25, Math.min(iw - ind - 2, Math.max(5, entry[3].length * codePx * 0.58)), Math.max(1, lineH * 0.52));
+              ctx.globalAlpha = 1;
+            }
+            if (res.textAlpha > 0.02) {
+              const alpha = (isLand ? 0.96 : entry[1] === TINT.COMMENT ? 0.58 : 0.84) * res.textAlpha;
+              batch.push(
+                isLand ? boldFont : font,
+                tint,
+                alpha,
+                "middle",
+                "left",
+                sharedMetrics.clipMicro(entry[3], iw - ind - 2, codePx, "mono"),
+                ix + ind,
+                ly
+              );
+            }
+          }
+        }
+        continue;
+      }
+
+      // Markdown prose / list / quote -> lossless line-by-line rendering
+      const lines = blk.lines && blk.lines.length > 0 ? blk.lines : blk.text ? [blk.text] : [];
+      const isList = blk.kind === "list";
+      const isQuote = blk.kind === "quote";
+      const xOff = isList ? Math.max(4, 7 * z) : isQuote ? Math.max(4, 6 * z) : 0;
+      if (isQuote) {
+        ctx.fillStyle = T.borderStrong;
+        ctx.fillRect(ix, by + 1, Math.max(1.5, 2.2 * z), Math.max(3, bh - 2));
+      }
+      const nL = Math.max(1, lines.length);
+      const lineH = Math.max(1.6, bh / nL);
+      const pFont = `400 ${bodyPx.toFixed(1)}px ${T.fontSerif}`;
+
+      for (let li = 0; li < lines.length; li++) {
+        const ly = by + (li + 0.5) * lineH;
+        if (ly < -4 || ly > hCss + 4) continue;
+        const txt = lines[li] || "";
+        if (isList) {
+          ctx.fillStyle = accent;
+          const dot = Math.max(1.3, 2.2 * z);
+          ctx.fillRect(ix + 1.5, ly - dot * 0.5, dot, dot);
+        }
+        if (rProse.sketchAlpha > 0.02 || !txt) {
+          const frac = txt ? Math.min(0.96, Math.max(0.24, txt.length / 78)) : 0.7;
+          ctx.fillStyle = T.inkSketch;
+          ctx.globalAlpha = txt ? rProse.sketchAlpha : 0.8;
+          ctx.fillRect(ix + xOff, ly - lineH * 0.22, (iw - xOff) * frac, Math.max(1, lineH * 0.44));
+          ctx.globalAlpha = 1;
+        }
+        if (rProse.textAlpha > 0.02 && txt) {
+          batch.push(
+            pFont,
+            T.inkBody,
+            rProse.textAlpha,
+            "middle",
+            "left",
+            sharedMetrics.clipMicro(txt, iw - xOff - 2, bodyPx, "serif"),
+            ix + xOff,
+            ly
+          );
+        }
+      }
+    }
+
+    batch.flush(ctx);
+    const rasterMs = (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()) - t0;
+    return { surface, bytes: tw * th * 4, rasterMs, wCss, hCss };
+  }
+
+  let tileCacheSeq = 0;
+
+  function createTileCache(registry, opts) {
+    const budget = (registry && registry.budget) || createSurfaceBudget();
+    const telemetry = (registry && registry.telemetry) || null;
+    const maxTiles = Math.max(1, (opts && opts.maxTiles) || MAX_CACHED_TILES);
+    const surfaceFactory = opts && opts.surfaceFactory;
+    const scopePrefix = `tc${++tileCacheSeq}|`;
+    const activeKeys = new Set(); // O(1) insertion-order LRU secondary count cap <= maxTiles
+
+    function touchKey(key) {
+      activeKeys.delete(key);
+      activeKeys.add(key);
+    }
+
+    function clear() {
+      const owned = Array.from(activeKeys);
+      activeKeys.clear();
+      for (let i = 0; i < owned.length; i++) {
+        budget.delete("tile", owned[i]);
+      }
+    }
+
+    return {
+      maxTiles,
+
+      getTile(displayList, tileIdx, tileCssW, zoomBucket, theme, lodPolicy, extraOpts) {
+        const T = resolveTheme(theme);
+        const dpr = resolveDevicePixelRatio((extraOpts && extraOpts.dpr) || (lodPolicy && lodPolicy.dpr));
+        const lod = lodPolicy || createLodPolicy("retina", dpr);
+        const accent = (extraOpts && extraOpts.accentColor) || T.accent;
+        const key = `${scopePrefix}${displayList.docId}|${displayList.complete ? 1 : 0}|${displayList.contentStamp || ""}|w${Math.round(tileCssW)}|b${zoomBucket}|t${tileIdx}|${lod.hash()}|${T.themeKey}|${accent}`;
+
+        const cached = budget.get("tile", key);
+        if (cached) {
+          touchKey(key);
+          if (telemetry) telemetry.tileHits++;
+          return { surface: cached, cacheHit: true, rasterMs: 0, key };
+        }
+
+        const bucketZoom = zoomForBucket(zoomBucket);
+        const res = renderRetinaTile(displayList, tileIdx, tileCssW, bucketZoom, T, lod, {
+          ...extraOpts,
+          dpr,
+          accentColor: accent,
+          surfaceFactory,
+        });
+        if (!res) return null;
+
+        if (budget.caps && res.bytes > budget.caps.tile) {
+          releaseCanvasBackingStore(res.surface);
+          return null;
+        }
+
+        while (activeKeys.size >= maxTiles) {
+          const oldest = activeKeys.values().next().value;
+          activeKeys.delete(oldest);
+          budget.delete("tile", oldest);
+        }
+
+        const stored = budget.put("tile", key, res.surface, res.bytes, () => activeKeys.delete(key));
+        if (!stored) return null;
+        activeKeys.add(key);
+        if (telemetry) {
+          telemetry.tileMisses++;
+          telemetry.tileRasterMs = res.rasterMs;
+        }
+        return { surface: res.surface, cacheHit: false, rasterMs: res.rasterMs, key };
+      },
+
+      activeCount() {
+        return activeKeys.size;
+      },
+
+      clear,
+      dispose: clear,
+    };
+  }
+
+  function mountTileRibbon(container, opts) {
+    if (!container || typeof document === "undefined") return null;
+    const o = opts || {};
+    const ownsRegistry = !o.registry;
+    const registry = o.registry || createRegistry();
+    const tileCache = createTileCache(registry, {
+      maxTiles: o.maxTiles || MAX_CACHED_TILES,
+      surfaceFactory: o.surfaceFactory,
+    });
+
+    const MAX_SPACER_PX = 6000000;
+    let displayList = null;
+    let theme = resolveTheme(o.theme);
+    let lodPolicy = o.lodPolicy || createLodPolicy("retina");
+    let accentColor = o.accentColor || theme.accent;
+    let zoom = Math.max(0.15, Math.min(0.85, o.initialZoom || 0.34));
+    let lineWindow = { topLine: 1, bottomLine: 40, totalLines: 1 };
+    let hoverLine = null;
+    let userScrollingUntil = 0;
+    let dragging = false;
+    let prefetchRaf = null;
+    let disposed = false;
+    let lastVisibleTiles = 0;
+    let lastCompositeMs = 0;
+    let spacerHeightPx = 240;
+
+    container.innerHTML = "";
+    const scroller = document.createElement("div");
+    scroller.className = "vz-ribbon-scroll";
+    const spacer = document.createElement("div");
+    spacer.className = "vz-ribbon-spacer";
+    const canvas = document.createElement("canvas");
+    canvas.className = "vz-ribbon-canvas";
+    const hoverTag = document.createElement("div");
+    hoverTag.className = "vz-ribbon-hover-tag";
+    spacer.appendChild(canvas);
+    scroller.appendChild(spacer);
+    container.appendChild(scroller);
+    container.appendChild(hoverTag);
+
+    const ctx = canvas.getContext("2d");
+
+    function getVirtualHeight() {
+      if (!displayList) return 240;
+      const viewH = Math.max(200, scroller.clientHeight || 560);
+      return Math.max(viewH, Math.ceil(displayList.totalBaseH * zoom));
+    }
+
+    function getScrollScale() {
+      const vh = getVirtualHeight();
+      return vh > MAX_SPACER_PX ? vh / MAX_SPACER_PX : 1;
+    }
+
+    function syncSpacer() {
+      const vh = getVirtualHeight();
+      spacerHeightPx = Math.min(MAX_SPACER_PX, vh);
+      spacer.style.height = `${spacerHeightPx}px`;
+    }
+
+    function getViewScrollY() {
+      return scroller.scrollTop * getScrollScale();
+    }
+
+    function setViewScrollY(virtualY) {
+      const scale = getScrollScale();
+      const maxS = Math.max(0, spacerHeightPx - (scroller.clientHeight || 0));
+      scroller.scrollTop = Math.max(0, Math.min(maxS, virtualY / scale));
+    }
+
+    function composite(allowPrefetch) {
+      if (disposed || !displayList || !ctx) return;
+      const viewW = Math.max(120, Math.floor(scroller.clientWidth || 256));
+      const viewH = Math.max(160, Math.floor(scroller.clientHeight || 560));
+      const dpr = resolveDevicePixelRatio(lodPolicy && lodPolicy.dpr);
+      const tw = Math.round(viewW * dpr);
+      const th = Math.round(viewH * dpr);
+      canvas.style.width = `${viewW}px`;
+      canvas.style.height = `${viewH}px`;
+      if (canvas.width !== tw || canvas.height !== th) {
+        canvas.width = tw;
+        canvas.height = th;
+      }
+
+      const t0 = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = theme.isDark ? "#171a22" : "#fcfdff";
+      ctx.fillRect(0, 0, viewW, viewH);
+
+      const bucket = quantizeZoomBucket(zoom);
+      const bucketZoom = zoomForBucket(bucket);
+      const scaleRatio = zoom / bucketZoom;
+      const scrollY = getViewScrollY();
+
+      // Map visible viewport [scrollY, scrollY + viewH] into bucket-space Y
+      const bucketY0 = scrollY / scaleRatio;
+      const bucketY1 = (scrollY + viewH) / scaleRatio;
+      const firstTile = Math.max(0, Math.floor(bucketY0 / TILE_CSS_HEIGHT));
+      const lastTile = Math.max(firstTile, Math.floor(bucketY1 / TILE_CSS_HEIGHT));
+      const maxTileIdx = Math.max(0, Math.ceil((displayList.totalBaseH * bucketZoom) / TILE_CSS_HEIGHT) - 1);
+      const clampedLast = Math.min(maxTileIdx, lastTile);
+
+      let drawnTiles = 0;
+      for (let ti = firstTile; ti <= clampedLast; ti++) {
+        const entry = tileCache.getTile(displayList, ti, viewW, bucket, theme, lodPolicy, { dpr, accentColor });
+        if (!entry || !entry.surface) continue;
+        const destY = ti * TILE_CSS_HEIGHT * scaleRatio - scrollY;
+        const destH = TILE_CSS_HEIGHT * scaleRatio;
+        ctx.drawImage(entry.surface, 0, 0, entry.surface.width, entry.surface.height, 0, destY, viewW, destH);
+        drawnTiles++;
+      }
+      lastVisibleTiles = drawnTiles;
+
+      // Active Reader LineWindow viewport highlight frame
+      if (lineWindow && lineWindow.totalLines > 0) {
+        const vy0 = displayList.lineToY(lineWindow.topLine, zoom) - scrollY;
+        const vy1 = displayList.lineToY(lineWindow.bottomLine, zoom) - scrollY;
+        const vh = Math.max(12, vy1 - vy0);
+        if (vy0 + vh >= 0 && vy0 <= viewH) {
+          ctx.fillStyle = hexAlpha(theme.accent, theme.isDark ? 0.18 : 0.14);
+          ctx.fillRect(1, vy0, viewW - 2, vh);
+          ctx.strokeStyle = theme.accent;
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(1.5, vy0 + 0.5, viewW - 3, Math.max(10, vh - 1));
+        }
+      }
+
+      // Subtle hover hairline
+      if (hoverLine != null) {
+        const hy = displayList.lineToY(hoverLine, zoom) - scrollY;
+        if (hy >= 0 && hy <= viewH) {
+          ctx.fillStyle = hexAlpha(theme.text, 0.35);
+          ctx.fillRect(0, hy, viewW, 1);
+        }
+      }
+
+      lastCompositeMs = (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()) - t0;
+
+      // Schedule 1 overscan tile above and below on next idle frame
+      if (allowPrefetch && typeof requestAnimationFrame === "function") {
+        if (prefetchRaf != null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(prefetchRaf);
+        prefetchRaf = requestAnimationFrame(() => {
+          prefetchRaf = null;
+          if (disposed || !displayList) return;
+          if (firstTile > 0) {
+            tileCache.getTile(displayList, firstTile - 1, viewW, bucket, theme, lodPolicy, { dpr, accentColor });
+          }
+          if (clampedLast + 1 <= maxTileIdx) {
+            tileCache.getTile(displayList, clampedLast + 1, viewW, bucket, theme, lodPolicy, { dpr, accentColor });
+          }
+        });
+      }
+    }
+
+    function jumpFromClientY(clientY) {
+      if (!displayList) return;
+      const r = scroller.getBoundingClientRect();
+      const localY = Math.max(0, Math.min(r.height, clientY - r.top));
+      const virtualY = getViewScrollY() + localY;
+      const ln = Math.max(1, Math.min(displayList.totalLines, Math.round(displayList.yToLine(virtualY, zoom))));
+      if (typeof o.onJumpLine === "function") o.onJumpLine(ln);
+    }
+
+    const onScroll = () => {
+      userScrollingUntil = Date.now() + 500;
+      composite(true);
+    };
+    const onWheel = (ev) => {
+      if (!ev.ctrlKey && !ev.metaKey) return;
+      ev.preventDefault();
+      if (!displayList) return;
+      const r = scroller.getBoundingClientRect();
+      const localY = Math.max(0, Math.min(r.height, ev.clientY - r.top));
+      const anchorLine = displayList.yToLine(getViewScrollY() + localY, zoom);
+      const factor = ev.deltaY < 0 ? 1.18 : 1 / 1.18;
+      const nextZoom = Math.max(0.15, Math.min(0.85, zoom * factor));
+      if (Math.abs(nextZoom - zoom) < 0.002) return;
+      zoom = nextZoom;
+      syncSpacer();
+      const newAnchorY = displayList.lineToY(anchorLine, zoom);
+      setViewScrollY(newAnchorY - localY);
+      composite(true);
+      if (typeof o.onZoomChange === "function") o.onZoomChange(zoom);
+    };
+    const onMouseDown = (ev) => {
+      if (ev.button !== 0) return;
+      dragging = true;
+      jumpFromClientY(ev.clientY);
+    };
+    const onMouseMove = (ev) => {
+      if (!displayList) return;
+      const r = scroller.getBoundingClientRect();
+      const localY = ev.clientY - r.top;
+      if (dragging) {
+        jumpFromClientY(ev.clientY);
+      }
+      if (localY >= 0 && localY <= r.height && ev.clientX >= r.left && ev.clientX <= r.right) {
+        const ln = Math.max(1, Math.min(displayList.totalLines, Math.round(displayList.yToLine(getViewScrollY() + localY, zoom))));
+        hoverTag.style.top = `${Math.max(4, Math.min(r.height - 20, localY - 9))}px`;
+        if (!hoverTag.classList.contains("is-vis")) hoverTag.classList.add("is-vis");
+        if (ln !== hoverLine) {
+          hoverLine = ln;
+          hoverTag.textContent = `L${ln.toLocaleString()}`;
+          composite(false);
+        }
+      }
+    };
+    const onMouseLeave = () => {
+      hoverTag.classList.remove("is-vis");
+      if (hoverLine !== null) {
+        hoverLine = null;
+        composite(false);
+      }
+    };
+    const onMouseUp = () => {
+      dragging = false;
+    };
+
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    scroller.addEventListener("wheel", onWheel, { passive: false });
+    scroller.addEventListener("mousedown", onMouseDown);
+    scroller.addEventListener("mousemove", onMouseMove);
+    scroller.addEventListener("mouseleave", onMouseLeave);
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("mouseup", onMouseUp);
+    }
+
+    return {
+      setDoc(dl, docOpts) {
+        if (disposed) return;
+        const sameDoc = displayList && dl && displayList.docId === dl.docId && displayList.contentStamp === dl.contentStamp;
+        displayList = dl || null;
+        if (docOpts && docOpts.accentColor) accentColor = docOpts.accentColor;
+        if (docOpts && docOpts.theme) theme = resolveTheme(docOpts.theme);
+        if (docOpts && docOpts.lodPolicy) lodPolicy = docOpts.lodPolicy;
+        if (!displayList) {
+          this.cancelPending();
+          hoverLine = null;
+          hoverTag.classList.remove("is-vis");
+          lastVisibleTiles = 0;
+          syncSpacer();
+          scroller.scrollTop = 0;
+          if (ctx) {
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.clearRect(0, 0, canvas.width || 0, canvas.height || 0);
+          }
+          return;
+        }
+        syncSpacer();
+        if (!sameDoc) scroller.scrollTop = 0;
+        composite(true);
+      },
+
+      setZoom(nextZoom, anchorLine) {
+        if (disposed) return;
+        const clamped = Math.max(0.15, Math.min(0.85, nextZoom || 0.34));
+        const anchor =
+          anchorLine != null
+            ? anchorLine
+            : displayList
+              ? displayList.yToLine(getViewScrollY() + (scroller.clientHeight || 400) * 0.35, zoom)
+              : 1;
+        zoom = clamped;
+        syncSpacer();
+        if (displayList) {
+          setViewScrollY(displayList.lineToY(anchor, zoom) - (scroller.clientHeight || 400) * 0.35);
+        }
+        composite(true);
+      },
+
+      getZoom() {
+        return zoom;
+      },
+
+      setLodPolicy(policy) {
+        if (disposed) return;
+        lodPolicy = policy || createLodPolicy("retina");
+        composite(true);
+      },
+
+      setTheme(nextTheme, nextAccent) {
+        if (disposed) return;
+        theme = resolveTheme(nextTheme);
+        if (nextAccent) accentColor = nextAccent;
+        composite(true);
+      },
+
+      setLineWindow(win) {
+        if (disposed) return;
+        lineWindow = win || lineWindow;
+        if (displayList && Date.now() > userScrollingUntil && !dragging) {
+          const vy0 = displayList.lineToY(lineWindow.topLine, zoom);
+          const vy1 = displayList.lineToY(lineWindow.bottomLine, zoom);
+          const viewH = scroller.clientHeight || 500;
+          const curY = getViewScrollY();
+          if (vy0 < curY + 12 || vy1 > curY + viewH - 12) {
+            setViewScrollY(vy0 - viewH * 0.25);
+          }
+        }
+        composite(false);
+      },
+
+      resize() {
+        if (disposed) return;
+        syncSpacer();
+        composite(true);
+      },
+
+      getTelemetry() {
+        return {
+          zoom,
+          zoomBucket: quantizeZoomBucket(zoom),
+          visibleTiles: lastVisibleTiles,
+          cachedTiles: tileCache.activeCount(),
+          lastCompositeMs,
+          virtualHeight: getVirtualHeight(),
+        };
+      },
+
+      cancelPending() {
+        if (prefetchRaf != null && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(prefetchRaf);
+        }
+        prefetchRaf = null;
+        dragging = false;
+      },
+
+      dispose() {
+        if (disposed) return;
+        disposed = true;
+        this.cancelPending();
+        scroller.removeEventListener("scroll", onScroll);
+        scroller.removeEventListener("wheel", onWheel);
+        scroller.removeEventListener("mousedown", onMouseDown);
+        scroller.removeEventListener("mousemove", onMouseMove);
+        scroller.removeEventListener("mouseleave", onMouseLeave);
+        if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+          window.removeEventListener("mouseup", onMouseUp);
+        }
+        tileCache.dispose();
+        if (ownsRegistry) registry.dispose();
+        releaseCanvasBackingStore(canvas);
+        displayList = null;
+        if (scroller.parentNode) scroller.parentNode.removeChild(scroller);
+        if (hoverTag.parentNode) hoverTag.parentNode.removeChild(hoverTag);
+      },
+
+      destroy() {
+        this.dispose();
+      },
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 11. VIZDOC REGISTRY (SHARED CACHE, BUDGET, ATLAS & TELEMETRY COORDINATOR)
+  // ---------------------------------------------------------------------------
+  function createRegistry(opts) {
+    const budget = createSurfaceBudget(opts && opts.budgetLimits);
+    const maxDisplayLists = (opts && opts.maxDisplayLists) || MAX_DISPLAY_LISTS;
+    const displayLists = new Map();
+    const fitGeoms = new Map();
+    const telemetry = {
+      displayListHits: 0,
+      displayListMisses: 0,
+      lastParseMs: 0,
+      fitRasterMs: 0,
+      fitHits: 0,
+      fitMisses: 0,
+      tileRasterMs: 0,
+      tileHits: 0,
+      tileMisses: 0,
+      atlasRasterMs: 0,
+      atlasHits: 0,
+      atlasMisses: 0,
+    };
+    const atlas = createCardAtlas(budget, telemetry, opts && opts.atlasOpts);
+
+    function getDisplayList(docDesc, rawText) {
+      const id = docDesc && docDesc.id != null ? String(docDesc.id) : String((docDesc && (docDesc.p || docDesc.path || docDesc.n || docDesc.name)) || "doc");
+      const stamp = computeContentStamp(docDesc, rawText);
+      const key = `${id}|${stamp}`;
+
+      const cached = displayLists.get(key);
+      if (cached) {
+        displayLists.delete(key);
+        displayLists.set(key, cached);
+        telemetry.displayListHits++;
+        return cached;
+      }
+
+      const dl = buildDisplayList(docDesc, rawText, stamp);
+      telemetry.displayListMisses++;
+      telemetry.lastParseMs = dl.parseMs;
+
+      while (displayLists.size >= maxDisplayLists) {
+        const oldest = displayLists.keys().next().value;
+        displayLists.delete(oldest);
+      }
+      displayLists.set(key, dl);
+      return dl;
+    }
+
+    return {
+      budget,
+      telemetry,
+      atlas,
+      _fitGeoms: fitGeoms,
+      getDisplayList,
+
+      getAtlas() {
+        return atlas;
+      },
+
+      getTelemetry() {
+        return {
+          ...telemetry,
+          displayListCount: displayLists.size,
+          atlas: atlas.stats(),
+          budget: budget.stats(),
+        };
+      },
+
+      clear() {
+        displayLists.clear();
+        fitGeoms.clear();
+        atlas.invalidate();
+        budget.clearAll();
+      },
+
+      dispose() {
+        atlas.dispose();
+        displayLists.clear();
+        fitGeoms.clear();
+        budget.dispose();
+      },
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // PUBLIC EXPORT (Browser global window.VizDoc + Node CommonJS module.exports)
+  // ---------------------------------------------------------------------------
+  const VizDoc = {
+    SCHEMA_VERSION,
+    TEXT_NODE_MAX_LENGTH,
+    SYNTAX_HIGHLIGHT_MAX_BYTES,
+    MARKDOWN_SECTION_LINES,
+    TILE_CSS_HEIGHT,
+    MAX_CACHED_TILES,
+    MAX_DISPLAY_LISTS,
+    DEFAULT_BUDGET_LIMITS,
+    MIP_STEPS,
+    ZOOM_BUCKET_RATIO,
+    ELEMENT_CLASSES,
+    LOD_PRESETS,
+    TINT,
+    metrics: sharedMetrics,
+    createLodPolicy,
+    createTextMetricsCache,
+    createDrawBatch,
+    createSurfaceBudget,
+    createCardAtlas,
+    renderFitStrip,
+    renderRetinaTile,
+    createTileCache,
+    mountTileRibbon,
+    buildDisplayList,
+    createRegistry,
+    quantizeZoomBucket,
+    zoomForBucket,
+    selectMipStep,
+    splitTextChunks,
+    groupMarkdownSections,
+  };
+
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = VizDoc;
+  }
+  if (typeof window !== "undefined") {
+    window.VizDoc = VizDoc;
+  }
+})(typeof globalThis !== "undefined" ? globalThis : typeof window !== "undefined" ? window : this);

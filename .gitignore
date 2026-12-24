@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[codz]
+*$py.class
+*.egg-info/
+.venv/
+python/.venv/
+.pytest_cache/
+python/.pytest_cache/
+.ruff_cache/
+python/.ruff_cache/
+.mypy_cache/
+
+# Node / TypeScript
+node_modules/
+typescript/node_modules/
+
+# Generated artifacts and demo outputs
+/dist/
+python/dist/
+typescript/dist/
+/fixtures/
+/*.html
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo

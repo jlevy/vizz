@@ -1,0 +1,26 @@
+[plugin]
+id = "vizdoc"
+name = "VizDoc Multi-Scale Ribbon"
+version = "0.1.0"
+description = "Retina-resolution multi-scale document ribbon (L3 TileRibbon) over vizdoc-ir/1."
+entry = "index.js"
+styles = "styles.css"
+extra_scripts = ["vizdoc.js"]
+
+[[view]]
+kind = "markdown"
+id = "vizdoc-ribbon"
+label = "Ribbon"
+order = 40
+
+[[view]]
+kind = "source"
+id = "vizdoc-ribbon"
+label = "Ribbon"
+order = 40
+
+[[view]]
+kind = "structured"
+id = "vizdoc-ribbon"
+label = "Ribbon"
+order = 40

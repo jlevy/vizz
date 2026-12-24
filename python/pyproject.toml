@@ -1,0 +1,78 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "vizz"
+version = "0.1.0"
+description = "Multi-scale Retina document rendering (VizDoc) and codebase/Lean 4 visualization atlases"
+readme = "README.md"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+authors = [{ name = "Joshua Levy" }]
+keywords = ["visualization", "codebase", "lean4", "vizdoc", "canvas", "fdu"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Visualization",
+    "Typing :: Typed",
+]
+dependencies = [
+    "fdu>=0.8.0",
+]
+
+[project.scripts]
+vizz = "vizz.cli:main"
+
+[project.urls]
+Repository = "https://github.com/jlevy/vizz"
+
+[dependency-groups]
+build = [
+    "hatchling==1.33.0",
+]
+dev = [
+    "basedpyright==1.39.9",
+    "pytest==9.1.1",
+    "ruff==0.16.1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/vizz"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"../typescript/src" = "vizz/web"
+
+[tool.pytest.ini_options]
+addopts = ["--strict-config", "--strict-markers"]
+testpaths = ["tests"]
+tmp_path_retention_policy = "failed"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["B", "E4", "E7", "E9", "F", "I", "RUF", "SIM", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["vizz", "tests"]
+
+[tool.basedpyright]
+pythonVersion = "3.12"
+typeCheckingMode = "strict"
+include = ["src", "tests"]
+extraPaths = ["src", "."]
+reportIgnoreCommentWithoutRule = "error"
+reportUnnecessaryTypeIgnoreComment = "error"
+reportAny = false
+reportExplicitAny = false
+reportMissingTypeStubs = true
+reportPrivateUsage = false
+reportUnusedFunction = false
