@@ -14,6 +14,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, cast
 
+from vizz import profiles
 from vizz.git_history import collect_git_history
 from vizz.git_history import sanitized_git_env as sanitized_git_env
 from vizz.graph_analysis import BowtieWatershedResult, compute_bowtie_watershed
@@ -638,6 +639,7 @@ def build_fdu_real_dataset(
     *,
     fixtures_dir: Path = FIXTURES,
     repo_root: Path = REPO_ROOT,
+    profile_id: str = "auto",
 ) -> dict[str, Any]:
     doc: dict[str, Any] = json.loads((fixtures_dir / fixture_name).read_text(encoding="utf-8"))
     nodes: list[dict[str, Any]] = doc["nodes"]
@@ -787,9 +789,27 @@ def build_fdu_real_dataset(
         },
     }
 
+    raw_paths = [str(n.get("path", "")) for n in file_nodes]
+    use_fdu_taxonomy = profile_id == "auto" and any(
+        p.startswith(("crates/fdu-core/", "fdu-core/")) for p in raw_paths
+    )
+    if use_fdu_taxonomy:
+        detected_profile_id = "rust_workspace"
+
+        def classify_sub(rel_p: str) -> str:
+            return _classify_fdu_subsystem(rel_p, is_crates_only)
+    else:
+        resolved_tax = profiles.resolve_taxonomy(raw_paths, profile_id=profile_id)
+        detected_profile_id = resolved_tax.profile.id
+        sub_meta = resolved_tax.groups
+        zones = resolved_tax.zones
+
+        def classify_sub(rel_p: str) -> str:
+            return resolved_tax.profile.classify_path(rel_p)
+
     file_nodes.sort(
         key=lambda n: (
-            _classify_fdu_subsystem(n.get("path", ""), is_crates_only),
+            classify_sub(n.get("path", "")),
             n.get("path", ""),
         )
     )
@@ -877,7 +897,7 @@ def build_fdu_real_dataset(
 
     for i, fn in enumerate(file_nodes):
         rel = fn.get("path", fn["name"])
-        sub = _classify_fdu_subsystem(rel, is_crates_only)
+        sub = classify_sub(rel)
         used_subs.add(sub)
         ft = fn.get("classification", {}).get("file_type") or "other"
         fam = classify_mb_family(rel, ft)
@@ -990,6 +1010,7 @@ def build_fdu_real_dataset(
     return {
         "id": ds_id,
         "title": title,
+        "profile": detected_profile_id,
         "isDag": False,
         "timeSpan": {"minTs": min_ts, "maxTs": max_ts},
         "kindLabels": ["Type / Struct / Trait", "Impl / Mod", "Fn / Method", "Constant", "Test Fn"],
@@ -1912,6 +1933,7 @@ def build_all(
     *,
     fixtures_dir: Path = FIXTURES,
     repo_root: Path = REPO_ROOT,
+    profile_id: str = "auto",
 ) -> dict[str, Any]:
     git_hist = _collect_git_history(repo_root)
     repo_name = repo_root.resolve().name or "Repository"

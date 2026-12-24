@@ -84,6 +84,7 @@ jobs:
             typescript/tests/test_vizdoc.mjs \
             typescript/tests/test_viz_canvas.mjs \
             typescript/tests/test_atlas_shell.mjs \
+            typescript/tests/test_plate_registry.mjs \
             typescript/tests/test_code_river.mjs \
             typescript/tests/test_tooltip_dock.mjs \
             typescript/tests/test_canvas_motion.mjs

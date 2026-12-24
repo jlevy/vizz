@@ -52,6 +52,7 @@ REQUIRED_WHEEL_MODULES: tuple[str, ...] = (
     "vizz/fdu_graph.py",
     "vizz/git_history.py",
     "vizz/graph_analysis.py",
+    "vizz/profiles.py",
 )
 
 REQUIRED_WHEEL_WEB_ASSETS: tuple[str, ...] = (
@@ -59,6 +60,7 @@ REQUIRED_WHEEL_WEB_ASSETS: tuple[str, ...] = (
     "vizz/web/vizdoc.js",
     "vizz/web/viz_canvas.js",
     "vizz/web/atlas_shell.js",
+    "vizz/web/plate_registry.js",
     "vizz/web/code_river.js",
     "vizz/web/tooltip_dock.js",
     "vizz/web/canvas_motion.js",
