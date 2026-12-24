@@ -3,9 +3,9 @@ type: is
 id: is-01mamkfzcbes7rkkhaqrh84e0a
 title: "Phase 2.2: Split atlas.css and unify atlas_app.js + mathlib4_app.js into shared app shell"
 kind: task
-status: in_progress
+status: closed
 priority: 1
-version: 5
+version: 6
 delegate: antigravity-c080debd@spud10.local
 labels: []
 dependencies:
@@ -16,9 +16,14 @@ dependencies:
 parent_id: is-01mamkfyp3w4wwyxx3bppm5swt
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-24T18:02:28.619Z
-updated_at: 2026-12-24T20:33:29.527Z
+updated_at: 2026-12-24T21:21:25.751Z
 started_at: 2026-12-24T19:23:39.071Z
+closed_at: 2026-12-24T21:21:25.751Z
+close_reason: "Merged PR #4 into main (1110163)"
+resolution: null
+duplicate_of: null
 ---
 Split atlas.css into tokens/layout/components and unify duplicated modal, reader, playback, dock, and theme logic between atlas_app.js and mathlib4_app.js into a shared shell. Migrated from fdu-f04i.
 

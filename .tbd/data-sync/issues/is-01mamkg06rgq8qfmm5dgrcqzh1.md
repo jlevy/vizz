@@ -3,18 +3,23 @@ type: is
 id: is-01mamkg06rgq8qfmm5dgrcqzh1
 title: "Phase 2.4: Add vizz serve local HTTP server with on-demand file loading and browser launcher"
 kind: feature
-status: in_progress
+status: closed
 priority: 2
-version: 3
+version: 4
 delegate: antigravity-c080debd@spud10.local
 labels: []
 dependencies: []
 parent_id: is-01mamkfyp3w4wwyxx3bppm5swt
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-24T18:02:29.463Z
-updated_at: 2026-12-24T20:33:28.966Z
+updated_at: 2026-12-24T21:21:23.963Z
 started_at: 2026-12-24T19:23:38.503Z
+closed_at: 2026-12-24T21:21:23.963Z
+close_reason: "Merged PR #2 into main (1110163)"
+resolution: null
+duplicate_of: null
 ---
 Implement vizz serve <path> so users can launch interactive visualizations directly in a local web browser from the CLI with on-demand file content/archive streaming rather than embedding everything upfront into a static HTML blob.
 
