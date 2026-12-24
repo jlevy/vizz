@@ -5,7 +5,7 @@ title: "Phase 2.3: Integrate fdu (>=0.8.0) native prepare_graph (fdu.graph/1) ad
 kind: task
 status: in_progress
 priority: 1
-version: 3
+version: 4
 delegate: antigravity-c080debd@spud10.local
 labels: []
 dependencies:
@@ -15,7 +15,11 @@ parent_id: is-01mamkfyp3w4wwyxx3bppm5swt
 hold: null
 hold_until: null
 created_at: 2026-12-24T18:02:28.967Z
-updated_at: 2026-12-24T18:27:00.119Z
+updated_at: 2026-12-24T20:33:28.689Z
 started_at: 2026-12-24T18:27:00.116Z
 ---
 Use fdu.prepare_graph() directly alongside fdu.report() so vizz consumes native Rust multi-language symbol and import graphs from fdu>=0.8.0 rather than relying solely on regex/AST spike extractors.
+
+## Notes
+
+Draft PR #1 (Stack #5, head 5f90d98): native fdu>=0.8.0 prepare_graph/report adapter, senior correctness review + addressing pass complete, 7/7 CI green, ready for merge confirmation.
