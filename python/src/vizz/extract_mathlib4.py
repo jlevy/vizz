@@ -27,28 +27,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from vizz.atlas_data import sanitized_git_env
 from vizz.atomic_write import write_text_atomic
-
-
-def _safe_git_prefix(repo_root: Path) -> list[str]:
-    """Build hardened git CLI prefix blocking untrusted repository .git/config hooks
-    and disabling C-style octal path quoting for non-ASCII filenames."""
-    return [
-        "git",
-        "--no-pager",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.quotepath=false",
-        "-c",
-        "log.showSignature=false",
-        "-c",
-        "diff.external=",
-        "-C",
-        str(repo_root),
-    ]
-
+from vizz.git_history import safe_git_prefix as _safe_git_prefix
+from vizz.git_history import sanitized_git_env
+from vizz.graph_analysis import tarjan_scc
 
 # 6 Macro Mathematical Continents grouping all 32 Mathlib domains + companions
 CONTINENTS: list[dict[str, Any]] = [
@@ -917,55 +899,13 @@ def extract_mathlib4(repo_root: Path, out_json: Path, max_embed_files: int = 180
         downstream_mask.clear()
     else:
         # Iterative Tarjan SCC condensation so import cycles still yield exact depth & watersheds
-        index_counter = 0
-        indices = [-1] * n_files
-        lowlink = [0] * n_files
-        on_stack = [False] * n_files
-        tarjan_stack: list[int] = []
-        sccs: list[list[int]] = []
+        sccs = tarjan_scc(n_files, out_adj)
         scc_of = [-1] * n_files
-
-        for start_v in range(n_files):
-            if indices[start_v] != -1:
-                continue
-            call_stack: list[tuple[int, int]] = [(start_v, 0)]
-            indices[start_v] = lowlink[start_v] = index_counter
-            index_counter += 1
-            tarjan_stack.append(start_v)
-            on_stack[start_v] = True
-            while call_stack:
-                v, ei = call_stack[-1]
-                if ei < len(out_adj[v]):
-                    call_stack[-1] = (v, ei + 1)
-                    w = out_adj[v][ei]
-                    if indices[w] == -1:
-                        indices[w] = lowlink[w] = index_counter
-                        index_counter += 1
-                        tarjan_stack.append(w)
-                        on_stack[w] = True
-                        call_stack.append((w, 0))
-                    elif on_stack[w]:
-                        if indices[w] < lowlink[v]:
-                            lowlink[v] = indices[w]
-                else:
-                    call_stack.pop()
-                    if call_stack:
-                        parent = call_stack[-1][0]
-                        if lowlink[v] < lowlink[parent]:
-                            lowlink[parent] = lowlink[v]
-                    if lowlink[v] == indices[v]:
-                        cid = len(sccs)
-                        comp: list[int] = []
-                        while True:
-                            w = tarjan_stack.pop()
-                            on_stack[w] = False
-                            scc_of[w] = cid
-                            comp.append(w)
-                            if w == v:
-                                break
-                        if len(comp) > 1:
-                            cycle_files += len(comp)
-                        sccs.append(comp)
+        for cid, comp in enumerate(sccs):
+            if len(comp) > 1:
+                cycle_files += len(comp)
+            for u in comp:
+                scc_of[u] = cid
 
         n_scc = len(sccs)
         scc_out: list[set[int]] = [set() for _ in range(n_scc)]
