@@ -62,52 +62,107 @@
     }
   }
 
-  function applyHiDpiTransform(ctx, dpr, resized) {
+  function prepareOffscreenForBasePaint(ctx, physW, physH, dpr, resized) {
+    const canClear = typeof ctx.clearRect === "function";
     if (typeof ctx.setTransform === "function") {
+      if (canClear) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, physW, physH);
+      }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    } else if (typeof ctx.scale === "function") {
-      if (typeof ctx.resetTransform === "function") {
-        ctx.resetTransform();
-        ctx.scale(dpr, dpr);
-      } else if (resized) {
+    } else if (typeof ctx.resetTransform === "function") {
+      ctx.resetTransform();
+      if (canClear) {
+        ctx.clearRect(0, 0, physW, physH);
+      }
+      if (typeof ctx.scale === "function") {
         ctx.scale(dpr, dpr);
       }
+    } else {
+      if (resized && typeof ctx.scale === "function") {
+        ctx.scale(dpr, dpr);
+      }
+      if (canClear) {
+        ctx.clearRect(0, 0, physW / dpr, physH / dpr);
+      }
+    }
+  }
+
+  function releaseSurface(surface) {
+    if (!surface) return;
+    try {
+      surface.width = 0;
+      surface.height = 0;
+    } catch (_err) {
+      // Ignore read-only surface properties in mocks.
     }
   }
 
   // ── Deterministic Cache Key Builders ──────────────────────────────────────
 
   /**
-   * Default deterministic layout cache key derived from `(data.id, dims.w, dims.h, state.layoutKey)`.
+   * Default deterministic layout cache key derived from `(data.id, data.revision, dims.w, dims.h,
+   * state.layoutKey)` encoded as tagged JSON tuples to prevent delimiter collisions.
    * When `data` is an object without `.id`, falls back to a WeakMap object-identity token so
    * repeated hover frames on the same data object hit the cache while replacing `data` invalidates.
    */
   function defaultLayoutKey(data, state, dims) {
-    let dataKey = "";
-    if (data != null) {
-      if (typeof data === "object") {
-        if (data.id != null) {
-          dataKey = String(data.id);
-          if (data.revision != null) {
-            dataKey += ":" + String(data.revision);
-          }
-        } else {
-          dataKey = "@ref:" + String(getObjectId(data));
-        }
+    let dataTag;
+    if (data === null) {
+      dataTag = ["null"];
+    } else if (data === undefined) {
+      dataTag = ["undef"];
+    } else if (typeof data === "object") {
+      if (data.id != null) {
+        dataTag = [
+          "id",
+          String(data.id),
+          data.revision != null ? String(data.revision) : null,
+        ];
       } else {
-        dataKey = String(data);
+        dataTag = ["ref", getObjectId(data)];
       }
+    } else {
+      dataTag = ["prim", typeof data, String(data)];
     }
     const w = dims && Number.isFinite(dims.w) ? dims.w : 0;
     const h = dims && Number.isFinite(dims.h) ? dims.h : 0;
     const stateKey =
-      state && typeof state === "object" && state.layoutKey != null ? String(state.layoutKey) : "";
-    return JSON.stringify([dataKey, w, h, stateKey]);
+      state && typeof state === "object" && state.layoutKey != null
+        ? ["set", String(state.layoutKey)]
+        : ["unset"];
+    return JSON.stringify([dataTag, w, h, stateKey]);
+  }
+
+  function serializePalValue(val) {
+    if (val === undefined) return undefined;
+    if (val === null) return null;
+    const t = typeof val;
+    if (t === "string" || t === "boolean") return val;
+    if (t === "number") return Number.isFinite(val) ? val : String(val);
+    if (Array.isArray(val)) {
+      const arr = [];
+      for (let i = 0; i < val.length; i++) {
+        const item = val[i];
+        const it = typeof item;
+        if (item === null || item === undefined) {
+          arr.push(null);
+        } else if (it === "string" || it === "boolean") {
+          arr.push(item);
+        } else if (it === "number") {
+          arr.push(Number.isFinite(item) ? item : String(item));
+        }
+      }
+      return arr;
+    }
+    return undefined;
   }
 
   /**
-   * Default deterministic palette cache key capturing explicit `palKey`/`key` overrides,
-   * light/dark polarity (`isDark`), and primary theme surface/accent tokens.
+   * Default deterministic palette cache key honoring explicit `palKey`/`key` overrides and
+   * otherwise serializing all own enumerable primitive and flat primitive-array tokens in
+   * sorted key order (covering all AtlasShell.readPalette() tokens while skipping functions
+   * and nested objects).
    */
   function defaultPalKey(pal) {
     if (pal == null) return "";
@@ -115,13 +170,16 @@
     if (typeof pal !== "object") return String(pal);
     if (pal.palKey != null) return String(pal.palKey);
     if (pal.key != null) return String(pal.key);
-    return JSON.stringify([
-      pal.isDark ? "dark" : "light",
-      typeof pal.surface === "string" ? pal.surface : "",
-      typeof pal.bg === "string" ? pal.bg : "",
-      typeof pal.accent === "string" ? pal.accent : "",
-      typeof pal.text === "string" ? pal.text : "",
-    ]);
+    const keys = Object.keys(pal).sort(asciiCompare);
+    const pairs = [];
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const serialized = serializePalValue(pal[k]);
+      if (serialized !== undefined) {
+        pairs.push([k, serialized]);
+      }
+    }
+    return JSON.stringify(pairs);
   }
 
   // ── Built-In Default Plate Metadata Catalog (13 Atlas + 6 Mathlib4) ───────
@@ -406,9 +464,9 @@
     }
 
     if (typeof def.id !== "string") {
-      throw new TypeError("Plate \"id\" must be a non-empty string.");
+      throw new TypeError('Plate "id" must be a non-empty string.');
     }
-    const id = def.id.trim();
+    const id = def.id;
     if (!id || !ID_RE.test(id)) {
       throw new TypeError(
         `Invalid plate id "${def.id}": must match ${ID_RE.toString()} (1-64 chars, no whitespace).`
@@ -530,14 +588,24 @@
     return actual === expected;
   }
 
+  /**
+   * Match a plate's `supportedProfiles` against a single profile ID or array of profile IDs.
+   * Empty string / null / undefined at top level means unfiltered; inside an array filter,
+   * empty strings are ignored so `list({ profile: [""] })` matches no plates rather than all.
+   */
   function matchesProfile(supportedProfiles, profile) {
     if (profile === undefined || profile === null || profile === "") return true;
     if (Array.isArray(profile)) {
       for (let i = 0; i < profile.length; i++) {
-        if (matchesProfile(supportedProfiles, profile[i])) return true;
+        const entry = profile[i];
+        if (typeof entry !== "string" || entry === "") continue;
+        if (supportedProfiles.includes("*") || supportedProfiles.includes(entry)) {
+          return true;
+        }
       }
       return false;
     }
+    if (typeof profile !== "string") return false;
     return supportedProfiles.includes("*") || supportedProfiles.includes(profile);
   }
 
@@ -546,6 +614,35 @@
   }
 
   function stubPaintBase() {}
+
+  function populateDefaultDescriptors(target, opts) {
+    const o = opts && typeof opts === "object" ? opts : {};
+    const impls =
+      o.implementations && typeof o.implementations === "object" ? o.implementations : null;
+    const replace = !!o.replace;
+    const registered = [];
+    for (let i = 0; i < DEFAULT_PLATE_DESCRIPTORS.length; i++) {
+      const meta = DEFAULT_PLATE_DESCRIPTORS[i];
+      const impl =
+        impls && Object.prototype.hasOwnProperty.call(impls, meta.id) ? impls[meta.id] : null;
+      const entry = target.register(
+        {
+          ...meta,
+          supportedProfiles: [...meta.supportedProfiles],
+          computeLayout:
+            impl && impl.computeLayout !== undefined ? impl.computeLayout : stubComputeLayout,
+          paintBase: impl && impl.paintBase !== undefined ? impl.paintBase : stubPaintBase,
+          paintOverlay: impl && impl.paintOverlay !== undefined ? impl.paintOverlay : undefined,
+          hitTest: impl && impl.hitTest !== undefined ? impl.hitTest : undefined,
+          onClick: impl && impl.onClick !== undefined ? impl.onClick : undefined,
+          layoutKey: impl && impl.layoutKey !== undefined ? impl.layoutKey : undefined,
+        },
+        { replace }
+      );
+      registered.push(entry);
+    }
+    return registered;
+  }
 
   // ── Plate Registry ────────────────────────────────────────────────────────
 
@@ -608,31 +705,7 @@
     }
 
     function registerDefaultDescriptors(opts) {
-      const o = opts && typeof opts === "object" ? opts : {};
-      const impls =
-        o.implementations && typeof o.implementations === "object" ? o.implementations : null;
-      const replace = !!o.replace;
-      const registered = [];
-      for (let i = 0; i < DEFAULT_PLATE_DESCRIPTORS.length; i++) {
-        const meta = DEFAULT_PLATE_DESCRIPTORS[i];
-        const impl =
-          impls && Object.prototype.hasOwnProperty.call(impls, meta.id) ? impls[meta.id] : null;
-        const entry = register(
-          {
-            ...meta,
-            supportedProfiles: [...meta.supportedProfiles],
-            computeLayout: impl && impl.computeLayout ? impl.computeLayout : stubComputeLayout,
-            paintBase: impl && impl.paintBase ? impl.paintBase : stubPaintBase,
-            paintOverlay: impl && impl.paintOverlay ? impl.paintOverlay : undefined,
-            hitTest: impl && impl.hitTest ? impl.hitTest : undefined,
-            onClick: impl && impl.onClick ? impl.onClick : undefined,
-            layoutKey: impl && impl.layoutKey ? impl.layoutKey : undefined,
-          },
-          { replace }
-        );
-        registered.push(entry);
-      }
-      return registered;
+      return populateDefaultDescriptors({ register }, opts);
     }
 
     return {
@@ -650,10 +723,22 @@
   /**
    * Populate an existing registry (or create a fresh one when omitted) with all 19 built-in
    * plate metadata descriptors (13 Deep Code & Lean Atlas + 6 Mathlib4 plates).
+   * Supports both `registerDefaultDescriptors(registry, opts)` and single-argument
+   * `registerDefaultDescriptors(opts)`.
    */
-  function registerDefaultDescriptors(registry, opts) {
-    const target = registry && typeof registry.register === "function" ? registry : createPlateRegistry();
-    target.registerDefaultDescriptors(opts);
+  function registerDefaultDescriptors(registryOrOpts, opts) {
+    if (registryOrOpts && typeof registryOrOpts.register === "function") {
+      populateDefaultDescriptors(registryOrOpts, opts);
+      return registryOrOpts;
+    }
+    const target = createPlateRegistry();
+    const resolvedOpts =
+      opts !== undefined
+        ? opts
+        : registryOrOpts != null && typeof registryOrOpts === "object"
+          ? registryOrOpts
+          : undefined;
+    populateDefaultDescriptors(target, resolvedOpts);
     return target;
   }
 
@@ -693,13 +778,16 @@
     const surfaceFactory =
       o.surfaceFactory ||
       ((physW, physH) => {
-        if (typeof document === "undefined" || typeof document.createElement !== "function") {
-          return null;
+        if (typeof document !== "undefined" && typeof document.createElement === "function") {
+          const c = document.createElement("canvas");
+          c.width = physW;
+          c.height = physH;
+          return c;
         }
-        const c = document.createElement("canvas");
-        c.width = physW;
-        c.height = physH;
-        return c;
+        if (typeof OffscreenCanvas === "function") {
+          return new OffscreenCanvas(physW, physH);
+        }
+        return null;
       });
 
     const layoutKeyFn = o.layoutKey || plateDef.layoutKey || defaultLayoutKey;
@@ -711,7 +799,6 @@
     let cachedLayoutKey = null;
     let cachedBaseKey = null;
     let baseSurface = null;
-    let baseCtx = null;
 
     const stats = {
       layoutHits: 0,
@@ -724,17 +811,28 @@
 
     function acquireOffscreen(physW, physH, cssW, cssH, dpr) {
       if (baseSurface) {
-        const resized = baseSurface.width !== physW || baseSurface.height !== physH;
-        if (baseSurface.width !== physW) baseSurface.width = physW;
-        if (baseSurface.height !== physH) baseSurface.height = physH;
-        const ctx2d =
-          typeof baseSurface.getContext === "function" ? baseSurface.getContext("2d") : null;
-        if (!ctx2d) {
-          baseCtx = null;
-          return null;
+        let resized = false;
+        let ctx2d = null;
+        try {
+          const probe =
+            typeof baseSurface.getContext === "function" ? baseSurface.getContext("2d") : null;
+          if (probe) {
+            resized = baseSurface.width !== physW || baseSurface.height !== physH;
+            if (baseSurface.width !== physW) baseSurface.width = physW;
+            if (baseSurface.height !== physH) baseSurface.height = physH;
+            ctx2d = resized ? baseSurface.getContext("2d") : probe;
+          }
+        } catch (_err) {
+          ctx2d = null;
         }
-        baseCtx = ctx2d;
-        return { surface: baseSurface, ctx: ctx2d, resized };
+        if (ctx2d) {
+          return { surface: baseSurface, ctx: ctx2d, resized };
+        }
+        // Mid-lifecycle context loss or surface error: zero backing store immediately
+        // to avoid VRAM leaks and clear baseSurface so a fresh surface can be acquired.
+        releaseSurface(baseSurface);
+        baseSurface = null;
+        cachedBaseKey = null;
       }
 
       let surface = null;
@@ -746,22 +844,22 @@
       if (!surface || typeof surface.getContext !== "function") {
         return null;
       }
-      if (surface.width !== physW) surface.width = physW;
-      if (surface.height !== physH) surface.height = physH;
 
-      const ctx2d = surface.getContext("2d");
+      let ctx2d = null;
+      try {
+        if (surface.width !== physW) surface.width = physW;
+        if (surface.height !== physH) surface.height = physH;
+        ctx2d = surface.getContext("2d");
+      } catch (_err) {
+        releaseSurface(surface);
+        return null;
+      }
       if (!ctx2d) {
-        try {
-          surface.width = 0;
-          surface.height = 0;
-        } catch (_err) {
-          // Ignore read-only surface properties in mocks.
-        }
+        releaseSurface(surface);
         return null;
       }
 
       baseSurface = surface;
-      baseCtx = ctx2d;
       return { surface, ctx: ctx2d, resized: true };
     }
 
@@ -788,8 +886,8 @@
       if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return null;
 
       const dpr = clampDpr(dims.dpr);
-      const physW = Math.max(1, Math.round(w * dpr));
-      const physH = Math.max(1, Math.round(h * dpr));
+      const physW = Math.max(1, Math.ceil(w * dpr));
+      const physH = Math.max(1, Math.ceil(h * dpr));
       const normDims = { w, h, dpr };
 
       // ── Stage 0: Memoized Layout ──────────────────────────────────────────
@@ -836,10 +934,7 @@
         } else {
           cachedBaseKey = null;
           stats.baseMisses += 1;
-          applyHiDpiTransform(offscreen.ctx, dpr, offscreen.resized);
-          if (typeof offscreen.ctx.clearRect === "function") {
-            offscreen.ctx.clearRect(0, 0, w, h);
-          }
+          prepareOffscreenForBasePaint(offscreen.ctx, physW, physH, dpr, offscreen.resized);
           withSavedState(offscreen.ctx, () => {
             plateDef.paintBase(offscreen.ctx, cachedLayout, pal);
           });
@@ -928,16 +1023,8 @@
       cachedLayout = null;
       cachedLayoutKey = null;
       cachedBaseKey = null;
-      if (baseSurface) {
-        try {
-          baseSurface.width = 0;
-          baseSurface.height = 0;
-        } catch (_err) {
-          // Ignore read-only surface properties in mocks.
-        }
-      }
+      releaseSurface(baseSurface);
       baseSurface = null;
-      baseCtx = null;
     }
 
     return {
