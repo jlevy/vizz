@@ -16,7 +16,35 @@
 ((global) => {
   "use strict";
 
+  // Optional shared VizCanvas integration (window.VizCanvas in browser, or
+  // sibling require("./viz_canvas.js") in Node without polluting globalThis).
+  // Falls back cleanly to identical built-in helpers when used standalone.
+  let _localVizCanvas = null;
+  if (typeof require === "function") {
+    try {
+      const vc = require("./viz_canvas.js");
+      if (vc && typeof vc === "object") _localVizCanvas = vc;
+    } catch (_err) {
+      // Standalone mode when viz_canvas.js is not co-located
+    }
+  }
+
+  function getVizCanvas() {
+    if (typeof window !== "undefined" && window && window.VizCanvas && typeof window.VizCanvas === "object") {
+      return window.VizCanvas;
+    }
+    if (typeof globalThis !== "undefined" && globalThis && globalThis.VizCanvas && typeof globalThis.VizCanvas === "object") {
+      return globalThis.VizCanvas;
+    }
+    if (global && global.VizCanvas && typeof global.VizCanvas === "object") {
+      return global.VizCanvas;
+    }
+    return _localVizCanvas;
+  }
+
   function escHtml(s) {
+    const vc = getVizCanvas();
+    if (vc && typeof vc.escHtml === "function") return vc.escHtml(s);
     return String(s == null ? "" : s)
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
@@ -40,22 +68,27 @@
   const RE_HSL_SPACE = new RegExp(`^hsla?\\(\\s*${HUE_TOK}\\s+${NUM_PCT}\\s+${NUM_PCT}(?:\\s*\\/\\s*${NUM_PCT})?\\s*\\)$`, "i");
   const RE_OKLCH = new RegExp(`^oklch\\(\\s*${NUM_PCT}\\s+${NUM_PCT}\\s+${HUE_TOK}(?:\\s*\\/\\s*${NUM_PCT})?\\s*\\)$`, "i");
 
-  function safeCssColor(col, fallback) {
-    const fb = typeof fallback === "string" && fallback ? fallback : "#64748b";
-    if (typeof col !== "string") return fb;
-    const s = col.trim();
-    if (!s || s.length > 64 || /[\r\n;{}'"`\\<>]/.test(s)) return fb;
-    if (
+  function isAllowedCssColor(s) {
+    if (typeof s !== "string") return false;
+    if (!s || s.length > 64 || /[\x00-\x1f\x7f;{}'"`\\<>]/.test(s)) return false;
+    return (
       RE_HEX_COLOR.test(s) ||
       RE_RGB_COMMA.test(s) ||
       RE_RGB_SPACE.test(s) ||
       RE_HSL_COMMA.test(s) ||
       RE_HSL_SPACE.test(s) ||
       RE_OKLCH.test(s)
-    ) {
-      return s;
-    }
-    return fb;
+    );
+  }
+
+  function safeCssColor(col, fallback) {
+    const vc = getVizCanvas();
+    if (vc && typeof vc.safeCssColor === "function") return vc.safeCssColor(col, fallback);
+    const fbCand = typeof fallback === "string" ? fallback.trim() : "";
+    const fb = isAllowedCssColor(fbCand) ? fbCand : "#64748b";
+    if (typeof col !== "string") return fb;
+    const s = col.trim();
+    return isAllowedCssColor(s) ? s : fb;
   }
 
   function safeNonNegNum(raw) {
@@ -64,6 +97,8 @@
   }
 
   function hexA(hex, alpha) {
+    const vc = getVizCanvas();
+    if (vc && typeof vc.hexWithAlpha === "function") return vc.hexWithAlpha(hex, alpha);
     const h = String(hex || "#64748b").replace("#", "");
     const full = h.length === 3 ? h[0] + h[0] + h[1] + h[1] + h[2] + h[2] : h;
     const n = parseInt(full, 16);
@@ -80,6 +115,8 @@
   }
 
   function fitText(ctx, text, maxW) {
+    const vc = getVizCanvas();
+    if (vc && typeof vc.truncateLabel === "function") return vc.truncateLabel(ctx, text, maxW);
     if (!text || maxW <= 6) return "";
     if (ctx.measureText(text).width <= maxW) return text;
     const ell = "…";
@@ -337,13 +374,22 @@
       const isSolo = soloId != null && sr.id === soloId;
       const isDim = (soloId != null && !isSolo) || (soloId == null && hovS != null && hovS !== s);
       const col = isDark && sr.dark ? sr.dark : sr.color;
+      const vc = getVizCanvas();
+      const activeCol =
+        (isSolo || hovS === s) &&
+        vc &&
+        typeof vc.hoverColor === "function" &&
+        typeof vc.parseHex === "function" &&
+        vc.parseHex(col)
+          ? vc.hoverColor(col, isDark)
+          : col;
 
       ctx.beginPath();
       traceSmoothCurve(ctx, xs, topYs, false);
       traceSmoothCurve(ctx, xs, botYs, true);
       ctx.closePath();
 
-      ctx.fillStyle = hexA(col, isDim ? (isDark ? 0.16 : 0.15) : isSolo || hovS === s ? 0.94 : 0.80);
+      ctx.fillStyle = hexA(activeCol, isDim ? (isDark ? 0.16 : 0.15) : isSolo || hovS === s ? 0.94 : 0.80);
       ctx.fill();
 
       // Crisp architectural hairline separating streams
@@ -602,9 +648,33 @@
             const filesCnt = Number.isFinite(rawFiles) ? rawFiles : 0;
             const swTitle = String(sh.sw.title || sh.sw.detail || sh.sw.label || "Major refactoring PR");
             const swMonth = String(sh.sw.month || labels[sh.sw.idx] || "");
-            const swCol = safeCssColor(sh.sw.color || "#dc2626", "#dc2626");
+            const hasExplicitSwCol = sh.sw.color != null && String(sh.sw.color).trim() !== "";
+            const swCol = hasExplicitSwCol ? safeCssColor(String(sh.sw.color), "#dc2626") : "";
             const swPrRaw = hasPrBars && ov.prBars.values[sh.sw.idx] != null ? Number(ov.prBars.values[sh.sw.idx]) : null;
             const swPrVal = swPrRaw !== null ? (Number.isFinite(swPrRaw) ? swPrRaw : 0) : null;
+            const vc = getVizCanvas();
+            const swTipTitle = `Refactoring Shockwave · ${swMonth}`;
+            const swTipPath = `${filesCnt.toLocaleString()} .lean files touched in a single PR`;
+            let swTip;
+            if (vc && typeof vc.renderTooltipSpec === "function") {
+              const badge = hasExplicitSwCol
+                ? { label: "Shockwave", tone: "danger", color: swCol }
+                : { label: "Shockwave", tone: "danger" };
+              const rendered = vc.renderTooltipSpec({
+                title: swTipTitle,
+                path: swTipPath,
+                badges: [badge],
+                note: swTitle,
+              });
+              swTip = { title: rendered.title, path: rendered.path, html: rendered.html };
+            } else {
+              const fallbackSwCol = swCol || "var(--danger, #dc2626)";
+              swTip = {
+                title: swTipTitle,
+                path: swTipPath,
+                html: `<span style="color:${fallbackSwCol};font-weight:700">◆</span> ${escHtml(swTitle)}`,
+              };
+            }
             return {
               id: `${encId}:sw:${sh.sw.idx}`,
               bucketIdx: sh.sw.idx,
@@ -624,11 +694,7 @@
                   title: swTitle,
                 },
               },
-              tip: {
-                title: `Refactoring Shockwave · ${swMonth}`,
-                path: `${filesCnt.toLocaleString()} .lean files touched in a single PR`,
-                html: `<span style="color:${swCol};font-weight:700">◆</span> ${escHtml(swTitle)}`,
-              },
+              tip: swTip,
             };
           }
         }
@@ -671,24 +737,50 @@
           };
         });
 
-        const rows = structuredRows
-          .map((r) => {
-            const pctStr = r.pct.toFixed(1);
-            const bold = r.isHovered ? "font-weight:800;text-decoration:underline" : "";
-            return `<div style="display:flex;justify-content:space-between;gap:10px;${bold}"><span><span style="color:${r.color}">■</span> ${escHtml(r.label)}</span><span style="font-variant-numeric:tabular-nums"><b>${r.value.toLocaleString()}</b> (${pctStr}%)</span></div>`;
-          })
-          .join("");
-
         const prValNum =
           hasPrBars && ov.prBars.values[t] != null
             ? (Number.isFinite(Number(ov.prBars.values[t])) ? Number(ov.prBars.values[t]) : 0)
             : null;
-        const prNote =
-          prValNum !== null
-            ? `<div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--border-subtle)">${escHtml(ov.prBars.label || "Merged PRs")} in ${escHtml(labels[t] || "")}: <b>${prValNum.toLocaleString()}</b></div>`
-            : "";
-
         const bucketLabel = String(labels[t] || `Slice #${t + 1}`);
+        const tipTitle = `${bucketLabel}${hitS != null ? ` · ${series[hitS].label}` : ""}`;
+        const tipPath = `Total: ${tot.toLocaleString()}${unit ? " " + unit : ""} · Click a stream to solo, drag to scrub`;
+        const vc = getVizCanvas();
+        let tip;
+        if (vc && typeof vc.renderTooltipSpec === "function") {
+          const rendered = vc.renderTooltipSpec({
+            title: tipTitle,
+            path: tipPath,
+            rows: structuredRows.map((r) => ({
+              label: r.label,
+              value: r.value.toLocaleString(),
+              detail: `${r.pct.toFixed(1)}%`,
+              color: r.color,
+              active: r.isHovered,
+            })),
+            note:
+              prValNum !== null
+                ? `${ov.prBars.label || "Merged PRs"} in ${labels[t] || ""}: ${prValNum.toLocaleString()}`
+                : undefined,
+          });
+          tip = { title: rendered.title, path: rendered.path, html: rendered.html };
+        } else {
+          const rows = structuredRows
+            .map((r) => {
+              const pctStr = r.pct.toFixed(1);
+              const bold = r.isHovered ? "font-weight:800;text-decoration:underline" : "";
+              return `<div style="display:flex;justify-content:space-between;gap:10px;${bold}"><span><span style="color:${r.color}">■</span> ${escHtml(r.label)}</span><span style="font-variant-numeric:tabular-nums"><b>${r.value.toLocaleString()}</b> (${pctStr}%)</span></div>`;
+            })
+            .join("");
+          const prNote =
+            prValNum !== null
+              ? `<div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--border-subtle)">${escHtml(ov.prBars.label || "Merged PRs")} in ${escHtml(labels[t] || "")}: <b>${prValNum.toLocaleString()}</b></div>`
+              : "";
+          tip = {
+            title: tipTitle,
+            path: tipPath,
+            html: `${rows}${prNote}`,
+          };
+        }
 
         return {
           id: `${encId}:t:${t}:s:${hitS != null ? hitS : -1}`,
@@ -705,11 +797,7 @@
             prValue: prValNum,
             shockwave: null,
           },
-          tip: {
-            title: `${bucketLabel}${hitS != null ? ` · ${series[hitS].label}` : ""}`,
-            path: `Total: ${tot.toLocaleString()}${unit ? " " + unit : ""} · Click a stream to solo, drag to scrub`,
-            html: `${rows}${prNote}`,
-          },
+          tip,
         };
       },
     };

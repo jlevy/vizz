@@ -94,6 +94,7 @@ ts-test:
 	$(NODE) --check $(TS_DIR)/src/*.js $(TS_DIR)/src/*.mjs $(TS_DIR)/tests/*.mjs plugins/metabrowser-vizdoc/*.js
 	$(NODE) --test \
 		$(TS_DIR)/tests/test_vizdoc.mjs \
+		$(TS_DIR)/tests/test_viz_canvas.mjs \
 		$(TS_DIR)/tests/test_code_river.mjs \
 		$(TS_DIR)/tests/test_tooltip_dock.mjs \
 		$(TS_DIR)/tests/test_canvas_motion.mjs

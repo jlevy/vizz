@@ -81,6 +81,7 @@ jobs:
           node --check typescript/src/*.js typescript/src/*.mjs typescript/tests/*.mjs plugins/metabrowser-vizdoc/*.js
           node --test \
             typescript/tests/test_vizdoc.mjs \
+            typescript/tests/test_viz_canvas.mjs \
             typescript/tests/test_code_river.mjs \
             typescript/tests/test_tooltip_dock.mjs \
             typescript/tests/test_canvas_motion.mjs
