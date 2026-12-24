@@ -53,10 +53,10 @@ jobs:
 
       - name: Ruff format, Ruff lint, and strict BasedPyright
         run: |
-          uv run --project python --locked ruff format --check python/src python/tests python/hatch_build.py devtools
-          uv run --project python --locked ruff check python/src python/tests python/hatch_build.py devtools
+          uv run --project python --locked ruff format --config python/pyproject.toml --check python/src python/tests python/hatch_build.py devtools plugins/metabrowser-atlas/sidekick.py
+          uv run --project python --locked ruff check --config python/pyproject.toml python/src python/tests python/hatch_build.py devtools plugins/metabrowser-atlas/sidekick.py
           uv run --project python --locked basedpyright --project python/pyproject.toml
-          uv run --project python --locked --all-groups basedpyright --project python/pyproject.toml python/hatch_build.py devtools
+          uv run --project python --locked --all-groups basedpyright --project python/pyproject.toml python/hatch_build.py devtools plugins/metabrowser-atlas/sidekick.py
 
   test-ts:
     name: TypeScript / Node contract suites (${{ matrix.os }})
@@ -89,13 +89,14 @@ jobs:
 
       - name: Syntax check and Node contract tests
         run: |
-          node --check typescript/src/*.js typescript/src/*.mjs typescript/tests/*.mjs plugins/metabrowser-vizdoc/*.js
+          node --check typescript/src/*.js typescript/src/*.mjs typescript/tests/*.mjs plugins/metabrowser-vizdoc/*.js plugins/metabrowser-atlas/*.js
           node --test \
             typescript/tests/test_vizdoc.mjs \
             typescript/tests/test_viz_canvas.mjs \
             typescript/tests/test_atlas_shell.mjs \
             typescript/tests/test_plate_registry.mjs \
             typescript/tests/test_esm_exports.mjs \
+            typescript/tests/test_metabrowser_atlas_plugin.mjs \
             typescript/tests/test_code_river.mjs \
             typescript/tests/test_tooltip_dock.mjs \
             typescript/tests/test_canvas_motion.mjs

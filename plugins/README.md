@@ -11,7 +11,7 @@ core libraries.
 | Plugin | Host | Mode |
 | --- | --- | --- |
 | [metabrowser-vizdoc](metabrowser-vizdoc/README.md) | `metabrowser` | JavaScript-only `vizdoc-ribbon` view plugin for Markdown, source, and structured files |
-| `metabrowser-atlas` *(planned)* | `metabrowser` | Full repository & Lean 4 visualization atlas plugin backed by `vizz` + `fdu` |
+| [metabrowser-atlas](metabrowser-atlas/README.md) | `metabrowser` | Full repository and Lean 4 visualization atlas plugin backed by `vizz` and `fdu` |
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

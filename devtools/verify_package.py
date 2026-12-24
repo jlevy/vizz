@@ -94,9 +94,7 @@ REQUIRED_WEB_ASSETS: tuple[str, ...] = (
     "styles/components.css",
 )
 
-REQUIRED_WHEEL_WEB_ASSETS: tuple[str, ...] = tuple(
-    f"vizz/web/{rel}" for rel in REQUIRED_WEB_ASSETS
-)
+REQUIRED_WHEEL_WEB_ASSETS: tuple[str, ...] = tuple(f"vizz/web/{rel}" for rel in REQUIRED_WEB_ASSETS)
 
 REQUIRED_SDIST_WEB_ASSETS: tuple[str, ...] = tuple(
     f"src/vizz/web/{rel}" for rel in REQUIRED_WEB_ASSETS
@@ -111,9 +109,7 @@ REQUIRED_SDIST_FILES: tuple[str, ...] = (
     *REQUIRED_SDIST_WEB_ASSETS,
 )
 
-REQUIRED_WHEEL_FILES: tuple[str, ...] = (
-    REQUIRED_WHEEL_MODULES + REQUIRED_WHEEL_WEB_ASSETS
-)
+REQUIRED_WHEEL_FILES: tuple[str, ...] = REQUIRED_WHEEL_MODULES + REQUIRED_WHEEL_WEB_ASSETS
 
 _GIT_ENV_STRIP: frozenset[str] = frozenset(
     {
@@ -175,9 +171,7 @@ def _validate_archive_path(name: str, archive_name: str) -> list[str]:
 def verify_sdist(sdist_path: Path) -> None:
     """Validate that a built sdist tarball is non-empty, clean, and ships required files."""
     if not sdist_path.name.endswith(".tar.gz"):
-        raise ValueError(
-            f"Expected .tar.gz source distribution, got {sdist_path.name!r}"
-        )
+        raise ValueError(f"Expected .tar.gz source distribution, got {sdist_path.name!r}")
     expected_root = sdist_path.name.removesuffix(".tar.gz")
     if not expected_root or "/" in expected_root or expected_root in (".", ".."):
         raise ValueError(f"Invalid sdist filename: {sdist_path.name!r}")
@@ -192,17 +186,11 @@ def verify_sdist(sdist_path: Path) -> None:
     rel_files: set[str] = set()
     for member in tar_members:
         if member.issym():
-            raise ValueError(
-                f"Symlink entry forbidden in {sdist_path.name}: {member.name!r}"
-            )
+            raise ValueError(f"Symlink entry forbidden in {sdist_path.name}: {member.name!r}")
         if member.islnk():
-            raise ValueError(
-                f"Hardlink entry forbidden in {sdist_path.name}: {member.name!r}"
-            )
+            raise ValueError(f"Hardlink entry forbidden in {sdist_path.name}: {member.name!r}")
         if not (member.isfile() or member.isdir()):
-            raise ValueError(
-                f"Unsupported tar member type in {sdist_path.name}: {member.name!r}"
-            )
+            raise ValueError(f"Unsupported tar member type in {sdist_path.name}: {member.name!r}")
 
         parts = _validate_archive_path(member.name, sdist_path.name)
         if parts[0] != expected_root:
@@ -219,18 +207,13 @@ def verify_sdist(sdist_path: Path) -> None:
                 )
             continue
 
-        if any(
-            part in forbidden_set or part.endswith((".pyc", ".pyo"))
-            for part in rel_parts
-        ):
+        if any(part in forbidden_set or part.endswith((".pyc", ".pyo")) for part in rel_parts):
             leaked.append(member.name)
         if member.isfile():
             rel_files.add("/".join(rel_parts))
 
     if leaked:
-        raise ValueError(
-            f"Forbidden tooling files found in {sdist_path.name}: {leaked[:10]}"
-        )
+        raise ValueError(f"Forbidden tooling files found in {sdist_path.name}: {leaked[:10]}")
 
     missing = [req for req in REQUIRED_SDIST_FILES if req not in rel_files]
     if missing:
@@ -253,18 +236,13 @@ def verify_wheel(wheel_path: Path, expect_version: str | None = None) -> str:
                     f"Symlink entry forbidden in wheel {wheel_path.name}: {info.filename!r}"
                 )
             parts = _validate_archive_path(info.filename, wheel_path.name)
-            if any(
-                part in forbidden_set or part.endswith((".pyc", ".pyo"))
-                for part in parts
-            ):
+            if any(part in forbidden_set or part.endswith((".pyc", ".pyo")) for part in parts):
                 leaked.append(info.filename)
             if not info.is_dir():
                 names.add(info.filename)
 
         if leaked:
-            raise ValueError(
-                f"Forbidden files found in wheel {wheel_path.name}: {leaked[:10]}"
-            )
+            raise ValueError(f"Forbidden files found in wheel {wheel_path.name}: {leaked[:10]}")
 
         for required in REQUIRED_WHEEL_FILES:
             if required not in names:
@@ -403,9 +381,7 @@ def smoke_test_wheel(
     """Run isolated CLI and module-import smoke tests against a built wheel."""
     wheel_abs = wheel_path.resolve()
     repo_abs = repo_root.resolve()
-    resolved_version = (
-        wheel_version if wheel_version is not None else verify_wheel(wheel_abs)
-    )
+    resolved_version = wheel_version if wheel_version is not None else verify_wheel(wheel_abs)
     uv_env = _resolved_uv_env(repo_root=repo_abs)
 
     with tempfile.TemporaryDirectory(prefix="vizz-pkg-smoke-") as tmp_str:
@@ -487,13 +463,9 @@ def smoke_test_wheel(
             raise ValueError(
                 f"Smoke-test atlas HTML missing or unexpectedly small: {out_atlas_html}"
             )
-        atlas_head = out_atlas_html.read_text(encoding="utf-8", errors="replace")[
-            :512
-        ].lower()
+        atlas_head = out_atlas_html.read_text(encoding="utf-8", errors="replace")[:512].lower()
         if "<!doctype html>" not in atlas_head:
-            raise ValueError(
-                f"Smoke-test atlas output does not look like HTML: {out_atlas_html}"
-            )
+            raise ValueError(f"Smoke-test atlas output does not look like HTML: {out_atlas_html}")
 
         # 4. Verify `vizz mathlib` builds a valid standalone Mathlib4 HTML atlas from the wheel.
         subprocess.run(
@@ -526,9 +498,7 @@ def smoke_test_wheel(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Validate built vizz sdist and wheel artifacts."
-    )
+    parser = argparse.ArgumentParser(description="Validate built vizz sdist and wheel artifacts.")
     parser.add_argument("--dist-dir", type=Path, default=Path("dist"))
     parser.add_argument(
         "--expect-version",
