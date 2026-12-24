@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Standalone fdu.graph/1 extractor over any local folder or repository.
 
-Uses `fdu` (>=0.8.0) by default for fast `.gitignore`-aware file discovery (with a pure
-Python `os.walk` fallback via `--no-fdu`) and emits valid `fdu.graph/1` standalone JSON
-documents for two slices:
+Uses `fdu` (>=0.8.0) natively by default (`vizz.fdu_graph.extract_native_snapshot`) for
+fast `.gitignore`-aware file discovery, Rust-computed line metrics, and native AST
+entity/edge extraction across Rust, Python, JavaScript/TypeScript, and Lean 4 (with a
+pure-Python `os.walk` + spike fallback via `--no-fdu`). Emits valid `fdu.graph/1`
+standalone JSON documents for two slices:
   - Core slice (`crates/`, `src/`, or repository root): primary source declarations,
     internal/external dependencies, and cross-language links.
   - Full-repo slice: all non-ignored repository files combining Rust, Python,
-    JavaScript/TypeScript, Markdown cross-links, and metadata coverage.
+    JavaScript/TypeScript, Lean 4, Markdown cross-links, and metadata coverage.
 """
 
 from __future__ import annotations
@@ -27,29 +29,21 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
-import fdu
-
 from vizz.atomic_write import write_text_atomic
+from vizz.fdu_graph import (
+    DEFAULT_SKIP_DIRS,
+    LANGUAGE_TO_PRODUCER,
+    FduNativeSnapshot,
+    NativeEdge,
+    NativeEntity,
+    decode_fs_text,
+    extract_native_snapshot,
+)
 
 REPO_ROOT = Path.cwd()
 OUT_DIR = Path.cwd() / "fixtures"
 
-SKIP_DIRS = {
-    ".git",
-    "target",
-    "node_modules",
-    ".venv",
-    ".pytest_cache",
-    ".ruff_cache",
-    "__pycache__",
-    ".tbd",
-    ".mypy_cache",
-    ".cargo",
-    "dist",
-    "build",
-    "code-viz-atlas",  # exclude this exploration itself from Slice L
-    "graph-viz",
-}
+SKIP_DIRS: set[str] = set(DEFAULT_SKIP_DIRS)
 
 EXT_CLASSIFICATION: dict[str, tuple[str, str]] = dict(
     sorted(
@@ -60,8 +54,12 @@ EXT_CLASSIFICATION: dict[str, tuple[str, str]] = dict(
             ".js": ("javascript", "code"),
             ".mjs": ("javascript", "code"),
             ".cjs": ("javascript", "code"),
+            ".jsx": ("javascript", "code"),
             ".ts": ("typescript", "code"),
+            ".mts": ("typescript", "code"),
+            ".cts": ("typescript", "code"),
             ".tsx": ("typescript", "code"),
+            ".lean": ("lean", "code"),
             ".c": ("c", "code"),
             ".h": ("c", "code"),
             ".cpp": ("cpp", "code"),
@@ -320,6 +318,20 @@ def count_lines(text: str, file_type: str) -> tuple[int, int, int]:
                 continue
         elif file_type in {"python", "shell", "yaml", "toml", "make"}:
             if s.startswith("#"):
+                comment += 1
+                continue
+        elif file_type == "lean":
+            if in_block:
+                comment += 1
+                if "-/" in s:
+                    in_block = False
+                continue
+            if s.startswith("/-"):
+                comment += 1
+                if "-/" not in s[2:]:
+                    in_block = True
+                continue
+            if s.startswith("--"):
                 comment += 1
                 continue
         code += 1
@@ -707,52 +719,189 @@ def extract_markdown_links(file_key: str, text: str) -> list[dict[str, Any]]:
     return raw_edges
 
 
-def decode_fs_text(raw: str) -> str:
-    """Recover valid UTF-8 text from POSIX ASCII-locale surrogateescape paths."""
-    try:
-        raw.encode("utf-8")
-        return raw
-    except UnicodeEncodeError:
-        return raw.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="replace")
+_NATIVE_CODE_FILE_TYPES: frozenset[str] = frozenset(
+    {"rust", "python", "javascript", "typescript", "lean"}
+)
+
+_SPIKE_PRODUCERS: tuple[dict[str, Any], ...] = (
+    {"id": "spike-rust", "version": 1},
+    {"id": "spike-python", "version": 1},
+    {"id": "spike-js", "version": 1},
+    {"id": "spike-markdown", "version": 1},
+)
 
 
-def _discover_files_with_fdu(root_dir: Path) -> list[tuple[str, Path]] | None:
-    """Use fdu (>=0.8.0) for fast .gitignore-aware file discovery over any folder or repo."""
-    try:
-        rep = fdu.report(
-            root_dir,
-            fdu.Query(
-                views=(fdu.View.FILES,),
-                selection=fdu.Selection(
-                    limit=fdu.Bound.ALL,
-                    ignored=fdu.IgnoredEntries.EXCLUDE,
-                ),
-            ),
-            cache=fdu.CachePolicy.OFF,
+def _convert_native_file_structure(
+    file_key: str,
+    file_type: str,
+    crate_root: str,
+    native_entities: Sequence[NativeEntity],
+    native_edges: Sequence[NativeEdge],
+    *,
+    include_entities: bool,
+    rust_type_owners: dict[str, list[str]],
+    py_class_owners: dict[str, list[str]],
+    js_type_owners: dict[str, list[str]],
+    lean_class_owners: dict[str, list[str]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Convert native `fdu` AST entities and edges for one file into vizz graph records."""
+    entities: list[dict[str, Any]] = []
+    raw_edges: list[dict[str, Any]] = []
+    native_to_vizz_key: dict[str, str] = {}
+    seen_keys: Counter[str] = Counter()
+
+    for ent in native_entities:
+        parent_vizz = (
+            native_to_vizz_key.get(ent.parent_native_key, file_key)
+            if ent.parent_native_key is not None
+            else file_key
         )
-    except (fdu.FduError, OSError):
-        return None
-    files_sec = next((s for s in rep.sections if isinstance(s, fdu.FilesSection)), None)
-    if files_sec is None:
-        return None
-    discovered: list[tuple[str, Path]] = []
-    for row in files_sec.files:
-        if row.ignored or row.kind != fdu.EntryKind.FILE:
-            continue
-        rel = decode_fs_text(row.path.as_posix()).lstrip("./")
-        if not rel:
-            continue
-        parts = rel.split("/")
-        if any(p in SKIP_DIRS or p.startswith(".git") for p in parts[:-1]):
-            continue
-        if parts[-1] == ".DS_Store" or parts[-1].endswith(".pyc"):
-            continue
-        fpath = root_dir / row.path
-        if fpath.is_symlink() or not fpath.is_file():
-            continue
-        discovered.append((rel, fpath))
-    discovered.sort(key=lambda item: item[0])
-    return discovered
+        base_key = f"{parent_vizz}:{ent.entity_kind}:{ent.name}"
+        seen_keys[base_key] += 1
+        ekey = base_key if seen_keys[base_key] == 1 else f"{base_key}#{seen_keys[base_key]}"
+        native_to_vizz_key[ent.native_key] = ekey
+
+        if ent.language == "rust":
+            if (
+                ent.entity_kind in {"struct", "enum", "trait", "type_alias"}
+                and ent.visibility == "pub"
+            ):
+                rust_type_owners[ent.name].append(file_key)
+        elif ent.language == "python":
+            if ent.entity_kind == "class":
+                py_class_owners[ent.name].append(ekey)
+        elif ent.language in {"javascript", "jsx", "typescript", "tsx"}:
+            if ent.entity_kind in {"class", "interface"}:
+                js_type_owners[ent.name].append(file_key)
+        elif ent.language == "lean" and ent.entity_kind == "class":
+            lean_class_owners[ent.name].append(file_key)
+
+        if include_entities:
+            ent_rec: dict[str, Any] = {
+                "key": ekey,
+                "kind": "entity",
+                "file": file_key,
+                "parent": parent_vizz,
+                "entity_kind": ent.entity_kind,
+                "name": ent.name,
+                "producer": ent.producer,
+                "lines": [ent.line_start, ent.line_end],
+                "async": ent.is_async,
+            }
+            if ent.byte_start is not None:
+                ent_rec["start"] = ent.byte_start
+            if ent.byte_end is not None:
+                ent_rec["end"] = ent.byte_end
+            if ent.visibility is not None:
+                ent_rec["visibility"] = ent.visibility
+            if ent.modifiers:
+                ent_rec["modifiers"] = list(ent.modifiers)
+            entities.append(ent_rec)
+
+    for nedge in native_edges:
+        lang = nedge.language or file_type
+        if lang == "rust":
+            if nedge.kind == "imports":
+                raw_edges.append(
+                    {
+                        "from": file_key,
+                        "kind": "imports",
+                        "text": nedge.target,
+                        "rust_use": nedge.target,
+                        "crate_root": crate_root,
+                        "producer": nedge.producer,
+                    }
+                )
+            elif nedge.kind == "implements":
+                short_trait = nedge.target.split("::")[-1]
+                if short_trait:
+                    raw_edges.append(
+                        {
+                            "from": file_key,
+                            "kind": "implements",
+                            "text": short_trait,
+                            "trait": short_trait,
+                            "crate_root": crate_root,
+                            "producer": nedge.producer,
+                        }
+                    )
+        elif lang == "python":
+            if nedge.kind == "imports":
+                lvl = len(nedge.target) - len(nedge.target.lstrip("."))
+                mod = nedge.target[lvl:]
+                raw_edges.append(
+                    {
+                        "from": file_key,
+                        "kind": "imports",
+                        "text": nedge.target,
+                        "py_module": mod,
+                        "py_level": lvl,
+                        "py_native_rel": True,
+                        "producer": nedge.producer,
+                    }
+                )
+            elif nedge.kind == "inherits":
+                src_key = native_to_vizz_key.get(nedge.source_native_key, file_key)
+                base_name = nedge.target.split(".")[-1]
+                if base_name:
+                    raw_edges.append(
+                        {
+                            "from": src_key,
+                            "from_file": file_key,
+                            "kind": "extends",
+                            "text": base_name,
+                            "py_base": base_name,
+                            "producer": nedge.producer,
+                        }
+                    )
+        elif lang in {"javascript", "jsx", "typescript", "tsx"}:
+            if nedge.kind == "imports":
+                raw_edges.append(
+                    {
+                        "from": file_key,
+                        "kind": "imports",
+                        "text": nedge.target,
+                        "js_spec": nedge.target,
+                        "producer": nedge.producer,
+                    }
+                )
+            elif nedge.kind in {"inherits", "implements"}:
+                base_name = nedge.target.split(".")[-1]
+                if base_name:
+                    raw_edges.append(
+                        {
+                            "from": file_key,
+                            "kind": "extends" if nedge.kind == "inherits" else "implements",
+                            "text": base_name,
+                            "js_base": base_name,
+                            "producer": nedge.producer,
+                        }
+                    )
+        elif lang == "lean":
+            if nedge.kind == "imports":
+                raw_edges.append(
+                    {
+                        "from": file_key,
+                        "kind": "imports",
+                        "text": nedge.target,
+                        "lean_import": nedge.target,
+                        "producer": nedge.producer,
+                    }
+                )
+            elif nedge.kind == "implements":
+                cls_name = nedge.target.split(".")[-1]
+                if cls_name:
+                    raw_edges.append(
+                        {
+                            "from": file_key,
+                            "kind": "implements",
+                            "text": cls_name,
+                            "lean_class": cls_name,
+                            "producer": nedge.producer,
+                        }
+                    )
+
+    return entities, raw_edges
 
 
 def extract_slice(
@@ -761,6 +910,7 @@ def extract_slice(
     include_entities: bool = True,
     *,
     use_fdu: bool = True,
+    _snapshot: FduNativeSnapshot | None = None,
 ) -> dict[str, Any]:
     """Walk root_dir and build a complete fdu.graph/1 JSON document."""
     root_key = root_label
@@ -771,10 +921,12 @@ def extract_slice(
 
     # Map relative paths -> file keys
     path_to_file_key: dict[str, str] = {}
-    # Rust module lookup tables
+    # Language-specific symbol lookup tables
     rust_crates: dict[str, str] = {}  # crate_name -> src dir rel_path
     rust_type_owners: dict[str, list[str]] = defaultdict(list)  # TypeName -> [file_key]
     py_class_owners: dict[str, list[str]] = defaultdict(list)  # ClassName -> [entity_key]
+    js_type_owners: dict[str, list[str]] = defaultdict(list)  # Class/Interface -> [file_key]
+    lean_class_owners: dict[str, list[str]] = defaultdict(list)  # Typeclass -> [file_key]
 
     def ensure_dir(rel_dir: str) -> str:
         dkey = f"{root_key}:{rel_dir}"
@@ -807,7 +959,7 @@ def extract_slice(
 
     ensure_dir("")
 
-    # Pass 1: Discover all files & directories (prefer fdu .gitignore-aware scan when enabled)
+    # Pass 1: Discover all files & directories (prefer native fdu snapshot when enabled)
     discovered_files: list[tuple[str, Path]] = []
     walk_errors: list[str] = []
 
@@ -819,13 +971,20 @@ def extract_slice(
             file=sys.stderr,
         )
 
-    fdu_files = _discover_files_with_fdu(root_dir) if use_fdu else None
-    if fdu_files is not None:
-        for rel_path, fpath in fdu_files:
-            parent_dir = posixpath.dirname(rel_path)
+    native_snapshot: FduNativeSnapshot | None = _snapshot
+    if native_snapshot is None and use_fdu:
+        native_snapshot = extract_native_snapshot(root_dir, skip_dirs=frozenset(SKIP_DIRS))
+
+    native_files_by_path = (
+        {rec.rel_path: rec for rec in native_snapshot.files} if native_snapshot is not None else {}
+    )
+
+    if native_snapshot is not None:
+        for frec in native_snapshot.files:
+            parent_dir = posixpath.dirname(frec.rel_path)
             if parent_dir:
                 ensure_dir(parent_dir)
-            discovered_files.append((rel_path, fpath))
+            discovered_files.append((frec.rel_path, frec.path))
     else:
         for cur_root, dirs, files in os.walk(root_dir, followlinks=False, onerror=_on_walk_error):
             cur_p = Path(cur_root)
@@ -862,7 +1021,16 @@ def extract_slice(
                     src_dir = posixpath.join(crate_dir, "src")
                     rust_crates[crate_name] = src_dir
 
-    # Pass 2: Read files, extract metrics, declarations, raw edges, and coverage
+    def _find_rust_crate_root(rel_path: str) -> str:
+        for _cname, sdir in sorted(rust_crates.items(), key=lambda kv: -len(kv[1])):
+            if rel_path.startswith(sdir + "/") or rel_path == sdir:
+                return sdir
+            parent_crate = posixpath.dirname(sdir)
+            if parent_crate and rel_path.startswith(parent_crate + "/"):
+                return sdir
+        return ""
+
+    # Pass 2: Extract metrics, declarations, raw edges, and coverage
     coverage_counts: Counter[str] = Counter()
     rust_stripped_text: dict[str, str] = {}
 
@@ -872,99 +1040,206 @@ def extract_slice(
         fkey = f"{root_key}:{rel_path}"
         path_to_file_key[rel_path] = fkey
         file_type, family = classify_file(rel_path)
+        if file_type == "other" and rel_path in native_files_by_path:
+            nrec = native_files_by_path[rel_path]
+            if nrec.file_type:
+                file_type = nrec.file_type
+            if nrec.family:
+                family = nrec.family
         test_flag = is_test_path(rel_path)
 
-        try:
-            fsize = fpath.stat().st_size
-        except OSError:
-            fsize = 0
-
-        text = ""
-        read_ok = True
-        if fsize <= 2_000_000 and file_type not in {"other", "golden"}:
-            try:
-                text = fpath.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                read_ok = False
-        elif fsize > 2_000_000:
-            read_ok = False
-
-        code_lines, comment_lines, blank_lines = (
-            count_lines(text, file_type) if (read_ok and text) else (0, 0, 0)
-        )
         file_entities: list[dict[str, Any]] = []
         file_coverage: list[dict[str, Any]] = []
 
-        if not read_ok:
-            outcome = "capped" if fsize > 2_000_000 else "unread"
-            file_coverage.append({"producer": None, "outcome": outcome})
-            coverage_counts[outcome] += 1
-        elif file_type == "rust":
-            # Locate crate root for this .rs file
-            crate_root = ""
-            for _cname, sdir in sorted(rust_crates.items(), key=lambda kv: -len(kv[1])):
-                if rel_path.startswith(sdir + "/") or rel_path == sdir:
-                    crate_root = sdir
-                    break
-                parent_crate = posixpath.dirname(sdir)
-                if parent_crate and rel_path.startswith(parent_crate + "/"):
-                    crate_root = sdir
-                    break
-            stripped = _strip_rust_comments_and_strings(text)
-            rust_stripped_text[fkey] = stripped
-            ents, edges, exp_types = extract_rust_file(
-                fkey, rel_path, text, crate_root, stripped=stripped
-            )
-            if include_entities:
-                file_entities = ents
-            raw_edges.extend(edges)
-            for tname in exp_types:
-                rust_type_owners[tname].append(fkey)
-            file_coverage.append({"producer": "spike-rust", "outcome": "complete"})
-            coverage_counts["complete"] += 1
-        elif file_type == "python":
-            ents, edges, outcome = extract_python_file(fkey, rel_path, text)
-            if include_entities:
-                file_entities = ents
-                for e in ents:
-                    if e["entity_kind"] == "class":
-                        py_class_owners[e["name"]].append(e["key"])
-            raw_edges.extend(edges)
-            file_coverage.append({"producer": "spike-python", "outcome": outcome})
-            coverage_counts[outcome] += 1
-        elif file_type in {"javascript", "typescript"}:
-            ents, edges = extract_js_file(fkey, text)
-            if include_entities:
-                file_entities = ents
-            raw_edges.extend(edges)
-            file_coverage.append({"producer": "spike-js", "outcome": "complete"})
-            coverage_counts["complete"] += 1
-        elif file_type == "markdown":
-            edges = extract_markdown_links(fkey, text)
-            raw_edges.extend(edges)
-            file_coverage.append({"producer": "spike-markdown", "outcome": "complete"})
-            coverage_counts["complete"] += 1
-        elif posixpath.basename(rel_path) == "Cargo.toml":
-            for dep_name, dep_path in _extract_cargo_path_deps(text):
-                dep_rel = posixpath.normpath(posixpath.join(parent_rel, dep_path, "Cargo.toml"))
-                raw_edges.append(
-                    {
-                        "from": fkey,
-                        "kind": "imports",
-                        "text": f"cargo:{dep_name}",
-                        "cargo_target": dep_rel,
-                        "producer": "spike-rust",
-                    }
+        if native_snapshot is not None:
+            n_metrics = native_snapshot.metrics_by_path.get(rel_path)
+            if n_metrics is not None:
+                fsize = n_metrics.bytes
+                code_lines, comment_lines, blank_lines = n_metrics.line_counts()
+            else:
+                try:
+                    fsize = fpath.stat().st_size
+                except OSError:
+                    fsize = 0
+                code_lines = comment_lines = blank_lines = 0
+
+            is_cargo_toml = posixpath.basename(rel_path) == "Cargo.toml"
+            if file_type in _NATIVE_CODE_FILE_TYPES:
+                crate_root = _find_rust_crate_root(rel_path) if file_type == "rust" else ""
+                native_ents = native_snapshot.entities_by_path.get(rel_path, ())
+                native_edgs = native_snapshot.edges_by_path.get(rel_path, ())
+                ents, edges = _convert_native_file_structure(
+                    fkey,
+                    file_type,
+                    crate_root,
+                    native_ents,
+                    native_edgs,
+                    include_entities=include_entities,
+                    rust_type_owners=rust_type_owners,
+                    py_class_owners=py_class_owners,
+                    js_type_owners=js_type_owners,
+                    lean_class_owners=lean_class_owners,
                 )
-            file_coverage.append({"producer": "spike-rust", "outcome": "complete"})
-            coverage_counts["complete"] += 1
-        elif family == "code":
-            # Shell, C, Swift, CSS: real code files without a spike symbol scanner
-            file_coverage.append({"producer": None, "outcome": "unsupported"})
-            coverage_counts["unsupported"] += 1
+                file_entities = ents
+                raw_edges.extend(edges)
+
+                # For Rust, keep comment/string-stripped text for `uses_type` and `mod child;`
+                # external module imports (syn-rust emits `mod child;` as a namespace node).
+                if file_type == "rust" and fsize <= 2_000_000:
+                    try:
+                        rust_text = fpath.read_text(encoding="utf-8")
+                    except (OSError, UnicodeDecodeError):
+                        rust_text = ""
+                    if rust_text:
+                        stripped = _strip_rust_comments_and_strings(rust_text)
+                        rust_stripped_text[fkey] = stripped
+                        for m in RUST_MOD_DECL_RE.finditer(stripped):
+                            mod_name = m.group(1)
+                            raw_edges.append(
+                                {
+                                    "from": fkey,
+                                    "kind": "imports",
+                                    "text": f"mod {mod_name}",
+                                    "rust_mod": mod_name,
+                                    "crate_root": crate_root,
+                                    "producer": "fdu-syn-rust",
+                                }
+                            )
+
+                native_prod = LANGUAGE_TO_PRODUCER.get(file_type, "fdu-native")
+                if fsize > 4_194_304:
+                    file_coverage.append({"producer": native_prod, "outcome": "capped"})
+                    coverage_counts["capped"] += 1
+                else:
+                    file_coverage.append({"producer": native_prod, "outcome": "complete"})
+                    coverage_counts["complete"] += 1
+            elif file_type == "markdown":
+                if fsize > 2_000_000:
+                    file_coverage.append({"producer": None, "outcome": "capped"})
+                    coverage_counts["capped"] += 1
+                else:
+                    try:
+                        md_text = fpath.read_text(encoding="utf-8")
+                    except (OSError, UnicodeDecodeError):
+                        file_coverage.append({"producer": None, "outcome": "unread"})
+                        coverage_counts["unread"] += 1
+                    else:
+                        raw_edges.extend(extract_markdown_links(fkey, md_text))
+                        file_coverage.append({"producer": "spike-markdown", "outcome": "complete"})
+                        coverage_counts["complete"] += 1
+            elif is_cargo_toml:
+                if fsize > 2_000_000:
+                    file_coverage.append({"producer": None, "outcome": "capped"})
+                    coverage_counts["capped"] += 1
+                else:
+                    try:
+                        cargo_text = fpath.read_text(encoding="utf-8")
+                    except (OSError, UnicodeDecodeError):
+                        file_coverage.append({"producer": None, "outcome": "unread"})
+                        coverage_counts["unread"] += 1
+                    else:
+                        for dep_name, dep_path in _extract_cargo_path_deps(cargo_text):
+                            dep_rel = posixpath.normpath(
+                                posixpath.join(parent_rel, dep_path, "Cargo.toml")
+                            )
+                            raw_edges.append(
+                                {
+                                    "from": fkey,
+                                    "kind": "imports",
+                                    "text": f"cargo:{dep_name}",
+                                    "cargo_target": dep_rel,
+                                    "producer": "spike-rust",
+                                }
+                            )
+                        file_coverage.append({"producer": "spike-rust", "outcome": "complete"})
+                        coverage_counts["complete"] += 1
+            elif family == "code":
+                file_coverage.append({"producer": None, "outcome": "unsupported"})
+                coverage_counts["unsupported"] += 1
+            else:
+                file_coverage.append({"producer": None, "outcome": "inapplicable"})
+                coverage_counts["inapplicable"] += 1
         else:
-            file_coverage.append({"producer": None, "outcome": "inapplicable"})
-            coverage_counts["inapplicable"] += 1
+            try:
+                fsize = fpath.stat().st_size
+            except OSError:
+                fsize = 0
+
+            text = ""
+            read_ok = True
+            if fsize <= 2_000_000 and file_type not in {"other", "golden"}:
+                try:
+                    text = fpath.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    read_ok = False
+            elif fsize > 2_000_000:
+                read_ok = False
+
+            code_lines, comment_lines, blank_lines = (
+                count_lines(text, file_type) if (read_ok and text) else (0, 0, 0)
+            )
+
+            if not read_ok:
+                outcome = "capped" if fsize > 2_000_000 else "unread"
+                file_coverage.append({"producer": None, "outcome": outcome})
+                coverage_counts[outcome] += 1
+            elif file_type == "rust":
+                crate_root = _find_rust_crate_root(rel_path)
+                stripped = _strip_rust_comments_and_strings(text)
+                rust_stripped_text[fkey] = stripped
+                ents, edges, exp_types = extract_rust_file(
+                    fkey, rel_path, text, crate_root, stripped=stripped
+                )
+                if include_entities:
+                    file_entities = ents
+                raw_edges.extend(edges)
+                for tname in exp_types:
+                    rust_type_owners[tname].append(fkey)
+                file_coverage.append({"producer": "spike-rust", "outcome": "complete"})
+                coverage_counts["complete"] += 1
+            elif file_type == "python":
+                ents, edges, outcome = extract_python_file(fkey, rel_path, text)
+                if include_entities:
+                    file_entities = ents
+                    for e in ents:
+                        if e["entity_kind"] == "class":
+                            py_class_owners[e["name"]].append(e["key"])
+                raw_edges.extend(edges)
+                file_coverage.append({"producer": "spike-python", "outcome": outcome})
+                coverage_counts[outcome] += 1
+            elif file_type in {"javascript", "typescript"}:
+                ents, edges = extract_js_file(fkey, text)
+                if include_entities:
+                    file_entities = ents
+                raw_edges.extend(edges)
+                file_coverage.append({"producer": "spike-js", "outcome": "complete"})
+                coverage_counts["complete"] += 1
+            elif file_type == "markdown":
+                edges = extract_markdown_links(fkey, text)
+                raw_edges.extend(edges)
+                file_coverage.append({"producer": "spike-markdown", "outcome": "complete"})
+                coverage_counts["complete"] += 1
+            elif posixpath.basename(rel_path) == "Cargo.toml":
+                for dep_name, dep_path in _extract_cargo_path_deps(text):
+                    dep_rel = posixpath.normpath(posixpath.join(parent_rel, dep_path, "Cargo.toml"))
+                    raw_edges.append(
+                        {
+                            "from": fkey,
+                            "kind": "imports",
+                            "text": f"cargo:{dep_name}",
+                            "cargo_target": dep_rel,
+                            "producer": "spike-rust",
+                        }
+                    )
+                file_coverage.append({"producer": "spike-rust", "outcome": "complete"})
+                coverage_counts["complete"] += 1
+            elif family == "code":
+                # Shell, C, Swift, CSS, Lean (without native fdu): code files without a spike scanner
+                file_coverage.append({"producer": None, "outcome": "unsupported"})
+                coverage_counts["unsupported"] += 1
+            else:
+                file_coverage.append({"producer": None, "outcome": "inapplicable"})
+                coverage_counts["inapplicable"] += 1
 
         file_nodes[fkey] = {
             "key": fkey,
@@ -1060,6 +1335,22 @@ def extract_slice(
             py_module_index["fdu._native"] = path_to_file_key[cand]
             py_module_index["_native"] = path_to_file_key[cand]
 
+    # Lean 4 module index: dotted module name -> file_key (exact case first, lower fallback)
+    lean_module_index: dict[str, str] = {}
+    lean_module_index_ci: dict[str, str] = {}
+    for rel_path, fkey in path_to_file_key.items():
+        if not rel_path.endswith(".lean"):
+            continue
+        stem = rel_path[: -len(".lean")]
+        parts = stem.split("/")
+        for i in range(len(parts)):
+            mod_name = ".".join(parts[i:])
+            if mod_name and mod_name not in lean_module_index:
+                lean_module_index[mod_name] = fkey
+            mod_lower = mod_name.lower()
+            if mod_lower and mod_lower not in lean_module_index_ci:
+                lean_module_index_ci[mod_lower] = fkey
+
     # Aggregate resolved/external/unresolved edges
     edge_agg: dict[tuple[str, str, str, str, str, str], int] = Counter()
 
@@ -1135,8 +1426,8 @@ def extract_slice(
             else:
                 resolution = "external"
         elif "py_module" in re_item:
-            mod = re_item["py_module"]
-            lvl = re_item["py_level"]
+            mod = str(re_item["py_module"])
+            lvl = int(re_item["py_level"])
             if lvl > 0:
                 py_dir: str = posixpath.dirname(src_file_rel)
                 too_deep = False
@@ -1145,30 +1436,54 @@ def extract_slice(
                         too_deep = True
                         break
                     py_dir = posixpath.dirname(py_dir)
-                sub = mod.replace(".", "/")
                 py_cands: list[str] = []
                 if not too_deep:
-                    if sub:
-                        py_cands.extend(
-                            [
-                                posixpath.join(py_dir, f"{sub}.py"),
-                                posixpath.join(py_dir, sub, "__init__.py"),
-                            ]
-                        )
-                    else:
-                        py_name = str(re_item.get("py_name", ""))
-                        if py_name == "*":
+                    if re_item.get("py_native_rel"):
+                        if not mod or mod == "*":
                             py_cands.append(posixpath.join(py_dir, "__init__.py"))
-                        elif py_name:
-                            py_cands.extend(
-                                [
-                                    posixpath.join(py_dir, f"{py_name}.py"),
-                                    posixpath.join(py_dir, py_name, "__init__.py"),
-                                ]
-                            )
-                            if py_name == "_native" and "_native" in py_module_index:
+                        else:
+                            mod_parts = [p for p in mod.split(".") if p and p != "*"]
+                            for length in range(len(mod_parts), 0, -1):
+                                sub = "/".join(mod_parts[:length])
+                                py_cands.extend(
+                                    [
+                                        posixpath.join(py_dir, f"{sub}.py"),
+                                        posixpath.join(py_dir, f"{sub}.pyi"),
+                                        posixpath.join(py_dir, sub, "__init__.py"),
+                                    ]
+                                )
+                            if (
+                                mod_parts
+                                and mod_parts[0] == "_native"
+                                and "_native" in py_module_index
+                            ):
                                 target_key = py_module_index["_native"]
                                 resolution = "resolved"
+                    else:
+                        sub = mod.replace(".", "/")
+                        if sub:
+                            py_cands.extend(
+                                [
+                                    posixpath.join(py_dir, f"{sub}.py"),
+                                    posixpath.join(py_dir, f"{sub}.pyi"),
+                                    posixpath.join(py_dir, sub, "__init__.py"),
+                                ]
+                            )
+                        else:
+                            py_name = str(re_item.get("py_name", ""))
+                            if py_name == "*":
+                                py_cands.append(posixpath.join(py_dir, "__init__.py"))
+                            elif py_name:
+                                py_cands.extend(
+                                    [
+                                        posixpath.join(py_dir, f"{py_name}.py"),
+                                        posixpath.join(py_dir, f"{py_name}.pyi"),
+                                        posixpath.join(py_dir, py_name, "__init__.py"),
+                                    ]
+                                )
+                                if py_name == "_native" and "_native" in py_module_index:
+                                    target_key = py_module_index["_native"]
+                                    resolution = "resolved"
                 if target_key is None:
                     for c in py_cands:
                         cn = posixpath.normpath(c)
@@ -1212,14 +1527,46 @@ def extract_slice(
                     base,
                     base + ".js",
                     base + ".mjs",
+                    base + ".cjs",
+                    base + ".jsx",
                     base + ".ts",
+                    base + ".mts",
+                    base + ".cts",
+                    base + ".tsx",
                     base + "/index.js",
+                    base + "/index.mjs",
+                    base + "/index.jsx",
                     base + "/index.ts",
+                    base + "/index.tsx",
                 ):
                     if cand in path_to_file_key:
                         target_key = path_to_file_key[cand]
                         resolution = "resolved"
                         break
+            else:
+                resolution = "external"
+        elif "js_base" in re_item:
+            owners = js_type_owners.get(re_item["js_base"], [])
+            if owners:
+                target_key = owners[0]
+                resolution = "resolved"
+            else:
+                resolution = "external"
+        elif "lean_import" in re_item:
+            lmod = str(re_item["lean_import"])
+            if lmod in lean_module_index:
+                target_key = lean_module_index[lmod]
+                resolution = "resolved"
+            elif lmod.lower() in lean_module_index_ci:
+                target_key = lean_module_index_ci[lmod.lower()]
+                resolution = "resolved"
+            else:
+                resolution = "external"
+        elif "lean_class" in re_item:
+            owners = lean_class_owners.get(re_item["lean_class"], [])
+            if owners:
+                target_key = owners[0]
+                resolution = "resolved"
             else:
                 resolution = "external"
         elif "md_link" in re_item:
@@ -1238,7 +1585,7 @@ def extract_slice(
         if resolution == "external":
             if "rust_use" in re_item:
                 display_text = text_ref.split("::")[0]
-            elif "py_module" in re_item:
+            elif "py_module" in re_item or "lean_import" in re_item:
                 display_text = text_ref.split(".")[0]
             elif "js_spec" in re_item and not text_ref.startswith("."):
                 display_text = (
@@ -1306,21 +1653,38 @@ def extract_slice(
     nodes = list(dir_nodes.values()) + list(file_nodes.values()) + entity_nodes
     rev_hash = hashlib.sha256(f"{root_label}:{len(nodes)}:{len(edges)}".encode()).hexdigest()[:12]
 
+    producers_out: list[dict[str, Any]] = []
+    seen_producers: set[str] = set()
+    if native_snapshot is not None:
+        for prod in native_snapshot.producers:
+            if prod.id in seen_producers:
+                continue
+            seen_producers.add(prod.id)
+            p_rec: dict[str, Any] = {"id": prod.id, "version": prod.version}
+            if prod.languages:
+                p_rec["languages"] = list(prod.languages)
+            producers_out.append(p_rec)
+    for spike_prod in _SPIKE_PRODUCERS:
+        if spike_prod["id"] not in seen_producers:
+            seen_producers.add(str(spike_prod["id"]))
+            producers_out.append(dict(spike_prod))
+
+    unreliable_count = coverage_counts["unreliable"] + (
+        native_snapshot.parse_error_files if native_snapshot is not None else 0
+    )
+
     return {
         "schema": "fdu.graph/1",
         "inventory": {
             "roots": [{"key": root_key, "label": root_label}],
-            "revision": f"spike-{rev_hash}",
+            "revision": f"fdu-{rev_hash}" if native_snapshot is not None else f"spike-{rev_hash}",
             "scope": {
-                "projection": "spike-code-graph",
+                "projection": (
+                    "fdu-native-code-graph" if native_snapshot is not None else "spike-code-graph"
+                ),
                 "include_entities": include_entities,
             },
-            "producers": [
-                {"id": "spike-rust", "version": 1},
-                {"id": "spike-python", "version": 1},
-                {"id": "spike-js", "version": 1},
-                {"id": "spike-markdown", "version": 1},
-            ],
+            "producers": producers_out,
         },
         "nodes": nodes,
         "edges": edges,
@@ -1330,6 +1694,7 @@ def extract_slice(
                 and coverage_counts["capped"] == 0
                 and coverage_counts["unsupported"] == 0
                 and len(walk_errors) == 0
+                and (native_snapshot.complete if native_snapshot is not None else True)
             ),
             "nodes": len(nodes),
             "edges": len(edges),
@@ -1341,7 +1706,7 @@ def extract_slice(
                 "unsupported_files": coverage_counts["unsupported"],
                 "truncated_files": 0,
                 "capped_files": coverage_counts["capped"],
-                "unreliable_files": coverage_counts["unreliable"],
+                "unreliable_files": unreliable_count,
             },
         },
     }
@@ -1359,12 +1724,29 @@ def extract_all(
     crates_dir = repo_root / "crates"
     src_dir = repo_root / "src"
     core_dir = crates_dir if crates_dir.is_dir() else src_dir if src_dir.is_dir() else repo_root
-    slice_m = extract_slice(core_dir, "fdu-crates", include_entities=True, use_fdu=use_fdu)
+
+    shared_snapshot: FduNativeSnapshot | None = None
+    if use_fdu and core_dir == repo_root:
+        shared_snapshot = extract_native_snapshot(repo_root, skip_dirs=frozenset(SKIP_DIRS))
+
+    slice_m = extract_slice(
+        core_dir,
+        "fdu-crates",
+        include_entities=True,
+        use_fdu=use_fdu,
+        _snapshot=shared_snapshot,
+    )
     m_path = out_dir / "fdu-crates.graph.json"
     write_text_atomic(m_path, json.dumps(slice_m, separators=(",", ":")) + "\n", encoding="utf-8")
 
     # Include primary declarations in Slice L so symbol outlines work on both slices.
-    slice_l = extract_slice(repo_root, "fdu-repo", include_entities=True, use_fdu=use_fdu)
+    slice_l = extract_slice(
+        repo_root,
+        "fdu-repo",
+        include_entities=True,
+        use_fdu=use_fdu,
+        _snapshot=shared_snapshot,
+    )
     l_path = out_dir / "fdu-repo.graph.json"
     write_text_atomic(l_path, json.dumps(slice_l, separators=(",", ":")) + "\n", encoding="utf-8")
     return (slice_m, m_path), (slice_l, l_path)
@@ -1386,10 +1768,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=OUT_DIR,
         help="Output directory for extracted *.graph.json fixtures.",
     )
+    parser.add_argument(
+        "--no-fdu",
+        action="store_true",
+        help="Use pure Python os.walk and spike scanners instead of native fdu extraction.",
+    )
     args = parser.parse_args(argv)
     (slice_m, m_path), (slice_l, l_path) = extract_all(
         repo_root=args.repo_root,
         out_dir=args.out,
+        use_fdu=not args.no_fdu,
     )
 
     crates_sym_count = sum(1 for n in slice_m["nodes"] if n["kind"] == "entity")
