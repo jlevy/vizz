@@ -226,6 +226,16 @@ test("oklchToHex chroma-bisects out-of-gamut colors while preserving hue and lig
     assert.ok(actual.C > 0.05, `hue ${targetH}: chroma collapsed to ${actual.C}`);
   }
 
+  // Huge chroma values must stay maximally saturated (never collapse to neutral gray)
+  const satRef = VizCanvas.oklchToHex(0.6, 0.5, 51);
+  for (const hugeC of [1e6, 1e8, 1e9, 1e200]) {
+    const out = VizCanvas.oklchToHex(0.6, hugeC, 51);
+    assert.equal(out, satRef, `oklchToHex(0.6, ${hugeC}, 51) drifted from max-gamut ${satRef}: got ${out}`);
+    const actual = VizCanvas.hexToOklch(out);
+    assert.ok(actual.C > 0.14, `oklchToHex(0.6, ${hugeC}, 51) collapsed chroma to ${actual.C}`);
+    assert.ok(hueDiff(actual.h, 51) < 2, `oklchToHex(0.6, ${hugeC}, 51) drifted hue to ${actual.h}`);
+  }
+
   // Alpha support & boundary clamping
   assert.equal(VizCanvas.oklchToHex(0, 0.2, 120), "#000000");
   assert.equal(VizCanvas.oklchToHex(1, 0.2, 120), "#ffffff");
@@ -234,6 +244,30 @@ test("oklchToHex chroma-bisects out-of-gamut colors while preserving hue and lig
   assert.equal(semi.slice(7), "80");
   const opaque = VizCanvas.oklchToHex(0.6, 0.14, 240, 1);
   assert.match(opaque, /^#[0-9a-f]{6}$/);
+});
+
+test("hexWithAlpha formats tiny alphas in fixed decimal without scientific notation and composes with safeCssColor", () => {
+  for (const [hex, alpha] of [
+    ["#db7837", 1e-7],
+    ["#db7837", 1e-12],
+    ["#db7837", Number.MIN_VALUE],
+    ["#db7837", 1e-6],
+    ["#db7837", 0],
+    ["#db7837", 0.94],
+    ["#db7837", 1],
+    ["#db783701", 1e-4],
+    ["not-hex", 1e-7],
+  ]) {
+    const out = VizCanvas.hexWithAlpha(hex, alpha);
+    assert.ok(!/[eE]/.test(out), `hexWithAlpha(${hex}, ${alpha}) emitted scientific notation: ${out}`);
+    assert.equal(
+      VizCanvas.safeCssColor(out, "#000000"),
+      out,
+      `safeCssColor rejected hexWithAlpha(${hex}, ${alpha}) output: ${out}`
+    );
+  }
+  assert.equal(VizCanvas.hexWithAlpha("#db7837", 1e-7), "rgba(219,120,55,0)");
+  assert.equal(VizCanvas.hexWithAlpha("#db7837", 1e-6), "rgba(219,120,55,0.000001)");
 });
 
 test("hoverColor preserves hue (< 3 deg drift) and shifts lightness in right direction across all major file-type colors", () => {
@@ -285,11 +319,68 @@ test("hoverColor preserves hue (< 3 deg drift) and shifts lightness in right dir
     );
   }
 
-  // Adaptive extremes (near-black in light mode, near-white in dark mode) & alpha preservation
-  const hovBlack = VizCanvas.hoverColor("#000000", false);
-  assert.ok(VizCanvas.hexToOklch(hovBlack).L > 0.1, "near-black light hover must adapt upward visibly");
+  // Adaptive extremes, deadband-free contrast across all 256 grays, & alpha preservation
+  for (const isDark of [false, true]) {
+    for (let g = 0; g <= 255; g++) {
+      const grayHex = "#" + g.toString(16).padStart(2, "0").repeat(3);
+      const base = VizCanvas.hexToOklch(grayHex);
+      const hovHex = VizCanvas.hoverColor(grayHex, isDark);
+      const hov = VizCanvas.hexToOklch(hovHex);
+      const absDL = Math.abs(hov.L - base.L);
+      const cr = VizCanvas.contrastRatio(grayHex, hovHex);
+      assert.ok(
+        absDL >= 0.07,
+        `${isDark ? "dark" : "light"} hover deadband on ${grayHex}: L ${base.L.toFixed(3)} -> ${hov.L.toFixed(3)} (|dL|=${absDL.toFixed(3)})`
+      );
+      assert.ok(
+        cr >= 1.2,
+        `${isDark ? "dark" : "light"} hover low contrast on ${grayHex} -> ${hovHex}: CR=${cr.toFixed(2)}`
+      );
+    }
+  }
+
+  const hovBlackLight = VizCanvas.hoverColor("#000000", false);
+  assert.ok(VizCanvas.hexToOklch(hovBlackLight).L >= 0.25, "near-black light hover must lift visibly");
+  assert.ok(VizCanvas.contrastRatio("#000000", hovBlackLight) >= 1.35, "near-black light hover contrast too low");
+
+  const hovDcdcdcDark = VizCanvas.hoverColor("#dcdcdc", true);
+  assert.ok(
+    Math.abs(VizCanvas.hexToOklch(hovDcdcdcDark).L - VizCanvas.hexToOklch("#dcdcdc").L) >= 0.1,
+    `dark hover on #dcdcdc must not hit deadband: got ${hovDcdcdcDark}`
+  );
+  assert.ok(VizCanvas.contrastRatio("#dcdcdc", hovDcdcdcDark) >= 1.4, "dark hover on #dcdcdc contrast too low");
+
   const hovWhite = VizCanvas.hoverColor("#ffffff", true);
-  assert.ok(VizCanvas.hexToOklch(hovWhite).L < 0.9, "near-white dark hover must adapt downward visibly");
+  assert.ok(VizCanvas.hexToOklch(hovWhite).L < 0.88, "near-white dark hover must adapt downward visibly");
+
+  // Validate ALL 58 Metabrowser file-type families from metabrowser_palette.py
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const { fileURLToPath } = require("node:url");
+  const palettePath = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "../../python/src/vizz/metabrowser_palette.py"
+  );
+  const paletteSrc = fs.readFileSync(palettePath, "utf8");
+  const famRe = /"([a-z0-9-]+)":\s*\{[^}]*?"dark":\s*"(#[0-9a-fA-F]{6})"[^}]*?"light":\s*"(#[0-9a-fA-F]{6})"/gs;
+  const allFams = [];
+  let famMatch;
+  while ((famMatch = famRe.exec(paletteSrc))) {
+    allFams.push({ name: famMatch[1], dark: famMatch[2], light: famMatch[3] });
+  }
+  assert.equal(allFams.length, 58, `expected 58 Metabrowser families, parsed ${allFams.length}`);
+  for (const fam of allFams) {
+    const bL = VizCanvas.hexToOklch(fam.light);
+    const hL = VizCanvas.hexToOklch(VizCanvas.hoverColor(fam.light, false));
+    assert.ok(bL.L - hL.L >= 0.08, `${fam.name} light hover must darken cleanly`);
+    assert.ok(hueDiff(bL.h, hL.h) < 3, `${fam.name} light hover hue drift >= 3 deg`);
+
+    const bD = VizCanvas.hexToOklch(fam.dark);
+    const hD = VizCanvas.hexToOklch(VizCanvas.hoverColor(fam.dark, true));
+    assert.ok(hD.L - bD.L >= 0.08, `${fam.name} dark hover must lift cleanly`);
+    assert.ok(hueDiff(bD.h, hD.h) < 3, `${fam.name} dark hover hue drift >= 3 deg`);
+  }
+
   const hovAlpha = VizCanvas.hoverColor("#db783780", false);
   assert.equal(hovAlpha.length, 9, "hoverColor must preserve alpha channel");
   assert.equal(hovAlpha.slice(7), "80");
@@ -492,6 +583,33 @@ test("renderTooltipSpec escapes hostile HTML in every field and blocks CSS/class
   assert.ok(out.html.includes("color:#64748b"), "hostile badge/row color must fall back to #64748b");
 });
 
+test("renderTooltipSpec is immune to Object.prototype.neutral pollution and prototype key tones", () => {
+  Object.prototype.neutral = "red; background:url(https://evil.example)";
+  try {
+    const out = VizCanvas.renderTooltipSpec({
+      title: "Prototype Safety",
+      badges: [
+        { label: "Default Badge" },
+        { label: "Explicit Neutral", tone: "neutral" },
+        { label: "Proto Tone", tone: "toString" },
+        { label: "Ctor Tone", tone: "constructor" },
+      ],
+      kpis: [
+        { label: "Default KPI", value: 42 },
+        { label: "Explicit Neutral", value: 7, tone: "neutral" },
+        { label: "Proto KPI", value: 9, tone: "__proto__" },
+      ],
+    });
+    for (const frag of [out.html, out.cardHtml]) {
+      assert.ok(!frag.includes("background:url"), `Object.prototype.neutral leaked into: ${frag}`);
+      assert.ok(!frag.includes("red;"), `Object.prototype.neutral CSS leaked into: ${frag}`);
+      assert.ok(!frag.includes("style=\"color:"), `neutral badges/KPIs must not emit inline color style: ${frag}`);
+    }
+  } finally {
+    delete Object.prototype.neutral;
+  }
+});
+
 test("setupHiDpiCanvas clamps DPR to [1, 3], resets transform, and handles invalid inputs safely", () => {
   const ctx = createTrackingCtx();
   const canvas = {
@@ -520,13 +638,48 @@ test("setupHiDpiCanvas clamps DPR to [1, 3], resets transform, and handles inval
   assert.equal(canvas.height, 150);
   assert.deepEqual(ctx.getLastTransform(), [1, 0, 0, 1, 0, 0]);
 
+  // Non-2D canvas (getContext returns null) must NOT have width/height mutated
+  const webglCanvas = { width: 640, height: 480, getContext: () => null };
+  assert.equal(VizCanvas.setupHiDpiCanvas(webglCanvas, 100, 100, 2), null);
+  assert.equal(webglCanvas.width, 640, "failed getContext must not mutate canvas.width");
+  assert.equal(webglCanvas.height, 480, "failed getContext must not mutate canvas.height");
+
+  // Fallback ctx with only scale() (no setTransform) must NOT compound scale on repeated identical calls
+  const scaleCalls = [];
+  const scaleOnlyCtx = {
+    scale(sx, sy) {
+      scaleCalls.push([sx, sy]);
+    },
+  };
+  const scaleCanvas = { width: 0, height: 0, getContext: (k) => (k === "2d" ? scaleOnlyCtx : null) };
+  assert.ok(VizCanvas.setupHiDpiCanvas(scaleCanvas, 200, 100, 2));
+  assert.equal(scaleCalls.length, 1);
+  assert.deepEqual(scaleCalls[0], [2, 2]);
+  assert.ok(VizCanvas.setupHiDpiCanvas(scaleCanvas, 200, 100, 2));
+  assert.equal(scaleCalls.length, 1, "repeated unchanged call must not compound ctx.scale()");
+  assert.ok(VizCanvas.setupHiDpiCanvas(scaleCanvas, 300, 100, 2));
+  assert.equal(scaleCalls.length, 2, "resized canvas resets backing store and applies scale once");
+
+  // Fallback ctx with resetTransform() + scale() resets cleanly on every call
+  const rtOps = [];
+  const rtCtx = {
+    resetTransform() {
+      rtOps.push("resetTransform");
+    },
+    scale(sx, sy) {
+      rtOps.push(["scale", sx, sy]);
+    },
+  };
+  const rtCanvas = { width: 400, height: 200, getContext: (k) => (k === "2d" ? rtCtx : null) };
+  assert.ok(VizCanvas.setupHiDpiCanvas(rtCanvas, 200, 100, 2));
+  assert.deepEqual(rtOps, ["resetTransform", ["scale", 2, 2]]);
+
   // Non-finite, zero, negative dimensions, or null canvas/context return null without throwing
   assert.equal(VizCanvas.setupHiDpiCanvas(null, 100, 100, 2), null);
   assert.equal(VizCanvas.setupHiDpiCanvas(canvas, 0, 100, 2), null);
   assert.equal(VizCanvas.setupHiDpiCanvas(canvas, 100, -5, 2), null);
   assert.equal(VizCanvas.setupHiDpiCanvas(canvas, NaN, 100, 2), null);
   assert.equal(VizCanvas.setupHiDpiCanvas(canvas, 100, Infinity, 2), null);
-  assert.equal(VizCanvas.setupHiDpiCanvas({ width: 0, height: 0, getContext: () => null }, 100, 100, 2), null);
 });
 
 test("drawGracefulArc emits finite Bezier arcs with optional arrowheads, balanced save/restore, and NaN guards", () => {
@@ -545,11 +698,25 @@ test("drawGracefulArc emits finite Bezier arcs with optional arrowheads, balance
   assert.ok(ctx.ops.some((o) => o.op === "stroke" && o.strokeStyle === "#2563eb"));
   assert.ok(ctx.ops.some((o) => o.op === "fill"), "filled arrowhead should emit fill op");
 
-  // Open chevron arrowhead (arrow: { fill: false, size: 8 })
+  // Open chevron arrowhead (arrow: { fill: false, size: 8 }) & explicit dash: [] reset
   const ctx2 = createTrackingCtx();
-  assert.ok(VizCanvas.drawGracefulArc(ctx2, 0, 0, 100, 50, { arrow: { fill: false, size: 8 }, maxOffset: 20 }));
+  assert.ok(VizCanvas.drawGracefulArc(ctx2, 0, 0, 100, 50, { dash: [], arrow: { fill: false, size: 8 }, maxOffset: 20 }));
   assert.equal(ctx2.getSaveDepth(), 0);
   assert.equal(ctx2.ops.filter((o) => o.op === "stroke").length, 2);
+  assert.ok(
+    ctx2.ops.some((o) => o.op === "setLineDash" && o.arr.length === 0),
+    "explicit dash: [] must invoke ctx.setLineDash([]) to reset inherited dash"
+  );
+
+  // Extreme arrow.size overflow must never emit non-finite coordinates
+  const ctxOverflow = createTrackingCtx();
+  const resOverflow = VizCanvas.drawGracefulArc(ctxOverflow, -1e308, 0, -0.5e308, 0, {
+    curvature: 0,
+    arrow: { size: Number.MAX_VALUE },
+  });
+  assert.ok(resOverflow && Number.isFinite(resOverflow.cpx) && Number.isFinite(resOverflow.cpy));
+  assert.equal(ctxOverflow.getSaveDepth(), 0);
+  assert.equal(ctxOverflow.ops.filter((o) => o.op === "fill").length, 0, "overflowed arrowhead must be skipped");
 
   // Guard NaN, Infinity, null ctx, and coincident endpoints
   const badCtx = createTrackingCtx();
@@ -588,7 +755,7 @@ test("drawPill renders rounded badge with label, active state, readable ink, bal
   assert.equal(badCtx.getSaveDepth(), 0);
 });
 
-test("drawCrispRect aligns architectural 0.5px strokes, balances save/restore, and guards degenerate rects", () => {
+test("drawCrispRect aligns inset strokes cleanly, respects lineWidth: 0, handles 1px rects, and guards degenerate rects", () => {
   const ctx = createTrackingCtx();
   const box = VizCanvas.drawCrispRect(ctx, 10.3, 20.7, 100.4, 50.2, {
     fillStyle: "#ffffff",
@@ -600,14 +767,62 @@ test("drawCrispRect aligns architectural 0.5px strokes, balances save/restore, a
   const fillOp = ctx.ops.find((o) => o.op === "fillRect");
   const strokeOp = ctx.ops.find((o) => o.op === "strokeRect");
   assert.ok(fillOp && fillOp.x === 10 && fillOp.y === 21);
-  assert.ok(strokeOp && strokeOp.x === 10.5 && strokeOp.y === 21.5, "1px stroke must snap to +0.5px");
+  assert.ok(
+    strokeOp && strokeOp.x === 10.5 && strokeOp.y === 21.5 && strokeOp.w === 100 && strokeOp.h === 49,
+    "1px stroke must inset by 0.5px inside [rx, ry, rw, rh]"
+  );
 
-  // Even 2px stroke aligns on integer pixel boundaries (no +0.5 offset)
+  // Even 2px stroke insets by 1px on integer pixel boundaries without bleeding outside [rx, ry, rw, rh]
   const ctx2 = createTrackingCtx();
-  VizCanvas.drawCrispRect(ctx2, 10, 20, 80, 40, { strokeStyle: "#0969da", lineWidth: 2 });
+  VizCanvas.drawCrispRect(ctx2, 10, 20, 80, 40, { strokeStyle: "#0969da", lineWidth: 2, dash: [] });
   const stroke2 = ctx2.ops.find((o) => o.op === "strokeRect");
-  assert.ok(stroke2 && stroke2.x === 10 && stroke2.y === 20);
+  assert.ok(
+    stroke2 && stroke2.x === 11 && stroke2.y === 21 && stroke2.w === 78 && stroke2.h === 38,
+    "2px stroke must inset by 1px cleanly inside [10, 20, 80, 40]"
+  );
+  assert.ok(
+    ctx2.ops.some((o) => o.op === "setLineDash" && o.arr.length === 0),
+    "drawCrispRect must honor explicit dash: [] reset"
+  );
   assert.equal(ctx2.getSaveDepth(), 0);
+
+  // Odd 3px & fractional 0.5px strokes inset cleanly by lineWidth / 2
+  const ctx3 = createTrackingCtx();
+  VizCanvas.drawCrispRect(ctx3, 10, 20, 80, 40, { strokeStyle: "#0969da", lineWidth: 3 });
+  const stroke3 = ctx3.ops.find((o) => o.op === "strokeRect");
+  assert.ok(stroke3 && stroke3.x === 11.5 && stroke3.y === 21.5 && stroke3.w === 77 && stroke3.h === 37);
+
+  const ctxHalf = createTrackingCtx();
+  VizCanvas.drawCrispRect(ctxHalf, 10, 20, 80, 40, { strokeStyle: "#0969da", lineWidth: 0.5 });
+  const strokeHalf = ctxHalf.ops.find((o) => o.op === "strokeRect");
+  assert.ok(strokeHalf && strokeHalf.x === 10.25 && strokeHalf.y === 20.25 && strokeHalf.w === 79.5 && strokeHalf.h === 39.5);
+
+  // lineWidth: 0 must skip stroking (matching drawPill) rather than promoting to 1px
+  const ctxZero = createTrackingCtx();
+  VizCanvas.drawCrispRect(ctxZero, 10, 20, 80, 40, {
+    fillStyle: "#ffffff",
+    strokeStyle: "#0969da",
+    lineWidth: 0,
+  });
+  assert.equal(ctxZero.ops.filter((o) => o.op === "fillRect").length, 1);
+  assert.equal(ctxZero.ops.filter((o) => o.op === "strokeRect").length, 0, "lineWidth: 0 must skip stroking");
+  assert.equal(ctxZero.getSaveDepth(), 0);
+
+  // 1px-wide, 1px-tall, 1x1, and stroke-wider-than-rect must fill exact snapped bounds without double-stroking or bleed
+  for (const [rw, rh, lw] of [
+    [1, 20, 1],
+    [20, 1, 1],
+    [1, 1, 1],
+    [1, 20, 2],
+  ]) {
+    const ctxThin = createTrackingCtx();
+    const res = VizCanvas.drawCrispRect(ctxThin, 10, 20, rw, rh, { strokeStyle: "#0969da", lineWidth: lw });
+    assert.deepEqual(res, { x: 10, y: 20, w: rw, h: rh });
+    assert.equal(ctxThin.ops.filter((o) => o.op === "strokeRect").length, 0, `thin ${rw}x${rh} lw=${lw} must not double-stroke`);
+    const borderFill = ctxThin.ops.find((o) => o.op === "fillRect" && o.fillStyle === "#0969da");
+    assert.ok(borderFill && borderFill.x === 10 && borderFill.y === 20 && borderFill.w === rw && borderFill.h === rh);
+    assert.equal(ctxThin.getSaveDepth(), 0);
+  }
 
   // Degenerate / non-finite rects return false cleanly
   const badCtx = createTrackingCtx();
@@ -620,7 +835,7 @@ test("drawCrispRect aligns architectural 0.5px strokes, balances save/restore, a
   assert.equal(badCtx.getSaveDepth(), 0);
 });
 
-test("truncateLabel enforces strict width bound with O(1) fast path and handles edge cases", () => {
+test("truncateLabel enforces strict width bound, surrogate-pair safety, kerning awareness, and !ctx parity", () => {
   const ctx = createTrackingCtx({ charWidth: 6.5 });
 
   // Fast path: fits without ellipsis
@@ -637,13 +852,51 @@ test("truncateLabel enforces strict width bound with O(1) fast path and handles 
     if (maxW >= 35) assert.ok(out.endsWith("…"), `expected ellipsis for maxW=${maxW}, got "${out}"`);
   }
 
-  // Edge cases: empty, null, non-finite, tiny maxWidth, null ctx
+  // Surrogate-pair safety on Mathlib4 mathematical Unicode & emoji across every pixel width
+  const loneSurrogateRe = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  for (const sample of ["𝛼𝛽𝛾𝛿𝜀_theorem", "∀x ∈ ℝ, 𝛼(x) = 𝛽", "🔥🚀✨🧪📐"]) {
+    for (let maxW = 0; maxW <= 160; maxW += 3) {
+      const out = VizCanvas.truncateLabel(ctx, sample, maxW);
+      assert.ok(!loneSurrogateRe.test(out), `lone surrogate emitted for "${sample}" at maxW=${maxW}: ${JSON.stringify(out)}`);
+      if (typeof out.isWellFormed === "function") {
+        assert.equal(out.isWellFormed(), true, `ill-formed UTF-16 output at maxW=${maxW}`);
+      }
+      assert.ok(
+        out === "" || ctx.measureText(out).width <= maxW + 1e-9,
+        `Unicode label "${out}" exceeded maxWidth ${maxW}`
+      );
+    }
+  }
+
+  // Adversarial kerning context where width(prefix + "…") > width(prefix) + width("…")
+  const kerningCtx = {
+    measureText(raw) {
+      const s = String(raw || "");
+      let w = Array.from(s).length * 7;
+      if (s.length >= 2 && s.endsWith("…")) w += 10; // extra kerning/shaping expansion before ellipsis
+      return { width: w };
+    },
+  };
+  for (let maxW = 1; maxW <= 120; maxW += 2) {
+    const out = VizCanvas.truncateLabel(kerningCtx, "AlgebraicTopology_Homotopy", maxW);
+    assert.ok(
+      out === "" || kerningCtx.measureText(out).width <= maxW + 1e-9,
+      `kerning label "${out}" (w=${kerningCtx.measureText(out).width}) exceeded maxWidth ${maxW}`
+    );
+  }
+
+  // Edge cases & !ctx parity at tiny maxWidth (never bare "…", surrogate-safe)
   assert.equal(VizCanvas.truncateLabel(ctx, "", 100), "");
   assert.equal(VizCanvas.truncateLabel(ctx, null, 100), "");
   assert.equal(VizCanvas.truncateLabel(ctx, "hello", 0), "");
   assert.equal(VizCanvas.truncateLabel(ctx, "hello", -10), "");
   assert.equal(VizCanvas.truncateLabel(ctx, "hello", NaN), "");
   assert.equal(VizCanvas.truncateLabel(ctx, "WWWW", 5), "");
+  assert.equal(VizCanvas.truncateLabel(ctx, "ab", 6.5), "", "ctx path returns empty string when maxWidth === ellW");
+  assert.equal(VizCanvas.truncateLabel(null, "ab", 6.5), "", "!ctx path matches ctx path (never returns bare ellipsis)");
+  assert.equal(VizCanvas.truncateLabel(null, "a", 6.5), "a");
+  assert.equal(VizCanvas.truncateLabel(null, "𝛼𝛽𝛾", 13), "𝛼…");
+  assert.equal(VizCanvas.truncateLabel(null, "𝛼𝛽", 6.5), "");
   assert.equal(VizCanvas.truncateLabel(null, "short", 100), "short");
   assert.ok(VizCanvas.truncateLabel(null, "very-long-label-without-ctx", 40).endsWith("…"));
 });
@@ -681,9 +934,48 @@ test("CodeRiver integrates VizCanvas OKLCH hover & TooltipSpec cleanly without p
   assert.equal(hit.tip.title.includes("2025"), true);
   assert.ok(hit.tip.html.includes("Rust &lt;Core&gt;"));
   assert.ok(!hit.tip.html.includes("Rust <Core>"));
+
+  // Dark-mode Shockwave badge must NOT override var(--danger) with hardcoded #dc2626 unless sw.color is explicit
+  const ctxSw = createTrackingCtx();
+  const apiSw = CodeRiver.renderRiver(
+    ctxSw,
+    { x: 10, y: 10, w: 600, h: 260 },
+    {
+      series: [{ id: "lean", label: "Lean", color: "#467ced", dark: "#7da8ff", values: [10, 40, 80] }],
+      labels: ["2024", "2025", "2026"],
+      mode: "stacked",
+      pal: { isDark: true },
+      overlays: {
+        shockwaves: [
+          { idx: 1, month: "2025", files: 512, title: "Default theme-aware danger badge" },
+          { idx: 2, month: "2026", files: 128, title: "Explicit color badge", color: "#ff7266" },
+        ],
+      },
+    }
+  );
+  let defaultSwHit = null;
+  let explicitSwHit = null;
+  for (let gx = apiSw.plotRect.x; gx <= apiSw.plotRect.x + apiSw.plotRect.w; gx += 4) {
+    for (let gy = apiSw.plotRect.y + 160; gy <= apiSw.plotRect.y + apiSw.plotRect.h; gy += 4) {
+      const h = apiSw.hitTest(gx, gy);
+      if (h && h.id.endsWith(":sw:1")) defaultSwHit = h;
+      if (h && h.id.endsWith(":sw:2")) explicitSwHit = h;
+    }
+  }
+  assert.ok(defaultSwHit && defaultSwHit.tip, "expected default shockwave beacon hit");
+  assert.ok(defaultSwHit.tip.html.includes('class="ht-status-chip is-danger"'));
+  assert.ok(
+    !defaultSwHit.tip.html.includes("color:#dc2626"),
+    `default shockwave badge must use theme var(--danger), not inline #dc2626: ${defaultSwHit.tip.html}`
+  );
+  assert.ok(explicitSwHit && explicitSwHit.tip, "expected explicit-color shockwave beacon hit");
+  assert.ok(
+    explicitSwHit.tip.html.includes("color:#ff7266"),
+    `explicit sw.color should be honored on shockwave badge: ${explicitSwHit.tip.html}`
+  );
 });
 
-test("CodeRiver works standalone in a browser sandbox when VizCanvas is not loaded", () => {
+test("CodeRiver works standalone with strict fallback parity and finds window.VizCanvas when window !== globalThis", () => {
   const fs = require("node:fs");
   const path = require("node:path");
   const vm = require("node:vm");
@@ -699,6 +991,16 @@ test("CodeRiver works standalone in a browser sandbox when VizCanvas is not load
   assert.equal(win.VizCanvas, undefined);
   assert.equal(win.CodeRiver.safeCssColor("#2563eb", "#000000"), "#2563eb");
   assert.equal(win.CodeRiver.safeCssColor("url(javascript:alert(1))", "#64748b"), "#64748b");
+  // Standalone safeCssColor must validate fallback and reject ASCII control chars [\x00-\x1f\x7f]
+  assert.equal(
+    win.CodeRiver.safeCssColor("bad", "red; background:url(evil)"),
+    "#64748b",
+    "standalone safeCssColor must reject hostile fallback"
+  );
+  for (const ctrl of ["#123456\x00", "#123456\x07", "#123456\x1b", "#123456\x7f", "rgb(1,\x0b2,3)"]) {
+    assert.equal(win.CodeRiver.safeCssColor(ctrl, "#000000"), "#000000", `standalone accepted control char: ${JSON.stringify(ctrl)}`);
+    assert.equal(win.CodeRiver.safeCssColor("bad", ctrl), "#64748b", `standalone accepted control-char fallback: ${JSON.stringify(ctrl)}`);
+  }
 
   const ctx = createTrackingCtx();
   const api = win.CodeRiver.renderRiver(
@@ -716,18 +1018,20 @@ test("CodeRiver works standalone in a browser sandbox when VizCanvas is not load
   assert.ok(!hit.tip.html.includes("<script>"));
   assert.ok(hit.tip.html.includes("&lt;script&gt;x&lt;/script&gt;"));
 
-  // Browser sandbox with BOTH viz_canvas.js and code_river.js loaded via window.*
+  // Browser sandbox where window !== globalThis (e.g. JSDOM/VM): code_river.js must still find window.VizCanvas
   const vcPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/viz_canvas.js");
   const vcCode = fs.readFileSync(vcPath, "utf8");
-  const winBoth = {};
-  const sbBoth = { window: winBoth, globalThis: winBoth };
-  vm.runInNewContext(vcCode, sbBoth);
-  vm.runInNewContext(code, sbBoth);
-  assert.ok(winBoth.VizCanvas && typeof winBoth.VizCanvas.hoverColor === "function", "expected window.VizCanvas");
-  assert.ok(winBoth.CodeRiver && typeof winBoth.CodeRiver.renderRiver === "function", "expected window.CodeRiver");
-  const ctxBoth = createTrackingCtx();
-  const apiBoth = winBoth.CodeRiver.renderRiver(
-    ctxBoth,
+  const winSplit = {};
+  const globalSplit = {};
+  const sbSplit = { window: winSplit, globalThis: globalSplit };
+  vm.runInNewContext(vcCode, sbSplit);
+  vm.runInNewContext(code, sbSplit);
+  assert.ok(winSplit.VizCanvas && typeof winSplit.VizCanvas.hoverColor === "function", "expected window.VizCanvas");
+  assert.equal(globalSplit.VizCanvas, undefined, "globalThis should remain distinct from window in split sandbox");
+  assert.ok(winSplit.CodeRiver && typeof winSplit.CodeRiver.renderRiver === "function", "expected window.CodeRiver");
+  const ctxSplit = createTrackingCtx();
+  const apiSplit = winSplit.CodeRiver.renderRiver(
+    ctxSplit,
     { x: 10, y: 10, w: 500, h: 240 },
     {
       series: [{ id: "s0", label: "<b>Rust</b>", color: "#db7837", values: [10, 40, 80] }],
@@ -737,7 +1041,16 @@ test("CodeRiver works standalone in a browser sandbox when VizCanvas is not load
       pal: { isDark: false },
     }
   );
-  const hitBoth = apiBoth.hitTest(250, 120);
-  assert.ok(hitBoth && hitBoth.tip.html.includes('class="ht-secondary"'), "browser CodeRiver should use window.VizCanvas.renderTooltipSpec");
-  assert.ok(!hitBoth.tip.html.includes("<b>Rust</b>"));
+  const hitSplit = apiSplit.hitTest(250, 120);
+  assert.ok(
+    hitSplit && hitSplit.tip.html.includes('class="ht-secondary"'),
+    "CodeRiver must resolve window.VizCanvas even when window !== globalThis"
+  );
+  assert.ok(!hitSplit.tip.html.includes("<b>Rust</b>"));
+
+  // Verify viz_canvas.d.ts stays aligned on TooltipTone & Window.VizCanvas augmentation
+  const dtsPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/viz_canvas.d.ts");
+  const dtsSrc = fs.readFileSync(dtsPath, "utf8");
+  assert.ok(!dtsSrc.includes("TooltipTone | string"), "TooltipKpi.tone must align strictly to TooltipTone");
+  assert.ok(dtsSrc.includes("interface Window") && dtsSrc.includes("VizCanvas?: VizCanvasModule"), "viz_canvas.d.ts should augment Window.VizCanvas");
 });

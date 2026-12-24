@@ -30,6 +30,12 @@
   }
 
   function getVizCanvas() {
+    if (typeof window !== "undefined" && window && window.VizCanvas && typeof window.VizCanvas === "object") {
+      return window.VizCanvas;
+    }
+    if (typeof globalThis !== "undefined" && globalThis && globalThis.VizCanvas && typeof globalThis.VizCanvas === "object") {
+      return globalThis.VizCanvas;
+    }
     if (global && global.VizCanvas && typeof global.VizCanvas === "object") {
       return global.VizCanvas;
     }
@@ -62,24 +68,27 @@
   const RE_HSL_SPACE = new RegExp(`^hsla?\\(\\s*${HUE_TOK}\\s+${NUM_PCT}\\s+${NUM_PCT}(?:\\s*\\/\\s*${NUM_PCT})?\\s*\\)$`, "i");
   const RE_OKLCH = new RegExp(`^oklch\\(\\s*${NUM_PCT}\\s+${NUM_PCT}\\s+${HUE_TOK}(?:\\s*\\/\\s*${NUM_PCT})?\\s*\\)$`, "i");
 
-  function safeCssColor(col, fallback) {
-    const vc = getVizCanvas();
-    if (vc && typeof vc.safeCssColor === "function") return vc.safeCssColor(col, fallback);
-    const fb = typeof fallback === "string" && fallback ? fallback : "#64748b";
-    if (typeof col !== "string") return fb;
-    const s = col.trim();
-    if (!s || s.length > 64 || /[\r\n;{}'"`\\<>]/.test(s)) return fb;
-    if (
+  function isAllowedCssColor(s) {
+    if (typeof s !== "string") return false;
+    if (!s || s.length > 64 || /[\x00-\x1f\x7f;{}'"`\\<>]/.test(s)) return false;
+    return (
       RE_HEX_COLOR.test(s) ||
       RE_RGB_COMMA.test(s) ||
       RE_RGB_SPACE.test(s) ||
       RE_HSL_COMMA.test(s) ||
       RE_HSL_SPACE.test(s) ||
       RE_OKLCH.test(s)
-    ) {
-      return s;
-    }
-    return fb;
+    );
+  }
+
+  function safeCssColor(col, fallback) {
+    const vc = getVizCanvas();
+    if (vc && typeof vc.safeCssColor === "function") return vc.safeCssColor(col, fallback);
+    const fbCand = typeof fallback === "string" ? fallback.trim() : "";
+    const fb = isAllowedCssColor(fbCand) ? fbCand : "#64748b";
+    if (typeof col !== "string") return fb;
+    const s = col.trim();
+    return isAllowedCssColor(s) ? s : fb;
   }
 
   function safeNonNegNum(raw) {
@@ -639,7 +648,8 @@
             const filesCnt = Number.isFinite(rawFiles) ? rawFiles : 0;
             const swTitle = String(sh.sw.title || sh.sw.detail || sh.sw.label || "Major refactoring PR");
             const swMonth = String(sh.sw.month || labels[sh.sw.idx] || "");
-            const swCol = safeCssColor(sh.sw.color || "#dc2626", "#dc2626");
+            const hasExplicitSwCol = sh.sw.color != null && String(sh.sw.color).trim() !== "";
+            const swCol = hasExplicitSwCol ? safeCssColor(String(sh.sw.color), "#dc2626") : "";
             const swPrRaw = hasPrBars && ov.prBars.values[sh.sw.idx] != null ? Number(ov.prBars.values[sh.sw.idx]) : null;
             const swPrVal = swPrRaw !== null ? (Number.isFinite(swPrRaw) ? swPrRaw : 0) : null;
             const vc = getVizCanvas();
@@ -647,18 +657,22 @@
             const swTipPath = `${filesCnt.toLocaleString()} .lean files touched in a single PR`;
             let swTip;
             if (vc && typeof vc.renderTooltipSpec === "function") {
+              const badge = hasExplicitSwCol
+                ? { label: "Shockwave", tone: "danger", color: swCol }
+                : { label: "Shockwave", tone: "danger" };
               const rendered = vc.renderTooltipSpec({
                 title: swTipTitle,
                 path: swTipPath,
-                badges: [{ label: "Shockwave", tone: "danger", color: swCol }],
+                badges: [badge],
                 note: swTitle,
               });
               swTip = { title: rendered.title, path: rendered.path, html: rendered.html };
             } else {
+              const fallbackSwCol = swCol || "var(--danger, #dc2626)";
               swTip = {
                 title: swTipTitle,
                 path: swTipPath,
-                html: `<span style="color:${swCol};font-weight:700">◆</span> ${escHtml(swTitle)}`,
+                html: `<span style="color:${fallbackSwCol};font-weight:700">◆</span> ${escHtml(swTitle)}`,
               };
             }
             return {

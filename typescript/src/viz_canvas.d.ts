@@ -29,7 +29,7 @@ export interface TooltipBadge {
 export interface TooltipKpi {
   label: string;
   value: string | number;
-  tone?: TooltipTone | string;
+  tone?: TooltipTone;
 }
 
 export interface TooltipRow {
@@ -204,6 +204,12 @@ export interface VizCanvasModule {
   drawPill: typeof drawPill;
   drawCrispRect: typeof drawCrispRect;
   truncateLabel: typeof truncateLabel;
+}
+
+declare global {
+  interface Window {
+    VizCanvas?: VizCanvasModule;
+  }
 }
 
 declare const VizCanvas: VizCanvasModule;
