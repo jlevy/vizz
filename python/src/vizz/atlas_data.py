@@ -8,40 +8,16 @@ plus a full-scale 210-file Lean 4 formalization repository."""
 from __future__ import annotations
 
 import json
-import os
 import random
 import re
-import subprocess
-import sys
-from collections import Counter, defaultdict, deque
-from collections.abc import Mapping
+from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import Any, cast
 
+from vizz.git_history import collect_git_history
+from vizz.git_history import sanitized_git_env as sanitized_git_env
+from vizz.graph_analysis import BowtieWatershedResult, compute_bowtie_watershed
 from vizz.metabrowser_palette import MB_FAMILIES, classify_mb_family
-
-_GIT_ENV_STRIP: frozenset[str] = frozenset(
-    {
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    }
-)
-
-
-def sanitized_git_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
-    """Return a copy of os.environ stripped of git-repo override variables and
-    isolated from host system/global git configs."""
-    env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV_STRIP}
-    env["GIT_CONFIG_NOSYSTEM"] = "1"
-    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
-    if extra:
-        env.update(extra)
-    return env
-
 
 HERE = Path(__file__).resolve().parent
 FIXTURES = Path.cwd() / "fixtures"
@@ -132,81 +108,7 @@ def _resolve_contained_path(repo_root: Path, rel: str) -> Path | None:
 
 def _collect_git_history(repo_root: Path = REPO_ROOT) -> dict[str, tuple[int, int, int]]:
     """Return {rel_path: (born_ts, mod_ts, commit_count)} from real git history."""
-    git_prefix = [
-        "git",
-        "--no-pager",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.quotepath=false",
-        "-c",
-        "log.showSignature=false",
-        "-c",
-        "diff.external=",
-        "-C",
-        str(repo_root),
-    ]
-    env = sanitized_git_env()
-    try:
-        probe = subprocess.run(
-            [*git_prefix, "rev-parse", "--show-prefix"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            env=env,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        print(f"warning: git history probe failed for {repo_root}: {exc}", file=sys.stderr)
-        return {}
-    if probe.returncode != 0:
-        return {}
-    prefix = probe.stdout.strip()
-
-    try:
-        out = subprocess.check_output(
-            [
-                *git_prefix,
-                "log",
-                "--no-show-signature",
-                "--no-textconv",
-                "--no-ext-diff",
-                "--format=COMMIT %ct",
-                "--name-only",
-                "--",
-                ".",
-            ],
-            text=True,
-            stderr=subprocess.PIPE,
-            timeout=15,
-            env=env,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        print(f"warning: git history unavailable for {repo_root}: {exc}", file=sys.stderr)
-        return {}
-
-    born: dict[str, int] = {}
-    mod: dict[str, int] = {}
-    cnt: Counter[str] = Counter()
-    cur_ts = 0
-    for line in out.splitlines():
-        if line.startswith("COMMIT "):
-            try:
-                cur_ts = int(line.split()[1])
-            except (IndexError, ValueError):
-                cur_ts = 0
-        elif line.strip() and cur_ts:
-            p = line.strip()
-            if prefix and p.startswith(prefix):
-                p = p[len(prefix) :]
-            if not p:
-                continue
-            cnt[p] += 1
-            if p not in mod or cur_ts > mod[p]:
-                mod[p] = cur_ts
-            if p not in born or cur_ts < born[p]:
-                born[p] = cur_ts
-    return {p: (born[p], mod[p], cnt[p]) for p in cnt}
+    return collect_git_history(repo_root)
 
 
 def _clean_md_snippet(raw: str, limit: int = 58) -> str:
@@ -715,16 +617,7 @@ def _classify_fdu_subsystem(path: str, is_crates_only: bool) -> str:
     return "root"
 
 
-class _TopoResult(TypedDict):
-    layers: list[int]
-    inCycle: list[int]
-    shells: list[str]
-    hops: list[int]
-    wsInCnt: list[int]
-    wsInLoc: list[int]
-    wsOutCnt: list[int]
-    cycleEdgeCount: int
-    nucleusCount: int
+_TopoResult = BowtieWatershedResult
 
 
 def _tarjan_bowtie_watershed(
@@ -733,199 +626,7 @@ def _tarjan_bowtie_watershed(
     locs: list[int],
     is_dag: bool,
 ) -> _TopoResult:
-    if n_count == 0:
-        return {
-            "layers": [],
-            "inCycle": [],
-            "shells": [],
-            "hops": [],
-            "wsInCnt": [],
-            "wsInLoc": [],
-            "wsOutCnt": [],
-            "cycleEdgeCount": 0,
-            "nucleusCount": 0,
-        }
-
-    out_adj: list[list[int]] = [[] for _ in range(n_count)]
-    in_adj: list[list[int]] = [[] for _ in range(n_count)]
-    for e in edges:
-        u: int = e["f"]
-        v: int = e["t"]
-        if u != v:
-            out_adj[u].append(v)
-            in_adj[v].append(u)
-
-    idx_counter = 0
-    indices = [-1] * n_count
-    lowlink = [0] * n_count
-    on_stack = [False] * n_count
-    tarjan_stack: list[int] = []
-    sccs: list[list[int]] = []
-
-    for start in range(n_count):
-        if indices[start] != -1:
-            continue
-        call_stack: list[tuple[int, int]] = [(start, 0)]
-        indices[start] = lowlink[start] = idx_counter
-        idx_counter += 1
-        tarjan_stack.append(start)
-        on_stack[start] = True
-        while call_stack:
-            v, ei = call_stack[-1]
-            if ei < len(out_adj[v]):
-                call_stack[-1] = (v, ei + 1)
-                w = out_adj[v][ei]
-                if indices[w] == -1:
-                    indices[w] = lowlink[w] = idx_counter
-                    idx_counter += 1
-                    tarjan_stack.append(w)
-                    on_stack[w] = True
-                    call_stack.append((w, 0))
-                elif on_stack[w] and indices[w] < lowlink[v]:
-                    lowlink[v] = indices[w]
-            else:
-                call_stack.pop()
-                if call_stack:
-                    pv = call_stack[-1][0]
-                    if lowlink[v] < lowlink[pv]:
-                        lowlink[pv] = lowlink[v]
-                if lowlink[v] == indices[v]:
-                    comp: list[int] = []
-                    while True:
-                        w = tarjan_stack.pop()
-                        on_stack[w] = False
-                        comp.append(w)
-                        if w == v:
-                            break
-                    sccs.append(comp)
-
-    scc_of = [0] * n_count
-    scc_size = [len(c) for c in sccs]
-    for cid, comp in enumerate(sccs):
-        for u in comp:
-            scc_of[u] = cid
-
-    n_scc = len(sccs)
-    comp_out: list[set[int]] = [set() for _ in range(n_scc)]
-    comp_in: list[set[int]] = [set() for _ in range(n_scc)]
-    cycle_edge_count = 0
-    for e in edges:
-        cu = scc_of[int(e["f"])]
-        cv = scc_of[int(e["t"])]
-        if cu == cv:
-            e["cyc"] = 1 if scc_size[cu] > 1 else 0
-            if e["cyc"]:
-                cycle_edge_count += 1
-        else:
-            e["cyc"] = 0
-            comp_out[cu].add(cv)
-            comp_in[cv].add(cu)
-
-    comp_layer = [-1] * n_scc
-    indeg_out = [len(comp_out[c]) for c in range(n_scc)]
-    q = deque([c for c in range(n_scc) if indeg_out[c] == 0])
-    topo_order: list[int] = []
-    for c in q:
-        comp_layer[c] = 0
-    while q:
-        c = q.popleft()
-        topo_order.append(c)
-        for p in comp_in[c]:
-            if comp_layer[p] < comp_layer[c] + 1:
-                comp_layer[p] = comp_layer[c] + 1
-            indeg_out[p] -= 1
-            if indeg_out[p] == 0:
-                q.append(p)
-    for c in range(n_scc):
-        if comp_layer[c] < 0:
-            comp_layer[c] = 0
-
-    comp_loc = [sum(locs[u] for u in comp) for comp in sccs]
-    comp_cnt = [len(comp) for comp in sccs]
-
-    drain_sets: list[set[int]] = [{c} for c in range(n_scc)]
-    for c in reversed(topo_order):
-        for dep in comp_out[c]:
-            drain_sets[dep].update(drain_sets[c])
-
-    prereq_sets: list[set[int]] = [{c} for c in range(n_scc)]
-    for c in topo_order:
-        for parent in comp_in[c]:
-            prereq_sets[parent].update(prereq_sets[c])
-
-    ws_in_cnt = [sum(comp_cnt[x] for x in drain_sets[scc_of[u]]) - 1 for u in range(n_count)]
-    ws_in_loc = [sum(comp_loc[x] for x in drain_sets[scc_of[u]]) for u in range(n_count)]
-    ws_out_cnt = [sum(comp_cnt[x] for x in prereq_sets[scc_of[u]]) - 1 for u in range(n_count)]
-
-    nucleus: set[int] = set()
-    if not is_dag:
-        biggest_cid = max(range(n_scc), key=lambda c: scc_size[c])
-        if scc_size[biggest_cid] >= 4:
-            nucleus.update(sccs[biggest_cid])
-        else:
-            nucleus.update(
-                sorted(
-                    range(n_count), key=lambda u: ws_in_cnt[u] + len(in_adj[u]) * 3, reverse=True
-                )[:16]
-            )
-    else:
-        scored = sorted(
-            range(n_count), key=lambda u: (ws_in_cnt[u] + 1) * (ws_out_cnt[u] + 1), reverse=True
-        )
-        nucleus.update(scored[: max(18, n_count // 10)])
-
-    def bfs_hops(adj_list: list[list[int]]) -> dict[int, int]:
-        dist: dict[int, int] = {}
-        bq: deque[int] = deque()
-        for u in nucleus:
-            for nb in adj_list[u]:
-                if nb not in nucleus and nb not in dist:
-                    dist[nb] = 1
-                    bq.append(nb)
-        while bq:
-            u = bq.popleft()
-            for nb in adj_list[u]:
-                if nb not in nucleus and nb not in dist:
-                    dist[nb] = dist[u] + 1
-                    bq.append(nb)
-        return dist
-
-    west_hop = bfs_hops(in_adj)
-    east_hop = bfs_hops(out_adj)
-
-    shells: list[str] = []
-    hops: list[int] = []
-    for u in range(n_count):
-        if u in nucleus:
-            shells.append("nucleus")
-            hops.append(0)
-        elif u in west_hop and u not in east_hop:
-            shells.append("west")
-            hops.append(west_hop[u])
-        elif u in east_hop and u not in west_hop:
-            shells.append("east")
-            hops.append(east_hop[u])
-        elif u in west_hop and u in east_hop:
-            shells.append("west" if west_hop[u] <= east_hop[u] else "east")
-            hops.append(min(west_hop[u], east_hop[u]))
-        elif len(in_adj[u]) > 0 or len(out_adj[u]) > 0:
-            shells.append("tendril")
-            hops.append(2)
-        else:
-            shells.append("satellite")
-            hops.append(3)
-
-    return {
-        "layers": [comp_layer[scc_of[u]] for u in range(n_count)],
-        "inCycle": [1 if scc_size[scc_of[u]] > 1 else 0 for u in range(n_count)],
-        "shells": shells,
-        "hops": hops,
-        "wsInCnt": ws_in_cnt,
-        "wsInLoc": ws_in_loc,
-        "wsOutCnt": ws_out_cnt,
-        "cycleEdgeCount": cycle_edge_count,
-        "nucleusCount": len(nucleus),
-    }
+    return compute_bowtie_watershed(n_count, edges, locs, is_dag=is_dag)
 
 
 def build_fdu_real_dataset(
