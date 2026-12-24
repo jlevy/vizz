@@ -67,6 +67,7 @@ REQUIRED_WHEEL_MODULES: tuple[str, ...] = (
     "vizz/git_history.py",
     "vizz/graph_analysis.py",
     "vizz/metabrowser_palette.py",
+    "vizz/profiles.py",
     "vizz/serve.py",
     "vizz/py.typed",
 )
@@ -76,6 +77,7 @@ REQUIRED_WEB_ASSETS: tuple[str, ...] = (
     "vizdoc.js",
     "viz_canvas.js",
     "atlas_shell.js",
+    "plate_registry.js",
     "code_river.js",
     "tooltip_dock.js",
     "canvas_motion.js",
@@ -447,7 +449,7 @@ def smoke_test_wheel(
         import_code = (
             "from pathlib import Path\n"
             "import vizz\n"
-            "from vizz import serve, fdu_graph, git_history, graph_analysis\n"
+            "from vizz import serve, fdu_graph, git_history, graph_analysis, profiles\n"
             "from vizz._assets import web_dir\n"
             f"repo_root = Path({str(repo_abs)!r})\n"
             "pkg_root = Path(vizz.__file__).resolve().parent\n"
@@ -462,6 +464,8 @@ def smoke_test_wheel(
             "assert callable(git_history.collect_git_history)\n"
             "assert callable(graph_analysis.tarjan_scc)\n"
             "assert callable(graph_analysis.compute_bowtie_watershed)\n"
+            "assert callable(profiles.detect_profile)\n"
+            "assert callable(profiles.resolve_taxonomy)\n"
         )
         subprocess.run(
             [*base_cmd, "python", "-I", "-c", import_code],

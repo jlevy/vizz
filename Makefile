@@ -103,6 +103,7 @@ ts-test:
 		$(TS_DIR)/tests/test_vizdoc.mjs \
 		$(TS_DIR)/tests/test_viz_canvas.mjs \
 		$(TS_DIR)/tests/test_atlas_shell.mjs \
+		$(TS_DIR)/tests/test_plate_registry.mjs \
 		$(TS_DIR)/tests/test_code_river.mjs \
 		$(TS_DIR)/tests/test_tooltip_dock.mjs \
 		$(TS_DIR)/tests/test_canvas_motion.mjs
