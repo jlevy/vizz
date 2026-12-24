@@ -72,12 +72,23 @@
   }
 
   // Shared AtlasShell content loader (lazy gzip archive decompression + optional live API)
+  const hasCustomProvider = typeof global.AtlasContentProvider === "function";
+  const liveApiBase = hasCustomProvider
+    ? null
+    : typeof global.__VIZZ_LIVE_API__ === "string" && global.__VIZZ_LIVE_API__.trim()
+      ? global.__VIZZ_LIVE_API__
+      : typeof global.ATLAS_LIVE_API_BASE === "string" && global.ATLAS_LIVE_API_BASE.trim()
+        ? global.ATLAS_LIVE_API_BASE
+        : null;
+  const hasLiveSource = hasCustomProvider || liveApiBase !== null;
+
   const contentLoader = Shell.createContentLoader({
     embeddedGzBase64: () => {
       const el = document.getElementById("mathlib4-content-gz");
       return el ? el.textContent.trim() : "";
     },
-    liveApiBase: typeof global.ATLAS_LIVE_API_BASE === "string" ? global.ATLAS_LIVE_API_BASE : null,
+    customProvider: hasCustomProvider ? (relPath) => global.AtlasContentProvider(relPath) : null,
+    liveApiBase,
   });
 
   function loadContentArchive() {
@@ -122,7 +133,7 @@
 
   async function loadLeanFileText(f) {
     if (!f) return "";
-    if (f.hasFull || typeof global.ATLAS_LIVE_API_BASE === "string") {
+    if (f.hasFull || hasLiveSource) {
       const txt = await contentLoader.getText(f.p);
       if (typeof txt === "string") return txt;
     }
@@ -142,14 +153,7 @@
     },
   });
   function getPalette() {
-    const pal = themeCtrl.readPalette();
-    const fb = Shell.DEFAULT_PALETTES[pal.isDark ? "dark" : "light"];
-    const hexSafe = (val, fallback) => (typeof val === "string" && val.startsWith("#") ? val : fallback);
-    return {
-      ...pal,
-      surface: hexSafe(pal.surface, fb.surface),
-      textMuted: hexSafe(pal.textMuted, fb.textMuted),
-    };
+    return themeCtrl.readPalette();
   }
 
   // Shared application state
@@ -370,9 +374,6 @@
 
   // Theme Toggle
   const themeBtn = document.getElementById("theme-btn");
-  function applyTheme(dark) {
-    themeCtrl.setTheme(dark ? "dark" : "light");
-  }
   themeCtrl.bindToggleButton(themeBtn);
 
   // =========================================================================
@@ -388,6 +389,7 @@
   const hoverThumbCap = document.getElementById("hover-thumb-cap");
 
   let hoverActiveFile = null;
+  const hoverThumbAttempted = new Set();
   const dockCtrl = Shell.createDockController({
     tooltipDock: global.TooltipDock,
     panelEl: hoverPanel,
@@ -409,23 +411,38 @@
     }
     hoverActiveFile = f;
     hoverThumbCol.classList.remove("is-empty");
-    if (hoverThumbCap) {
-      hoverThumbCap.textContent = f.hasFull ? "LEAN 4 · FULL SOURCE" : "LEAN 4 · SKELETON";
-    }
     const pal = getPalette();
     const dpr = Math.min(3, global.devicePixelRatio || 1);
     const area = DATA.areas[f.a];
     const cont = area ? DATA.continents[area.cont] : null;
     const accent = cont ? (pal.isDark ? cont.dark : cont.color) : pal.accent;
-    const cachedText = f.hasFull ? contentLoader.getCached(f.p) : null;
-    if (f.hasFull && !cachedText && !contentLoader.stats().embeddedLoaded) {
-      loadContentArchive().then(() => {
-        if (hoverActiveFile && hoverActiveFile.i === f.i && dockCtrl.isVisible()) {
+    const cachedText = f.hasFull || hasLiveSource ? contentLoader.getCached(f.p) : null;
+    if (hoverThumbCap) {
+      hoverThumbCap.textContent = cachedText !== null || f.hasFull ? "LEAN 4 · FULL SOURCE" : "LEAN 4 · SKELETON";
+    }
+    if (
+      f.hasFull &&
+      cachedText === null &&
+      !contentLoader.stats().embeddedLoaded &&
+      !contentLoader.getLastError() &&
+      !hoverThumbAttempted.has(f.p)
+    ) {
+      hoverThumbAttempted.add(f.p);
+      loadContentArchive().then((arch) => {
+        if (
+          arch &&
+          Object.prototype.hasOwnProperty.call(arch, f.p) &&
+          typeof arch[f.p] === "string" &&
+          !contentLoader.getLastError() &&
+          hoverActiveFile &&
+          hoverActiveFile.i === f.i &&
+          dockCtrl.isVisible()
+        ) {
           renderHoverVizDocThumb(f.i);
         }
       });
     }
-    const rawForThumb = cachedText || synthesizeLeanFallback(f);
+    const rawForThumb = cachedText !== null ? cachedText : synthesizeLeanFallback(f);
     const dl = vizRegistry.getDisplayList(
       {
         id: `mathlib4:${f.i}:${f.p}`,
@@ -847,7 +864,7 @@
     readerActiveRawText = rawText;
 
     const contentArchiveError = contentLoader.getLastError();
-    const archNotice = f.hasFull && contentArchiveError ? contentArchiveError : null;
+    const archNotice = (f.hasFull || hasLiveSource) && contentArchiveError ? contentArchiveError : null;
     mountLeanCodeDom(rawText, archNotice);
     readerMain.scrollTop = 0;
     requestAnimationFrame(() => {
@@ -1171,12 +1188,19 @@
             state.hoverSeries = null;
             state.hoverBucket = -1;
           }
-          scheduleHideTooltip();
+          if (dockCtrl.isVisible()) {
+            scheduleHideTooltip();
+          }
         }
         if (prevHov !== state.hoverId || prevSer !== state.hoverSeries || prevBkt !== state.hoverBucket) {
           scheduleDraw("hover");
         }
       };
+
+      // Staying over empty canvas with no visible tooltip or active hover: nothing to update
+      if (nextKey === null && state.hoverId === null && state.hoverSeries === null && !dockCtrl.isVisible()) {
+        return;
+      }
 
       // Staying over the active item: refresh safe-corridor origin and hold 100% still!
       if (nextKey && nextKey === dockCtrl.getState().activeHitKey && dockCtrl.isVisible()) {
@@ -1248,13 +1272,13 @@
         handled = !!lastApi.onClick(hit);
       }
       if (handled) {
+        syncAllToolbars();
         if (state.timeT !== prevT) {
           playbackCtrl.seek(state.timeT, { pause: true });
         } else {
           updateTimeReadout();
+          redrawAll("layout");
         }
-        syncAllToolbars();
-        redrawAll("layout");
         return;
       }
       // Deliberate click on a file mark or hub opens the Lean 4 VizDoc Source Reader!
@@ -1630,7 +1654,7 @@
     closeLeanReader,
     redrawAll,
     setDark(dark) {
-      applyTheme(dark);
+      themeCtrl.setTheme(dark ? "dark" : "light");
     },
   };
   }

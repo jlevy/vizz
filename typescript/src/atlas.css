@@ -228,7 +228,7 @@ code {
 .deck-row {
   max-width: 1480px;
   margin: 0 auto;
-  padding: 8px 22px;
+  padding: var(--space-2) var(--space-5);
   display: flex;
   align-items: center;
   gap: 10px 14px;
@@ -246,7 +246,7 @@ code {
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   font-weight: 700;
   font-size: 15px;
   letter-spacing: -0.015em;
@@ -270,7 +270,7 @@ code {
 .page {
   max-width: 1480px;
   margin: 0 auto;
-  padding: 30px 22px 110px;
+  padding: var(--space-6) var(--space-5) 110px;
 }
 
 .hero {
@@ -285,7 +285,7 @@ code {
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--accent);
-  margin-bottom: 8px;
+  margin-bottom: var(--space-2);
 }
 
 .hero h1 {
@@ -293,7 +293,7 @@ code {
   font-size: clamp(28px, 3.3vw, 39px);
   line-height: 1.18;
   letter-spacing: -0.015em;
-  margin: 0 0 12px;
+  margin: 0 0 var(--space-3);
 }
 
 .hero p {
@@ -310,7 +310,7 @@ code {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: 10px;
-  margin-bottom: 22px;
+  margin-bottom: var(--space-5);
 }
 
 .axis-card {
@@ -350,7 +350,7 @@ code {
   gap: 1px;
   background: var(--bg-subtle);
   overflow: hidden;
-  margin-bottom: 8px;
+  margin-bottom: var(--space-2);
 }
 
 .dist-seg {
@@ -367,7 +367,7 @@ code {
 .dist-legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 16px;
+  gap: var(--space-1) var(--space-4);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
@@ -432,12 +432,12 @@ code {
 }
 
 .plate-head {
-  padding: 16px 22px 13px;
+  padding: var(--space-4) var(--space-5) 13px;
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--space-4);
   flex-wrap: wrap;
 }
 
@@ -478,7 +478,7 @@ code {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 7px 16px;
+  padding: 7px var(--space-4);
   background: var(--surface-raised);
   border-bottom: 1px solid var(--border);
   font-size: 12px;
@@ -488,7 +488,7 @@ code {
 .plate-toolbar-left {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   flex-wrap: wrap;
 }
 
@@ -516,10 +516,10 @@ code {
 }
 
 .plate-notes {
-  padding: 15px 22px 18px;
+  padding: 15px var(--space-5) 18px;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 16px;
+  gap: var(--space-4);
   font-size: 13px;
   background: var(--surface-raised);
 }
@@ -528,8 +528,16 @@ code {
   .plate-notes { grid-template-columns: 1fr; }
 }
 
+@media (max-width: 640px) {
+  .deck-row { padding: var(--space-2) var(--space-3); }
+  .page { padding: var(--space-4) var(--space-3) 72px; }
+  .plate-head { padding: var(--space-3) var(--space-3) 10px; }
+  .plate-toolbar { padding: 7px var(--space-3); }
+  .plate-notes { padding: var(--space-3) var(--space-3) var(--space-4); }
+}
+
 .note-box h4 {
-  margin: 0 0 4px;
+  margin: 0 0 var(--space-1);
   font-size: 10.5px;
   font-weight: 700;
   text-transform: uppercase;
@@ -557,7 +565,12 @@ code {
   .reader-dep-btn,
   .reader-close,
   .select,
-  .hover-thumb-col
+  .hover-thumb-col,
+  .rail-mode-btn,
+  .rail-icon-btn,
+  .rail-zbtn,
+  .ht-unpin-btn,
+  .minimap-lod-sel
 ):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -1462,6 +1475,13 @@ code {
   padding: 18px 26px 32px;
   background: var(--surface);
   border-right: 1px solid var(--border);
+}
+
+@media (max-width: 720px) {
+  .reader-main {
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
 }
 
 .reader-side {

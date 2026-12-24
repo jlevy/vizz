@@ -36,7 +36,7 @@ export interface ShellPalette {
   ftCode: string;
   ftCodeBg: string;
   ftCodeBorder: string;
-  age: string[];
+  age: readonly string[];
   fontSans: string;
   fontSerif: string;
   fontMono: string;
@@ -88,7 +88,7 @@ export interface ContentLoaderOptions {
   liveApiBase?: string | null;
   fetchFn?: (url: string) => Promise<FetchResponseLike>;
   maxCacheEntries?: number;
-  customProvider?: (relPath: string) => Promise<string | null> | string | null;
+  customProvider?: (relPath: string) => Promise<string | null | undefined> | string | null | undefined;
 }
 
 export interface ContentLoaderStats {
@@ -155,7 +155,7 @@ export interface TooltipDockModuleLike {
 export interface DockControllerOptions {
   tooltipDock?: TooltipDockModuleLike | null;
   panelEl?: HTMLElement | null;
-  stageEl?: HTMLElement | null;
+  stageEl?: Element | null;
   plateId?: string;
   onPinChange?: (pinned: boolean) => void;
   onVisibilityChange?: (visible: boolean) => void;
@@ -184,7 +184,7 @@ export interface DockControllerOptions {
 export interface DockShowParams {
   hitId: string | number;
   pointer?: Point2D | null;
-  stageEl?: HTMLElement | null;
+  stageEl?: Element | null;
   stageRect?: RectLike | null;
   plateId?: string;
   preferredSide?: "left" | "right" | null;

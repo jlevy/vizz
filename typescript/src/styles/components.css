@@ -13,7 +13,12 @@
   .reader-dep-btn,
   .reader-close,
   .select,
-  .hover-thumb-col
+  .hover-thumb-col,
+  .rail-mode-btn,
+  .rail-icon-btn,
+  .rail-zbtn,
+  .ht-unpin-btn,
+  .minimap-lod-sel
 ):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -918,6 +923,13 @@
   padding: 18px 26px 32px;
   background: var(--surface);
   border-right: 1px solid var(--border);
+}
+
+@media (max-width: 720px) {
+  .reader-main {
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
 }
 
 .reader-side {

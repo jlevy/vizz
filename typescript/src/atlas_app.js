@@ -221,16 +221,7 @@
     });
     isDark = themeCtrl.isDark();
     function getPalette() {
-      const pal = themeCtrl.readPalette();
-      const fb = Shell.DEFAULT_PALETTES[pal.isDark ? "dark" : "light"];
-      const hexSafe = (val, fallback) => (typeof val === "string" && val.startsWith("#") ? val : fallback);
-      return {
-        ...pal,
-        surface: hexSafe(pal.surface, fb.surface),
-        borderStrong: hexSafe(pal.borderStrong, fb.borderStrong),
-        accent: hexSafe(pal.accent, fb.accent),
-        statusError: hexSafe(pal.statusError, fb.statusError),
-      };
+      return themeCtrl.readPalette();
     }
 
     const plateStates = new Map();
@@ -290,12 +281,21 @@
     }
 
     // ── Lazy Full-Document Content Provider (Shared AtlasShell ContentLoader) ─
+    const hasCustomProvider = typeof global.AtlasContentProvider === "function";
+    const liveApiBase = hasCustomProvider
+      ? null
+      : typeof global.__VIZZ_LIVE_API__ === "string" && global.__VIZZ_LIVE_API__.trim()
+        ? global.__VIZZ_LIVE_API__
+        : typeof global.ATLAS_LIVE_API_BASE === "string" && global.ATLAS_LIVE_API_BASE.trim()
+          ? global.ATLAS_LIVE_API_BASE
+          : null;
     const contentLoader = Shell.createContentLoader({
       embeddedGzBase64: () => {
         const el = document.getElementById("atlas-content-gz");
         return (el && el.textContent) || "";
       },
-      liveApiBase: typeof global.ATLAS_LIVE_API_BASE === "string" ? global.ATLAS_LIVE_API_BASE : null,
+      customProvider: hasCustomProvider ? (relPath) => global.AtlasContentProvider(relPath) : null,
+      liveApiBase,
     });
 
     function loadContentArchive() {
@@ -305,19 +305,19 @@
     function getCachedFullFileText(f) {
       if (!f) return null;
       const ck = f.ck || f.p;
-      return contentLoader.getCached(ck) || (f.p !== ck ? contentLoader.getCached(f.p) : null);
+      const cached = contentLoader.getCached(ck);
+      if (cached !== null) return cached;
+      return f.p && f.p !== ck && !String(ck).startsWith("lean:")
+        ? contentLoader.getCached(f.p)
+        : null;
     }
 
-    async function loadFullFileText(f, ds) {
+    async function loadFullFileText(f) {
       if (!f) return null;
       const ck = f.ck || f.p;
-      if (typeof global.AtlasContentProvider === "function") {
-        const live = await global.AtlasContentProvider(ck, f, ds);
-        if (typeof live === "string") return live;
-      }
       const txt = await contentLoader.getText(ck);
       if (typeof txt === "string") return txt;
-      if (f.p && f.p !== ck) {
+      if (f.p && f.p !== ck && !String(ck).startsWith("lean:")) {
         return contentLoader.getText(f.p);
       }
       return null;
@@ -960,7 +960,7 @@
 
     function renderReaderMinimap(f, ds, rawText) {
       if (!f) return;
-      const pal = getPalette(isDark);
+      const pal = getPalette();
       const txt = typeof rawText === "string" ? rawText : getCachedFullFileText(f);
 
       if (railMode === "ribbon" && VZ && readerRibbonHost) {
@@ -1452,10 +1452,10 @@
             hoverThumbCol.classList.remove("is-empty");
             const rawTxt = getCachedFullFileText(f);
             const lodSig = activeLodPolicy ? activeLodPolicy.hash() : lodMode;
-            const tKey = `${activeDsKey}:${f.i}:${isDark}:${lodSig}:${rawTxt ? 1 : 0}`;
+            const tKey = `${activeDsKey}:${f.i}:${isDark}:${lodSig}:${rawTxt !== null ? 1 : 0}`;
             if (tKey !== lastThumbKey) {
               lastThumbKey = tKey;
-              global.AtlasViews.drawLongThumbnail(hoverThumbCanvas, f, ds, getPalette(isDark), {
+              global.AtlasViews.drawLongThumbnail(hoverThumbCanvas, f, ds, getPalette(), {
                 rawText: rawTxt,
                 lod: lodMode,
                 lodPolicy: activeLodPolicy,
@@ -1604,7 +1604,7 @@
 
         const paint = (targetCtx) => {
           targetCtx.setTransform(dpr * viewZoom, 0, 0, dpr * viewZoom, panX * dpr, panY * dpr);
-          return fn(targetCtx, w, h, DATASETS[activeDsKey], st, getPalette(isDark));
+          return fn(targetCtx, w, h, DATASETS[activeDsKey], st, getPalette());
         };
 
         if (compositor) {
@@ -1786,15 +1786,17 @@
             hideHoverNow();
             draw({ animate: true, duration: 180 });
           }
-        } else if (hit && hit.idx != null) {
+        } else if (hit && hit.idx != null && hit.tip) {
           // Level 2 Pin: first click on a file mark pins its anchored thumbnail preview so
           // you can glide freely to the thumbnail and click it to expand the full document!
           const samePinned = dockCtrl.isPinned() && currentHoverFileIdx === hit.idx;
           if (samePinned) {
             expandFromThumbnail();
           } else {
-            setHoverPinned(true);
             showHover(projectHitToViewport(hit), canvas, plateId, true, { x: ev.clientX, y: ev.clientY });
+            if (dockCtrl.isVisible()) {
+              setHoverPinned(true);
+            }
           }
         } else if (dockCtrl.isPinned()) {
           hideHoverNow();
@@ -2225,7 +2227,7 @@
     const paintInitial = () =>
       requestAnimationFrame(() => {
         if (VZ && VZ.metrics) {
-          const p = getPalette(isDark);
+          const p = getPalette();
           VZ.metrics.calibrate({ sans: p.fontSans, serif: p.fontSerif, mono: p.fontMono });
         }
         redrawAll(false);

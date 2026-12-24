@@ -40,13 +40,13 @@
       bandB: "rgba(18,18,18,0.008)",
       border: "#e3e3e3",
       borderStrong: "#d1d5db",
-      borderSubtle: "rgba(18,18,18,0.08)",
+      borderSubtle: "#e5e7eb",
       text: "#121212",
       textMeta: "#384252",
       textMuted: "#6b7280",
       accent: "#1474b8",
-      accentSoft: "rgba(20,116,184,0.12)",
-      codeBg: "#f1f4f8",
+      accentSoft: "#dcebfe",
+      codeBg: "#f5f7fa",
       edgeDefault: "#96a0b6",
       statusError: "#dc2828",
       statusWarn: "#db7706",
@@ -78,13 +78,13 @@
       bandB: "rgba(255,255,255,0.01)",
       border: "#373d48",
       borderStrong: "#49515f",
-      borderSubtle: "rgba(164,172,183,0.16)",
+      borderSubtle: "#353b45",
       text: "#e7ebef",
       textMeta: "#b9c0cb",
       textMuted: "#a4acb7",
       accent: "#68b5f8",
-      accentSoft: "rgba(104,181,248,0.16)",
-      codeBg: "#262b36",
+      accentSoft: "#183356",
+      codeBg: "#1d222a",
       edgeDefault: "#798291",
       statusError: "#ff7064",
       statusWarn: "#ff9858",
@@ -104,6 +104,171 @@
       age: Object.freeze(["#9e9e9a", "#adae8f", "#c6c481", "#ded573", "#f3db6a", "#fab558"]),
     }),
   });
+
+  const RE_HEX_6 = /^#[0-9a-f]{6}$/i;
+  const RE_HEX_ANY = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+  const RE_OKLCH =
+    /^oklch\(\s*(none|[-+]?(?:\d+\.?\d*|\.\d+)%?)\s+(none|[-+]?(?:\d+\.?\d*|\.\d+)%?)\s+(none|[-+]?(?:\d+\.?\d*|\.\d+)(?:deg|rad|grad|turn)?)(?:\s*\/\s*(?:none|[-+]?(?:\d+\.?\d*|\.\d+)%?))?\s*\)$/i;
+  const RE_RGB_COMMA =
+    /^rgba?\(\s*([-+]?(?:\d+\.?\d*|\.\d+)%?)\s*,\s*([-+]?(?:\d+\.?\d*|\.\d+)%?)\s*,\s*([-+]?(?:\d+\.?\d*|\.\d+)%?)(?:\s*,\s*[-+]?(?:\d+\.?\d*|\.\d+)%?)?\s*\)$/i;
+  const RE_RGB_SPACE =
+    /^rgba?\(\s*([-+]?(?:\d+\.?\d*|\.\d+)%?)\s+([-+]?(?:\d+\.?\d*|\.\d+)%?)\s+([-+]?(?:\d+\.?\d*|\.\d+)%?)(?:\s*\/\s*[-+]?(?:\d+\.?\d*|\.\d+)%?)?\s*\)$/i;
+
+  function byteToHex(b) {
+    const n = Math.round(Math.max(0, Math.min(255, Number.isFinite(b) ? b : 0)));
+    return n < 16 ? "0" + n.toString(16) : n.toString(16);
+  }
+
+  function linearToSrgbChannel(x) {
+    const c = Math.max(0, Math.min(1, x));
+    return c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+  }
+
+  function oklchToLinearSrgb(L, C, hDeg) {
+    const hRad = (hDeg * Math.PI) / 180;
+    const a = C * Math.cos(hRad);
+    const bv = C * Math.sin(hRad);
+    const l_ = L + 0.3963377774 * a + 0.2158037573 * bv;
+    const m_ = L - 0.1055613458 * a - 0.0638541728 * bv;
+    const s_ = L - 0.0894841775 * a - 1.2914855480 * bv;
+    const l = l_ * l_ * l_;
+    const m = m_ * m_ * m_;
+    const s = s_ * s_ * s_;
+    return {
+      r: +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+      g: -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+      b: -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+    };
+  }
+
+  function inLinearGamut(rgb) {
+    const eps = 1e-6;
+    return (
+      rgb.r >= -eps &&
+      rgb.r <= 1 + eps &&
+      rgb.g >= -eps &&
+      rgb.g <= 1 + eps &&
+      rgb.b >= -eps &&
+      rgb.b <= 1 + eps
+    );
+  }
+
+  function oklchToHexFallback(L, C, hDeg) {
+    const safeL = Number.isFinite(L) ? Math.max(0, Math.min(1, L)) : 0.5;
+    const safeC = Number.isFinite(C) && C > 0 ? C : 0;
+    const safeH = Number.isFinite(hDeg) ? ((hDeg % 360) + 360) % 360 : 0;
+    if (safeL <= 0) return "#000000";
+    if (safeL >= 1) return "#ffffff";
+    let rgb = oklchToLinearSrgb(safeL, safeC, safeH);
+    if (safeC > 0 && !inLinearGamut(rgb)) {
+      let lo = 0;
+      let hi = safeC;
+      let best = oklchToLinearSrgb(safeL, 0, safeH);
+      for (let i = 0; i < 24; i++) {
+        const mid = (lo + hi) * 0.5;
+        const cand = oklchToLinearSrgb(safeL, mid, safeH);
+        if (inLinearGamut(cand)) {
+          lo = mid;
+          best = cand;
+        } else {
+          hi = mid;
+        }
+      }
+      rgb = best;
+    }
+    return (
+      "#" +
+      byteToHex(Math.round(linearToSrgbChannel(rgb.r) * 255)) +
+      byteToHex(Math.round(linearToSrgbChannel(rgb.g) * 255)) +
+      byteToHex(Math.round(linearToSrgbChannel(rgb.b) * 255))
+    );
+  }
+
+  function parseOklchL(tok) {
+    if (tok.toLowerCase() === "none") return 0;
+    const v = parseFloat(tok);
+    return tok.endsWith("%") ? v / 100 : v;
+  }
+
+  function parseOklchC(tok) {
+    if (tok.toLowerCase() === "none") return 0;
+    const v = parseFloat(tok);
+    return tok.endsWith("%") ? v * 0.004 : v;
+  }
+
+  function parseOklchH(tok) {
+    const lower = tok.toLowerCase();
+    if (lower === "none") return 0;
+    const v = parseFloat(lower);
+    if (lower.endsWith("rad")) return v * (180 / Math.PI);
+    if (lower.endsWith("grad")) return v * 0.9;
+    if (lower.endsWith("turn")) return v * 360;
+    return v;
+  }
+
+  function parseRgbChan(tok) {
+    const v = parseFloat(tok);
+    if (!Number.isFinite(v)) return 0;
+    return tok.endsWith("%") ? (v / 100) * 255 : v;
+  }
+
+  /**
+   * Normalize any CSS color token (`oklch(...)`, `#rgb`, `#rrggbb`, `rgb(...)`)
+   * into a strict 6-digit `#rrggbb` hex string safe for Canvas2D helpers (`hexA`,
+   * `hoverFill`, VizDoc, CodeRiver), falling back to `fallbackHex`.
+   */
+  function normalizeCssColorToHex(raw, fallbackHex) {
+    const fb =
+      typeof fallbackHex === "string" && RE_HEX_6.test(fallbackHex)
+        ? fallbackHex.toLowerCase()
+        : "#64748b";
+    if (typeof raw !== "string") return fb;
+    const s = raw.trim();
+    if (!s) return fb;
+
+    const hexM = RE_HEX_ANY.exec(s);
+    if (hexM) {
+      const body = hexM[1].toLowerCase();
+      if (body.length === 3 || body.length === 4) {
+        return "#" + body[0] + body[0] + body[1] + body[1] + body[2] + body[2];
+      }
+      return "#" + body.slice(0, 6);
+    }
+
+    const okM = RE_OKLCH.exec(s);
+    if (okM) {
+      const L = parseOklchL(okM[1]);
+      const C = parseOklchC(okM[2]);
+      const H = parseOklchH(okM[3]);
+      if (Number.isFinite(L) && Number.isFinite(C) && Number.isFinite(H)) {
+        const vc = global && global.VizCanvas;
+        const hex =
+          vc && typeof vc.oklchToHex === "function"
+            ? vc.oklchToHex(L, C, H)
+            : oklchToHexFallback(L, C, H);
+        if (typeof hex === "string" && RE_HEX_6.test(hex)) {
+          return hex.toLowerCase();
+        }
+      }
+      return fb;
+    }
+
+    const rgbM = RE_RGB_COMMA.exec(s) || RE_RGB_SPACE.exec(s);
+    if (rgbM) {
+      return (
+        "#" +
+        byteToHex(parseRgbChan(rgbM[1])) +
+        byteToHex(parseRgbChan(rgbM[2])) +
+        byteToHex(parseRgbChan(rgbM[3]))
+      );
+    }
+
+    return fb;
+  }
+
+  function hasOwn(obj, key) {
+    return obj !== null && typeof obj === "object" && Object.prototype.hasOwnProperty.call(obj, key);
+  }
 
   function normalizeTheme(val) {
     if (val === true || val === "dark") return "dark";
@@ -202,14 +367,14 @@
 
     const initialTheme =
       readPersistedTheme() ||
-      readDocTheme(doc) ||
       normalizeTheme(o.defaultTheme) ||
+      readDocTheme(doc) ||
       "light";
 
     let currentTheme = initialTheme;
     let disposed = false;
     const subscribers = new Set();
-    const cleanups = [];
+    const cleanups = new Set();
 
     if (typeof o.onChange === "function") {
       subscribers.add(o.onChange);
@@ -235,37 +400,38 @@
         const trimmed = raw ? String(raw).trim() : "";
         return trimmed || fallback;
       };
+      const c = (prop, fallback) => normalizeCssColorToHex(v(prop, ""), fallback);
 
       return {
         isDark: dark,
-        surface: v("--surface", fb.surface),
-        surfaceRaised: v("--surface-raised", fb.surfaceRaised),
-        bg: v("--bg", fb.bg),
+        surface: c("--surface", fb.surface),
+        surfaceRaised: c("--surface-raised", fb.surfaceRaised),
+        bg: c("--bg", fb.bg),
         bandA: fb.bandA,
         bandB: fb.bandB,
-        border: v("--border", fb.border),
-        borderStrong: v("--border-strong", fb.borderStrong),
-        borderSubtle: v("--border-subtle", fb.borderSubtle),
-        text: v("--text", fb.text),
-        textMeta: v("--text-sec", fb.textMeta),
-        textMuted: v("--text-muted", fb.textMuted),
-        accent: v("--accent", fb.accent),
-        accentSoft: v("--accent-soft", fb.accentSoft),
-        codeBg: v("--code-bg", fb.codeBg),
+        border: c("--border", fb.border),
+        borderStrong: c("--border-strong", fb.borderStrong),
+        borderSubtle: c("--border-subtle", fb.borderSubtle),
+        text: c("--text", fb.text),
+        textMeta: c("--text-sec", fb.textMeta),
+        textMuted: c("--text-muted", fb.textMuted),
+        accent: c("--accent", fb.accent),
+        accentSoft: c("--accent-soft", fb.accentSoft),
+        codeBg: c("--code-bg", fb.codeBg),
         edgeDefault: fb.edgeDefault,
-        statusError: v("--danger", fb.statusError),
-        statusWarn: v("--warn", fb.statusWarn),
-        statusSuccess: v("--ok", fb.statusSuccess),
-        statusOk: v("--ok", fb.statusOk),
+        statusError: c("--danger", fb.statusError),
+        statusWarn: c("--warn", fb.statusWarn),
+        statusSuccess: c("--ok", fb.statusSuccess),
+        statusOk: c("--ok", fb.statusOk),
         statusInfo: fb.statusInfo,
-        ftMd: v("--ft-md", fb.ftMd),
+        ftMd: c("--ft-md", fb.ftMd),
         ftMdRunbook: fb.ftMdRunbook,
         ftMdBg: fb.ftMdBg,
         ftMdBorder: fb.ftMdBorder,
-        ftYaml: v("--ft-yaml", fb.ftYaml),
+        ftYaml: c("--ft-yaml", fb.ftYaml),
         ftYamlBg: fb.ftYamlBg,
         ftYamlBorder: fb.ftYamlBorder,
-        ftCode: v("--ft-code", fb.ftCode),
+        ftCode: c("--ft-code", fb.ftCode),
         ftCodeBg: fb.ftCodeBg,
         ftCodeBorder: fb.ftCodeBorder,
         age: fb.age.slice(),
@@ -330,12 +496,13 @@
       }
       const unsub = subscribe(syncLabel);
       const cleanup = () => {
+        cleanups.delete(cleanup);
         unsub();
         if (typeof buttonEl.removeEventListener === "function") {
           buttonEl.removeEventListener("click", onClick);
         }
       };
-      cleanups.push(cleanup);
+      cleanups.add(cleanup);
       return cleanup;
     }
 
@@ -350,25 +517,27 @@
         }
       };
       win.addEventListener("storage", onStorage);
-      cleanups.push(() => {
+      const removeStorageListener = () => {
+        cleanups.delete(removeStorageListener);
         if (typeof win.removeEventListener === "function") {
           win.removeEventListener("storage", onStorage);
         }
-      });
+      };
+      cleanups.add(removeStorageListener);
     }
 
     function dispose() {
       if (disposed) return;
       disposed = true;
       subscribers.clear();
-      while (cleanups.length > 0) {
-        const fn = cleanups.pop();
+      for (const fn of Array.from(cleanups)) {
         try {
           fn();
         } catch (_) {
           // Ignore listener teardown errors
         }
       }
+      cleanups.clear();
     }
 
     return {
@@ -398,7 +567,7 @@
     const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
     const text = await new Response(stream).text();
     const parsed = JSON.parse(text);
-    return parsed && typeof parsed === "object" ? parsed : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
   }
 
   /**
@@ -425,6 +594,7 @@
           ? (url) => fetch(url)
           : null;
     const customProvider = typeof o.customProvider === "function" ? o.customProvider : null;
+    const hasLiveBackend = livePrefix !== null || customProvider !== null;
     const hasEmbeddedSource =
       typeof o.embeddedGzBase64 === "function" ||
       (typeof o.embeddedGzBase64 === "string" && o.embeddedGzBase64.trim().length > 0);
@@ -472,14 +642,24 @@
       if (embeddedData !== null) return embeddedData;
       if (embeddedPromise !== null) return embeddedPromise;
       const gen = generation;
-      const raw =
-        typeof o.embeddedGzBase64 === "function"
-          ? o.embeddedGzBase64()
-          : o.embeddedGzBase64 || "";
+      let raw = "";
+      try {
+        raw =
+          typeof o.embeddedGzBase64 === "function"
+            ? o.embeddedGzBase64()
+            : o.embeddedGzBase64 || "";
+      } catch (err) {
+        const msg = err && err.message ? err.message : String(err);
+        if (gen === generation) {
+          lastError = `Embedded content archive could not be read (${msg})`;
+          counters.errors++;
+        }
+        return {};
+      }
       if (!raw || !String(raw).trim()) {
         if (gen === generation) {
           embeddedData = {};
-          lastError = null;
+          if (!hasLiveBackend) lastError = null;
         }
         return {};
       }
@@ -488,7 +668,7 @@
           const parsed = await decodeEmbeddedGzipJson(raw);
           if (gen === generation) {
             embeddedData = parsed;
-            lastError = null;
+            if (!hasLiveBackend) lastError = null;
           }
           return parsed;
         } catch (err) {
@@ -509,7 +689,12 @@
       if (!relPath || typeof relPath !== "string") return null;
       const fromLru = cacheGet(relPath);
       if (fromLru !== null) return fromLru;
-      if (embeddedData !== null && typeof embeddedData[relPath] === "string") {
+      if (
+        !hasLiveBackend &&
+        embeddedData !== null &&
+        hasOwn(embeddedData, relPath) &&
+        typeof embeddedData[relPath] === "string"
+      ) {
         return embeddedData[relPath];
       }
       return null;
@@ -518,7 +703,12 @@
     function has(relPath) {
       if (!relPath || typeof relPath !== "string") return false;
       if (cache.has(relPath)) return true;
-      return embeddedData !== null && typeof embeddedData[relPath] === "string";
+      return (
+        !hasLiveBackend &&
+        embeddedData !== null &&
+        hasOwn(embeddedData, relPath) &&
+        typeof embeddedData[relPath] === "string"
+      );
     }
 
     async function getText(relPath) {
@@ -532,7 +722,12 @@
       }
 
       // 2. Synchronous already-decompressed embedded archive hit (when live API isn't primary)
-      if (livePrefix === null && embeddedData !== null && typeof embeddedData[relPath] === "string") {
+      if (
+        !hasLiveBackend &&
+        embeddedData !== null &&
+        hasOwn(embeddedData, relPath) &&
+        typeof embeddedData[relPath] === "string"
+      ) {
         counters.hits++;
         return embeddedData[relPath];
       }
@@ -552,6 +747,7 @@
           try {
             const customRes = await customProvider(relPath);
             if (typeof customRes === "string") {
+              if (gen === generation) lastError = null;
               cachePut(relPath, customRes, gen);
               return customRes;
             }
@@ -572,8 +768,17 @@
             if (res && res.ok) {
               const txt = await res.text();
               if (typeof txt === "string") {
+                if (gen === generation) lastError = null;
                 cachePut(relPath, txt, gen);
                 return txt;
+              }
+            } else if (res) {
+              const st = typeof res.status === "number" ? res.status : 0;
+              if (st >= 400 && st !== 404) {
+                if (gen === generation) {
+                  lastError = `Live file request failed with HTTP ${st} for ${relPath}`;
+                  counters.errors++;
+                }
               }
             }
           } catch (err) {
@@ -587,7 +792,11 @@
         // Offline embedded gzip archive fallback / primary
         if (hasEmbeddedSource) {
           const arch = await loadEmbeddedArchive();
-          if (arch && typeof arch[relPath] === "string") {
+          if (hasOwn(arch, relPath) && typeof arch[relPath] === "string") {
+            if (gen === generation) lastError = null;
+            if (hasLiveBackend) {
+              cachePut(relPath, arch[relPath], gen);
+            }
             return arch[relPath];
           }
         }
@@ -596,11 +805,12 @@
       })();
 
       inFlight.set(relPath, reqPromise);
-      reqPromise.finally(() => {
+      const cleanup = () => {
         if (inFlight.get(relPath) === reqPromise) {
           inFlight.delete(relPath);
         }
-      });
+      };
+      reqPromise.then(cleanup, cleanup);
       return reqPromise;
     }
 
@@ -615,9 +825,9 @@
 
     function stats() {
       const mode =
-        livePrefix !== null && hasEmbeddedSource
+        hasLiveBackend && hasEmbeddedSource
           ? "hybrid"
-          : livePrefix !== null
+          : hasLiveBackend
             ? "live"
             : hasEmbeddedSource
               ? "embedded"
@@ -721,6 +931,7 @@
     let lastPos = null;
     let lastPanelSize = { w: 380, h: 200 };
     let hideTimer = null;
+    let hideDeadline = Infinity;
     let disposed = false;
 
     function cancelHide() {
@@ -728,6 +939,7 @@
         clearTimer(hideTimer);
         hideTimer = null;
       }
+      hideDeadline = Infinity;
     }
 
     function toggleClass(cls, on) {
@@ -813,11 +1025,17 @@
     }
 
     function scheduleHide(delayMs) {
-      if (disposed || panelHovered || pinned) return;
-      cancelHide();
+      if (disposed || panelHovered || pinned || !visible) return;
       const wait = delayMs != null ? delayMs : hideDelayMs;
+      const dueAt = nowFn() + wait;
+      // Do not extend an already-armed hide timer on repeated empty-canvas moves;
+      // only reschedule if the newly requested hide deadline is earlier.
+      if (hideTimer != null && dueAt >= hideDeadline) return;
+      cancelHide();
+      hideDeadline = dueAt;
       hideTimer = setTimer(() => {
         hideTimer = null;
+        hideDeadline = Infinity;
         if (!disposed && !panelHovered && !pinned) {
           hide();
         }
@@ -855,6 +1073,11 @@
       const hitId = p.hitId != null ? String(p.hitId) : "";
       const hitKey = `${pid}:${hitId}`;
       const pointer = p.pointer || null;
+
+      if (corridorGuard) {
+        if (pointer) corridorGuard.cancelDwell();
+        else corridorGuard.reset();
+      }
 
       // Staying on the active item: refresh safe-corridor origin and hold 100% still!
       if (hitKey === activeHitKey && visible && !force) {
@@ -1084,9 +1307,11 @@
     const cancelRaf =
       typeof o.cancelRaf === "function"
         ? o.cancelRaf
-        : typeof cancelAnimationFrame === "function"
-          ? (id) => cancelAnimationFrame(id)
-          : (id) => clearTimeout(id);
+        : hasExplicitRaf
+          ? () => {}
+          : typeof cancelAnimationFrame === "function"
+            ? (id) => cancelAnimationFrame(id)
+            : (id) => clearTimeout(id);
 
     let t =
       o.initialT != null && Number.isFinite(Number(o.initialT)) ? clampT(Number(o.initialT)) : minT;
@@ -1121,6 +1346,25 @@
       }
     }
 
+    function invokeOnFrame(val, dtMs) {
+      if (!onFrame) return;
+      try {
+        onFrame(val, dtMs);
+      } catch (err) {
+        if (playing && !disposed) {
+          cancelFrame();
+          playing = false;
+          lastTs = null;
+          try {
+            notifyState();
+          } catch (_) {
+            // Preserve the original onFrame exception
+          }
+        }
+        throw err;
+      }
+    }
+
     function tick(frameNow) {
       rafId = null;
       if (disposed || !playing) return;
@@ -1140,14 +1384,14 @@
       if (nextT >= maxT) {
         if (loop && span > 0) {
           t = minT + ((nextT - minT) % span);
-          if (onFrame) onFrame(t, dtMs);
+          invokeOnFrame(t, dtMs);
           if (playing && !disposed) {
             rafId = raf(tick);
           }
           return;
         }
         t = maxT;
-        if (onFrame) onFrame(t, dtMs);
+        invokeOnFrame(t, dtMs);
         if (playing && !disposed) {
           playing = false;
           lastTs = null;
@@ -1157,7 +1401,7 @@
       }
 
       t = clampT(nextT);
-      if (onFrame) onFrame(t, dtMs);
+      invokeOnFrame(t, dtMs);
       if (playing && !disposed) {
         rafId = raf(tick);
       }
@@ -1167,7 +1411,7 @@
       if (disposed || playing) return getState();
       if (t >= maxT - 1e-6) {
         t = restartT;
-        if (onFrame) onFrame(t, 0);
+        invokeOnFrame(t, 0);
         if (disposed) return getState();
       }
       playing = true;
@@ -1208,7 +1452,7 @@
       if (playing) {
         lastTs = hasExplicitNowFn || !hasExplicitRaf ? nowFn() : null;
       }
-      if (onFrame) onFrame(t, 0);
+      invokeOnFrame(t, 0);
       return t;
     }
 

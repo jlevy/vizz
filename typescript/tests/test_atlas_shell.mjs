@@ -9,6 +9,7 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const Shell = require("../src/atlas_shell.js");
 const TD = require("../src/tooltip_dock.js");
+const VC = require("../src/viz_canvas.js");
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SRC_DIR = path.resolve(__dirname, "..", "src");
@@ -219,6 +220,42 @@ test("CSS layers concatenate byte-for-byte into atlas.css and satisfy motion + t
     );
   }
 
+  // Every --space-1..--space-6 token defined in tokens.css is actively wired in layout.css
+  for (let i = 1; i <= 6; i++) {
+    assert.ok(tokens.includes(`--space-${i}:`), `tokens.css missing --space-${i}`);
+    assert.ok(layout.includes(`var(--space-${i})`), `layout.css must use var(--space-${i})`);
+  }
+
+  // Narrow-screen compact framing & stacked reader border cleanup
+  assert.ok(
+    /@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*\.deck-row[\s\S]*\.page[\s\S]*\.plate-head/.test(layout),
+    "layout.css must include @media (max-width: 640px) compact horizontal padding"
+  );
+  const readerMainBaseIdx = components.indexOf(".reader-main {");
+  const readerMainNarrowMatch = /@media\s*\(max-width:\s*720px\)\s*\{\s*\.reader-main\s*\{[^}]*border-right:\s*0/.exec(
+    components
+  );
+  assert.ok(
+    readerMainNarrowMatch && readerMainNarrowMatch.index > readerMainBaseIdx,
+    "components.css must clear .reader-main border-right in @media (max-width: 720px) after the base rule"
+  );
+
+  // Interactive controls covered by :focus-visible outline
+  const focusVisibleBlock = /:is\(([\s\S]*?)\):focus-visible/.exec(components);
+  assert.ok(focusVisibleBlock, "components.css must declare :is(...):focus-visible");
+  for (const sel of [
+    ".rail-mode-btn",
+    ".rail-icon-btn",
+    ".rail-zbtn",
+    ".ht-unpin-btn",
+    ".minimap-lod-sel",
+  ]) {
+    assert.ok(
+      focusVisibleBlock[1].includes(sel),
+      `:focus-visible selector list missing ${sel}`
+    );
+  }
+
   // Typography invariant: Source Sans for data, PT Serif for .md-reader docs
   const heroP = /\.hero p\s*\{([^}]*)\}/.exec(atlas);
   const readerTitle = /\.reader-title\s*\{([^}]*)\}/.exec(atlas);
@@ -412,6 +449,150 @@ test("createThemeController dispose() removes DOM listeners and stops notificati
   assert.equal(calls, 1);
 });
 
+test("createThemeController normalizes real styles/tokens.css oklch(...) values to strict #rrggbb hex", () => {
+  const tokensCss = fs.readFileSync(path.join(SRC_DIR, "styles", "tokens.css"), "utf8");
+  const parseBlock = (regex) => {
+    const m = regex.exec(tokensCss);
+    assert.ok(m, `missing CSS block for ${regex}`);
+    const out = {};
+    for (const decl of m[1].matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g)) {
+      out[decl[1]] = decl[2].trim();
+    }
+    return out;
+  };
+  const lightTokens = parseBlock(/:root\s*\{([\s\S]*?)\n\}/);
+  const darkTokens = parseBlock(/\[data-theme="dark"\]\s*\{([\s\S]*?)\n\}/);
+
+  assert.ok(lightTokens["--warn"].startsWith("oklch("), "tokens.css --warn must be real oklch(...)");
+  assert.ok(darkTokens["--danger"].startsWith("oklch("), "tokens.css dark --danger must be real oklch(...)");
+
+  const hexKeys = [
+    "surface",
+    "surfaceRaised",
+    "bg",
+    "border",
+    "borderStrong",
+    "borderSubtle",
+    "text",
+    "textMeta",
+    "textMuted",
+    "accent",
+    "accentSoft",
+    "codeBg",
+    "statusError",
+    "statusWarn",
+    "statusSuccess",
+    "statusOk",
+    "ftMd",
+    "ftYaml",
+    "ftCode",
+  ];
+  const hexRe = /^#[0-9a-f]{6}$/;
+
+  // Run once standalone (built-in OKLab fallback) and once with globalThis.VizCanvas present
+  for (const withVizCanvas of [false, true]) {
+    const prevVc = globalThis.VizCanvas;
+    if (withVizCanvas) globalThis.VizCanvas = VC;
+    else delete globalThis.VizCanvas;
+    try {
+      const doc = createFakeDoc("light", { light: lightTokens, dark: darkTokens });
+      const ctrl = Shell.createThemeController({ doc, storageKey: null });
+
+      for (const mode of ["light", "dark"]) {
+        ctrl.setTheme(mode, { persist: false });
+        const pal = ctrl.readPalette();
+        for (const k of hexKeys) {
+          assert.match(
+            pal[k],
+            hexRe,
+            `${mode} palette.${k} must be strict #rrggbb (withVizCanvas=${withVizCanvas}), got ${pal[k]}`
+          );
+          assert.ok(!pal[k].includes("oklch"), `${mode} palette.${k} must never leak raw oklch(...)`);
+        }
+        if (mode === "light") {
+          assert.equal(pal.surface, "#ffffff");
+          assert.equal(pal.accent, "#1474b8");
+          assert.equal(pal.statusError, "#dc2828");
+          assert.equal(pal.statusWarn, "#db7706");
+          assert.equal(pal.statusOk, VC.oklchToHex(0.51, 0.15, 149.18));
+          assert.equal(pal.statusSuccess, pal.statusOk);
+        } else {
+          assert.equal(pal.surface, "#1f232d");
+          assert.equal(pal.accent, "#68b5f8");
+          assert.equal(pal.statusError, VC.oklchToHex(0.72, 0.18, 27.2));
+          assert.equal(pal.statusWarn, VC.oklchToHex(0.78, 0.15, 50));
+          assert.equal(pal.statusOk, "#4dbf6b");
+        }
+      }
+
+      ctrl.dispose();
+    } finally {
+      if (prevVc === undefined) delete globalThis.VizCanvas;
+      else globalThis.VizCanvas = prevVc;
+    }
+  }
+
+  // Verify alternative CSS color formats (#rgb, rgb(), oklch units) and invalid-string fallback
+  const edgeDoc = createFakeDoc("light", {
+    light: {
+      "--surface": "#abc",
+      "--accent": "rgb(20, 116, 184)",
+      "--warn": "oklch(0.6688 0.1588 57.96deg)",
+      "--danger": "oklch(57.9% 53.5% 0.07556turn / 0.9)",
+      "--ok": "rgb(22 162 73 / 80%)",
+      "--border": "color-mix(in srgb, red 50%, blue)",
+    },
+  });
+  const edgeCtrl = Shell.createThemeController({ doc: edgeDoc, storageKey: null });
+  const edgePal = edgeCtrl.readPalette();
+  assert.equal(edgePal.surface, "#aabbcc");
+  assert.equal(edgePal.accent, "#1474b8");
+  assert.equal(edgePal.statusWarn, "#db7706");
+  assert.match(edgePal.statusError, hexRe);
+  assert.equal(edgePal.statusOk, "#16a249");
+  assert.equal(edgePal.border, Shell.DEFAULT_PALETTES.light.border);
+  edgeCtrl.dispose();
+});
+
+test("createThemeController honors explicit defaultTheme over doc data-theme and releases bindToggleButton on unbind", () => {
+  const doc = createFakeDoc("light");
+  const ctrl = Shell.createThemeController({
+    doc,
+    storageKey: "pref-key",
+    storage: { getItem: () => null, setItem() {} },
+    defaultTheme: "dark",
+  });
+  assert.equal(ctrl.getTheme(), "dark");
+  assert.equal(doc.documentElement.dataset.theme, "dark");
+
+  // Persisted storage still beats explicit defaultTheme
+  const doc2 = createFakeDoc("light");
+  const ctrl2 = Shell.createThemeController({
+    doc: doc2,
+    storageKey: "pref-key",
+    storage: { getItem: () => "light", setItem() {} },
+    defaultTheme: "dark",
+  });
+  assert.equal(ctrl2.getTheme(), "light");
+  ctrl2.dispose();
+
+  // Unbinding a button detaches its listener immediately and is idempotent
+  const btn = { ...createFakeEventTarget(), textContent: "" };
+  const unbind = ctrl.bindToggleButton(btn);
+  assert.equal(btn.listenerCount("click"), 1);
+  assert.equal(btn.textContent, "☀ Light");
+
+  unbind();
+  unbind(); // idempotent
+  assert.equal(btn.listenerCount("click"), 0);
+
+  ctrl.toggle(); // dark -> light
+  assert.equal(btn.textContent, "☀ Light", "unbound button label must not update");
+  btn.dispatch("click");
+  assert.equal(ctrl.getTheme(), "light", "unbound button click must not toggle theme");
+  ctrl.dispose();
+});
+
 // ── 6–10. createContentLoader ──────────────────────────────────────────────
 
 test("createContentLoader fetches live API paths with proper URI encoding and caches hits", async () => {
@@ -586,6 +767,209 @@ test("createContentLoader returns null gracefully on 404, network failures, and 
   assert.equal(await corruptLoader.getText("README.md"), null);
   assert.ok(corruptLoader.getLastError());
   assert.equal(corruptLoader.stats().errors, 1);
+
+  // Valid base64 carrying corrupt non-gzip bytes fails gracefully without throwing
+  const corruptBytesLoader = Shell.createContentLoader({
+    embeddedGzBase64: Buffer.from("valid base64 but definitely not gzip bytes").toString("base64"),
+  });
+  assert.equal(await corruptBytesLoader.getText("README.md"), null);
+  assert.ok(corruptBytesLoader.getLastError());
+  assert.equal(corruptBytesLoader.stats().errors, 1);
+  assert.equal(corruptBytesLoader.stats().embeddedLoaded, false);
+});
+
+test("createContentLoader handles throwing embeddedGzBase64 getter with zero UnhandledPromiseRejection", async () => {
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const loader = Shell.createContentLoader({
+      embeddedGzBase64: () => {
+        throw new Error("DOM element detached");
+      },
+    });
+    const res = await loader.getText("src/main.rs");
+    // Flush timer/microtask turn to surface any detached rejected promise
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(res, null);
+    assert.match(loader.getLastError() || "", /DOM element detached/);
+    assert.equal(loader.stats().errors, 1);
+    assert.equal(loader.stats().inFlightCount, 0);
+    assert.deepEqual(unhandled, [], "must never emit UnhandledPromiseRejection");
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("createContentLoader tracks non-404 HTTP errors, clears stale lastError on success, and supports customProvider", async () => {
+  const statusMap = new Map([
+    ["err500.rs", 500],
+    ["err403.rs", 403],
+    ["err413.rs", 413],
+    ["err415.rs", 415],
+    ["miss404.rs", 404],
+  ]);
+  const liveLoader = Shell.createContentLoader({
+    liveApiBase: "/api",
+    fetchFn: async (url) => {
+      const p = new URL(url, "http://localhost").searchParams.get("path");
+      if (p === "ok.rs") return { ok: true, status: 200, text: async () => "fn ok() {}\n" };
+      const status = statusMap.get(p) || 404;
+      return { ok: false, status, text: async () => `HTTP ${status}` };
+    },
+  });
+
+  // 404 is a quiet miss (no error)
+  assert.equal(await liveLoader.getText("miss404.rs"), null);
+  assert.equal(liveLoader.getLastError(), null);
+  assert.equal(liveLoader.stats().errors, 0);
+
+  // Non-404 HTTP failures record lastError and increment errors
+  for (const [name, code] of [
+    ["err500.rs", 500],
+    ["err403.rs", 403],
+    ["err413.rs", 413],
+    ["err415.rs", 415],
+  ]) {
+    assert.equal(await liveLoader.getText(name), null);
+    assert.match(liveLoader.getLastError() || "", new RegExp(String(code)));
+  }
+  assert.equal(liveLoader.stats().errors, 4);
+
+  // Subsequent successful live read clears stale lastError
+  assert.equal(await liveLoader.getText("ok.rs"), "fn ok() {}\n");
+  assert.equal(liveLoader.getLastError(), null);
+
+  // Hybrid vizz-serve shape (liveApiBase + empty embeddedGzBase64): empty archive must NOT wipe HTTP 500 lastError
+  const serveLikeLoader = Shell.createContentLoader({
+    liveApiBase: "/api",
+    embeddedGzBase64: () => "",
+    fetchFn: async () => ({ ok: false, status: 500, text: async () => "Internal Error" }),
+  });
+  assert.equal(await serveLikeLoader.getText("broken.lean"), null);
+  assert.match(serveLikeLoader.getLastError() || "", /500/);
+  assert.equal(serveLikeLoader.stats().errors, 1);
+
+  // Custom provider (string, null, undefined, throw, and error clearing on recovery)
+  let failCustom = true;
+  const customLoader = Shell.createContentLoader({
+    customProvider: async (p) => {
+      if (p === "boom.lean" && failCustom) throw new Error("provider transient failure");
+      if (p === "undef.lean") return undefined;
+      if (p === "null.lean") return null;
+      return `custom:${p}`;
+    },
+  });
+  assert.equal(customLoader.stats().mode, "live");
+  assert.equal(await customLoader.getText("boom.lean"), null);
+  assert.match(customLoader.getLastError() || "", /provider transient failure/);
+  assert.equal(customLoader.stats().errors, 1);
+
+  assert.equal(await customLoader.getText("undef.lean"), null);
+  assert.equal(await customLoader.getText("null.lean"), null);
+
+  failCustom = false;
+  assert.equal(await customLoader.getText("boom.lean"), "custom:boom.lean");
+  assert.equal(customLoader.getLastError(), null);
+  assert.equal(customLoader.getCached("boom.lean"), "custom:boom.lean");
+});
+
+test("createContentLoader hybrid mode keeps getCached/has aligned with live priority and guards archive lookups", async () => {
+  const payload = {
+    "shared.rs": "embedded-old",
+    "embedded-only.rs": "embedded-fallback",
+  };
+  const gzBase64 = zlib.gzipSync(Buffer.from(JSON.stringify(payload), "utf8")).toString("base64");
+
+  const loader = Shell.createContentLoader({
+    liveApiBase: "/api",
+    embeddedGzBase64: gzBase64,
+    maxCacheEntries: 2,
+    fetchFn: async (url) => {
+      const p = new URL(url, "http://localhost").searchParams.get("path");
+      if (p === "shared.rs") return { ok: true, status: 200, text: async () => "live-fresh" };
+      if (p === "extra1.rs") return { ok: true, status: 200, text: async () => "live-1" };
+      if (p === "extra2.rs") return { ok: true, status: 200, text: async () => "live-2" };
+      return { ok: false, status: 404, text: async () => "missing" };
+    },
+  });
+
+  assert.equal(loader.stats().mode, "hybrid");
+  await loader.warmEmbedded();
+  assert.equal(loader.stats().embeddedLoaded, true);
+
+  // Before live fetch, hybrid getCached/has must NOT return stale embedded data
+  assert.equal(loader.has("shared.rs"), false);
+  assert.equal(loader.getCached("shared.rs"), null);
+
+  // Live fetch wins over embedded archive
+  assert.equal(await loader.getText("shared.rs"), "live-fresh");
+  assert.equal(loader.has("shared.rs"), true);
+  assert.equal(loader.getCached("shared.rs"), "live-fresh");
+
+  // Evict shared.rs from LRU -> getCached/has must NOT regress to stale embedded text
+  await loader.getText("extra1.rs");
+  await loader.getText("extra2.rs");
+  assert.equal(loader.has("shared.rs"), false);
+  assert.equal(loader.getCached("shared.rs"), null);
+
+  // Live 404 falls back to embedded archive and caches fallback in LRU
+  assert.equal(await loader.getText("embedded-only.rs"), "embedded-fallback");
+  assert.equal(loader.has("embedded-only.rs"), true);
+  assert.equal(loader.getCached("embedded-only.rs"), "embedded-fallback");
+
+  // Own-property safety & JSON-array rejection on embedded archives
+  const arrayGz = zlib.gzipSync(Buffer.from(JSON.stringify(["not", "a", "map"]), "utf8")).toString("base64");
+  const arrLoader = Shell.createContentLoader({ embeddedGzBase64: arrayGz });
+  assert.equal(await arrLoader.getText("0"), null);
+  assert.equal(await arrLoader.getText("toString"), null);
+  assert.equal(await arrLoader.getText("constructor"), null);
+  assert.equal(arrLoader.has("toString"), false);
+  assert.equal(arrLoader.getCached("toString"), null);
+});
+
+test("createContentLoader clear() generation guard drops stale in-flight live and embedded completions", async () => {
+  const resolvers = [];
+  const liveLoader = Shell.createContentLoader({
+    liveApiBase: "/api",
+    fetchFn: async (url) => {
+      const p = new URL(url, "http://localhost").searchParams.get("path");
+      return new Promise((resolve) => {
+        resolvers.push({ p, resolve });
+      });
+    },
+  });
+
+  const stalePromise = liveLoader.getText("race.rs");
+  assert.equal(resolvers.length, 1);
+
+  // Clear while first fetch is still in flight, then start a fresh fetch for the same key
+  liveLoader.clear();
+  const freshPromise = liveLoader.getText("race.rs");
+  assert.equal(resolvers.length, 2);
+  assert.equal(liveLoader.stats().inFlightCount, 1);
+
+  // Resolve stale request first -> must NOT poison cache or delete fresh in-flight entry
+  resolvers[0].resolve({ ok: true, status: 200, text: async () => "stale-body" });
+  assert.equal(await stalePromise, "stale-body");
+  assert.equal(liveLoader.getCached("race.rs"), null, "stale completion must not populate cleared cache");
+  assert.equal(liveLoader.stats().inFlightCount, 1, "stale cleanup must not evict newer in-flight entry");
+
+  // Resolve fresh request -> populates cache cleanly
+  resolvers[1].resolve({ ok: true, status: 200, text: async () => "fresh-body" });
+  assert.equal(await freshPromise, "fresh-body");
+  assert.equal(liveLoader.getCached("race.rs"), "fresh-body");
+  assert.equal(liveLoader.stats().inFlightCount, 0);
+
+  // Embedded decompression race with clear()
+  const gzBase64 = zlib.gzipSync(Buffer.from(JSON.stringify({ "a.md": "hello" }), "utf8")).toString("base64");
+  const embLoader = Shell.createContentLoader({ embeddedGzBase64: gzBase64 });
+  const warmP = embLoader.warmEmbedded();
+  embLoader.clear();
+  await warmP;
+  assert.equal(embLoader.stats().embeddedLoaded, false, "stale decompression must not set embeddedData after clear()");
+  assert.equal(embLoader.getCached("a.md"), null);
 });
 
 // ── 11–14. createDockController ────────────────────────────────────────────
@@ -779,6 +1163,104 @@ test("createDockController dispose() cleans up all listeners, timers, and state 
   assert.equal(dock.show({ hitId: "y", pointer: { x: 100, y: 100 } }), null);
 });
 
+test("createDockController handles onVisibilityChange, shouldHandleEscape, forced pinned updates, dwell-break, and non-extending scheduleHide", async () => {
+  let now = 1000;
+  const timers = new Map();
+  let tid = 1;
+  const panel = createFakePanel(420, 220);
+  const stageEl = {
+    getBoundingClientRect: () => ({ left: 20, top: 100, right: 1200, bottom: 640, width: 1180, height: 540 }),
+  };
+  const keyTarget = createFakeEventTarget();
+  const visEvents = [];
+  let allowEscape = false;
+
+  const dock = Shell.createDockController({
+    tooltipDock: TD,
+    panelEl: panel,
+    stageEl,
+    plateId: "mandala",
+    keyTarget,
+    dwellMs: 15,
+    nowFn: () => now,
+    onVisibilityChange: (v) => visEvents.push(v),
+    shouldHandleEscape: () => allowEscape,
+    getViewportFn: () => ({ w: 1280, h: 800 }),
+    setTimeoutFn: (fn, ms) => {
+      const id = tid++;
+      timers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeoutFn: (id) => timers.delete(id),
+  });
+
+  const slot = dock.show({ hitId: "item-1", pointer: { x: 180, y: 260 } });
+  dock.show({ hitId: "item-2", pointer: { x: 190, y: 280 } });
+  assert.deepEqual(visEvents, [true], "onVisibilityChange fires once on false -> true");
+
+  // shouldHandleEscape=false suppresses Escape; true dismisses
+  keyTarget.dispatch("keydown", { key: "Escape" });
+  assert.equal(dock.isVisible(), true);
+  allowEscape = true;
+  keyTarget.dispatch("keydown", { key: "Escape" });
+  assert.equal(dock.isVisible(), false);
+  assert.deepEqual(visEvents, [true, false]);
+  dock.hide(); // redundant hide does not re-emit
+  assert.deepEqual(visEvents, [true, false]);
+
+  // Repeated empty-canvas scheduleHide(260) must NOT extend an already-armed timer,
+  // while an earlier deadline (100ms) replaces it
+  dock.show({ hitId: "item-3", pointer: { x: 180, y: 260 } });
+  dock.scheduleHide(260);
+  const firstTimerId = timers.keys().next().value;
+  now += 50;
+  dock.scheduleHide(260);
+  assert.equal(timers.size, 1);
+  assert.equal(timers.keys().next().value, firstTimerId, "equal/later scheduleHide must not reset pending timer");
+  dock.scheduleHide(100); // dueAt = 1150 < 1260 -> shortens cleanly
+  assert.equal(timers.size, 1);
+  assert.notEqual(timers.keys().next().value, firstTimerId, "earlier scheduleHide must shorten pending timer");
+  dock.cancelHide();
+
+  // force: true updates panel even while pinned
+  dock.pin();
+  let forcedRender = false;
+  dock.show({
+    hitId: "item-forced",
+    pointer: { x: 200, y: 280 },
+    force: true,
+    onRender: () => {
+      forcedRender = true;
+    },
+  });
+  assert.equal(forcedRender, true);
+  assert.equal(dock.getState().activeHitKey, "mandala:item-forced");
+  dock.unpin();
+
+  // Dwell-break callback fires after dwell timeout when stalled in corridor
+  let dwellBreaks = 0;
+  const start = { x: 180, y: 260 };
+  const s = dock.show({ hitId: "dwell-src", pointer: start });
+  now += 16;
+  const midPtr = { x: start.x + (s.x - start.x) * 0.25, y: start.y + (s.y - start.y) * 0.25 };
+  assert.equal(dock.shouldFreeze(midPtr, () => dwellBreaks++), true);
+  await new Promise((resolve) => setTimeout(resolve, 45));
+  assert.equal(dwellBreaks, 1, "dwell-break callback must fire after dwell timeout");
+
+  // Forced show({ pointer: null, force: true }) cancels any pending dwell-break timer cleanly
+  let staleDwellFired = false;
+  const s2 = dock.show({ hitId: "dwell-src-2", pointer: start });
+  now += 16;
+  const midPtr2 = { x: start.x + (s2.x - start.x) * 0.25, y: start.y + (s2.y - start.y) * 0.25 };
+  assert.equal(dock.shouldFreeze(midPtr2, () => { staleDwellFired = true; }), true);
+  dock.show({ hitId: "forced-null-ptr", pointer: null, force: true });
+  await new Promise((resolve) => setTimeout(resolve, 45));
+  assert.equal(staleDwellFired, false, "show({ pointer: null, force: true }) must cancel stale dwell timer");
+  assert.equal(slot.side, "right");
+
+  dock.dispose();
+});
+
 // ── 15–16. createPlaybackController ────────────────────────────────────────
 
 test("createPlaybackController handles play/pause/seek/speed, delta clamping, [0,1] bounds, and auto-stop", () => {
@@ -904,9 +1386,93 @@ test("createPlaybackController supports loop mode and dispose() cancels active r
   assert.equal(rafQueue.size, 0);
 });
 
-// ── 17. App Shell Unification Contract Check ───────────────────────────────
+test("createPlaybackController honors custom minT/maxT/restartT, seek({ pause: true }), custom raf without cancelRaf, and onFrame error recovery", () => {
+  let now = 0;
+  const rafQueue = new Map();
+  let nextRaf = 1;
+  const states = [];
 
-test("atlas_app.js and mathlib4_app.js both consume unified AtlasShell controllers", () => {
+  const pb = Shell.createPlaybackController({
+    durationMs: 1000,
+    initialT: 1.0,
+    minT: 0.04,
+    maxT: 1.0,
+    restartT: 0.1,
+    maxStepMs: 100,
+    nowFn: () => now,
+    // Intentionally omit cancelRaf to verify custom-raf safe fallback
+    raf: (cb) => {
+      const id = nextRaf++;
+      rafQueue.set(id, cb);
+      return id;
+    },
+    onStateChange: (st) => states.push({ ...st }),
+  });
+
+  // Clamping respects custom [minT, maxT]
+  assert.equal(pb.seek(0), 0.04);
+  assert.equal(pb.seek(2.5), 1.0);
+
+  // play() when at maxT rewinds to custom restartT (0.1)
+  pb.play();
+  assert.equal(pb.getState().t, 0.1);
+  assert.equal(pb.getState().playing, true);
+
+  // Step 100ms across span (1.0 - 0.04 = 0.96) -> +0.096 -> 0.196
+  now += 100;
+  const [[id1, cb1]] = Array.from(rafQueue.entries());
+  rafQueue.delete(id1);
+  cb1(now);
+  assert.ok(Math.abs(pb.getState().t - 0.196) < 1e-9);
+
+  // seek(t, { pause: true }) pauses cleanly even without custom cancelRaf
+  assert.equal(pb.seek(0.5, { pause: true }), 0.5);
+  assert.equal(pb.getState().playing, false);
+  // Stale callback from custom raf is safely ignored after pause
+  const [[id2, cb2]] = Array.from(rafQueue.entries());
+  rafQueue.delete(id2);
+  now += 100;
+  cb2(now);
+  assert.equal(pb.getState().t, 0.5);
+  pb.dispose();
+
+  // Throwing onFrame transitions playing -> false instead of wedging with rafId === null
+  let shouldThrow = true;
+  const errQueue = [];
+  const errStates = [];
+  const errPb = Shell.createPlaybackController({
+    durationMs: 1000,
+    initialT: 0,
+    nowFn: () => now,
+    raf: (cb) => {
+      errQueue.push(cb);
+      return errQueue.length;
+    },
+    cancelRaf: () => {},
+    onFrame: () => {
+      if (shouldThrow) throw new Error("render boom");
+    },
+    onStateChange: (st) => errStates.push(st.playing),
+  });
+  errPb.play();
+  assert.equal(errPb.getState().playing, true);
+  now += 50;
+  assert.throws(() => errQueue.shift()(now), /render boom/);
+  assert.equal(errPb.getState().playing, false, "transport must exit playing state after onFrame throws");
+  assert.equal(errQueue.length, 0, "must not schedule another rAF after throw");
+  assert.deepEqual(errStates, [true, false]);
+
+  // Transport recovers cleanly on subsequent play()
+  shouldThrow = false;
+  errPb.play();
+  assert.equal(errPb.getState().playing, true);
+  assert.equal(errQueue.length, 1);
+  errPb.dispose();
+});
+
+// ── App Shell Unification Contract Check ───────────────────────────────────
+
+test("atlas_app.js and mathlib4_app.js both consume unified AtlasShell controllers and live vizz serve bridge", () => {
   for (const name of ["atlas_app.js", "mathlib4_app.js"]) {
     const src = fs.readFileSync(path.join(SRC_DIR, name), "utf8");
     for (const sym of [
@@ -915,8 +1481,12 @@ test("atlas_app.js and mathlib4_app.js both consume unified AtlasShell controlle
       "createContentLoader",
       "createDockController",
       "createPlaybackController",
+      "__VIZZ_LIVE_API__",
+      "AtlasContentProvider",
+      "customProvider",
     ]) {
-      assert.ok(src.includes(sym), `${name} must use shared AtlasShell.${sym}`);
+      assert.ok(src.includes(sym), `${name} must use shared ${sym}`);
     }
+    assert.ok(!src.includes("hexSafe"), `${name} must not carry ad-hoc hexSafe palette workarounds`);
   }
 });
