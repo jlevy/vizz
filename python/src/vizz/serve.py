@@ -9,6 +9,7 @@ gzipping the repository upfront.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import ipaddress
 import json
@@ -21,10 +22,12 @@ import tempfile
 import threading
 import urllib.parse
 import webbrowser
+from collections.abc import Mapping
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Literal, cast
 
 import fdu
@@ -44,6 +47,12 @@ ServeMode = Literal["atlas", "mathlib"]
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 0
 MAX_FILE_BYTES = 2 * 1024 * 1024  # 2 MiB ceiling for on-demand /api/file reads
+MAX_ASSET_BYTES = 4 * 1024 * 1024  # 4 MiB ceiling for static /assets/* reads
+MAX_CONCURRENT_REQUESTS = 32  # Bounded handler concurrency on ThreadingHTTPServer
+MAX_KEEPALIVE_REQUESTS = 100  # Bounded requests per persistent HTTP/1.1 connection
+DEFAULT_MATHLIB_EMBED_FILES = 180  # Preserves flagship .lean reader archive on Layer 2
+
+LIVE_BRIDGE_ASSET_NAME = "_vizz_live_bridge.js"
 
 ASSET_MIME_TYPES: dict[str, str] = {
     ".js": "text/javascript; charset=utf-8",
@@ -75,7 +84,7 @@ MATHLIB_JS_FILES: tuple[str, ...] = (
 
 CONTENT_SECURITY_POLICY = (
     "default-src 'none'; "
-    "script-src 'self' 'unsafe-inline'; "
+    "script-src 'self'; "
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob:; "
     "font-src 'self' data:; "
@@ -87,17 +96,49 @@ CONTENT_SECURITY_POLICY = (
 )
 
 _ASSET_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-_LOOPBACK_IPV4_OR_NAME_RE = re.compile(r"^(127\.0\.0\.1|localhost)(?::([0-9]+))?$", re.IGNORECASE)
-_LOOPBACK_IPV6_RE = re.compile(r"^\[::1\](?::([0-9]+))?$")
+_BASE64_ARCHIVE_RE = re.compile(r"^[A-Za-z0-9+/=\s]+$")
 
-_LIVE_API_BRIDGE_SCRIPT = """<script>
-window.__VIZZ_LIVE_API__ = "/api";
+_SUPPORTS_POSIX_DIR_FD = (
+    os.name == "posix"
+    and os.open in os.supports_dir_fd
+    and hasattr(os, "O_DIRECTORY")
+    and hasattr(os, "O_NOFOLLOW")
+)
+
+_LIVE_API_BRIDGE_JS = """window.__VIZZ_LIVE_API__ = "/api";
 (function () {
-  const MAX_CACHE = 256;
+  const MAX_CACHE_ENTRIES = 256;
+  const MAX_CACHE_BYTES = 16 * 1024 * 1024;
   const cache = new Map();
+  let cachedBytes = 0;
+
+  function touchLru(key, value) {
+    if (cache.has(key)) {
+      const prev = cache.get(key);
+      if (typeof prev === "string") cachedBytes -= prev.length * 2;
+      cache.delete(key);
+    }
+    const entryBytes = value.length * 2;
+    if (entryBytes > MAX_CACHE_BYTES) return;
+    while (cache.size >= MAX_CACHE_ENTRIES || cachedBytes + entryBytes > MAX_CACHE_BYTES) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldestVal = cache.get(oldestKey);
+      cache.delete(oldestKey);
+      if (typeof oldestVal === "string") cachedBytes -= oldestVal.length * 2;
+    }
+    cache.set(key, value);
+    cachedBytes += entryBytes;
+  }
+
   window.AtlasContentProvider = async function (ck) {
-    if (typeof ck !== "string" || !ck || ck.startsWith("lean:")) return null;
-    if (cache.has(ck)) return cache.get(ck);
+    if (typeof ck !== "string" || !ck) return null;
+    if (cache.has(ck)) {
+      const hit = cache.get(ck);
+      cache.delete(ck);
+      cache.set(ck, hit);
+      return hit;
+    }
     try {
       const res = await fetch(
         window.__VIZZ_LIVE_API__ + "/file?path=" + encodeURIComponent(ck),
@@ -105,18 +146,31 @@ window.__VIZZ_LIVE_API__ = "/api";
       );
       if (!res.ok) return null;
       const text = await res.text();
-      if (cache.size >= MAX_CACHE) {
-        const oldest = cache.keys().next().value;
-        if (oldest !== undefined) cache.delete(oldest);
-      }
-      cache.set(ck, text);
+      touchLru(ck, text);
       return text;
     } catch (_err) {
       return null;
     }
   };
 })();
-</script>"""
+"""
+_LIVE_API_BRIDGE_BYTES = _LIVE_API_BRIDGE_JS.encode("utf-8")
+
+_OVERLOADED_BODY = json.dumps(
+    {"error": "Service temporarily unavailable"}, separators=(",", ":")
+).encode("utf-8")
+_OVERLOADED_RESPONSE = (
+    b"HTTP/1.1 503 Service Unavailable\r\n"
+    b"Server: vizz\r\n"
+    b"Content-Type: application/json; charset=utf-8\r\n"
+    + f"Content-Length: {len(_OVERLOADED_BODY)}\r\n".encode("ascii")
+    + b"X-Content-Type-Options: nosniff\r\n"
+    b"Cache-Control: no-store\r\n"
+    b"Referrer-Policy: no-referrer\r\n"
+    + f"Content-Security-Policy: {CONTENT_SECURITY_POLICY}\r\n".encode("ascii")
+    + b"Retry-After: 1\r\n"
+    b"Connection: close\r\n\r\n" + _OVERLOADED_BODY
+)
 
 
 class _HttpError(Exception):
@@ -137,60 +191,329 @@ class _DatasetSnapshot:
     meta: dict[str, Any]
     meta_bytes: bytes
     html_bytes: bytes
+    allowed_files: frozenset[str]
+    synthetic_files: Mapping[str, bytes]
+
+
+class _InFlightRefresh:
+    """Single-flight coordination state shared by concurrent ?refresh=1 callers."""
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.snapshot: _DatasetSnapshot | None = None
+        self.error: BaseException | None = None
+
+
+def _strip_ipv6_brackets(host: str) -> str:
+    stripped = host.strip()
+    if stripped.startswith("[") and stripped.endswith("]"):
+        return stripped[1:-1]
+    return stripped
 
 
 def _is_loopback_host(host: str) -> bool:
-    """Return True when the bind host targets the local loopback interface."""
+    """Return True when the host targets the local loopback interface."""
     normalized = host.strip().lower()
-    if normalized in ("127.0.0.1", "localhost", "::1", "[::1]"):
+    if normalized in ("localhost", "localhost.", "127.0.0.1", "::1", "[::1]"):
         return True
-    stripped = (
-        normalized[1:-1] if normalized.startswith("[") and normalized.endswith("]") else normalized
-    )
+    stripped = _strip_ipv6_brackets(normalized)
+    if "%" in stripped:
+        return False
     try:
-        return ipaddress.ip_address(stripped).is_loopback
+        addr = ipaddress.ip_address(stripped)
     except ValueError:
         return False
+    if addr.is_loopback:
+        return True
+    return (
+        isinstance(addr, ipaddress.IPv6Address)
+        and addr.ipv4_mapped is not None
+        and addr.ipv4_mapped.is_loopback
+    )
 
 
 def _is_ipv6_host(host: str) -> bool:
     """Return True when host is a literal IPv6 address."""
-    stripped = host.strip()
-    if stripped.startswith("[") and stripped.endswith("]"):
-        stripped = stripped[1:-1]
+    stripped = _strip_ipv6_brackets(host)
+    if "%" in stripped:
+        return False
     try:
         return isinstance(ipaddress.ip_address(stripped), ipaddress.IPv6Address)
     except ValueError:
         return False
 
 
-def _validate_loopback_host_header(host_headers: list[str] | None, bound_port: int) -> bool:
-    """Strictly validate HTTP Host header against loopback hostnames and bound port."""
+def _is_unspecified_host(host: str) -> bool:
+    """Return True for wildcard bind addresses such as 0.0.0.0 or ::."""
+    stripped = _strip_ipv6_brackets(host)
+    if "%" in stripped:
+        return False
+    try:
+        return ipaddress.ip_address(stripped).is_unspecified
+    except ValueError:
+        return False
+
+
+def _allowed_loopback_hosts(bound_host: str) -> frozenset[str]:
+    """Return the exact set of allowed Host header authorities for a loopback bind."""
+    allowed: set[str] = {"localhost", "localhost.", "127.0.0.1", "[::1]"}
+    stripped = _strip_ipv6_brackets(bound_host)
+    try:
+        addr = ipaddress.ip_address(stripped)
+    except ValueError:
+        if stripped:
+            allowed.add(stripped.lower())
+        return frozenset(allowed)
+    if isinstance(addr, ipaddress.IPv6Address):
+        allowed.add(f"[{addr.compressed}]")
+        if addr.ipv4_mapped is not None and addr.ipv4_mapped.is_loopback:
+            allowed.add(str(addr.ipv4_mapped))
+    else:
+        allowed.add(str(addr))
+    return frozenset(allowed)
+
+
+def _parse_host_authority(raw: str) -> tuple[str, str | None] | None:
+    """Parse an HTTP Host/Origin authority into (canonical_host, optional_port)."""
+    if (
+        not raw
+        or "@" in raw
+        or "/" in raw
+        or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
+    ):
+        return None
+
+    if raw.startswith("["):
+        close_idx = raw.find("]")
+        if close_idx <= 1:
+            return None
+        ipv6_part = raw[1:close_idx]
+        if "%" in ipv6_part:
+            return None
+        try:
+            addr = ipaddress.IPv6Address(ipv6_part)
+        except ValueError:
+            return None
+        rest = raw[close_idx + 1 :]
+        if rest == "":
+            return f"[{addr.compressed}]", None
+        if rest.startswith(":"):
+            port_str = rest[1:]
+            if not port_str or not port_str.isascii() or not port_str.isdigit():
+                return None
+            return f"[{addr.compressed}]", port_str
+        return None
+
+    if raw.count(":") > 1:
+        return None
+    if ":" in raw:
+        host_part, port_str = raw.split(":", 1)
+        if not host_part or not port_str or not port_str.isascii() or not port_str.isdigit():
+            return None
+        return host_part.lower(), port_str
+    return raw.lower(), None
+
+
+def _validate_loopback_host_header(
+    host_headers: list[str] | None,
+    bound_port: int,
+    allowed_hosts: frozenset[str] | None = None,
+    *,
+    require_port: bool = False,
+) -> bool:
+    """Strictly validate HTTP Host header against allowed loopback hosts and bound port.
+
+    Portless loopback Host headers (e.g. `Host: 127.0.0.1`) are accepted when
+    `require_port=False` to accommodate non-browser local HTTP clients; browsers
+    always include `:port` for non-80 ports, and `Origin` checks set `require_port=True`
+    whenever `bound_port != 80`.
+    """
     if not host_headers or len(host_headers) != 1:
         return False
-    raw = host_headers[0].strip()
-    if not raw or any(ch.isspace() or ord(ch) < 0x20 for ch in raw):
+    parsed = _parse_host_authority(host_headers[0].strip())
+    if parsed is None:
         return False
+    host_key, port_str = parsed
+    if port_str is None:
+        if require_port:
+            return False
+    elif port_str != str(bound_port):
+        return False
+    allowed = (
+        allowed_hosts
+        if allowed_hosts is not None
+        else frozenset({"localhost", "localhost.", "127.0.0.1", "[::1]"})
+    )
+    return host_key in allowed
 
-    match_v6 = _LOOPBACK_IPV6_RE.fullmatch(raw)
-    if match_v6 is not None:
-        port_str = match_v6.group(1)
-        return port_str is None or port_str == str(bound_port)
 
-    match_v4 = _LOOPBACK_IPV4_OR_NAME_RE.fullmatch(raw)
-    if match_v4 is not None:
-        port_str = match_v4.group(2)
-        return port_str is None or port_str == str(bound_port)
-
-    return False
+def _validate_origin_header(
+    origin: str,
+    *,
+    bound_port: int,
+    enforce_loopback: bool,
+    allowed_loopback_hosts: frozenset[str],
+    request_host_headers: list[str] | None,
+) -> bool:
+    """Validate an HTTP Origin header matches this server's same-origin HTTP authority."""
+    raw = origin.strip()
+    if (
+        not raw
+        or raw.lower() == "null"
+        or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
+    ):
+        return False
+    parsed = urllib.parse.urlsplit(raw)
+    if (
+        parsed.scheme.lower() != "http"
+        or not parsed.netloc
+        or parsed.path != ""
+        or parsed.query != ""
+        or parsed.fragment != ""
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        return False
+    if enforce_loopback:
+        return _validate_loopback_host_header(
+            [parsed.netloc],
+            bound_port,
+            allowed_loopback_hosts,
+            require_port=(bound_port != 80),
+        )
+    if not request_host_headers or len(request_host_headers) != 1:
+        return False
+    origin_auth = _parse_host_authority(parsed.netloc)
+    req_auth = _parse_host_authority(request_host_headers[0].strip())
+    return origin_auth is not None and req_auth is not None and origin_auth == req_auth
 
 
 def _format_server_url(host: str, port: int) -> str:
     """Format a clean HTTP base URL for IPv4, hostname, or IPv6 binds."""
     if _is_ipv6_host(host):
-        bare = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+        bare = _strip_ipv6_brackets(host)
         return f"http://[{bare}]:{port}/"
     return f"http://{host}:{port}/"
+
+
+def _validate_and_split_rel_path(rel_path: str) -> tuple[str, tuple[str, ...]]:
+    """Validate a canonical POSIX relative path and reject traversal, absolutes, and .git."""
+    if not rel_path or "\x00" in rel_path:
+        raise _HttpError(HTTPStatus.BAD_REQUEST, "Invalid or empty file path")
+    if (
+        "\\" in rel_path
+        or rel_path.startswith("/")
+        or (len(rel_path) >= 2 and rel_path[1] == ":")
+        or Path(rel_path).is_absolute()
+    ):
+        raise _HttpError(HTTPStatus.FORBIDDEN, "Path traversal or absolute path is forbidden")
+
+    parts = rel_path.split("/")
+    for part in parts:
+        if part == "..":
+            raise _HttpError(HTTPStatus.FORBIDDEN, "Path traversal or absolute path is forbidden")
+        if part in ("", "."):
+            raise _HttpError(HTTPStatus.FORBIDDEN, "Non-canonical file path is forbidden")
+        if part.lower() == ".git":
+            raise _HttpError(HTTPStatus.FORBIDDEN, "Access to .git paths is forbidden")
+
+    return "/".join(parts), tuple(parts)
+
+
+def _canonicalize_indexed_path(raw: str) -> str | None:
+    """Normalize an indexed dataset path; return None for any unsafe or .git path."""
+    if not raw or "\x00" in raw or "\\" in raw or raw.startswith("/"):
+        return None
+    if len(raw) >= 2 and raw[1] == ":":
+        return None
+    cleaned = raw[2:] if raw.startswith("./") else raw
+    try:
+        canonical, _parts = _validate_and_split_rel_path(cleaned)
+    except _HttpError:
+        return None
+    return canonical
+
+
+def _collect_atlas_allowed_and_synthetic(
+    dataset: dict[str, Any],
+) -> tuple[frozenset[str], Mapping[str, bytes]]:
+    """Extract allowed real repo paths and synthesized lean: file bodies from an atlas snapshot."""
+    allowed: set[str] = set()
+    for ds_key in ("fdu_full", "fdu_crates"):
+        raw_ds = dataset.get(ds_key)
+        if not isinstance(raw_ds, dict):
+            continue
+        ds = cast(dict[str, Any], raw_ds)
+        raw_files = ds.get("files")
+        if not isinstance(raw_files, list):
+            continue
+        for raw_entry in cast(list[Any], raw_files):
+            if not isinstance(raw_entry, dict):
+                continue
+            entry = cast(dict[str, Any], raw_entry)
+            raw_ck = entry.get("ck")
+            raw_p = entry.get("p")
+            candidate: Any = raw_ck if isinstance(raw_ck, str) and raw_ck else raw_p
+            if isinstance(candidate, str):
+                canonical = _canonicalize_indexed_path(candidate)
+                if canonical is not None:
+                    allowed.add(canonical)
+
+    synthetic: dict[str, bytes] = {}
+    raw_lean_ds = dataset.get("lean_full")
+    if isinstance(raw_lean_ds, dict):
+        lean_ds = cast(dict[str, Any], raw_lean_ds)
+        raw_lean_files = lean_ds.get("files")
+        if isinstance(raw_lean_files, list):
+            for raw_entry in cast(list[Any], raw_lean_files):
+                if not isinstance(raw_entry, dict):
+                    continue
+                entry = cast(dict[str, Any], raw_entry)
+                ck = entry.get("ck")
+                if not isinstance(ck, str) or not ck.startswith("lean:"):
+                    raw_p = entry.get("p")
+                    if isinstance(raw_p, str) and raw_p:
+                        ck = f"lean:{raw_p}"
+                    else:
+                        continue
+                if ck not in synthetic:
+                    synthetic[ck] = atlas_data._synthesize_lean_full_text(entry).encode("utf-8")
+
+    return frozenset(allowed), MappingProxyType(synthetic)
+
+
+def _collect_mathlib_allowed(files_list: list[Any]) -> frozenset[str]:
+    """Extract canonical allowed .lean relative paths from mathlib dataset['files'] rows."""
+    allowed: set[str] = set()
+    for row in files_list:
+        candidate: Any = None
+        if isinstance(row, (list, tuple)):
+            seq = cast(list[Any] | tuple[Any, ...], row)
+            if len(seq) >= 2:
+                candidate = seq[1]
+        elif isinstance(row, dict):
+            row_dict = cast(dict[str, Any], row)
+            candidate = row_dict.get("p")
+        if isinstance(candidate, str):
+            canonical = _canonicalize_indexed_path(candidate)
+            if canonical is not None:
+                allowed.add(canonical)
+    return frozenset(allowed)
+
+
+def _read_optional_mathlib_archive(data_json_path: Path) -> str:
+    """Read and validate an optional sibling .content.gz.b64 archive beside a mathlib data JSON."""
+    arch_path = data_json_path.with_suffix(".content.gz.b64")
+    if not arch_path.is_file():
+        return ""
+    content_gz_b64 = arch_path.read_text(encoding="ascii").strip()
+    if not content_gz_b64:
+        return ""
+    if _BASE64_ARCHIVE_RE.fullmatch(content_gz_b64) is None:
+        raise ValueError(f"Invalid base64 characters in content archive: {arch_path.name}")
+    if "</script" in content_gz_b64.lower():
+        raise ValueError(f"Invalid closing script sequence in content archive: {arch_path.name}")
+    return content_gz_b64
 
 
 def _render_live_atlas_html(datasets: dict[str, Any], fonts_dir: Path | None) -> str:
@@ -214,7 +537,7 @@ def _render_live_atlas_html(datasets: dict[str, Any], fonts_dir: Path | None) ->
     )
     js_tags = "\n".join(
         [
-            _LIVE_API_BRIDGE_SCRIPT,
+            f'<script src="/assets/{LIVE_BRIDGE_ASSET_NAME}"></script>',
             *(f'<script src="/assets/{fn}"></script>' for fn in ATLAS_JS_FILES),
         ]
     )
@@ -247,7 +570,12 @@ def _render_live_atlas_html(datasets: dict[str, Any], fonts_dir: Path | None) ->
     return token_re.sub(lambda m: repl_map[m.group(0)], live_template)
 
 
-def _render_live_mathlib_html(data: dict[str, Any], fonts_dir: Path | None) -> str:
+def _render_live_mathlib_html(
+    data: dict[str, Any],
+    fonts_dir: Path | None,
+    *,
+    content_gz_b64: str = "",
+) -> str:
     """Render the live 6-plate Mathlib4 atlas HTML referencing /assets/* and /api."""
     resolved_fonts = build_atlas.discover_fonts_dir(fonts_dir)
     font_css = build_atlas.build_embedded_font_css(resolved_fonts)
@@ -256,6 +584,10 @@ def _render_live_mathlib_html(data: dict[str, Any], fonts_dir: Path | None) -> s
     extra_css = build_mathlib4_atlas.MATHLIB_EXTRA_CSS
     if "</style" in extra_css.lower():
         raise ValueError("Mathlib extra CSS contains a closing </style tag sequence")
+    if content_gz_b64 and (
+        _BASE64_ARCHIVE_RE.fullmatch(content_gz_b64) is None or "</script" in content_gz_b64.lower()
+    ):
+        raise ValueError("Invalid mathlib content archive payload")
 
     style_block = "<style>\n__FONTS_CSS__\n__BASE_CSS__\n__EXTRA_CSS__\n</style>"
     script_block = "<script>\n__JS_BUNDLE__\n</script>"
@@ -270,7 +602,7 @@ def _render_live_mathlib_html(data: dict[str, Any], fonts_dir: Path | None) -> s
     )
     js_tags = "\n".join(
         [
-            _LIVE_API_BRIDGE_SCRIPT,
+            f'<script src="/assets/{LIVE_BRIDGE_ASSET_NAME}"></script>',
             *(f'<script src="/assets/{fn}"></script>' for fn in MATHLIB_JS_FILES),
         ]
     )
@@ -284,7 +616,7 @@ def _render_live_mathlib_html(data: dict[str, Any], fonts_dir: Path | None) -> s
         "__FONTS_CSS__": font_css,
         "__EXTRA_CSS__": extra_css,
         "__DATA_JSON__": build_atlas.escape_json_script(raw_data),
-        "__CONTENT_GZ_B64__": "",
+        "__CONTENT_GZ_B64__": content_gz_b64,
     }
     for tok in repl_map:
         if live_template.count(tok) != 1:
@@ -294,34 +626,112 @@ def _render_live_mathlib_html(data: dict[str, Any], fonts_dir: Path | None) -> s
     return token_re.sub(lambda m: repl_map[m.group(0)], live_template)
 
 
-def _read_repo_file(repo_root: Path, rel_path: str) -> bytes:
-    """Safely read a regular UTF-8 text file contained strictly inside repo_root."""
-    if not rel_path or "\x00" in rel_path:
-        raise _HttpError(HTTPStatus.BAD_REQUEST, "Invalid or empty file path")
-    if (
-        "\\" in rel_path
-        or rel_path.startswith("/")
-        or (len(rel_path) >= 2 and rel_path[1] == ":")
-        or Path(rel_path).is_absolute()
-        or ".." in Path(rel_path).parts
-    ):
-        raise _HttpError(HTTPStatus.FORBIDDEN, "Path traversal or absolute path is forbidden")
+def _open_repo_file_posix(repo_root: Path, parts: tuple[str, ...]) -> int:
+    """Open a repo file by walking each path segment via dir_fd + O_NOFOLLOW (TOCTOU-free)."""
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
+    step_dir_flags = dir_flags | os.O_NOFOLLOW
+    leaf_flags = (
+        os.O_RDONLY
+        | os.O_NOFOLLOW
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    try:
+        cur_fd = os.open(repo_root, dir_flags)
+    except PermissionError as exc:
+        raise _HttpError(HTTPStatus.FORBIDDEN, "Permission denied") from exc
+    except OSError as exc:
+        raise _HttpError(HTTPStatus.FORBIDDEN, "Repository root unavailable") from exc
 
-    resolved = atlas_data._resolve_contained_path(repo_root, rel_path)
-    if resolved is None:
-        # Distinguish symlink escape (403) from a missing file (404).
+    try:
+        for part in parts[:-1]:
+            try:
+                next_fd = os.open(part, step_dir_flags, dir_fd=cur_fd)
+            except FileNotFoundError as exc:
+                raise _HttpError(HTTPStatus.NOT_FOUND, "File not found") from exc
+            except PermissionError as exc:
+                raise _HttpError(HTTPStatus.FORBIDDEN, "Permission denied") from exc
+            except NotADirectoryError as exc:
+                # BSD/macOS returns ENOTDIR (rather than ELOOP) for O_DIRECTORY | O_NOFOLLOW
+                # on an intermediate symlink; distinguish symlinks (403) from regular files (404).
+                if os.lstat in os.supports_dir_fd:
+                    try:
+                        st = os.lstat(part, dir_fd=cur_fd)
+                    except PermissionError as perm_exc:
+                        raise _HttpError(HTTPStatus.FORBIDDEN, "Permission denied") from perm_exc
+                    except OSError:
+                        st = None
+                    if st is not None and stat.S_ISLNK(st.st_mode):
+                        raise _HttpError(
+                            HTTPStatus.FORBIDDEN, "Symlinks are not permitted"
+                        ) from exc
+                raise _HttpError(HTTPStatus.NOT_FOUND, "File not found") from exc
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", -1)):
+                    raise _HttpError(HTTPStatus.FORBIDDEN, "Symlinks are not permitted") from exc
+                if exc.errno in (errno.EACCES, errno.EPERM):
+                    raise _HttpError(HTTPStatus.FORBIDDEN, "Permission denied") from exc
+                if exc.errno == errno.ENOENT:
+                    raise _HttpError(HTTPStatus.NOT_FOUND, "File not found") from exc
+                raise _HttpError(HTTPStatus.FORBIDDEN, "Unable to open file") from exc
+
+            old_fd = cur_fd
+            cur_fd = next_fd
+            os.close(old_fd)
+
+        leaf = parts[-1]
         try:
-            cur = repo_root.resolve(strict=True)
+            return os.open(leaf, leaf_flags, dir_fd=cur_fd)
+        except FileNotFoundError as exc:
+            raise _HttpError(HTTPStatus.NOT_FOUND, "File not found") from exc
+        except PermissionError as exc:
+            raise _HttpError(HTTPStatus.FORBIDDEN, "Permission denied") from exc
+        except IsADirectoryError as exc:
+            raise _HttpError(HTTPStatus.FORBIDDEN, "Only regular files may be served") from exc
         except OSError as exc:
-            raise _HttpError(HTTPStatus.FORBIDDEN, "Repository root unavailable") from exc
-        for part in Path(rel_path).parts:
-            if part in ("", "."):
-                continue
-            cur = cur / part
+            if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", -1)):
+                raise _HttpError(HTTPStatus.FORBIDDEN, "Symlinks are not permitted") from exc
+            if exc.errno in (errno.EISDIR, errno.ENXIO, errno.ENODEV):
+                raise _HttpError(HTTPStatus.FORBIDDEN, "Only regular files may be served") from exc
+            if exc.errno in (errno.EACCES, errno.EPERM):
+                raise _HttpError(HTTPStatus.FORBIDDEN, "Permission denied") from exc
+            raise _HttpError(HTTPStatus.FORBIDDEN, "Unable to open file") from exc
+    finally:
+        if cur_fd >= 0:
+            os.close(cur_fd)
+
+
+def _open_repo_file_fallback(repo_root: Path, parts: tuple[str, ...]) -> int:
+    """Fallback containment + O_NOFOLLOW open for platforms without POSIX dir_fd/O_DIRECTORY."""
+    try:
+        root_resolved = repo_root.resolve(strict=True)
+    except PermissionError as exc:
+        raise _HttpError(HTTPStatus.FORBIDDEN, "Permission denied") from exc
+    except OSError as exc:
+        raise _HttpError(HTTPStatus.FORBIDDEN, "Repository root unavailable") from exc
+
+    cur = root_resolved
+    for part in parts:
+        cur = cur / part
+        try:
             if cur.is_symlink():
                 raise _HttpError(HTTPStatus.FORBIDDEN, "Symlinks are not permitted")
-            if not cur.exists():
-                raise _HttpError(HTTPStatus.NOT_FOUND, "File not found")
+        except PermissionError as exc:
+            raise _HttpError(HTTPStatus.FORBIDDEN, "Permission denied") from exc
+        except OSError as exc:
+            raise _HttpError(HTTPStatus.NOT_FOUND, "File not found") from exc
+
+    try:
+        resolved = cur.resolve(strict=True)
+    except FileNotFoundError as exc:
+        raise _HttpError(HTTPStatus.NOT_FOUND, "File not found") from exc
+    except PermissionError as exc:
+        raise _HttpError(HTTPStatus.FORBIDDEN, "Permission denied") from exc
+    except OSError as exc:
+        raise _HttpError(HTTPStatus.NOT_FOUND, "File not found") from exc
+
+    if not resolved.is_relative_to(root_resolved):
         raise _HttpError(HTTPStatus.FORBIDDEN, "Path is outside repository root")
 
     try:
@@ -350,7 +760,7 @@ def _read_repo_file(repo_root: Path, rel_path: str) -> bytes:
         | getattr(os, "O_BINARY", 0)
     )
     try:
-        fd = os.open(resolved, open_flags)
+        return os.open(resolved, open_flags)
     except FileNotFoundError as exc:
         raise _HttpError(HTTPStatus.NOT_FOUND, "File not found") from exc
     except PermissionError as exc:
@@ -358,7 +768,34 @@ def _read_repo_file(repo_root: Path, rel_path: str) -> bytes:
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise _HttpError(HTTPStatus.FORBIDDEN, "Symlinks are not permitted") from exc
+        if exc.errno in (errno.EACCES, errno.EPERM):
+            raise _HttpError(HTTPStatus.FORBIDDEN, "Permission denied") from exc
         raise _HttpError(HTTPStatus.FORBIDDEN, "Unable to open file") from exc
+
+
+def _read_repo_file(repo_root: Path, rel_path: str) -> bytes:
+    """Safely read a regular UTF-8 text file contained strictly inside repo_root."""
+    _canonical_rel, parts = _validate_and_split_rel_path(rel_path)
+
+    if _SUPPORTS_POSIX_DIR_FD:
+        fd = _open_repo_file_posix(repo_root, parts)
+    else:
+        fd = _open_repo_file_fallback(repo_root, parts)
+
+    try:
+        fst = os.fstat(fd)
+    except OSError as exc:
+        os.close(fd)
+        raise _HttpError(HTTPStatus.FORBIDDEN, "Unable to inspect file") from exc
+    if not stat.S_ISREG(fst.st_mode):
+        os.close(fd)
+        raise _HttpError(HTTPStatus.FORBIDDEN, "Only regular files may be served")
+    if fst.st_size > MAX_FILE_BYTES:
+        os.close(fd)
+        raise _HttpError(
+            HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+            f"File exceeds maximum size of {MAX_FILE_BYTES} bytes",
+        )
 
     try:
         fh = os.fdopen(fd, "rb")
@@ -367,15 +804,12 @@ def _read_repo_file(repo_root: Path, rel_path: str) -> bytes:
         raise
 
     with fh:
-        fst = os.fstat(fh.fileno())
-        if not stat.S_ISREG(fst.st_mode):
-            raise _HttpError(HTTPStatus.FORBIDDEN, "Only regular files may be served")
-        if fst.st_size > MAX_FILE_BYTES:
-            raise _HttpError(
-                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                f"File exceeds maximum size of {MAX_FILE_BYTES} bytes",
-            )
-        raw = fh.read(MAX_FILE_BYTES + 1)
+        try:
+            raw = fh.read(MAX_FILE_BYTES + 1)
+        except PermissionError as exc:
+            raise _HttpError(HTTPStatus.FORBIDDEN, "Permission denied") from exc
+        except OSError as exc:
+            raise _HttpError(HTTPStatus.FORBIDDEN, "Unable to read file") from exc
 
     if len(raw) > MAX_FILE_BYTES:
         raise _HttpError(
@@ -385,7 +819,13 @@ def _read_repo_file(repo_root: Path, rel_path: str) -> bytes:
     if b"\x00" in raw:
         raise _HttpError(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Binary files are not supported")
 
-    return raw.decode("utf-8", errors="replace").encode("utf-8")
+    encoded = raw.decode("utf-8", errors="replace").encode("utf-8")
+    if len(encoded) > MAX_FILE_BYTES:
+        raise _HttpError(
+            HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+            f"File exceeds maximum size of {MAX_FILE_BYTES} bytes",
+        )
+    return encoded
 
 
 def _read_asset_file(web_root: Path, raw_segment: str) -> tuple[bytes, str]:
@@ -412,21 +852,98 @@ def _read_asset_file(web_root: Path, raw_segment: str) -> tuple[bytes, str]:
     if mime is None:
         raise _HttpError(HTTPStatus.NOT_FOUND, "Asset not found")
 
-    candidate = web_root / filename
-    if candidate.is_symlink():
-        raise _HttpError(HTTPStatus.FORBIDDEN, "Symlinks are not permitted")
-    try:
-        resolved = candidate.resolve(strict=True)
-    except OSError as exc:
-        raise _HttpError(HTTPStatus.NOT_FOUND, "Asset not found") from exc
+    leaf_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
 
-    if resolved.parent != web_root or not resolved.is_file():
-        raise _HttpError(HTTPStatus.NOT_FOUND, "Asset not found")
+    if _SUPPORTS_POSIX_DIR_FD:
+        dir_flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
+        try:
+            dir_fd = os.open(web_root, dir_flags)
+        except OSError as exc:
+            raise _HttpError(HTTPStatus.NOT_FOUND, "Asset not found") from exc
+        try:
+            try:
+                fd = os.open(filename, leaf_flags, dir_fd=dir_fd)
+            except FileNotFoundError as exc:
+                raise _HttpError(HTTPStatus.NOT_FOUND, "Asset not found") from exc
+            except PermissionError as exc:
+                raise _HttpError(HTTPStatus.FORBIDDEN, "Permission denied") from exc
+            except IsADirectoryError as exc:
+                raise _HttpError(HTTPStatus.FORBIDDEN, "Only regular files may be served") from exc
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", -1)):
+                    raise _HttpError(HTTPStatus.FORBIDDEN, "Symlinks are not permitted") from exc
+                if exc.errno in (errno.EISDIR, errno.ENXIO, errno.ENODEV):
+                    raise _HttpError(
+                        HTTPStatus.FORBIDDEN, "Only regular files may be served"
+                    ) from exc
+                raise _HttpError(HTTPStatus.NOT_FOUND, "Asset not found") from exc
+        finally:
+            os.close(dir_fd)
+    else:
+        candidate = web_root / filename
+        try:
+            if candidate.is_symlink():
+                raise _HttpError(HTTPStatus.FORBIDDEN, "Symlinks are not permitted")
+            resolved = candidate.resolve(strict=True)
+        except _HttpError:
+            raise
+        except PermissionError as exc:
+            raise _HttpError(HTTPStatus.FORBIDDEN, "Permission denied") from exc
+        except OSError as exc:
+            raise _HttpError(HTTPStatus.NOT_FOUND, "Asset not found") from exc
+
+        if resolved.parent != web_root:
+            raise _HttpError(HTTPStatus.NOT_FOUND, "Asset not found")
+        try:
+            fd = os.open(resolved, leaf_flags)
+        except FileNotFoundError as exc:
+            raise _HttpError(HTTPStatus.NOT_FOUND, "Asset not found") from exc
+        except PermissionError as exc:
+            raise _HttpError(HTTPStatus.FORBIDDEN, "Permission denied") from exc
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise _HttpError(HTTPStatus.FORBIDDEN, "Symlinks are not permitted") from exc
+            raise _HttpError(HTTPStatus.NOT_FOUND, "Asset not found") from exc
 
     try:
-        return resolved.read_bytes(), mime
+        fst = os.fstat(fd)
     except OSError as exc:
+        os.close(fd)
         raise _HttpError(HTTPStatus.NOT_FOUND, "Asset not found") from exc
+    if not stat.S_ISREG(fst.st_mode):
+        os.close(fd)
+        raise _HttpError(HTTPStatus.FORBIDDEN, "Only regular files may be served")
+    if fst.st_size > MAX_ASSET_BYTES:
+        os.close(fd)
+        raise _HttpError(
+            HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+            f"Asset exceeds maximum size of {MAX_ASSET_BYTES} bytes",
+        )
+
+    try:
+        fh = os.fdopen(fd, "rb")
+    except Exception:
+        os.close(fd)
+        raise
+
+    with fh:
+        try:
+            data = fh.read(MAX_ASSET_BYTES + 1)
+        except OSError as exc:
+            raise _HttpError(HTTPStatus.NOT_FOUND, "Asset not found") from exc
+
+    if len(data) > MAX_ASSET_BYTES:
+        raise _HttpError(
+            HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+            f"Asset exceeds maximum size of {MAX_ASSET_BYTES} bytes",
+        )
+    return data, mime
 
 
 class _ServerState:
@@ -450,6 +967,7 @@ class _ServerState:
         self.web_root = web_root
         self._state_lock = threading.Lock()
         self._refresh_lock = threading.Lock()
+        self._in_flight_refresh: _InFlightRefresh | None = None
         self._snapshot = self._build_snapshot()
 
     def _build_snapshot(self) -> _DatasetSnapshot:
@@ -468,28 +986,68 @@ class _ServerState:
                 )
             html = _render_live_atlas_html(dataset, self.fonts_dir)
             datasets_list = list(dataset.keys())
-            fdu_full = dataset.get("fdu_full", {})
-            stats = fdu_full.get("stats", {})
-            file_count = int(stats.get("files", len(fdu_full.get("files", []))))
+            raw_fdu_full = dataset.get("fdu_full")
+            fdu_full: dict[str, Any] = (
+                cast(dict[str, Any], raw_fdu_full) if isinstance(raw_fdu_full, dict) else {}
+            )
+            raw_fdu_stats = fdu_full.get("stats")
+            fdu_stats: dict[str, Any] = (
+                cast(dict[str, Any], raw_fdu_stats) if isinstance(raw_fdu_stats, dict) else {}
+            )
+            raw_fdu_files = fdu_full.get("files")
+            files_entries: list[Any] = (
+                cast(list[Any], raw_fdu_files) if isinstance(raw_fdu_files, list) else []
+            )
+            file_count = int(fdu_stats.get("files", len(files_entries)))
+            allowed_files, synthetic_files = _collect_atlas_allowed_and_synthetic(dataset)
         else:
+            content_gz_b64 = ""
             if self.data_json is not None:
-                raw_text = self.data_json.read_text(encoding="utf-8")
-                parsed = json.loads(raw_text)
+                try:
+                    raw_text = self.data_json.read_text(encoding="utf-8")
+                    parsed = json.loads(raw_text)
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise ValueError(f"Invalid JSON in {self.data_json.name}: {exc}") from exc
                 if not isinstance(parsed, dict):
                     raise ValueError(f"Expected JSON object in {self.data_json.name}")
                 dataset = cast(dict[str, Any], parsed)
+                content_gz_b64 = _read_optional_mathlib_archive(self.data_json)
             else:
                 with tempfile.TemporaryDirectory(prefix="vizz-serve-mathlib-") as tmp:
                     out_json = Path(tmp) / "mathlib4-data.json"
                     dataset = extract_mathlib4.extract_mathlib4(
                         self.repo_root,
                         out_json,
-                        max_embed_files=0,
+                        max_embed_files=DEFAULT_MATHLIB_EMBED_FILES,
                     )
-            html = _render_live_mathlib_html(dataset, self.fonts_dir)
+                    content_gz_b64 = _read_optional_mathlib_archive(out_json)
+
+            raw_stats = dataset.get("stats")
+            if raw_stats is not None and not isinstance(raw_stats, dict):
+                raise ValueError("Expected 'stats' to be a JSON object in mathlib dataset")
+            stats_dict: dict[str, Any] = (
+                cast(dict[str, Any], raw_stats) if isinstance(raw_stats, dict) else {}
+            )
+            raw_files = dataset.get("files")
+            if raw_files is not None and not isinstance(raw_files, list):
+                raise ValueError("Expected 'files' to be a JSON array in mathlib dataset")
+            files_list: list[Any] = (
+                cast(list[Any], raw_files) if isinstance(raw_files, list) else []
+            )
+            raw_file_count = stats_dict.get("files", len(files_list))
+            if isinstance(raw_file_count, bool) or not isinstance(raw_file_count, int):
+                raise ValueError("Expected 'stats.files' to be an integer in mathlib dataset")
+            file_count = raw_file_count
+
+            html = _render_live_mathlib_html(
+                dataset,
+                self.fonts_dir,
+                content_gz_b64=content_gz_b64,
+            )
             datasets_list = ["mathlib4"]
-            stats = dataset.get("stats", {})
-            file_count = int(stats.get("files", len(dataset.get("files", []))))
+            allowed_files = _collect_mathlib_allowed(files_list)
+            empty_synthetic: dict[str, bytes] = {}
+            synthetic_files: Mapping[str, bytes] = MappingProxyType(empty_synthetic)
 
         meta: dict[str, Any] = {
             "name": self.repo_root.name or "Repository",
@@ -510,6 +1068,8 @@ class _ServerState:
             meta=meta,
             meta_bytes=meta_bytes,
             html_bytes=html_bytes,
+            allowed_files=allowed_files,
+            synthetic_files=synthetic_files,
         )
 
     def get_snapshot(self) -> _DatasetSnapshot:
@@ -517,15 +1077,42 @@ class _ServerState:
             return self._snapshot
 
     def refresh(self) -> _DatasetSnapshot:
+        """Rebuild the dataset snapshot with single-flight coalescing across concurrent callers."""
         with self._refresh_lock:
+            flight = self._in_flight_refresh
+            if flight is None:
+                flight = _InFlightRefresh()
+                self._in_flight_refresh = flight
+                is_leader = True
+            else:
+                is_leader = False
+
+        if not is_leader:
+            flight.done.wait()
+            if flight.error is not None:
+                raise flight.error
+            if flight.snapshot is None:
+                raise RuntimeError("Coalesced refresh completed without a snapshot")
+            return flight.snapshot
+
+        try:
             fresh = self._build_snapshot()
             with self._state_lock:
                 self._snapshot = fresh
+            flight.snapshot = fresh
             return fresh
+        except BaseException as exc:
+            flight.error = exc
+            raise
+        finally:
+            with self._refresh_lock:
+                if self._in_flight_refresh is flight:
+                    self._in_flight_refresh = None
+            flight.done.set()
 
 
 class _VizzHTTPServer(ThreadingHTTPServer):
-    """ThreadingHTTPServer carrying typed vizz server state and security config."""
+    """ThreadingHTTPServer carrying typed vizz server state, concurrency cap, and Host rules."""
 
     daemon_threads = True
     allow_reuse_address = True
@@ -535,17 +1122,67 @@ class _VizzHTTPServer(ThreadingHTTPServer):
         server_address: tuple[str, int],
         state: _ServerState,
         *,
-        enforce_loopback_host: bool,
         quiet: bool,
+        max_concurrent_requests: int = MAX_CONCURRENT_REQUESTS,
     ) -> None:
+        if max_concurrent_requests < 1:
+            raise ValueError("max_concurrent_requests must be >= 1")
         if _is_ipv6_host(server_address[0]):
             self.address_family = socket.AF_INET6
         self.vizz_state = state
-        self.enforce_loopback_host = enforce_loopback_host
         self.quiet = quiet
+        self._request_semaphore = threading.BoundedSemaphore(max_concurrent_requests)
         super().__init__(server_address, _VizzRequestHandler)
         self.bound_host = str(self.server_address[0])
         self.bound_port = int(self.server_address[1])
+        self.enforce_loopback_host = _is_loopback_host(self.bound_host)
+        self.allowed_loopback_hosts: frozenset[str] = (
+            _allowed_loopback_hosts(self.bound_host) if self.enforce_loopback_host else frozenset()
+        )
+
+    def _reject_overloaded_request(
+        self, request: socket.socket | tuple[bytes, socket.socket]
+    ) -> None:
+        try:
+            if isinstance(request, socket.socket):
+                request.settimeout(0.5)
+                request.sendall(_OVERLOADED_RESPONSE)
+                with contextlib.suppress(OSError):
+                    request.shutdown(socket.SHUT_WR)
+                # Drain any pending client request bytes briefly to avoid a TCP RST
+                # truncating the 503 response on BSD/macOS sockets.
+                request.settimeout(0.05)
+                with contextlib.suppress(OSError):
+                    request.recv(4096)
+        except OSError:
+            pass
+        finally:
+            self.close_request(request)
+
+    def process_request(
+        self,
+        request: socket.socket | tuple[bytes, socket.socket],
+        client_address: Any,
+    ) -> None:
+        if not self._request_semaphore.acquire(blocking=False):
+            self._reject_overloaded_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._request_semaphore.release()
+            self.shutdown_request(request)
+            raise
+
+    def process_request_thread(
+        self,
+        request: socket.socket | tuple[bytes, socket.socket],
+        client_address: Any,
+    ) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._request_semaphore.release()
 
 
 class _VizzRequestHandler(BaseHTTPRequestHandler):
@@ -564,6 +1201,28 @@ class _VizzRequestHandler(BaseHTTPRequestHandler):
         if not self._vizz_server.quiet:
             super().log_message(format, *args)
 
+    def send_error(
+        self,
+        code: int,
+        message: str | None = None,
+        explain: str | None = None,
+    ) -> None:
+        """Emit JSON error responses with full security headers and Connection: close."""
+        _ = message, explain  # Never reflect untrusted request lines or raw error text
+        try:
+            safe_message = HTTPStatus(code).phrase
+        except ValueError:
+            safe_message = "HTTP error"
+        self.log_error("code %d, message %s", code, safe_message)
+        self.close_connection = True
+        if not getattr(self, "request_version", None) or self.request_version == "HTTP/0.9":
+            self.request_version = self.protocol_version
+        if not hasattr(self, "requestline"):
+            self.requestline = ""
+        cmd = getattr(self, "command", None)
+        send_body = cmd != "HEAD" and code >= 200 and code not in (204, 205, 304)
+        self._send_json_error(int(code), safe_message, send_body=send_body)
+
     def _send_bytes(
         self,
         status: int,
@@ -581,14 +1240,25 @@ class _VizzRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+            has_connection_header = False
             if extra_headers:
                 for key, val in extra_headers.items():
+                    if key.lower() == "connection":
+                        has_connection_header = True
                     self.send_header(key, val)
+            if self.close_connection and not has_connection_header:
+                self.send_header("Connection", "close")
             self.end_headers()
             if send_body and body:
                 self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        except (
+            BrokenPipeError,
+            ConnectionResetError,
+            ConnectionAbortedError,
+            TimeoutError,
+            OSError,
+        ):
+            self.close_connection = True
 
     def _send_json_error(
         self,
@@ -598,13 +1268,17 @@ class _VizzRequestHandler(BaseHTTPRequestHandler):
         send_body: bool = True,
         extra_headers: dict[str, str] | None = None,
     ) -> None:
+        self.close_connection = True
+        merged_headers = dict(extra_headers) if extra_headers else {}
+        if not any(k.lower() == "connection" for k in merged_headers):
+            merged_headers["Connection"] = "close"
         payload = json.dumps({"error": message}, separators=(",", ":")).encode("utf-8")
         self._send_bytes(
             status,
             "application/json; charset=utf-8",
             payload,
             send_body=send_body,
-            extra_headers=extra_headers,
+            extra_headers=merged_headers,
         )
 
     def _check_host_header(self, *, send_body: bool) -> bool:
@@ -612,7 +1286,11 @@ class _VizzRequestHandler(BaseHTTPRequestHandler):
         if not srv.enforce_loopback_host:
             return True
         host_headers = self.headers.get_all("Host")
-        if not _validate_loopback_host_header(host_headers, srv.bound_port):
+        if not _validate_loopback_host_header(
+            host_headers,
+            srv.bound_port,
+            srv.allowed_loopback_hosts,
+        ):
             self._send_json_error(
                 HTTPStatus.FORBIDDEN,
                 "Forbidden Host header",
@@ -621,9 +1299,78 @@ class _VizzRequestHandler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _check_same_origin_api_request(self) -> None:
+        """Reject cross-site/cross-origin browser API requests while allowing headerless clients."""
+        sfs_headers = self.headers.get_all("Sec-Fetch-Site")
+        if sfs_headers and (
+            len(sfs_headers) != 1 or sfs_headers[0].strip().lower() not in ("same-origin", "none")
+        ):
+            raise _HttpError(HTTPStatus.FORBIDDEN, "Cross-site API requests are forbidden")
+
+        origin_headers = self.headers.get_all("Origin")
+        if origin_headers:
+            srv = self._vizz_server
+            if len(origin_headers) != 1 or not _validate_origin_header(
+                origin_headers[0],
+                bound_port=srv.bound_port,
+                enforce_loopback=srv.enforce_loopback_host,
+                allowed_loopback_hosts=srv.allowed_loopback_hosts,
+                request_host_headers=self.headers.get_all("Host"),
+            ):
+                raise _HttpError(HTTPStatus.FORBIDDEN, "Cross-origin API requests are forbidden")
+
+    def handle_one_request(self) -> None:
+        """Parse and dispatch one HTTP request with strict Host/method/error handling."""
+        try:
+            self.raw_requestline = self.rfile.readline(65537)
+            if len(self.raw_requestline) > 65536:
+                self.requestline = ""
+                self.request_version = self.protocol_version
+                self.command = ""
+                self.send_error(HTTPStatus.REQUEST_URI_TOO_LONG)
+                return
+            if not self.raw_requestline:
+                self.close_connection = True
+                return
+            if not self.parse_request():
+                self.close_connection = True
+                return
+            if self.request_version == "HTTP/0.9":
+                self.request_version = self.protocol_version
+                self.send_error(HTTPStatus.HTTP_VERSION_NOT_SUPPORTED)
+                return
+
+            req_count = getattr(self, "_requests_handled", 0) + 1
+            self._requests_handled = req_count
+            if req_count >= MAX_KEEPALIVE_REQUESTS:
+                self.close_connection = True
+
+            if self.command == "GET":
+                self.do_GET()
+            elif self.command == "HEAD":
+                self.do_HEAD()
+            else:
+                self._reject_method()
+
+            self.wfile.flush()
+        except (
+            BrokenPipeError,
+            ConnectionResetError,
+            ConnectionAbortedError,
+            TimeoutError,
+            OSError,
+        ):
+            self.close_connection = True
+
     def _handle_request(self, *, send_body: bool) -> None:
         if not self._check_host_header(send_body=send_body):
             return
+
+        # Close persistent connections after any GET/HEAD that carries an unexpected body framing
+        # header so unconsumed body bytes can never desync subsequent requests on the socket.
+        content_length = (self.headers.get("Content-Length") or "").strip()
+        if "Transfer-Encoding" in self.headers or (content_length and content_length != "0"):
+            self.close_connection = True
 
         srv = self._vizz_server
         state = srv.vizz_state
@@ -642,6 +1389,7 @@ class _VizzRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if raw_path == "/api/meta":
+                self._check_same_origin_api_request()
                 snap = state.get_snapshot()
                 self._send_bytes(
                     HTTPStatus.OK,
@@ -652,9 +1400,10 @@ class _VizzRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if raw_path == "/api/dataset":
+                self._check_same_origin_api_request()
                 params = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
                 refresh_vals = params.get("refresh", [])
-                should_refresh = any(v.lower() in ("1", "true") for v in refresh_vals)
+                should_refresh = send_body and any(v.lower() in ("1", "true") for v in refresh_vals)
                 snap = state.refresh() if should_refresh else state.get_snapshot()
                 self._send_bytes(
                     HTTPStatus.OK,
@@ -665,6 +1414,7 @@ class _VizzRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if raw_path == "/api/file":
+                self._check_same_origin_api_request()
                 params = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
                 path_vals = params.get("path")
                 if not path_vals or len(path_vals) != 1:
@@ -672,7 +1422,33 @@ class _VizzRequestHandler(BaseHTTPRequestHandler):
                         HTTPStatus.BAD_REQUEST,
                         "Query parameter 'path' is required exactly once",
                     )
-                content_bytes = _read_repo_file(state.repo_root, path_vals[0])
+                req_path = path_vals[0]
+                snap = state.get_snapshot()
+
+                if req_path.startswith("lean:"):
+                    if "\x00" in req_path:
+                        raise _HttpError(HTTPStatus.BAD_REQUEST, "Invalid or empty file path")
+                    synth_bytes = snap.synthetic_files.get(req_path)
+                    if synth_bytes is None:
+                        raise _HttpError(
+                            HTTPStatus.FORBIDDEN,
+                            "File is not in the indexed dataset",
+                        )
+                    self._send_bytes(
+                        HTTPStatus.OK,
+                        "text/plain; charset=utf-8",
+                        synth_bytes,
+                        send_body=send_body,
+                    )
+                    return
+
+                canonical_rel, _parts = _validate_and_split_rel_path(req_path)
+                if canonical_rel not in snap.allowed_files:
+                    raise _HttpError(
+                        HTTPStatus.FORBIDDEN,
+                        "File is not in the indexed dataset",
+                    )
+                content_bytes = _read_repo_file(state.repo_root, canonical_rel)
                 self._send_bytes(
                     HTTPStatus.OK,
                     "text/plain; charset=utf-8",
@@ -683,6 +1459,14 @@ class _VizzRequestHandler(BaseHTTPRequestHandler):
 
             if raw_path.startswith("/assets/"):
                 raw_segment = raw_path[len("/assets/") :]
+                if raw_segment == LIVE_BRIDGE_ASSET_NAME:
+                    self._send_bytes(
+                        HTTPStatus.OK,
+                        "text/javascript; charset=utf-8",
+                        _LIVE_API_BRIDGE_BYTES,
+                        send_body=send_body,
+                    )
+                    return
                 asset_bytes, mime = _read_asset_file(state.web_root, raw_segment)
                 self._send_bytes(
                     HTTPStatus.OK,
@@ -709,6 +1493,7 @@ class _VizzRequestHandler(BaseHTTPRequestHandler):
         self._handle_request(send_body=False)
 
     def _reject_method(self) -> None:
+        self.close_connection = True
         if not self._check_host_header(send_body=True):
             return
         self._send_json_error(
@@ -740,12 +1525,18 @@ class VizzServer:
         self._httpd = httpd
         self._display_host = display_host
         self._thread: threading.Thread | None = None
+        self._serving_thread: threading.Thread | None = None
+        self._serving = False
         self._lifecycle_lock = threading.Lock()
         self._closed = False
 
     @property
     def host(self) -> str:
         return self._display_host
+
+    @property
+    def bound_host(self) -> str:
+        return self._httpd.bound_host
 
     @property
     def port(self) -> int:
@@ -767,27 +1558,56 @@ class VizzServer:
         """Trigger a thread-safe rescan/rebuild and return the updated dataset."""
         return self._httpd.vizz_state.refresh().dataset
 
+    def _run_background_serve(self) -> None:
+        try:
+            self._httpd.serve_forever(poll_interval=0.1)
+        finally:
+            with self._lifecycle_lock:
+                self._serving = False
+                if self._serving_thread is threading.current_thread():
+                    self._serving_thread = None
+
     def start(self) -> VizzServer:
         """Start serving requests in a background daemon thread (idempotent)."""
         with self._lifecycle_lock:
             if self._closed:
                 raise RuntimeError("Cannot start a closed VizzServer")
+            if self._serving and self._thread is None:
+                raise RuntimeError("VizzServer is already serving synchronously")
             if self._thread is None:
                 thread = threading.Thread(
-                    target=self._httpd.serve_forever,
-                    kwargs={"poll_interval": 0.1},
+                    target=self._run_background_serve,
                     name=f"vizz-serve-{self.port}",
                     daemon=True,
                 )
-                thread.start()
+                self._serving = True
                 self._thread = thread
+                self._serving_thread = thread
+                try:
+                    thread.start()
+                except Exception:
+                    self._serving = False
+                    self._thread = None
+                    self._serving_thread = None
+                    raise
         return self
 
     def serve_forever(self) -> None:
         """Serve requests synchronously on the current thread until interrupted or closed."""
+        with self._lifecycle_lock:
+            if self._closed:
+                raise RuntimeError("Cannot serve a closed VizzServer")
+            if self._serving or self._thread is not None:
+                raise RuntimeError("VizzServer is already serving")
+            self._serving = True
+            self._serving_thread = threading.current_thread()
         try:
-            self._httpd.serve_forever(poll_interval=0.2)
+            self._httpd.serve_forever(poll_interval=0.1)
         finally:
+            with self._lifecycle_lock:
+                self._serving = False
+                if self._serving_thread is threading.current_thread():
+                    self._serving_thread = None
             self.close()
 
     def close(self) -> None:
@@ -797,10 +1617,13 @@ class VizzServer:
                 return
             self._closed = True
             thread = self._thread
+            serving = self._serving
+            serving_thread = self._serving_thread
             self._thread = None
 
-        if thread is not None:
+        if serving and serving_thread is not threading.current_thread():
             self._httpd.shutdown()
+        if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=5.0)
         self._httpd.server_close()
 
@@ -828,6 +1651,12 @@ def create_server(
     if not (0 <= port <= 65535):
         raise ValueError(f"Invalid port {port}; expected 0..65535")
 
+    bind_host = host.strip()
+    if bind_host.startswith("[") and bind_host.endswith("]"):
+        bind_host = bind_host[1:-1].strip()
+    if not bind_host or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in bind_host):
+        raise ValueError(f"Invalid host {host!r}; host must be non-empty")
+
     resolved_root = Path(repo_root).resolve()
     if not resolved_root.is_dir():
         raise FileNotFoundError(f"Directory not found: {resolved_root}")
@@ -850,18 +1679,27 @@ def create_server(
         web_root=web_root,
     )
 
-    bind_host = host.strip()
-    if bind_host.startswith("[") and bind_host.endswith("]"):
-        bind_host = bind_host[1:-1]
-    enforce_loopback = _is_loopback_host(bind_host)
-
     httpd = _VizzHTTPServer(
         (bind_host, port),
         state,
-        enforce_loopback_host=enforce_loopback,
         quiet=quiet,
     )
-    display_host = "localhost" if bind_host.lower() == "localhost" else httpd.bound_host
+
+    if not httpd.enforce_loopback_host:
+        print(
+            f"warning: binding vizz serve to non-loopback address {httpd.bound_host!r} "
+            "disables loopback Host validation and exposes indexed repository files "
+            "for unauthenticated read access.",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    if bind_host.lower() in ("localhost", "localhost."):
+        display_host = "localhost"
+    elif _is_unspecified_host(httpd.bound_host):
+        display_host = "::1" if _is_ipv6_host(httpd.bound_host) else "127.0.0.1"
+    else:
+        display_host = httpd.bound_host
     return VizzServer(httpd, display_host=display_host)
 
 
