@@ -88,6 +88,15 @@ def safe_git_prefix(repo_root: Path) -> list[str]:
     ]
 
 
+def _warn_stderr(message: str) -> None:
+    """Write a warning to ``sys.stderr`` safely even under strict ASCII/C locales."""
+    try:
+        print(message, file=sys.stderr)
+    except UnicodeEncodeError:
+        safe = message.encode("ascii", errors="backslashreplace").decode("ascii")
+        print(safe, file=sys.stderr)
+
+
 def collect_git_history(
     repo_root: Path,
     timeout: float = 15.0,
@@ -116,7 +125,7 @@ def collect_git_history(
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        print(f"warning: git history probe failed for {repo_root}: {exc}", file=sys.stderr)
+        _warn_stderr(f"warning: git history probe failed for {repo_root}: {exc}")
         return {}
     if probe.returncode != 0:
         return {}
@@ -150,10 +159,10 @@ def collect_git_history(
     except subprocess.CalledProcessError as exc:
         stderr_text = (exc.stderr or "").strip()
         detail = stderr_text.splitlines()[0] if stderr_text else str(exc)
-        print(f"warning: git history unavailable for {repo_root}: {detail}", file=sys.stderr)
+        _warn_stderr(f"warning: git history unavailable for {repo_root}: {detail}")
         return {}
     except (OSError, subprocess.SubprocessError) as exc:
-        print(f"warning: git history unavailable for {repo_root}: {exc}", file=sys.stderr)
+        _warn_stderr(f"warning: git history unavailable for {repo_root}: {exc}")
         return {}
 
     born: dict[str, int] = {}
