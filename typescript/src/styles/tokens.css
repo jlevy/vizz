@@ -1,0 +1,188 @@
+/* Deep Code & Lean Visualization Atlas — Editorial Plate Stylesheet
+ *
+ * Layered architecture (concatenated verbatim into ../atlas.css):
+ *   1. styles/tokens.css     — Light & Dark OKLCH palette, typography, spacing, radii & motion tokens
+ *   2. styles/layout.css     — Reset, page framing, sticky deck, hero, distribution bar & editorial plates
+ *   3. styles/components.css — Controls, anchored tooltips, modals, VizDoc Reader, syntax tokens & reduced motion
+ *
+ * Design-system source of truth (colocated with styles per design-principles.md):
+ *   - Color system: Light & Dark OKLCH UI, syntax, and 57-family file-type tokens
+ *     aligned with metabrowser (src/metabrowser/static/styles.css + color_oklch.py).
+ *   - Geometry: Square architectural surfaces (--radius-chrome/document: 0); rounded
+ *     corners reserved strictly for semantic filter pills (999px) and compact tags (3px).
+ *   - Motion: Restrained 150ms fast hover / 180ms reveal transitions; zero pointer
+ *     jiggle on anchored tooltips; prefers-reduced-motion honored at bottom of file.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* ── Metabrowser UI Surfaces & Borders (Light Theme) ────────────────── */
+  --bg: oklch(98.5% 0 89.9);               /* --standalone-bg / --viz-surface-raised */
+  --bg-subtle: oklch(96.8% 0.003 264.5);   /* --viz-surface-sunken */
+  --surface: oklch(100% 0 89.9);           /* --bg / --viz-surface */
+  --surface-raised: oklch(98.44% 0.0015 247.84); /* --sidebar-bg / --header-bg */
+  --surface-plate: oklch(100% 0 89.9);     /* --viz-surface */
+  --hover-bg: oklch(95.4% 0 89.9);         /* --hover-bg */
+  --border: oklch(91.6% 0 89.9);           /* --viz-border */
+  --border-strong: oklch(87.2% 0.009 258.3); /* --viz-border-strong */
+  --border-subtle: oklch(92.8% 0.006 264.5); /* --viz-border-subtle */
+
+  /* ── Metabrowser Text Hierarchy (Light Theme) ───────────────────────── */
+  --text: oklch(18.2% 0 89.9);             /* --viz-text */
+  --text-sec: oklch(37.6% 0.031 259.8);    /* --viz-text-meta */
+  --text-muted: oklch(55.03% 0.0235 264.36); /* --viz-text-muted */
+
+  /* ── Metabrowser Accent, Link & Semantic Status Tokens ──────────────── */
+  --accent: oklch(54.14% 0.1337 246.71);   /* --link */
+  --on-accent: #ffffff;                    /* WCAG AA+ ink on --accent */
+  --accent-soft: oklch(93.46% 0.0305 255.11); /* --viz-toggle-on-bg / --status-info-bg */
+  --accent-border: oklch(71.9% 0.113 254.1); /* --viz-toggle-on-border */
+  --lean: oklch(60.80% 0.1801 263.14);     /* metabrowser Lean family OKLCH light */
+  --lean-soft: oklch(93.13% 0.0327 272.26); /* --viz-panel-badge-bg */
+  --lean-border: oklch(83.6% 0.061 274.1);
+  --danger: oklch(57.9% 0.214 27.2);       /* --status-error */
+  --warn: oklch(66.88% 0.1588 57.96);      /* --status-warning */
+  --ok: oklch(51% 0.15 149.18);            /* --status-success-text */
+
+  /* ── Metabrowser File-Type Semantic Tokens (Light Theme) ────────────── */
+  --ft-code: oklch(57% 0.085 170.8);       /* --ft-code */
+  --ft-md: oklch(53.00% 0.1386 246.71);    /* metabrowser Markdown family OKLCH light */
+  --ft-yaml: oklch(68.2% 0.134 58.5);      /* --ft-yaml (data/config orange) */
+  --ft-jsonl: oklch(53.8% 0.139 286);      /* --ft-jsonl (indigo / verification) */
+  --ft-text: oklch(56.1% 0.016 244.4);     /* --ft-text / --muted */
+  --mb-rust: oklch(67.31% 0.1451 51.20);   /* metabrowser Rust family */
+  --mb-python: oklch(59.77% 0.1549 246.50); /* metabrowser Python family */
+  --mb-lean: oklch(60.80% 0.1801 263.14);  /* metabrowser Lean family */
+
+  /* ── Metabrowser Syntax Highlighting Tokens (Light Theme) ───────────── */
+  --tok-keyword: oklch(51.6% 0.181 22.4);
+  --tok-title: oklch(47.03% 0.1915 297.54);
+  --tok-string: oklch(51% 0.116 151);
+  --tok-number: oklch(53% 0.1261 55.64);
+  --tok-key: oklch(46.53% 0.1006 248.34);
+  --tok-comment: oklch(52% 0.0147 244.44);
+  --code-bg: oklch(97.6% 0.004 247.9);
+
+  /* ── Metabrowser Elevation Stops ────────────────────────────────────── */
+  --shadow-sm: 0 1px 2px oklch(0% 0 0 / 0.04);
+  --shadow-md: 0 2px 6px oklch(0% 0 0 / 0.10);
+  --shadow-lg: 0 4px 16px oklch(0% 0 0 / 0.14);
+  --shadow-pinned: 0 6px 22px oklch(0% 0 0 / 0.18);
+
+  /* ── Typography — Metabrowser / KPress Stacks ("Serif Is for Documents") ─
+   *   --font-sans  (Source Sans 3 + tabular-nums): all data information,
+   *                telemetry, metrics, UI chrome, chrome prose, tooltips,
+   *                tables, labels, badges, and filenames/paths.
+   *   --font-serif (PT Serif + KPress Quotes): rendered repository document
+   *                text (.md-reader, VizDoc document previews) and editorial
+   *                titles (.hero h1, .plate-title, modal plate titles).
+   *   --font-mono  (system monospace): source code and structured data text.
+   */
+  --font-serif: "KPress Quotes", "PT Serif", Georgia, "Times New Roman", serif;
+  --font-sans: "Source Sans 3 Variable", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+
+  /* ── Spacing Scale (Editorial Chrome & Plate Framing) ───────────────── */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 22px;
+  --space-6: 30px;
+
+  /* ── Border-Radius Policy (Metabrowser): Square Surfaces, Semantic Pills ─ */
+  --radius-chrome: 0;
+  --radius-document: 0;
+  --radius-tag: 3px;
+  --radius-btn: 3px;
+  --radius-pill: 999px;
+
+  /* ── Motion & Data-Mark Hover Tokens (Metabrowser static/styles.css) ───
+   *   --transition-fast:            150ms ease  (buttons, tabs, chips, links, chrome)
+   *   --transition-disclosure:      var(--transition-fast)
+   *   --motion-reveal:              180ms cubic-bezier(0.2, 0, 0, 1) (popovers, modals, drawers)
+   *   --transition-theme:           180ms ease  (light/dark surface & border shifts)
+   *   --viz-hover-duration:         120ms       (Canvas2D & DOM data-mark hover transitions)
+   *   --viz-hover-ease:             ease
+   *   --viz-layout-duration:        180ms       (Canvas2D drill, axis, filter, layout shifts)
+   *   --viz-layout-ease:            ease
+   *   --viz-data-mark-hover-filter: brightness(0.7) saturate(1.35) [light]
+   *                                 brightness(1.3) saturate(1.25) [dark]
+   */
+  --transition-fast: 150ms ease;
+  --transition-disclosure: var(--transition-fast);
+  --motion-reveal: 180ms cubic-bezier(0.2, 0, 0, 1);
+  --transition-theme: 180ms ease;
+  --viz-hover-duration: 120ms;
+  --viz-hover-ease: ease;
+  --viz-layout-duration: 180ms;
+  --viz-layout-ease: ease;
+  --viz-data-mark-hover-filter: brightness(0.7) saturate(1.35);
+  --viz-hover-transition:
+    filter var(--viz-hover-duration) var(--viz-hover-ease),
+    background-color var(--viz-hover-duration) var(--viz-hover-ease),
+    border-color var(--viz-hover-duration) var(--viz-hover-ease),
+    color var(--viz-hover-duration) var(--viz-hover-ease),
+    opacity var(--viz-hover-duration) var(--viz-hover-ease);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* ── Metabrowser UI Surfaces & Borders (Dark Theme) ─────────────────── */
+  --bg: oklch(20.6% 0.014 270.6);          /* --bg / --viz-surface */
+  --bg-subtle: oklch(22.7% 0.017 268.1);   /* --viz-surface-sunken */
+  --surface: oklch(25.8% 0.019 266.8);     /* --viz-surface-raised / --sidebar-bg */
+  --surface-raised: oklch(23.7% 0.018 269.4); /* --header-bg */
+  --surface-plate: oklch(20.6% 0.014 270.6); /* --viz-surface */
+  --hover-bg: oklch(32.72% 0.0235 266.85); /* --hover-bg */
+  --border: oklch(35.9% 0.021 264.3);      /* --border / --viz-border */
+  --border-strong: oklch(43.4% 0.025 261.4); /* --viz-border-strong */
+  --border-subtle: oklch(35.1% 0.019 261.4); /* --viz-border-subtle */
+
+  /* ── Metabrowser Text Hierarchy (Dark Theme) ────────────────────────── */
+  --text: oklch(93.7% 0.007 247.9);        /* --text / --viz-text */
+  --text-sec: oklch(80.5% 0.018 259.9);    /* --viz-text-meta */
+  --text-muted: oklch(74.1% 0.019 256.7);  /* --viz-text-muted */
+
+  /* ── Metabrowser Accent & Status Tokens (Dark Theme) ────────────────── */
+  --accent: oklch(75% 0.1241 246.71);      /* --link */
+  --on-accent: oklch(18.2% 0 89.9);        /* Dark ink on bright Dark-mode --accent (WCAG AAA) */
+  --accent-soft: oklch(32% 0.07 255.11);   /* --status-info-bg */
+  --accent-border: oklch(50% 0.12 255.11);
+  --lean: oklch(73.80% 0.1347 263.14);     /* metabrowser Lean family OKLCH dark */
+  --lean-soft: oklch(32% 0.08 272.26);     /* --badge-adapter-bg */
+  --lean-border: oklch(52% 0.11 272.26);
+  --danger: oklch(72% 0.18 27.2);          /* --status-error-text */
+  --warn: oklch(78% 0.15 50);              /* --status-warning-text */
+  --ok: oklch(72% 0.16 149.18);            /* --status-success-text */
+
+  /* ── Metabrowser File-Type Semantic Tokens (Dark Theme) ─────────────── */
+  --ft-code: oklch(72% 0.10 170.8);
+  --ft-md: oklch(66.00% 0.1546 246.71);
+  --ft-yaml: oklch(76% 0.13 58.5);
+  --ft-jsonl: oklch(72% 0.14 286);
+  --ft-text: oklch(74.1% 0.019 256.7);
+  --mb-rust: oklch(80.31% 0.1209 51.20);
+  --mb-python: oklch(72.77% 0.1290 246.50);
+  --mb-lean: oklch(73.80% 0.1347 263.14);
+
+  /* ── Metabrowser Syntax Highlighting Tokens (Dark Theme) ────────────── */
+  --tok-keyword: oklch(72.51% 0.1402 22.4);
+  --tok-title: oklch(75.8% 0.123 297.54);
+  --tok-string: oklch(81.7% 0.1216 151);
+  --tok-number: oklch(80.432% 0.11214 55.64);
+  --tok-key: oklch(77.22% 0.0993 248.34);
+  --tok-comment: oklch(74.1% 0.019 256.7);
+  --code-bg: oklch(25% 0.017 264.2);
+
+  /* ── Dark Motion & Hover Filter Override (Metabrowser static/styles.css) */
+  --viz-data-mark-hover-filter: brightness(1.3) saturate(1.25);
+
+  /* ── Metabrowser Elevation Stops (Dark Theme) ───────────────────────── */
+  --shadow-sm: 0 1px 2px oklch(0% 0 0 / 0.30);
+  --shadow-md: 0 2px 8px oklch(0% 0 0 / 0.35);
+  --shadow-lg: 0 8px 24px oklch(0% 0 0 / 0.45);
+  --shadow-pinned: 0 10px 28px oklch(0% 0 0 / 0.55);
+}

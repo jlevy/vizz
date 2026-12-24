@@ -1,0 +1,356 @@
+/* ══════════════════════════════════════════════════════════════════════════
+ * Layer 2 — Layout: Reset, Page Framing, Deck, Hero, Distribution & Plates
+ * ══════════════════════════════════════════════════════════════════════════ */
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 14.5px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color var(--transition-theme), color var(--transition-theme);
+}
+
+code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: var(--bg-subtle);
+  border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  padding: 0 4px;
+  border-radius: var(--radius-chrome);
+}
+
+/* ── Sticky Multi-Axis Control Deck (Metabrowser Header Pane) ──────────── */
+.deck {
+  position: sticky;
+  top: 0;
+  z-index: 60;
+  background: color-mix(in srgb, var(--surface-raised) 96%, transparent);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+  transition: background-color var(--transition-theme), border-color var(--transition-theme);
+}
+
+.deck-row {
+  max-width: 1480px;
+  margin: 0 auto;
+  padding: 8px 22px;
+  display: flex;
+  align-items: center;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+
+.deck-row + .deck-row {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 6px;
+  padding-bottom: 7px;
+  background: var(--surface);
+  transition: background-color var(--transition-theme), border-color var(--transition-theme);
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: -0.015em;
+  white-space: nowrap;
+}
+
+.brand-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-tag);
+  background: var(--accent);
+  color: var(--on-accent);
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Page Container & Hero ─────────────────────────────────────────────── */
+.page {
+  max-width: 1480px;
+  margin: 0 auto;
+  padding: 30px 22px 110px;
+}
+
+.hero {
+  max-width: 1120px;
+  margin-bottom: 26px;
+}
+
+.eyebrow {
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin-bottom: 8px;
+}
+
+.hero h1 {
+  font-family: var(--font-serif);
+  font-size: clamp(28px, 3.3vw, 39px);
+  line-height: 1.18;
+  letter-spacing: -0.015em;
+  margin: 0 0 12px;
+}
+
+.hero p {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--text-sec);
+  margin: 0 0 18px;
+  max-width: 82ch;
+}
+
+.axis-ribbon {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+  margin-bottom: 22px;
+}
+
+.axis-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-document);
+  padding: 10px 13px;
+  font-size: 12.5px;
+  box-shadow: var(--shadow-sm);
+  transition: background-color var(--transition-theme), border-color var(--transition-fast);
+}
+
+.axis-card strong {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text);
+  margin-bottom: 3px;
+}
+
+.axis-card span { color: var(--text-muted); line-height: 1.45; }
+
+/* Live Metabrowser File-Type Distribution Bar (Immediate Whole-Repo Visibility) */
+.dist-box {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 10px 14px;
+  margin-bottom: 18px;
+  box-shadow: var(--shadow-sm);
+}
+
+.dist-bar {
+  display: flex;
+  height: 8px;
+  gap: 1px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+
+.dist-seg {
+  height: 100%;
+  transition:
+    filter var(--viz-hover-duration) var(--viz-hover-ease),
+    opacity var(--viz-hover-duration) var(--viz-hover-ease),
+    transform var(--viz-layout-duration) var(--viz-layout-ease);
+}
+.dist-seg:hover {
+  filter: var(--viz-data-mark-hover-filter);
+}
+
+.dist-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dist-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.dist-item .dist-pct {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+/* Plate Jump Strip */
+.jump-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 26px;
+}
+
+.jump-link {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 3px 10px;
+  border-radius: var(--radius-chrome);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-sec);
+  text-decoration: none;
+  transition:
+    border-color var(--transition-fast),
+    color var(--transition-fast),
+    background-color var(--transition-fast);
+}
+.jump-link:hover {
+  border-color: var(--accent-border);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* ── Full-Width Editorial Plates (Crisp square architectural frames) ───── */
+.plates-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 34px;
+}
+
+.plate {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-document);
+  overflow: hidden;
+  box-shadow: var(--shadow-md);
+  scroll-margin-top: 110px;
+  transition: background-color var(--transition-theme), border-color var(--transition-theme);
+}
+
+.plate-head {
+  padding: 16px 22px 13px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.plate-kicker {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: 3px;
+}
+
+.plate-title {
+  font-family: var(--font-serif);
+  font-size: 22px;
+  font-weight: 700;
+  margin: 0 0 4px;
+  letter-spacing: -0.01em;
+}
+
+.plate-sub {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-sec);
+  max-width: 86ch;
+}
+
+.plate-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.plate-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 16px;
+  background: var(--surface-raised);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+
+.plate-toolbar-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plate-hint { color: var(--text-muted); font-size: 12px; }
+
+.plate-toolbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.plate-stage {
+  position: relative;
+  width: 100%;
+  height: 540px;
+  background: var(--surface-plate);
+  border-bottom: 1px solid var(--border);
+}
+
+.plate-stage canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.plate-notes {
+  padding: 15px 22px 18px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+  font-size: 13px;
+  background: var(--surface-raised);
+}
+
+@media (max-width: 900px) {
+  .plate-notes { grid-template-columns: 1fr; }
+}
+
+.note-box h4 {
+  margin: 0 0 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.note-box p {
+  margin: 0;
+  color: var(--text-sec);
+  line-height: 1.5;
+}

@@ -25,6 +25,24 @@ REPO_ROOT = Path.cwd()
 DEFAULT_OUT_PATH = Path.cwd() / "dist" / "vizz-atlas.html"
 DEFAULT_FIXTURES_DIR = Path.cwd() / "fixtures"
 
+CSS_LAYERS: tuple[str, ...] = (
+    "styles/tokens.css",
+    "styles/layout.css",
+    "styles/components.css",
+)
+
+
+def load_atlas_css(assets_dir: Path | None = None) -> str:
+    """Load the layered OKLCH atlas stylesheet (tokens -> layout -> components).
+
+    Falls back to the concatenated `atlas.css` bundle when `styles/` is absent.
+    """
+    root = assets_dir if assets_dir is not None else WEB_DIR
+    layer_paths = [root / rel for rel in CSS_LAYERS]
+    if all(p.is_file() for p in layer_paths):
+        return "".join(p.read_text(encoding="utf-8") for p in layer_paths)
+    return (root / "atlas.css").read_text(encoding="utf-8")
+
 
 def discover_fonts_dir(explicit: Path | None = None) -> Path | None:
     """Locate optional local WOFF2 webfonts without hardcoding any machine path.
@@ -393,13 +411,12 @@ def build_atlas(
 
     resolved_fonts = discover_fonts_dir(fonts_dir)
     font_css = build_embedded_font_css(resolved_fonts)
-    css = (font_css + "\n\n" if font_css else "") + (WEB_DIR / "atlas.css").read_text(
-        encoding="utf-8"
-    )
+    css = (font_css + "\n\n" if font_css else "") + load_atlas_css(WEB_DIR)
     js_files = (
         "vizdoc.js",
         "tooltip_dock.js",
         "canvas_motion.js",
+        "atlas_shell.js",
         "atlas_views_a.js",
         "atlas_views_b.js",
         "atlas_views_c.js",

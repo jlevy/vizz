@@ -263,15 +263,14 @@ def build_mathlib4_atlas(
         else "system font stack"
     )
     fonts_css = _guard_inline_asset("style", fonts_css, "embedded fonts css")
-    base_css = _guard_inline_asset(
-        "style", (WEB_DIR / "atlas.css").read_text(encoding="utf-8"), "atlas.css"
-    )
+    base_css = _guard_inline_asset("style", build_atlas.load_atlas_css(WEB_DIR), "atlas.css")
     extra_css = _guard_inline_asset("style", MATHLIB_EXTRA_CSS, "mathlib extra css")
 
     js_files = [
         "vizdoc.js",
         "tooltip_dock.js",
         "canvas_motion.js",
+        "atlas_shell.js",
         "code_river.js",
         "mathlib4_views_a.js",
         "mathlib4_views_b.js",

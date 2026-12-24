@@ -1,0 +1,922 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const Shell = require("../src/atlas_shell.js");
+const TD = require("../src/tooltip_dock.js");
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SRC_DIR = path.resolve(__dirname, "..", "src");
+
+function createFakeEventTarget() {
+  const listeners = new Map();
+  return {
+    listeners,
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      const set = listeners.get(type);
+      if (set) set.delete(fn);
+    },
+    dispatch(type, ev = {}) {
+      const set = listeners.get(type);
+      if (!set) return;
+      for (const fn of Array.from(set)) fn(ev);
+    },
+    listenerCount(type) {
+      return listeners.has(type) ? listeners.get(type).size : 0;
+    },
+  };
+}
+
+function createFakeDoc(initialTheme = "light", cssTokens = {}) {
+  const attrs = new Map();
+  if (initialTheme) attrs.set("data-theme", initialTheme);
+  const dataset = {};
+  if (initialTheme) dataset.theme = initialTheme;
+
+  const defaultView = createFakeEventTarget();
+  const documentElement = {
+    dataset,
+    getAttribute(name) {
+      return attrs.has(name) ? attrs.get(name) : null;
+    },
+    setAttribute(name, val) {
+      attrs.set(name, String(val));
+      if (name === "data-theme") dataset.theme = String(val);
+    },
+  };
+  defaultView.getComputedStyle = () => ({
+    getPropertyValue(prop) {
+      const mode = documentElement.dataset.theme || "light";
+      const table = cssTokens[mode] || cssTokens;
+      return table && typeof table[prop] === "string" ? table[prop] : "";
+    },
+  });
+  return {
+    documentElement,
+    defaultView,
+  };
+}
+
+function createFakePanel(width = 480, height = 240) {
+  const target = createFakeEventTarget();
+  const classes = new Set();
+  const style = { transform: "" };
+  const dataset = {};
+  const panel = {
+    ...target,
+    style,
+    dataset,
+    offsetWidth: width,
+    offsetHeight: height,
+    classList: {
+      add(c) {
+        classes.add(c);
+      },
+      remove(c) {
+        classes.delete(c);
+      },
+      contains(c) {
+        return classes.has(c);
+      },
+      toggle(c, force) {
+        if (force === undefined) {
+          if (classes.has(c)) classes.delete(c);
+          else classes.add(c);
+        } else if (force) {
+          classes.add(c);
+        } else {
+          classes.delete(c);
+        }
+        return classes.has(c);
+      },
+    },
+    getBoundingClientRect() {
+      const m = /translate3d\((-?\d+(?:\.\d+)?)px,\s*(-?\d+(?:\.\d+)?)px/.exec(style.transform);
+      const x = m ? parseFloat(m[1]) : 0;
+      const y = m ? parseFloat(m[2]) : 0;
+      return { left: x, top: y, right: x + width, bottom: y + height, width, height };
+    },
+  };
+  return panel;
+}
+
+// ── 1. Module Isolation & Exports ──────────────────────────────────────────
+
+test("AtlasShell exports clean standalone API without polluting globalThis", () => {
+  assert.equal(globalThis.AtlasShell, undefined, "Node require must not pollute globalThis");
+  for (const fn of [
+    "createThemeController",
+    "createContentLoader",
+    "createDockController",
+    "createPlaybackController",
+  ]) {
+    assert.equal(typeof Shell[fn], "function", `missing export ${fn}`);
+  }
+  assert.equal(Shell.DEFAULT_MAX_CACHE_ENTRIES, 128);
+  assert.equal(typeof Shell.DEFAULT_THEME_STORAGE_KEY, "string");
+});
+
+// ── 2. CSS Layer Integrity, Motion Tokens & Typography Design System ───────
+
+test("CSS layers concatenate byte-for-byte into atlas.css and satisfy motion + typography invariants", () => {
+  const tokens = fs.readFileSync(path.join(SRC_DIR, "styles", "tokens.css"), "utf8");
+  const layout = fs.readFileSync(path.join(SRC_DIR, "styles", "layout.css"), "utf8");
+  const components = fs.readFileSync(path.join(SRC_DIR, "styles", "components.css"), "utf8");
+  const atlas = fs.readFileSync(path.join(SRC_DIR, "atlas.css"), "utf8");
+
+  // Exact byte-for-byte concatenation parity
+  assert.equal(
+    tokens + layout + components,
+    atlas,
+    "atlas.css must be byte-for-byte equal to styles/tokens.css + styles/layout.css + styles/components.css"
+  );
+
+  // Layer ownership checks
+  for (const tok of [
+    ":root",
+    '[data-theme="dark"]',
+    "--font-sans:",
+    "--font-serif:",
+    "--font-mono:",
+    "--space-1:",
+    "--radius-chrome:",
+    "--shadow-md:",
+    "--transition-fast:",
+    "--motion-reveal:",
+    "--transition-theme:",
+    "--viz-hover-duration:",
+    "--viz-hover-ease:",
+    "--viz-layout-duration:",
+    "--viz-layout-ease:",
+    "--viz-data-mark-hover-filter:",
+  ]) {
+    assert.ok(tokens.includes(tok), `tokens.css missing ${tok}`);
+  }
+  for (const sel of [".deck", ".deck-row", ".hero", ".dist-box", ".jump-strip", ".plates-stack", ".plate-stage"]) {
+    assert.ok(layout.includes(sel), `layout.css missing ${sel}`);
+  }
+  for (const sel of [
+    ".btn",
+    ".cat-pill",
+    ".badge",
+    ".seg-btn",
+    ".hover-panel",
+    ".hover-thumb-col",
+    ".hover-text-col",
+    ".modal-bg",
+    ".modal-head",
+    ".reader-card",
+    ".reader-head",
+    ".reader-body",
+    ".reader-minimap-col",
+    ".reader-ribbon-host",
+    ".md-reader",
+    ".tok-keyword",
+    "prefers-reduced-motion: reduce",
+  ]) {
+    assert.ok(components.includes(sel), `components.css missing ${sel}`);
+  }
+
+  // Zero hardcoded non-zero transition ms/s outside :root and prefers-reduced-motion
+  const noComments = atlas.replace(/\/\*[\s\S]*?\*\//g, "");
+  const noRoot = noComments.replace(/:root\s*\{[^}]*\}/g, "");
+  const noReduce = noRoot.replace(
+    /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\}\s*\}/g,
+    ""
+  );
+  for (const m of noReduce.matchAll(/transition\s*:([^;]+);/g)) {
+    const val = m[1];
+    const bad = val.match(/(?<![A-Za-z0-9_-])(?:[1-9]\d*(?:\.\d+)?|0\.\d+)(?:ms|s)\b/g) || [];
+    assert.deepEqual(bad, [], `hardcoded transition duration found: transition:${val}`);
+  }
+
+  // Every :hover rule must have a transition declared on its base/target selector
+  const blocks = new Map();
+  for (const m of noComments.matchAll(/([^{}]+)\{([^{}]+)\}/g)) {
+    const selList = m[1];
+    const body = m[2];
+    for (const part of selList.split(",")) {
+      const k = part.trim();
+      blocks.set(k, (blocks.get(k) || "") + "\n" + body);
+    }
+  }
+  for (const sel of blocks.keys()) {
+    if (!sel.includes(":hover")) continue;
+    const base = sel.replace(/:hover\b/g, "").trim();
+    const target = base.includes(" ") ? base.split(/\s+/).at(-1) : base;
+    assert.ok(
+      (blocks.get(target) || "").includes("transition"),
+      `Hover selector "${sel}" target "${target}" lacks a base transition declaration`
+    );
+  }
+
+  // Typography invariant: Source Sans for data, PT Serif for .md-reader docs
+  const heroP = /\.hero p\s*\{([^}]*)\}/.exec(atlas);
+  const readerTitle = /\.reader-title\s*\{([^}]*)\}/.exec(atlas);
+  const mdReader = /\.md-reader\s*\{([^}]*)\}/.exec(atlas);
+  assert.ok(heroP && heroP[1].includes("var(--font-sans)") && !heroP[1].includes("var(--font-serif)"));
+  assert.ok(readerTitle && readerTitle[1].includes("var(--font-sans)") && !readerTitle[1].includes("var(--font-serif)"));
+  assert.ok(mdReader && mdReader[1].includes("var(--font-serif)"));
+  assert.ok(tokens.includes("Source Sans 3 Variable") && tokens.includes("PT Serif"));
+});
+
+// ── 3–5. createThemeController ─────────────────────────────────────────────
+
+test("createThemeController toggles light/dark, reads live CSS palette, and notifies subscribers", () => {
+  const store = new Map();
+  const storage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+  const doc = createFakeDoc("light", {
+    light: {
+      "--surface": "#ffffff",
+      "--surface-raised": "#f9fafb",
+      "--bg": "#fafafa",
+      "--border": "#e3e3e3",
+      "--border-strong": "#d1d5db",
+      "--border-subtle": "#ececec",
+      "--text": "#121212",
+      "--text-sec": "#384252",
+      "--text-muted": "#6b7280",
+      "--accent": "#1474b8",
+      "--code-bg": "#f1f4f8",
+      "--font-sans": '"Source Sans 3 Variable", sans-serif',
+      "--font-serif": '"PT Serif", serif',
+      "--font-mono": 'ui-monospace, monospace',
+    },
+    dark: {
+      "--surface": "#1f232d",
+      "--surface-raised": "#1b1e27",
+      "--bg": "#15171e",
+      "--border": "#373d48",
+      "--border-strong": "#49515f",
+      "--border-subtle": "#2a303c",
+      "--text": "#e7ebef",
+      "--text-sec": "#b9c0cb",
+      "--text-muted": "#a4acb7",
+      "--accent": "#68b5f8",
+      "--code-bg": "#262b36",
+      "--font-sans": '"Source Sans 3 Variable", sans-serif',
+      "--font-serif": '"PT Serif", serif',
+      "--font-mono": 'ui-monospace, monospace',
+    },
+  });
+
+  const events = [];
+  const ctrl = Shell.createThemeController({
+    doc,
+    storageKey: "test-theme",
+    storage,
+    onChange: (theme, pal) => events.push({ theme, isDark: pal.isDark, surface: pal.surface }),
+  });
+
+  assert.equal(ctrl.getTheme(), "light");
+  assert.equal(ctrl.isDark(), false);
+  assert.equal(doc.documentElement.dataset.theme, "light");
+
+  const lightPal = ctrl.readPalette();
+  for (const key of [
+    "isDark",
+    "surface",
+    "surfaceRaised",
+    "bg",
+    "border",
+    "borderStrong",
+    "borderSubtle",
+    "text",
+    "textMeta",
+    "textMuted",
+    "accent",
+    "codeBg",
+    "fontSans",
+    "fontSerif",
+    "fontMono",
+  ]) {
+    assert.notEqual(lightPal[key], undefined, `readPalette missing key ${key}`);
+  }
+  assert.equal(lightPal.isDark, false);
+  assert.equal(lightPal.surface, "#ffffff");
+  assert.ok(lightPal.fontSans.includes("Source Sans"));
+  assert.ok(lightPal.fontSerif.includes("PT Serif"));
+
+  // Additional subscriber + toggle button
+  const subEvents = [];
+  const unsub = ctrl.subscribe((theme) => subEvents.push(theme));
+  const btn = { ...createFakeEventTarget(), textContent: "" };
+  ctrl.bindToggleButton(btn);
+  assert.equal(btn.textContent, "☾ Dark");
+
+  assert.equal(ctrl.toggle(), "dark");
+  assert.equal(doc.documentElement.dataset.theme, "dark");
+  assert.equal(doc.documentElement.getAttribute("data-theme"), "dark");
+  assert.equal(store.get("test-theme"), "dark");
+  assert.equal(btn.textContent, "☀ Light");
+  assert.deepEqual(events, [{ theme: "dark", isDark: true, surface: "#1f232d" }]);
+  assert.deepEqual(subEvents, ["dark"]);
+
+  // Clicking bound button toggles back to light
+  unsub();
+  btn.dispatch("click");
+  assert.equal(ctrl.getTheme(), "light");
+  assert.equal(btn.textContent, "☾ Dark");
+  assert.deepEqual(subEvents, ["dark"], "unsubscribed listener must not fire");
+  assert.equal(events.length, 2);
+
+  ctrl.dispose();
+});
+
+test("createThemeController survives throwing localStorage SecurityError and restores valid persisted theme", () => {
+  const doc = createFakeDoc("light");
+  const throwingStorage = {
+    getItem() {
+      const err = new Error("SecurityError: storage denied");
+      err.name = "SecurityError";
+      throw err;
+    },
+    setItem() {
+      const err = new Error("SecurityError: storage denied");
+      err.name = "SecurityError";
+      throw err;
+    },
+  };
+
+  const ctrl = Shell.createThemeController({
+    doc,
+    storageKey: "blocked-key",
+    storage: throwingStorage,
+  });
+  assert.equal(ctrl.getTheme(), "light");
+  assert.equal(ctrl.toggle(), "dark");
+  assert.equal(doc.documentElement.dataset.theme, "dark");
+  assert.equal(ctrl.readPalette().isDark, true);
+  ctrl.dispose();
+
+  // Persisted theme takes precedence on fresh initialization
+  const doc2 = createFakeDoc("light");
+  const persistedStorage = {
+    getItem: (k) => (k === "saved-key" ? "dark" : null),
+    setItem() {},
+  };
+  const ctrl2 = Shell.createThemeController({
+    doc: doc2,
+    storageKey: "saved-key",
+    storage: persistedStorage,
+  });
+  assert.equal(ctrl2.getTheme(), "dark");
+  assert.equal(doc2.documentElement.dataset.theme, "dark");
+  ctrl2.dispose();
+});
+
+test("createThemeController dispose() removes DOM listeners and stops notifications", () => {
+  const doc = createFakeDoc("light");
+  const btn = { ...createFakeEventTarget(), textContent: "" };
+  let calls = 0;
+
+  const ctrl = Shell.createThemeController({
+    doc,
+    storageKey: "sync-key",
+    storage: null,
+    onChange: () => {
+      calls++;
+    },
+  });
+  ctrl.bindToggleButton(btn);
+  assert.equal(doc.defaultView.listenerCount("storage"), 1);
+  assert.equal(btn.listenerCount("click"), 1);
+
+  // Cross-tab storage event updates theme before dispose
+  doc.defaultView.dispatch("storage", { key: "sync-key", newValue: "dark" });
+  assert.equal(ctrl.getTheme(), "dark");
+  assert.equal(calls, 1);
+
+  ctrl.dispose();
+  ctrl.dispose(); // idempotent
+
+  assert.equal(doc.defaultView.listenerCount("storage"), 0, "storage listener must be removed");
+  assert.equal(btn.listenerCount("click"), 0, "toggle button listener must be removed");
+
+  // Further toggles or storage events are no-ops after dispose
+  ctrl.toggle();
+  btn.dispatch("click");
+  doc.defaultView.dispatch("storage", { key: "sync-key", newValue: "light" });
+  assert.equal(calls, 1);
+});
+
+// ── 6–10. createContentLoader ──────────────────────────────────────────────
+
+test("createContentLoader fetches live API paths with proper URI encoding and caches hits", async () => {
+  const requestedUrls = [];
+  const files = new Map([
+    ["Mathlib/Algebra/αβγ.lean", "theorem greek : True := trivial\n"],
+    ["docs/my spec.md", "# Spec Title\n"],
+    ["reports/100% done.txt", "complete\n"],
+  ]);
+
+  const loader = Shell.createContentLoader({
+    liveApiBase: "http://127.0.0.1:8765/api/",
+    fetchFn: async (url) => {
+      requestedUrls.push(url);
+      const parsed = new URL(url);
+      const rel = parsed.searchParams.get("path");
+      if (files.has(rel)) {
+        return { ok: true, status: 200, text: async () => files.get(rel) };
+      }
+      return { ok: false, status: 404, text: async () => "Not Found" };
+    },
+  });
+
+  assert.equal(loader.stats().mode, "live");
+  assert.equal(loader.stats().maxCacheEntries, 128);
+
+  const greek = await loader.getText("Mathlib/Algebra/αβγ.lean");
+  const spaced = await loader.getText("docs/my spec.md");
+  const pct = await loader.getText("reports/100% done.txt");
+
+  assert.equal(greek, "theorem greek : True := trivial\n");
+  assert.equal(spaced, "# Spec Title\n");
+  assert.equal(pct, "complete\n");
+
+  assert.deepEqual(requestedUrls, [
+    "http://127.0.0.1:8765/api/file?path=Mathlib%2FAlgebra%2F%CE%B1%CE%B2%CE%B3.lean",
+    "http://127.0.0.1:8765/api/file?path=docs%2Fmy%20spec.md",
+    "http://127.0.0.1:8765/api/file?path=reports%2F100%25%20done.txt",
+  ]);
+
+  assert.equal(loader.has("Mathlib/Algebra/αβγ.lean"), true);
+  assert.equal(loader.getCached("Mathlib/Algebra/αβγ.lean"), greek);
+
+  // Second fetch is served purely from LRU cache (zero extra fetchFn calls)
+  const greek2 = await loader.getText("Mathlib/Algebra/αβγ.lean");
+  assert.equal(greek2, greek);
+  assert.equal(requestedUrls.length, 3);
+  assert.equal(loader.stats().hits, 1);
+  assert.equal(loader.stats().fetches, 3);
+});
+
+test("createContentLoader deduplicates concurrent in-flight fetches for the same path", async () => {
+  let fetchCount = 0;
+  let releaseFetch = null;
+
+  const loader = Shell.createContentLoader({
+    liveApiBase: "/api",
+    fetchFn: async () => {
+      fetchCount++;
+      await new Promise((resolve) => {
+        releaseFetch = resolve;
+      });
+      return { ok: true, status: 200, text: async () => "pub fn deduped() {}\n" };
+    },
+  });
+
+  const p1 = loader.getText("src/lib.rs");
+  const p2 = loader.getText("src/lib.rs");
+  const p3 = loader.getText("src/lib.rs");
+
+  assert.equal(fetchCount, 1, "concurrent calls must coalesce to a single fetchFn invocation");
+  assert.equal(loader.stats().inFlightCount, 1);
+  assert.equal(loader.stats().deduped, 2);
+
+  releaseFetch();
+  const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+  assert.equal(r1, "pub fn deduped() {}\n");
+  assert.equal(r2, r1);
+  assert.equal(r3, r1);
+  assert.equal(fetchCount, 1);
+  assert.equal(loader.stats().inFlightCount, 0);
+});
+
+test("createContentLoader enforces bounded LRU eviction and refreshes recency on access", async () => {
+  let fetchCount = 0;
+  const loader = Shell.createContentLoader({
+    liveApiBase: "/api",
+    maxCacheEntries: 3,
+    fetchFn: async (url) => {
+      fetchCount++;
+      const p = new URL(url, "http://localhost").searchParams.get("path");
+      return { ok: true, status: 200, text: async () => `body:${p}` };
+    },
+  });
+
+  await loader.getText("a.rs");
+  await loader.getText("b.rs");
+  await loader.getText("c.rs");
+  assert.equal(loader.stats().cacheSize, 3);
+  assert.equal(loader.stats().evictions, 0);
+
+  // Touch a.rs so b.rs becomes the least-recently-used entry
+  assert.equal(loader.getCached("a.rs"), "body:a.rs");
+
+  // Loading d.rs must evict b.rs (LRU) while keeping a.rs, c.rs, d.rs
+  await loader.getText("d.rs");
+  assert.equal(loader.stats().cacheSize, 3);
+  assert.equal(loader.stats().evictions, 1);
+  assert.equal(loader.has("a.rs"), true);
+  assert.equal(loader.has("b.rs"), false, "LRU key b.rs must be evicted");
+  assert.equal(loader.has("c.rs"), true);
+  assert.equal(loader.has("d.rs"), true);
+  assert.equal(fetchCount, 4);
+});
+
+test("createContentLoader lazily decompresses embedded gzip base64 archive with single-flight caching", async () => {
+  const payload = {
+    "README.md": "# Offline Atlas\n\nZero dependencies.\n",
+    "Mathlib/Init.lean": "theorem init_ok : True := trivial\n",
+  };
+  const gzBase64 = zlib.gzipSync(Buffer.from(JSON.stringify(payload), "utf8")).toString("base64");
+
+  let readCount = 0;
+  const loader = Shell.createContentLoader({
+    embeddedGzBase64: () => {
+      readCount++;
+      return gzBase64;
+    },
+  });
+
+  assert.equal(loader.stats().mode, "embedded");
+  assert.equal(loader.stats().embeddedLoaded, false);
+  assert.equal(loader.getCached("README.md"), null);
+
+  // Two concurrent reads share one decompression pass
+  const [readme, lean] = await Promise.all([
+    loader.getText("README.md"),
+    loader.getText("Mathlib/Init.lean"),
+  ]);
+  assert.equal(readme, payload["README.md"]);
+  assert.equal(lean, payload["Mathlib/Init.lean"]);
+  assert.equal(readCount, 1, "embedded archive must decompress once via single-flight promise");
+  assert.equal(loader.stats().embeddedLoaded, true);
+  assert.equal(loader.stats().embeddedCount, 2);
+  assert.equal(loader.has("README.md"), true);
+  assert.equal(loader.getCached("Mathlib/Init.lean"), payload["Mathlib/Init.lean"]);
+  assert.equal(await loader.getText("missing.rs"), null);
+
+  loader.clear();
+  assert.equal(loader.stats().embeddedLoaded, false);
+  assert.equal(loader.has("README.md"), false);
+});
+
+test("createContentLoader returns null gracefully on 404, network failures, and corrupt gzip archives", async () => {
+  const liveLoader = Shell.createContentLoader({
+    liveApiBase: "/api",
+    fetchFn: async (url) => {
+      if (url.includes("missing")) return { ok: false, status: 404, text: async () => "nope" };
+      throw new Error("ECONNREFUSED");
+    },
+  });
+
+  assert.equal(await liveLoader.getText("missing.lean"), null);
+  assert.equal(await liveLoader.getText("broken.lean"), null);
+  assert.equal(await liveLoader.getText(""), null);
+  assert.equal(liveLoader.stats().errors, 1);
+  assert.equal(liveLoader.stats().cacheSize, 0);
+
+  const corruptLoader = Shell.createContentLoader({
+    embeddedGzBase64: "not-valid-gzip-base64!!!",
+  });
+  assert.equal(await corruptLoader.getText("README.md"), null);
+  assert.ok(corruptLoader.getLastError());
+  assert.equal(corruptLoader.stats().errors, 1);
+});
+
+// ── 11–14. createDockController ────────────────────────────────────────────
+
+test("createDockController keeps calm slot stability across sibling items and flips once on collision", () => {
+  const panel = createFakePanel(480, 240);
+  const stageRect = { left: 40, top: 120, right: 1400, bottom: 680, width: 1360, height: 560 };
+  const stageEl = { getBoundingClientRect: () => stageRect };
+  const keyTarget = createFakeEventTarget();
+
+  const dock = Shell.createDockController({
+    tooltipDock: TD,
+    panelEl: panel,
+    stageEl,
+    plateId: "genome",
+    keyTarget,
+    getViewportFn: () => ({ w: 1440, h: 900 }),
+  });
+
+  const s0 = dock.show({ hitId: "row-0", pointer: { x: 220, y: 240 } });
+  assert.equal(dock.isVisible(), true);
+  assert.equal(s0.side, "right");
+  assert.equal(s0.vert, "top");
+  assert.equal(panel.classList.contains("is-vis"), true);
+
+  // Sweep 15 sibling items on the left side -> 0px movement
+  for (let i = 1; i <= 15; i++) {
+    const s = dock.show({ hitId: `row-${i}`, pointer: { x: 240, y: 240 + i * 20 } });
+    assert.equal(s.x, s0.x, `sibling row-${i} must hold x`);
+    assert.equal(s.y, s0.y, `sibling row-${i} must hold y`);
+    assert.equal(s.moved, false);
+  }
+
+  // Hover an item that collides with the Top-Right card -> flips cleanly to Top-Left
+  const sFlip = dock.show({ hitId: "right-cell", pointer: { x: s0.x + 120, y: s0.y + 80 } });
+  assert.equal(sFlip.side, "left");
+  assert.equal(sFlip.vert, "top");
+  assert.equal(sFlip.moved, true);
+  assert.equal(panel.style.transform, `translate3d(${sFlip.x}px, ${sFlip.y}px, 0)`);
+
+  dock.dispose();
+});
+
+test("createDockController freezes focus along safe corridor during brisk approach and preserves panel hover", () => {
+  let now = 1000;
+  const timers = new Map();
+  let nextTimerId = 1;
+  const panel = createFakePanel(480, 240);
+  const stageEl = {
+    getBoundingClientRect: () => ({ left: 40, top: 120, right: 1400, bottom: 680, width: 1360, height: 560 }),
+  };
+
+  const dock = Shell.createDockController({
+    tooltipDock: TD,
+    panelEl: panel,
+    stageEl,
+    plateId: "bowtie",
+    keyTarget: createFakeEventTarget(),
+    nowFn: () => now,
+    getViewportFn: () => ({ w: 1440, h: 900 }),
+    setTimeoutFn: (fn, ms) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeoutFn: (id) => timers.delete(id),
+  });
+
+  const start = { x: 200, y: 300 };
+  const slot = dock.show({ hitId: "node-1", pointer: start });
+  const targetX = slot.x + 20;
+  const targetY = slot.y + 100;
+
+  // Brisk approach toward docked panel stays frozen across intervening items
+  for (let step = 1; step <= 8; step++) {
+    now += 16;
+    const f = step / 8;
+    const ptr = { x: start.x + (targetX - start.x) * f, y: start.y + (targetY - start.y) * f };
+    assert.equal(dock.shouldFreeze(ptr), true, `step ${step} during brisk approach must freeze`);
+  }
+
+  // Schedule grace hide, then enter panel -> hide timer is canceled & panel stays visible
+  dock.scheduleHide(200);
+  assert.equal(timers.size, 1);
+  panel.dispatch("mouseenter");
+  assert.equal(dock.isPanelHovered(), true);
+  assert.equal(timers.size, 0, "mouseenter must cancel pending hide timer");
+  assert.equal(dock.isVisible(), true);
+
+  // Leave panel -> schedules leave grace hide, firing it dismisses panel
+  panel.dispatch("mouseleave");
+  assert.equal(dock.isPanelHovered(), false);
+  assert.equal(timers.size, 1);
+  for (const t of Array.from(timers.values())) t.fn();
+  assert.equal(dock.isVisible(), false);
+
+  dock.dispose();
+});
+
+test("createDockController supports pin/unpin locking and Escape key dismissal", () => {
+  const panel = createFakePanel(420, 220);
+  const stageEl = {
+    getBoundingClientRect: () => ({ left: 20, top: 100, right: 1200, bottom: 640, width: 1180, height: 540 }),
+  };
+  const keyTarget = createFakeEventTarget();
+  const pinEvents = [];
+
+  const dock = Shell.createDockController({
+    tooltipDock: TD,
+    panelEl: panel,
+    stageEl,
+    plateId: "watershed",
+    keyTarget,
+    onPinChange: (p) => pinEvents.push(p),
+    getViewportFn: () => ({ w: 1280, h: 800 }),
+  });
+
+  dock.show({ hitId: "file-a", pointer: { x: 180, y: 260 } });
+  assert.equal(dock.pin(), true);
+  assert.equal(dock.isPinned(), true);
+  assert.equal(panel.classList.contains("is-pinned"), true);
+  assert.deepEqual(pinEvents, [true]);
+
+  // While pinned, normal hover over another item does NOT clobber pinned preview
+  let renderedOther = false;
+  dock.show({
+    hitId: "file-b",
+    pointer: { x: 220, y: 300 },
+    onRender: () => {
+      renderedOther = true;
+    },
+  });
+  assert.equal(renderedOther, false, "pinned dock must ignore non-forced hover updates");
+
+  // Pressing Escape dismisses and unpins cleanly
+  keyTarget.dispatch("keydown", { key: "Escape" });
+  assert.equal(dock.isVisible(), false);
+  assert.equal(dock.isPinned(), false);
+  assert.equal(panel.classList.contains("is-vis"), false);
+  assert.equal(panel.classList.contains("is-pinned"), false);
+  assert.deepEqual(pinEvents, [true, false]);
+
+  // togglePin() flips state cleanly
+  dock.show({ hitId: "file-c", pointer: { x: 180, y: 260 } });
+  assert.equal(dock.togglePin(), true);
+  assert.equal(dock.togglePin(), false);
+  assert.deepEqual(pinEvents, [true, false, true, false]);
+
+  dock.dispose();
+});
+
+test("createDockController dispose() cleans up all listeners, timers, and state idempotently", () => {
+  const panel = createFakePanel(400, 200);
+  const keyTarget = createFakeEventTarget();
+  const stageEl = {
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 1000, bottom: 600, width: 1000, height: 600 }),
+  };
+  const activeTimers = new Set();
+  let tid = 1;
+
+  const dock = Shell.createDockController({
+    tooltipDock: TD,
+    panelEl: panel,
+    stageEl,
+    plateId: "pcb",
+    keyTarget,
+    setTimeoutFn: () => {
+      const id = tid++;
+      activeTimers.add(id);
+      return id;
+    },
+    clearTimeoutFn: (id) => activeTimers.delete(id),
+  });
+
+  assert.equal(panel.listenerCount("mouseenter"), 1);
+  assert.equal(panel.listenerCount("mouseleave"), 1);
+  assert.equal(keyTarget.listenerCount("keydown"), 1);
+
+  dock.show({ hitId: "x", pointer: { x: 100, y: 100 } });
+  dock.scheduleHide(300);
+  assert.equal(activeTimers.size, 1);
+
+  dock.dispose();
+  dock.dispose(); // idempotent
+
+  assert.equal(activeTimers.size, 0, "dispose() must cancel pending hide timer");
+  assert.equal(panel.listenerCount("mouseenter"), 0);
+  assert.equal(panel.listenerCount("mouseleave"), 0);
+  assert.equal(keyTarget.listenerCount("keydown"), 0);
+  assert.equal(dock.getState().disposed, true);
+  assert.equal(dock.show({ hitId: "y", pointer: { x: 100, y: 100 } }), null);
+});
+
+// ── 15–16. createPlaybackController ────────────────────────────────────────
+
+test("createPlaybackController handles play/pause/seek/speed, delta clamping, [0,1] bounds, and auto-stop", () => {
+  let now = 0;
+  const rafQueue = new Map();
+  let nextRaf = 1;
+  const frames = [];
+  const states = [];
+
+  const pb = Shell.createPlaybackController({
+    durationMs: 1000,
+    initialT: 0,
+    maxStepMs: 100,
+    nowFn: () => now,
+    raf: (cb) => {
+      const id = nextRaf++;
+      rafQueue.set(id, cb);
+      return id;
+    },
+    cancelRaf: (id) => rafQueue.delete(id),
+    onFrame: (t, dt) => frames.push({ t, dt }),
+    onStateChange: (st) => states.push({ ...st }),
+  });
+
+  const stepRaf = (dt) => {
+    now += dt;
+    const entry = rafQueue.entries().next().value;
+    assert.ok(entry, "expected a scheduled rAF");
+    const [id, cb] = entry;
+    rafQueue.delete(id);
+    cb(now);
+  };
+
+  // Seek clamps strictly to [0, 1]
+  assert.equal(pb.seek(-0.5), 0);
+  assert.equal(pb.seek(1.8), 1);
+  assert.equal(pb.seek(0.25), 0.25);
+
+  // Play at 1x speed
+  pb.play();
+  assert.equal(pb.getState().playing, true);
+  assert.equal(rafQueue.size, 1);
+
+  stepRaf(50); // +0.05 -> 0.30
+  assert.ok(Math.abs(pb.getState().t - 0.3) < 1e-9);
+
+  // Huge backgrounded-tab delta (5000ms) is clamped to maxStepMs (100ms -> +0.10 -> 0.40)
+  stepRaf(5000);
+  assert.ok(Math.abs(pb.getState().t - 0.4) < 1e-9, "delta must clamp to maxStepMs");
+
+  // Speed 2x doubles step rate (100ms * 2 / 1000 = +0.20 -> 0.60)
+  assert.equal(pb.setSpeed(2), 2);
+  stepRaf(100);
+  assert.ok(Math.abs(pb.getState().t - 0.6) < 1e-9);
+
+  // Pause cancels scheduled rAF cleanly
+  pb.pause();
+  assert.equal(pb.getState().playing, false);
+  assert.equal(rafQueue.size, 0);
+
+  // Toggle resumes and auto-stops cleanly at 1.0 with zero lingering rAFs
+  pb.toggle();
+  assert.equal(pb.getState().playing, true);
+  stepRaf(100); // 0.80
+  stepRaf(100); // 1.00 -> auto-stop!
+  assert.equal(pb.getState().t, 1);
+  assert.equal(pb.getState().playing, false);
+  assert.equal(rafQueue.size, 0, "auto-stop at 1.0 must not schedule another rAF");
+  assert.equal(states.at(-1).playing, false);
+
+  // Calling play() when already at 1.0 auto-rewinds to 0 and resumes
+  pb.play();
+  assert.equal(pb.getState().t, 0);
+  assert.equal(pb.getState().playing, true);
+  pb.dispose();
+});
+
+test("createPlaybackController supports loop mode and dispose() cancels active rAF cleanly", () => {
+  let now = 100;
+  const rafQueue = new Map();
+  let nextRaf = 1;
+  let canceledIds = [];
+
+  const pb = Shell.createPlaybackController({
+    durationMs: 200,
+    initialT: 0.75,
+    loop: true,
+    maxStepMs: 100,
+    nowFn: () => now,
+    raf: (cb) => {
+      const id = nextRaf++;
+      rafQueue.set(id, cb);
+      return id;
+    },
+    cancelRaf: (id) => {
+      canceledIds.push(id);
+      rafQueue.delete(id);
+    },
+  });
+
+  pb.play();
+  assert.equal(rafQueue.size, 1);
+  now += 100; // +0.50 -> 1.25 wraps to 0.25
+  const [id1, cb1] = rafQueue.entries().next().value;
+  rafQueue.delete(id1);
+  cb1(now);
+  assert.ok(Math.abs(pb.getState().t - 0.25) < 1e-9, `expected loop wrap to 0.25, got ${pb.getState().t}`);
+  assert.equal(pb.getState().playing, true);
+  assert.equal(rafQueue.size, 1);
+
+  const activeId = rafQueue.keys().next().value;
+  pb.dispose();
+  pb.dispose(); // idempotent
+
+  assert.equal(rafQueue.size, 0, "dispose() must cancel active rAF");
+  assert.deepEqual(canceledIds, [activeId]);
+  assert.equal(pb.getState().playing, false);
+  assert.equal(pb.getState().disposed, true);
+
+  // Post-dispose calls never schedule new rAFs
+  pb.play();
+  pb.toggle();
+  assert.equal(rafQueue.size, 0);
+});
+
+// ── 17. App Shell Unification Contract Check ───────────────────────────────
+
+test("atlas_app.js and mathlib4_app.js both consume unified AtlasShell controllers", () => {
+  for (const name of ["atlas_app.js", "mathlib4_app.js"]) {
+    const src = fs.readFileSync(path.join(SRC_DIR, name), "utf8");
+    for (const sym of [
+      "AtlasShell",
+      "createThemeController",
+      "createContentLoader",
+      "createDockController",
+      "createPlaybackController",
+    ]) {
+      assert.ok(src.includes(sym), `${name} must use shared AtlasShell.${sym}`);
+    }
+  }
+});
