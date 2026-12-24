@@ -903,3 +903,406 @@ test("DEFAULT_PLATE_DESCRIPTORS matches all 13 atlas_app.js and 6 mathlib4_app.j
   assert.deepEqual(seenHovers[1], { id: "nested" });
   assert.equal(seenHovers[2], null);
 });
+
+// ── 5. Review Regression & Hardening Tests (P1 / P2 / P3) ─────────────────
+
+test("defaultPalKey() invalidates cached base bitmap on EVERY AtlasShell.readPalette() token", () => {
+  // Full 35-token palette matching AtlasShell.readPalette() (atlas_shell.js)
+  const fullPal = {
+    isDark: false,
+    surface: "#ffffff",
+    surfaceRaised: "#f6f8fa",
+    bg: "#f3f4f6",
+    bandA: "#ffffff",
+    bandB: "#f8fafc",
+    border: "#d0d7de",
+    borderStrong: "#8c959f",
+    borderSubtle: "#eaeef2",
+    text: "#1f2328",
+    textMeta: "#59636e",
+    textMuted: "#6e7781",
+    accent: "#0969da",
+    accentSoft: "#ddf4ff",
+    codeBg: "#f6f8fa",
+    edgeDefault: "#94a3b8",
+    statusError: "#cf222e",
+    statusWarn: "#9a6700",
+    statusSuccess: "#1a7f37",
+    statusOk: "#1a7f37",
+    statusInfo: "#0969da",
+    ftMd: "#0070b6",
+    ftMdRunbook: "#0285d5",
+    ftMdBg: "#e8f4fc",
+    ftMdBorder: "#b3d7f2",
+    ftYaml: "#d58239",
+    ftYamlBg: "#fdf3ea",
+    ftYamlBorder: "#f0cfa8",
+    ftCode: "#3a8870",
+    ftCodeBg: "#ebf7f3",
+    ftCodeBorder: "#b6dfd2",
+    age: ["#e2e8f0", "#cbd5e1", "#94a3b8", "#64748b", "#334155"],
+    fontSans: "Inter, sans-serif",
+    fontSerif: "Georgia, serif",
+    fontMono: "JetBrains Mono, monospace",
+  };
+
+  // Verify key-order independence and safe skipping of functions/circular objects
+  const reversed = {};
+  for (const k of Object.keys(fullPal).reverse()) {
+    reversed[k] = Array.isArray(fullPal[k]) ? fullPal[k].slice() : fullPal[k];
+  }
+  reversed.helperFn = () => "#000000";
+  const circ = {};
+  circ.self = circ;
+  reversed.metaObj = circ;
+  assert.equal(PlateRegistry.defaultPalKey(fullPal), PlateRegistry.defaultPalKey(reversed));
+
+  const renderer = PlateRegistry.createPlateRenderer(makeSamplePlate(), {
+    surfaceFactory: (pw, ph) => createFakeSurface(pw, ph),
+  });
+  const ctx = createTrackingCtx();
+  const data = { id: "pal_ds" };
+  const state = { layoutKey: "std" };
+  const dims = { w: 400, h: 250, dpr: 1 };
+
+  const baselineKey = PlateRegistry.defaultPalKey(fullPal);
+  let baseMissesExpected = 1;
+  renderer.render(ctx, data, state, dims, fullPal);
+
+  for (const token of Object.keys(fullPal)) {
+    const mutated = {
+      ...fullPal,
+      age: fullPal.age.slice(),
+    };
+    if (token === "isDark") {
+      mutated.isDark = !fullPal.isDark;
+    } else if (token === "age") {
+      mutated.age[2] = "#ff00ff";
+    } else {
+      mutated[token] = fullPal[token] + "-changed";
+    }
+
+    assert.notEqual(
+      PlateRegistry.defaultPalKey(mutated),
+      baselineKey,
+      `defaultPalKey must change when palette token "${token}" changes`
+    );
+
+    const res = renderer.render(ctx, data, state, dims, mutated);
+    baseMissesExpected += 1;
+    assert.equal(res.layoutHit, true, `token "${token}": layout must stay warm`);
+    assert.equal(res.baseHit, false, `token "${token}": base bitmap must invalidate`);
+
+    // Restore baseline so next iteration tests a single-token delta from baseline
+    const back = renderer.render(ctx, data, state, dims, fullPal);
+    baseMissesExpected += 1;
+    assert.equal(back.layoutHit, true);
+    assert.equal(back.baseHit, false);
+  }
+  assert.equal(renderer.getStats().baseMisses, baseMissesExpected);
+});
+
+test("acquireOffscreen() zeroes dead surface on mid-lifecycle context loss, handles throwing getContext/read-only width, and recovers", () => {
+  // 1. Mid-lifecycle context loss -> outage fallback -> recovery
+  const surfaces = [];
+  let outage = false;
+  const renderer = PlateRegistry.createPlateRenderer(makeSamplePlate(), {
+    surfaceFactory: (pw, ph) => {
+      if (outage) return null;
+      let lost = false;
+      const ctx = createTrackingCtx();
+      const s = {
+        width: pw,
+        height: ph,
+        ctx,
+        loseContext() {
+          lost = true;
+        },
+        getContext(kind) {
+          if (kind !== "2d" || lost) return null;
+          return ctx;
+        },
+      };
+      surfaces.push(s);
+      return s;
+    },
+  });
+
+  const ctx = createTrackingCtx();
+  const data = { id: "loss_ds" };
+  const dims = { w: 300, h: 200, dpr: 2 };
+  const pal = { isDark: false };
+
+  // Frame 1: healthy offscreen surface s0
+  const r1 = renderer.render(ctx, data, {}, dims, pal);
+  assert.equal(r1.usedFallback, false);
+  assert.equal(surfaces.length, 1);
+  assert.equal(surfaces[0].width, 600);
+  assert.equal(surfaces[0].height, 400);
+
+  // Frame 2: s0 loses context during an outage -> s0 MUST be zeroed, direct fallback used
+  surfaces[0].loseContext();
+  outage = true;
+  const r2 = renderer.render(ctx, data, {}, dims, pal);
+  assert.equal(r2.usedFallback, true);
+  assert.equal(r2.baseHit, false);
+  assert.equal(surfaces[0].width, 0, "dead surface width must be zeroed to release VRAM");
+  assert.equal(surfaces[0].height, 0, "dead surface height must be zeroed to release VRAM");
+
+  // Frame 3: outage ends -> renderer recovers by allocating fresh surface s1
+  outage = false;
+  const r3 = renderer.render(ctx, data, {}, dims, pal);
+  assert.equal(r3.usedFallback, false);
+  assert.equal(r3.baseHit, false);
+  assert.equal(surfaces.length, 2);
+
+  // Frame 4: hover hits cached s1
+  const r4 = renderer.render(ctx, data, {}, dims, pal, { hoverId: 2 });
+  assert.equal(r4.usedFallback, false);
+  assert.equal(r4.baseHit, true);
+
+  // 2. Immediate same-frame recovery when s1 loses context while factory is healthy
+  surfaces[1].loseContext();
+  const r5 = renderer.render(ctx, data, {}, dims, pal, { hoverId: 3 });
+  assert.equal(surfaces[1].width, 0);
+  assert.equal(surfaces[1].height, 0);
+  assert.equal(r5.usedFallback, false);
+  assert.equal(r5.baseHit, false);
+  assert.equal(surfaces.length, 3);
+
+  // 3. Throwing getContext("2d") and read-only width setter fall back safely without throwing
+  for (const kind of ["throwGetContext", "readOnlyWidth"]) {
+    const flakyRenderer = PlateRegistry.createPlateRenderer(makeSamplePlate(), {
+      surfaceFactory: () => {
+        if (kind === "throwGetContext") {
+          return {
+            width: 100,
+            height: 100,
+            getContext() {
+              throw new Error("GPU context lost");
+            },
+          };
+        }
+        return Object.defineProperties(
+          {
+            getContext: () => createTrackingCtx(),
+          },
+          {
+            width: {
+              get: () => 1,
+              set: () => {
+                throw new TypeError("read-only width");
+              },
+            },
+            height: {
+              get: () => 1,
+              set: () => {
+                throw new TypeError("read-only height");
+              },
+            },
+          }
+        );
+      },
+    });
+    const res = flakyRenderer.render(ctx, { id: kind }, {}, { w: 200, h: 100, dpr: 1 }, pal);
+    assert.ok(res);
+    assert.equal(res.usedFallback, true);
+    assert.equal(ctx.getSaveDepth(), 0);
+  }
+});
+
+test("subpixel DPR uses Math.ceil backing store and clears full device pixels before HiDPI transform", () => {
+  const surfaces = [];
+  const renderer = PlateRegistry.createPlateRenderer(makeSamplePlate(), {
+    surfaceFactory: (pw, ph) => {
+      const s = createFakeSurface(pw, ph);
+      surfaces.push(s);
+      return s;
+    },
+  });
+
+  const ctx = createTrackingCtx();
+  const data = { id: "subpixel" };
+  const dims = { w: 333.2, h: 200.1, dpr: 1.5 };
+
+  // Frame 1: initial paint at subpixel dims -> ceil(333.2 * 1.5) = 500, ceil(200.1 * 1.5) = 301
+  renderer.render(ctx, data, {}, dims, { isDark: false });
+  assert.equal(surfaces[0].width, 500);
+  assert.equal(surfaces[0].height, 301);
+
+  // Frame 2: theme change (no resize) must reset transform to identity, clear full (500, 301),
+  // then re-apply HiDPI transform (1.5, 0, 0, 1.5, 0, 0) before paintBase
+  const opStart = surfaces[0].ctx.ops.length;
+  const r2 = renderer.render(ctx, data, {}, dims, { isDark: true });
+  assert.equal(r2.layoutHit, true);
+  assert.equal(r2.baseHit, false);
+
+  const frame2Ops = surfaces[0].ctx.ops.slice(opStart);
+  assert.deepEqual(frame2Ops[0], { op: "setTransform", args: [1, 0, 0, 1, 0, 0] });
+  assert.deepEqual(frame2Ops[1], { op: "clearRect", x: 0, y: 0, w: 500, h: 301 });
+  assert.deepEqual(frame2Ops[2], { op: "setTransform", args: [1.5, 0, 0, 1.5, 0, 0] });
+  assert.equal(frame2Ops[3].op, "save");
+  assert.equal(frame2Ops[4].op, "fillRect");
+});
+
+test("defaultLayoutKey() supports data.revision invalidation and has zero delimiter collisions", () => {
+  const dims = { w: 500, h: 300, dpr: 1 };
+  const st = { layoutKey: "default" };
+
+  // Delimiter collision pairs must all produce distinct keys
+  const anonObj = { items: [1] };
+  const keyPairs = [
+    [{ id: "a:1" }, { id: "a", revision: 1 }],
+    [{ id: "@ref:1" }, anonObj],
+    ["foo", { id: "foo" }],
+    [null, ""],
+    [null, undefined],
+    ["", { id: "" }],
+    [{ id: "a", revision: 1 }, { id: "a", revision: 2 }],
+  ];
+  for (const [left, right] of keyPairs) {
+    assert.notEqual(
+      PlateRegistry.defaultLayoutKey(left, st, dims),
+      PlateRegistry.defaultLayoutKey(right, st, dims)
+    );
+  }
+  assert.notEqual(
+    PlateRegistry.defaultLayoutKey({ id: "a" }, { layoutKey: "" }, dims),
+    PlateRegistry.defaultLayoutKey({ id: "a" }, {}, dims)
+  );
+
+  // Renderer invalidates layout+base when data.revision increments
+  const renderer = PlateRegistry.createPlateRenderer(makeSamplePlate(), {
+    surfaceFactory: (pw, ph) => createFakeSurface(pw, ph),
+  });
+  const ctx = createTrackingCtx();
+  const pal = { isDark: false };
+  renderer.render(ctx, { id: "repo", revision: 1 }, st, dims, pal);
+  const hitSame = renderer.render(ctx, { id: "repo", revision: 1 }, st, dims, pal);
+  assert.equal(hitSame.layoutHit, true);
+  assert.equal(hitSame.baseHit, true);
+  const missRev = renderer.render(ctx, { id: "repo", revision: 2 }, st, dims, pal);
+  assert.equal(missRev.layoutHit, false);
+  assert.equal(missRev.baseHit, false);
+});
+
+test("list({ profile }) empty-array/empty-string filtering, single-arg registerDefaultDescriptors, id whitespace & OffscreenCanvas fallback", () => {
+  const reg = PlateRegistry.registerDefaultDescriptors();
+
+  // Empty array and array containing empty string must match 0 plates (never wildcard all 19)
+  assert.equal(reg.list({ profile: [] }).length, 0);
+  assert.equal(reg.list({ profile: [""] }).length, 0);
+  assert.equal(reg.list({ profile: ["", "rust_workspace"] }).length, 13);
+  assert.equal(reg.list({ profile: "" }).length, 19);
+
+  // Leading/trailing whitespace in plate ID is rejected (not silently trimmed)
+  assert.throws(() => reg.register(makeSamplePlate({ id: " padded" })), TypeError);
+  assert.throws(() => reg.register(makeSamplePlate({ id: "padded " })), TypeError);
+  assert.throws(() => reg.register(makeSamplePlate({ id: "padded\n" })), TypeError);
+
+  // Single-arg registerDefaultDescriptors(opts) forwards implementations cleanly
+  let singleArgCalls = 0;
+  const regSingle = PlateRegistry.registerDefaultDescriptors({
+    implementations: {
+      genome: {
+        computeLayout: () => {
+          singleArgCalls += 1;
+          return { singleArg: true };
+        },
+      },
+    },
+  });
+  assert.equal(regSingle.count(), 19);
+  assert.deepEqual(regSingle.get("genome").computeLayout({}, {}, { w: 10, h: 10, dpr: 1 }), {
+    singleArg: true,
+  });
+  assert.equal(singleArgCalls, 1);
+
+  // Custom registry implementing only register() works with top-level registerDefaultDescriptors()
+  const customEntries = [];
+  const customReg = {
+    register(def) {
+      customEntries.push(def.id);
+      return def;
+    },
+  };
+  const ret = PlateRegistry.registerDefaultDescriptors(customReg);
+  assert.equal(ret, customReg);
+  assert.equal(customEntries.length, 19);
+
+  // Falsy invalid hook values throw TypeError instead of silently falling back to stubs
+  assert.throws(
+    () =>
+      PlateRegistry.registerDefaultDescriptors({
+        implementations: { genome: { computeLayout: false } },
+      }),
+    TypeError
+  );
+  assert.throws(
+    () =>
+      PlateRegistry.registerDefaultDescriptors({
+        implementations: { genome: { paintBase: 0 } },
+      }),
+    TypeError
+  );
+  assert.throws(
+    () =>
+      PlateRegistry.registerDefaultDescriptors({
+        implementations: { genome: { paintOverlay: false } },
+      }),
+    TypeError
+  );
+
+  // Default surfaceFactory uses OffscreenCanvas when document is absent (Web Worker environment)
+  const src = fs.readFileSync(path.join(SRC_DIR, "plate_registry.js"), "utf8");
+  const createdOffscreen = [];
+  class FakeOffscreenCanvas {
+    constructor(w, h) {
+      this.width = w;
+      this.height = h;
+      this._ctx = createTrackingCtx();
+      createdOffscreen.push(this);
+    }
+    getContext(kind) {
+      return kind === "2d" ? this._ctx : null;
+    }
+  }
+  const workerModule = { exports: {} };
+  vm.runInNewContext(
+    src,
+    { module: workerModule, exports: workerModule.exports, OffscreenCanvas: FakeOffscreenCanvas },
+    { filename: "plate_registry.js" }
+  );
+  const WorkerPR = workerModule.exports;
+  const workerRenderer = WorkerPR.createPlateRenderer(makeSamplePlate());
+  const wRes = workerRenderer.render(
+    createTrackingCtx(),
+    { id: "worker" },
+    {},
+    { w: 200, h: 100, dpr: 2 },
+    { isDark: false }
+  );
+  assert.equal(wRes.usedFallback, false);
+  assert.equal(createdOffscreen.length, 1);
+  assert.equal(createdOffscreen[0].width, 400);
+  assert.equal(createdOffscreen[0].height, 200);
+
+  // .d.ts type-parity checks for P2/P3 updates
+  const dtsSrc = fs.readFileSync(path.join(SRC_DIR, "plate_registry.d.ts"), "utf8");
+  assert.ok(
+    dtsSrc.includes("computeLayout?(data: TData"),
+    ".d.ts PlateImplementationHooks must use method syntax for strictFunctionTypes bivariance"
+  );
+  assert.ok(
+    dtsSrc.includes("hoverState?: THover | null"),
+    ".d.ts PlateRenderer.render must allow explicit null hoverState"
+  );
+  assert.ok(
+    dtsSrc.includes("registry?: PlateRegistryInstance | null"),
+    ".d.ts registerDefaultDescriptors must accept nullable registry and single-arg opts overload"
+  );
+  assert.ok(
+    dtsSrc.includes("data.revision"),
+    ".d.ts must document data.revision invalidation on defaultLayoutKey"
+  );
+});

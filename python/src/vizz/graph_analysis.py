@@ -55,6 +55,8 @@ def tarjan_scc(n_count: int, out_adj: Sequence[Sequence[int]]) -> list[list[int]
             if ei < len(out_adj[v]):
                 call_stack[-1] = (v, ei + 1)
                 w = out_adj[v][ei]
+                if w < 0 or w >= n_count:
+                    raise ValueError(f"Neighbor index {w} out of range [0, {n_count}) for node {v}")
                 if indices[w] == -1:
                     indices[w] = lowlink[w] = idx_counter
                     idx_counter += 1
@@ -90,8 +92,40 @@ def compute_condensation_layers(
     """Compute longest-path DAG layer depth and bottom-up topological order on an SCC DAG.
 
     Sink components with zero outgoing dependencies sit at layer ``0`` (bedrock);
-    callers sit at ``1 + max(dep_layer)``.
+    callers sit at ``1 + max(dep_layer)``. Raises ``ValueError`` if inputs have
+    invalid lengths, out-of-range/inconsistent component IDs, or contain a cycle.
     """
+    if n_scc < 0:
+        raise ValueError(f"n_scc must be non-negative, got {n_scc}")
+    if len(comp_out) != n_scc:
+        raise ValueError(f"comp_out length {len(comp_out)} must match n_scc {n_scc}")
+    if len(comp_in) != n_scc:
+        raise ValueError(f"comp_in length {len(comp_in)} must match n_scc {n_scc}")
+    if n_scc == 0:
+        return [], []
+
+    for c in range(n_scc):
+        for dep in comp_out[c]:
+            if dep < 0 or dep >= n_scc:
+                raise ValueError(
+                    f"comp_out[{c}] contains out-of-range component id {dep} (n_scc={n_scc})"
+                )
+            if c not in comp_in[dep]:
+                raise ValueError(
+                    f"Inconsistent condensation graph: {dep} in comp_out[{c}] "
+                    f"but {c} missing from comp_in[{dep}]"
+                )
+        for parent in comp_in[c]:
+            if parent < 0 or parent >= n_scc:
+                raise ValueError(
+                    f"comp_in[{c}] contains out-of-range component id {parent} (n_scc={n_scc})"
+                )
+            if c not in comp_out[parent]:
+                raise ValueError(
+                    f"Inconsistent condensation graph: {parent} in comp_in[{c}] "
+                    f"but {c} missing from comp_out[{parent}]"
+                )
+
     comp_layer = [-1] * n_scc
     indeg_out = [len(comp_out[c]) for c in range(n_scc)]
     q: deque[int] = deque(c for c in range(n_scc) if indeg_out[c] == 0)
@@ -107,9 +141,10 @@ def compute_condensation_layers(
             indeg_out[parent] -= 1
             if indeg_out[parent] == 0:
                 q.append(parent)
-    for c in range(n_scc):
-        if comp_layer[c] < 0:
-            comp_layer[c] = 0
+    if len(topo_order) != n_scc:
+        raise ValueError(
+            f"Condensation graph contains a cycle: resolved {len(topo_order)} of {n_scc} components"
+        )
     return comp_layer, topo_order
 
 
@@ -128,6 +163,28 @@ def classify_bowtie_shells(
     - ``"tendril"``: connected nodes outside IN/OUT/nucleus (hop 2)
     - ``"satellite"``: disconnected 0-edge nodes (hop 3)
     """
+    if n_count < 0:
+        raise ValueError(f"n_count must be non-negative, got {n_count}")
+    if len(out_adj) < n_count:
+        raise ValueError(f"out_adj length {len(out_adj)} is smaller than n_count {n_count}")
+    if len(in_adj) < n_count:
+        raise ValueError(f"in_adj length {len(in_adj)} is smaller than n_count {n_count}")
+    for u in nucleus:
+        if u < 0 or u >= n_count:
+            raise ValueError(f"Nucleus node id {u} out of range [0, {n_count})")
+    for u in range(n_count):
+        for nb in out_adj[u]:
+            if nb < 0 or nb >= n_count:
+                raise ValueError(
+                    f"out_adj[{u}] contains out-of-range node id {nb} (n_count={n_count})"
+                )
+        for nb in in_adj[u]:
+            if nb < 0 or nb >= n_count:
+                raise ValueError(
+                    f"in_adj[{u}] contains out-of-range node id {nb} (n_count={n_count})"
+                )
+    if n_count == 0:
+        return [], []
 
     def _bfs_hops(adj_list: Sequence[Sequence[int]]) -> dict[int, int]:
         dist: dict[int, int] = {}
@@ -183,12 +240,22 @@ def compute_bowtie_watershed(
     Each edge dict in ``edges`` must carry integer endpoints ``"f"`` (caller/importer)
     and ``"t"`` (dependency/target). As a side effect matching the atlas dataset format,
     each edge dict is annotated in place with ``"cyc"`` (``1`` when both endpoints belong
-    to the same multi-node SCC, else ``0``).
+    to the same multi-node SCC, else ``0``). Parallel duplicate edges are deduplicated
+    for adjacency scoring and ``cycleEdgeCount``.
     """
     if n_count < 0:
         raise ValueError(f"n_count must be non-negative, got {n_count}")
     if len(locs) != n_count:
         raise ValueError(f"locs length {len(locs)} must match n_count {n_count}")
+
+    endpoints: list[tuple[int, int]] = []
+    for e in edges:
+        u = int(e["f"])
+        v = int(e["t"])
+        if u < 0 or u >= n_count or v < 0 or v >= n_count:
+            raise ValueError(f"Edge endpoint out of range [0, {n_count}): ({u}, {v})")
+        endpoints.append((u, v))
+
     if n_count == 0:
         return {
             "layers": [],
@@ -204,10 +271,10 @@ def compute_bowtie_watershed(
 
     out_adj: list[list[int]] = [[] for _ in range(n_count)]
     in_adj: list[list[int]] = [[] for _ in range(n_count)]
-    for e in edges:
-        u = int(e["f"])
-        v = int(e["t"])
-        if u != v:
+    seen_pairs: set[tuple[int, int]] = set()
+    for u, v in endpoints:
+        if u != v and (u, v) not in seen_pairs:
+            seen_pairs.add((u, v))
             out_adj[u].append(v)
             in_adj[v].append(u)
 
@@ -221,13 +288,15 @@ def compute_bowtie_watershed(
     n_scc = len(sccs)
     comp_out: list[set[int]] = [set() for _ in range(n_scc)]
     comp_in: list[set[int]] = [set() for _ in range(n_scc)]
+    seen_cycle_pairs: set[tuple[int, int]] = set()
     cycle_edge_count = 0
-    for e in edges:
-        cu = scc_of[int(e["f"])]
-        cv = scc_of[int(e["t"])]
+    for e, (u, v) in zip(edges, endpoints, strict=True):
+        cu = scc_of[u]
+        cv = scc_of[v]
         if cu == cv:
             e["cyc"] = 1 if scc_size[cu] > 1 else 0
-            if e["cyc"]:
+            if e["cyc"] and (u, v) not in seen_cycle_pairs:
+                seen_cycle_pairs.add((u, v))
                 cycle_edge_count += 1
         else:
             e["cyc"] = 0
