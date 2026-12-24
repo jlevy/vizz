@@ -1,9 +1,10 @@
 // Barrel TypeScript definitions for @vizz/web-kit.
-// Re-exports all six standalone zero-dependency visualization modules and key types.
+// Re-exports all seven standalone zero-dependency visualization modules and key types.
 
 import VizDoc from "./vizdoc.js";
 import VizCanvas from "./viz_canvas.js";
 import AtlasShell from "./atlas_shell.js";
+import PlateRegistry from "./plate_registry.js";
 import CodeRiver from "./code_river.js";
 import TooltipDock from "./tooltip_dock.js";
 import CanvasMotion from "./canvas_motion.js";
@@ -12,6 +13,7 @@ export {
   VizDoc,
   VizCanvas,
   AtlasShell,
+  PlateRegistry,
   CodeRiver,
   TooltipDock,
   CanvasMotion,
@@ -145,10 +147,24 @@ export type {
   StageCompositor,
 } from "./canvas_motion.js";
 
+export type {
+  PlateRegistryModule,
+  PlateMaturity,
+  InvalidateScope,
+  PlateDimensions,
+  PlateDefinition,
+  PlateRegistryInstance,
+  PlateRendererOptions,
+  PlateRendererStats,
+  PlateRenderResult,
+  PlateRenderer,
+} from "./plate_registry.js";
+
 export interface WebKitModule {
   VizDoc: typeof VizDoc;
   VizCanvas: typeof VizCanvas;
   AtlasShell: typeof AtlasShell;
+  PlateRegistry: typeof PlateRegistry;
   CodeRiver: typeof CodeRiver;
   TooltipDock: typeof TooltipDock;
   CanvasMotion: typeof CanvasMotion;

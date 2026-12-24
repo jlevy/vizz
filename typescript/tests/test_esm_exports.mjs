@@ -18,6 +18,7 @@ const MODULES = [
   { name: "VizDoc", file: "vizdoc", subpath: "@vizz/web-kit/vizdoc" },
   { name: "VizCanvas", file: "viz_canvas", subpath: "@vizz/web-kit/viz-canvas" },
   { name: "AtlasShell", file: "atlas_shell", subpath: "@vizz/web-kit/atlas-shell" },
+  { name: "PlateRegistry", file: "plate_registry", subpath: "@vizz/web-kit/plate-registry" },
   { name: "CodeRiver", file: "code_river", subpath: "@vizz/web-kit/code-river" },
   { name: "TooltipDock", file: "tooltip_dock", subpath: "@vizz/web-kit/tooltip-dock" },
   { name: "CanvasMotion", file: "canvas_motion", subpath: "@vizz/web-kit/canvas-motion" },
@@ -62,7 +63,7 @@ test("every .mjs facade has exact 1:1 named export key and reference parity with
   }
 });
 
-test("index.mjs barrel exposes all six modules as named and default exports with exact identity", async () => {
+test("index.mjs barrel exposes all seven modules as named and default exports with exact identity", async () => {
   const barrel = await import("../src/index.mjs");
   const expectedNames = MODULES.map((m) => m.name).sort();
   const actualNamed = Object.keys(barrel)
