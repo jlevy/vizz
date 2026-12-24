@@ -30,7 +30,7 @@ from typing import Any
 from vizz.atomic_write import write_text_atomic
 from vizz.git_history import safe_git_prefix as _safe_git_prefix
 from vizz.git_history import sanitized_git_env
-from vizz.graph_analysis import tarjan_scc
+from vizz.graph_analysis import compute_condensation_layers, tarjan_scc
 
 # 6 Macro Mathematical Continents grouping all 32 Mathlib domains + companions
 CONTINENTS: list[dict[str, Any]] = [
@@ -918,22 +918,7 @@ def extract_mathlib4(repo_root: Path, out_json: Path, max_embed_files: int = 180
                     scc_out[cu].add(cv)
                     scc_in[cv].add(cu)
 
-        scc_rem = [len(scc_out[c]) for c in range(n_scc)]
-        sq = [c for c in range(n_scc) if scc_rem[c] == 0]
-        scc_topo: list[int] = []
-        scc_depth = [0] * n_scc
-        sqi = 0
-        while sqi < len(sq):
-            c = sq[sqi]
-            sqi += 1
-            scc_topo.append(c)
-            dc = scc_depth[c] + 1
-            for cu in scc_in[c]:
-                if dc > scc_depth[cu]:
-                    scc_depth[cu] = dc
-                scc_rem[cu] -= 1
-                if scc_rem[cu] == 0:
-                    sq.append(cu)
+        scc_depth, scc_topo = compute_condensation_layers(n_scc, scc_out, scc_in)
 
         for u in range(n_files):
             depth[u] = scc_depth[scc_of[u]]

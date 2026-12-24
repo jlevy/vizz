@@ -72,12 +72,12 @@ python-lint:
 
 python-typecheck:
 	$(UV) run --project $(PYTHON_DIR) --locked basedpyright --project $(PYTHON_DIR)/pyproject.toml
-	$(UV) run --project $(PYTHON_DIR) --locked basedpyright --project $(PYTHON_DIR)/pyproject.toml $(PYTHON_DIR)/hatch_build.py devtools
+	$(UV) run --project $(PYTHON_DIR) --locked --all-groups basedpyright --project $(PYTHON_DIR)/pyproject.toml $(PYTHON_DIR)/hatch_build.py devtools
 
 python-lint-check: python-fmt-check python-lint python-typecheck
 
 python-test:
-	$(UV) run --project $(PYTHON_DIR) --locked pytest $(PYTHON_DIR)/tests
+	$(UV) run --project $(PYTHON_DIR) --locked --all-groups pytest $(PYTHON_DIR)/tests
 
 python-check:
 	$(UV) lock --project $(PYTHON_DIR) --check
@@ -91,7 +91,7 @@ python-build:
 	rm -f $(DIST_DIR)/.gitignore
 
 python-verify-package: python-build
-	$(UV) run --project $(PYTHON_DIR) --locked python devtools/verify_package.py --dist-dir $(DIST_DIR)
+	$(UV) run --project $(PYTHON_DIR) --no-sync python devtools/verify_package.py --dist-dir $(DIST_DIR)
 
 # ---- TypeScript / JavaScript targets ----
 
