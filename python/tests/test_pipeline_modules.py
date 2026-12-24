@@ -393,12 +393,19 @@ def test_collect_git_history_under_c_locale_preserves_unicode(tmp_path: Path) ->
             "PYTHONCOERCECLOCALE": "0",
         }
     )
+    # Keep the `-c` script pure ASCII and reconstruct OS-native paths via os.fsdecode() so
+    # Linux C-locale (`PYTHONCOERCECLOCALE=0`, ascii+surrogateescape) handles Unicode paths
+    # identically to how Python obtains them from sys.argv / Path.iterdir() at runtime.
+    repo_hex = os.fsencode(repo).hex()
+    subdir_hex = os.fsencode(subdir).hex()
     script = (
-        "import json\n"
+        "import json, os\n"
         "from pathlib import Path\n"
         "from vizz.git_history import collect_git_history\n"
-        f"root_h = collect_git_history(Path({str(repo)!r}))\n"
-        f"sub_h = collect_git_history(Path({str(subdir)!r}))\n"
+        f"repo = Path(os.fsdecode(bytes.fromhex({repo_hex!r})))\n"
+        f"subdir = Path(os.fsdecode(bytes.fromhex({subdir_hex!r})))\n"
+        "root_h = collect_git_history(repo)\n"
+        "sub_h = collect_git_history(subdir)\n"
         "print(json.dumps({'root': sorted(root_h), 'sub': sorted(sub_h)}, ensure_ascii=True))\n"
     )
     proc = subprocess.run(
@@ -406,9 +413,12 @@ def test_collect_git_history_under_c_locale_preserves_unicode(tmp_path: Path) ->
         env=c_env,
         capture_output=True,
         text=True,
-        check=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
         timeout=30,
     )
+    assert proc.returncode == 0, f"C-locale subprocess failed: {proc.stderr}"
     parsed = json.loads(proc.stdout)
     assert parsed["root"] == ["pkg/日本語/αβγ.py"]
     assert parsed["sub"] == ["αβγ.py"]
