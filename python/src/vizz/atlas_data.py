@@ -50,6 +50,7 @@ REPO_ROOT = Path.cwd()
 CODE_KIND_MAP = {
     "struct": 0,
     "enum": 0,
+    "union": 0,
     "trait": 0,
     "interface": 0,
     "class": 0,
