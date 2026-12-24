@@ -54,7 +54,7 @@
 }
 
 .mb-vizz-atlas-path {
-  font-family: var(--font-sans, system-ui, sans-serif);
+  font-family: var(--font-sans, "Source Sans 3 Variable", system-ui, sans-serif);
   font-size: 12px;
   color: var(--text-muted, #64748b);
   overflow: hidden;
@@ -189,6 +189,8 @@
   overflow: hidden;
 }
 
+/* Identity-preserving OKLCH hover color is applied via JS computeHoverColor(), so no
+ * CSS brightness/saturate filter is layered on top here (avoiding double-darkening). */
 .mb-vizz-atlas-dist-seg {
   appearance: none;
   border: 0;
@@ -196,13 +198,8 @@
   min-width: 3px;
   cursor: pointer;
   transition:
-    filter var(--viz-hover-duration, 120ms) var(--viz-hover-ease, ease),
     opacity var(--viz-hover-duration, 120ms) var(--viz-hover-ease, ease),
     background-color var(--viz-hover-duration, 120ms) var(--viz-hover-ease, ease);
-}
-
-.mb-vizz-atlas-dist-seg:hover {
-  filter: var(--viz-data-mark-hover-filter, brightness(0.7) saturate(1.35));
 }
 
 .mb-vizz-atlas-dist-seg.is-dim {
@@ -481,6 +478,26 @@
   display: block;
 }
 
+.mb-vizz-atlas-preview-ribbon .vz-ribbon-hover-tag {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  pointer-events: none;
+  padding: 2px 6px;
+  background: var(--surface-raised, #ffffff);
+  border: 1px solid var(--border, #cbd5e1);
+  border-radius: 3px;
+  color: var(--text, #121212);
+  font-family: var(--font-mono, ui-monospace, Menlo, monospace);
+  font-size: 11px;
+  opacity: 0;
+  transition: opacity var(--transition-fast, 150ms ease);
+}
+
+.mb-vizz-atlas-preview-ribbon .vz-ribbon-hover-tag.is-vis {
+  opacity: 1;
+}
+
 .mb-vizz-atlas-fallback-pre {
   margin: 0;
   padding: 10px 12px;
@@ -491,10 +508,6 @@
   font-family: var(--font-mono, ui-monospace, Menlo, monospace);
   font-size: 11.5px;
   line-height: 1.45;
-}
-
-.mb-vizz-atlas-doc-excerpt {
-  font-family: var(--font-serif, "KPress Quotes", "PT Serif", Georgia, serif);
 }
 
 /* ── Calm 2-Slot Stage-Docked Hover Tooltip (VizCanvas .ht-* markup) ───── */
@@ -514,71 +527,141 @@
   pointer-events: none;
   opacity: 0;
   visibility: hidden;
+  will-change: transform, opacity;
   transition:
     opacity var(--viz-hover-duration, 120ms) var(--viz-hover-ease, ease),
-    transform var(--motion-reveal, 180ms cubic-bezier(0.2, 0, 0, 1));
+    transform var(--motion-reveal, 180ms cubic-bezier(0.2, 0, 0, 1)),
+    border-color var(--transition-fast, 150ms ease),
+    box-shadow var(--transition-fast, 150ms ease),
+    visibility 0s linear var(--viz-hover-duration, 120ms);
 }
 
 .mb-vizz-atlas-tooltip.is-vis {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
+  transition:
+    opacity var(--viz-hover-duration, 120ms) var(--viz-hover-ease, ease),
+    transform var(--motion-reveal, 180ms cubic-bezier(0.2, 0, 0, 1)),
+    border-color var(--transition-fast, 150ms ease),
+    box-shadow var(--transition-fast, 150ms ease),
+    visibility 0s linear 0s;
+}
+
+.mb-vizz-atlas-tooltip.is-pinned {
+  border-color: var(--accent, #1474b8);
+  box-shadow: var(--shadow-pinned, 0 6px 20px rgba(0, 0, 0, 0.2));
+}
+
+/* Initial dock snap suppresses transform transition so tooltip never flies from (0, 0). */
+.mb-vizz-atlas-tooltip.is-snap {
+  transition:
+    opacity var(--viz-hover-duration, 120ms) var(--viz-hover-ease, ease),
+    visibility 0s linear 0s;
 }
 
 .mb-vizz-atlas-tooltip .ht-title {
-  font-size: 12.5px;
+  font-family: var(--font-sans, "Source Sans 3 Variable", system-ui, sans-serif);
+  font-size: 13px;
   font-weight: 700;
   color: var(--text, #121212);
+  margin-bottom: 2px;
 }
 
 .mb-vizz-atlas-tooltip .ht-path {
+  font-family: var(--font-sans, "Source Sans 3 Variable", system-ui, sans-serif);
   font-size: 11px;
   color: var(--text-muted, #64748b);
-  margin-top: 2px;
-  word-break: break-all;
+  margin-bottom: 6px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
-.mb-vizz-atlas-tooltip .ht-badges {
+.mb-vizz-atlas-tooltip .ht-path:empty {
+  display: none;
+}
+
+.mb-vizz-atlas-tooltip .ht-meta {
+  font-size: 12px;
+  color: var(--text-sec, #384252);
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+.mb-vizz-atlas-tooltip .ht-fam-row {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 6px;
+  gap: 6px;
+  margin-bottom: 6px;
 }
 
-.mb-vizz-atlas-tooltip .ht-badge {
-  font-size: 10.5px;
-  font-weight: 600;
+.mb-vizz-atlas-tooltip .ht-status-chip {
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
   padding: 1px 6px;
-  background: var(--surface-raised, #f8fafc);
-  border: 1px solid var(--border, #cbd5e1);
   border-radius: 3px;
+  border: 1px solid var(--border, #cbd5e1);
+  background: var(--surface-raised, #f8fafc);
+  color: var(--text-sec, #384252);
+}
+
+.mb-vizz-atlas-tooltip .ht-status-chip.is-danger {
+  color: var(--danger, #dc2828);
+  border-color: color-mix(in srgb, var(--danger, #dc2828) 48%, var(--border, #cbd5e1));
+  background: color-mix(in srgb, var(--danger, #dc2828) 10%, var(--surface, #ffffff));
+}
+
+.mb-vizz-atlas-tooltip .ht-status-chip.is-warn {
+  color: var(--warn, #db7706);
+  border-color: color-mix(in srgb, var(--warn, #db7706) 48%, var(--border, #cbd5e1));
+}
+
+.mb-vizz-atlas-tooltip .ht-status-chip.is-accent {
+  color: var(--accent, #1474b8);
+  border-color: color-mix(in srgb, var(--accent, #1474b8) 48%, var(--border, #cbd5e1));
 }
 
 .mb-vizz-atlas-tooltip .ht-kpis {
-  display: flex;
-  gap: 10px;
-  margin-top: 6px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  margin: 0 0 7px;
 }
 
 .mb-vizz-atlas-tooltip .ht-kpi {
-  display: flex;
-  flex-direction: column;
+  background: var(--surface-raised, #f8fafc);
+  border: 1px solid var(--border, #cbd5e1);
+  padding: 4px 5px;
+  text-align: left;
 }
 
-.mb-vizz-atlas-tooltip .ht-kpi-l {
-  font-size: 10px;
-  color: var(--text-muted, #64748b);
-}
-
-.mb-vizz-atlas-tooltip .ht-kpi-v {
-  font-size: 12px;
+.mb-vizz-atlas-tooltip .ht-kpi strong {
+  display: block;
+  font-size: 13px;
+  line-height: 1.15;
   font-weight: 700;
+  color: var(--text, #121212);
+  font-variant-numeric: tabular-nums;
 }
 
-.mb-vizz-atlas-tooltip .ht-note {
-  margin-top: 6px;
-  font-size: 11px;
+.mb-vizz-atlas-tooltip .ht-kpi span {
+  display: block;
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted, #64748b);
+  margin-top: 1px;
+}
+
+.mb-vizz-atlas-tooltip .ht-secondary {
+  font-size: 11.5px;
   color: var(--text-sec, #384252);
+  line-height: 1.48;
 }
 
 /* ── Local Empty & Error States ────────────────────────────────────────── */
@@ -618,7 +701,10 @@
   .mb-vizz-atlas-file-swatch,
   .mb-vizz-atlas-loc-fill,
   .mb-vizz-atlas-preview-close,
-  .mb-vizz-atlas-tooltip {
+  .mb-vizz-atlas-preview-ribbon .vz-ribbon-hover-tag,
+  .mb-vizz-atlas-tooltip,
+  .mb-vizz-atlas-tooltip.is-vis,
+  .mb-vizz-atlas-tooltip.is-snap {
     transition: none;
   }
 }

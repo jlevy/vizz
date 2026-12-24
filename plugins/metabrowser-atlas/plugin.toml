@@ -6,7 +6,9 @@ sdk_version = "0.8"
 description = "Multi-scale repository and Lean 4 visualization atlas backed by vizz, fdu, and VizDoc."
 entry = "index.js"
 styles = "styles.css"
-requires = ["vizdoc"]
+# Standalone bundling model: all six runtime libraries are co-located via extra_scripts
+# so vizz-atlas installs cleanly without requiring a separate vizdoc plugin (avoiding
+# duplicate vizdoc.js execution when both plugins are present).
 extra_scripts = [
   "vizdoc.js",
   "viz_canvas.js",
@@ -42,10 +44,10 @@ container_class = "content-body mb-vizz-atlas-host"
 
 [[data_hook]]
 route = "dataset"
-sidekick = "sidekick:build_directory_atlas_payload"
+sidekick = "sidekick:handle_dataset_request"
 methods = ["GET"]
 
 [[data_hook]]
 route = "file"
-sidekick = "sidekick:read_plugin_file"
+sidekick = "sidekick:handle_file_request"
 methods = ["GET"]

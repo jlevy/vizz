@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -137,6 +138,9 @@ function makeEl(tag) {
     setAttribute(k, v) {
       this.attrs[k] = String(v);
     },
+    removeAttribute(k) {
+      delete this.attrs[k];
+    },
     appendChild(child) {
       if (child.parentNode) child.parentNode.removeChild(child);
       child.parentNode = this;
@@ -219,6 +223,7 @@ function createFakeDoc(theme = "light", cssTokens = {}) {
   const defaultView = {
     innerWidth: 1280,
     innerHeight: 800,
+    devicePixelRatio: 1,
     addEventListener(type, fn) {
       if (!winListeners.has(type)) winListeners.set(type, new Set());
       winListeners.get(type).add(fn);
@@ -226,6 +231,14 @@ function createFakeDoc(theme = "light", cssTokens = {}) {
     removeEventListener(type, fn) {
       const set = winListeners.get(type);
       if (set) set.delete(fn);
+    },
+    dispatch(type, ev = {}) {
+      const set = winListeners.get(type);
+      if (!set) return;
+      for (const fn of Array.from(set)) fn(ev);
+    },
+    listenerCount(type) {
+      return winListeners.has(type) ? winListeners.get(type).size : 0;
     },
     getComputedStyle() {
       return {
@@ -1164,4 +1177,592 @@ test("renderOverviewBar and renderDirectoryMap filter by file-type family and se
   mapHandle.dispose();
   assert.equal(overviewContainer.children.length, 0);
   assert.equal(mapContainer.children.length, 0);
+});
+
+// ── 14. P1.2: Host Theme Non-Mutation, OKLCH Normalization & refreshTheme() ──
+
+test("with AtlasShell loaded, mount never mutates host data-theme and refreshTheme() switches Light -> Dark including open VizDoc ribbon", async () => {
+  const oklchTokens = {
+    light: {
+      "--surface": "oklch(0.99 0.005 240)",
+      "--accent": "oklch(0.55 0.14 245)",
+    },
+    dark: {
+      "--surface": "oklch(0.24 0.02 260)",
+      "--accent": "oklch(0.75 0.12 245)",
+    },
+  };
+  const doc = createFakeDoc("", oklchTokens);
+
+  let ribbonThemeUpdates = [];
+  const wrappedVizDoc = {
+    ...VizDoc,
+    mountTileRibbon(container, opts) {
+      const inner = VizDoc.mountTileRibbon(container, opts);
+      return {
+        ...inner,
+        setTheme(nextTheme) {
+          ribbonThemeUpdates.push(nextTheme);
+          return inner.setTheme(nextTheme);
+        },
+      };
+    },
+  };
+
+  await withMockBrowserEnv(
+    {
+      doc,
+      withGlobals: {
+        AtlasShell,
+        VizCanvas,
+        TooltipDock,
+        VizDoc: wrappedVizDoc,
+      },
+    },
+    async () => {
+      const views = new Map();
+      registerVizzAtlasPlugin({ registerView: (k, id, def) => views.set(`${k}:${id}`, def) });
+      const view = views.get("directory:vizz-atlas");
+
+      const container = makeEl("div");
+      const handle = view.render(container, {
+        doc,
+        path: "theme-repo",
+        loadDataset: async () => samplePayload(),
+        loadText: async () => "# Theme Test\n\nBody.\n",
+      });
+      await handle.ready;
+
+      // Host documentElement.dataset.theme MUST remain untouched (still undefined!)
+      assert.equal(doc.documentElement.dataset.theme, undefined);
+      assert.equal(doc.documentElement.getAttribute("data-theme"), null);
+
+      // readHostTheme normalizes OKLCH CSS tokens to strict #rrggbb hex via VizCanvas.oklchToHex
+      const lightHost = readHostTheme(doc);
+      assert.equal(lightHost.isDark, false);
+      assert.match(lightHost.surface, /^#[0-9a-f]{6}$/);
+      assert.equal(lightHost.accent, VizCanvas.oklchToHex(0.55, 0.14, 245));
+
+      const lightRustRow = collectNodes(
+        handle.root,
+        (n) => n.className === "mb-vizz-atlas-file-row" && n.getAttribute("data-family") === "rust"
+      )[0];
+      const lightSwatch = collectNodes(
+        lightRustRow,
+        (n) => n.className === "mb-vizz-atlas-file-swatch"
+      )[0];
+      assert.equal(lightSwatch.style.backgroundColor, "#c86d3b");
+
+      // Open a VizDoc preview before toggling theme
+      await handle.openFile("docs/README.md");
+      assert.equal(ribbonThemeUpdates.length, 0);
+
+      // Host toggles to dark theme and calls refreshTheme()
+      doc.documentElement.setAttribute("data-theme", "dark");
+      handle.refreshTheme();
+
+      const darkRustRow = collectNodes(
+        handle.root,
+        (n) => n.className === "mb-vizz-atlas-file-row" && n.getAttribute("data-family") === "rust"
+      )[0];
+      const darkSwatch = collectNodes(
+        darkRustRow,
+        (n) => n.className === "mb-vizz-atlas-file-swatch"
+      )[0];
+      assert.equal(darkSwatch.style.backgroundColor, "#ea9c6c", "swatch must repaint to dark palette");
+
+      // Already-open VizDoc TileRibbon received setTheme(darkTheme)
+      assert.equal(ribbonThemeUpdates.length, 1);
+      assert.equal(ribbonThemeUpdates[0].isDark, true);
+      assert.equal(ribbonThemeUpdates[0].accent, VizCanvas.oklchToHex(0.75, 0.12, 245));
+
+      // Hovering in Dark mode uses dark badge color (#ea9c6c), not light (#c86d3b)
+      darkRustRow.dispatch("pointerenter", { clientX: 60, clientY: 80 });
+      const ttMeta = collectNodes(handle.root, (n) => n.className === "ht-meta")[0];
+      assert.ok(ttMeta.innerHTML.includes("#ea9c6c"), "tooltip badge must use dark color in Dark mode");
+      assert.ok(!ttMeta.innerHTML.includes("#c86d3b"), "light badge color must not leak in Dark mode");
+
+      handle.dispose();
+    }
+  );
+});
+
+// ── 15. P1.3: Preview Async Ordering Races & Zero GPU Leak on Close / Switch ─
+
+test("closePreview(), dataset switch, and rapid file clicks prevent stale previews and leak zero VizDoc GPU bytes", async () => {
+  await withMockBrowserEnv({ withGlobals: { VizDoc, AtlasShell, VizCanvas } }, async () => {
+    const views = new Map();
+    registerVizzAtlasPlugin({ registerView: (k, id, def) => views.set(`${k}:${id}`, def) });
+    const view = views.get("directory:vizz-atlas");
+
+    // Case A: openFile -> closePreview -> late loadText resolution leaks 0 GPU bytes
+    let resolveSlowA;
+    let signalA = null;
+    const containerA = makeEl("div");
+    const handleA = view.render(containerA, {
+      path: "race-close",
+      loadDataset: async () => samplePayload(),
+      loadText: (_p, opts) => {
+        signalA = opts?.signal || null;
+        return new Promise((resolve) => {
+          resolveSlowA = resolve;
+        });
+      },
+    });
+    await handleA.ready;
+
+    const openPromiseA = handleA.openFile("src/core/engine.rs");
+    const closeBtn = collectNodes(handleA.root, (n) => n.className === "mb-vizz-atlas-preview-close")[0];
+    closeBtn.dispatch("click");
+    assert.equal(signalA.aborted, true, "closePreview() must abort in-flight file fetch");
+
+    resolveSlowA("pub fn late_resolve() {}\n".repeat(40));
+    await openPromiseA;
+
+    const previewPaneA = collectNodes(handleA.root, (n) => n.className === "mb-vizz-atlas-preview")[0];
+    const previewBodyA = collectNodes(handleA.root, (n) => n.className === "mb-vizz-atlas-preview-ribbon")[0];
+    assert.equal(previewPaneA.classList.contains("is-open"), false);
+    assert.equal(previewBodyA.children.length, 0, "previewBody must stay empty after closePreview()");
+    assert.equal(
+      handleA.getState().vizDocBudgetBytes,
+      0,
+      "late resolution after closePreview() must allocate ZERO GPU bytes"
+    );
+    handleA.dispose();
+
+    // Case B: openFile -> setDataset -> late loadText resolution leaks 0 GPU bytes
+    let resolveSlowB;
+    const containerB = makeEl("div");
+    const handleB = view.render(containerB, {
+      path: "race-dataset",
+      loadDataset: async () => samplePayload(),
+      loadText: () =>
+        new Promise((resolve) => {
+          resolveSlowB = resolve;
+        }),
+    });
+    await handleB.ready;
+
+    const openPromiseB = handleB.openFile("src/core/engine.rs");
+    handleB.setDataset("lean_full");
+    resolveSlowB("pub fn stale_dataset_file() {}\n".repeat(40));
+    await openPromiseB;
+
+    assert.equal(handleB.getState().activeDatasetId, "lean_full");
+    assert.equal(handleB.getState().previewOpen, false);
+    assert.equal(
+      handleB.getState().vizDocBudgetBytes,
+      0,
+      "late resolution after dataset switch must allocate ZERO GPU bytes"
+    );
+    handleB.dispose();
+
+    // Case C: rapid file clicks (slow A then fast B); B finishes first, late A must not overwrite B
+    const resolvers = new Map();
+    const signals = new Map();
+    const containerC = makeEl("div");
+    const handleC = view.render(containerC, {
+      path: "race-rapid",
+      loadDataset: async () => samplePayload(),
+      loadText: (p, opts) => {
+        signals.set(p, opts?.signal || null);
+        return new Promise((resolve) => {
+          resolvers.set(p, resolve);
+        });
+      },
+    });
+    await handleC.ready;
+
+    const pSlow = handleC.openFile("src/core/engine.rs");
+    const pFast = handleC.openFile("src/core/cli.py");
+    assert.equal(signals.get("src/core/engine.rs").aborted, true, "superseded click must abort file A");
+    assert.equal(signals.get("src/core/cli.py").aborted, false);
+
+    resolvers.get("src/core/cli.py")("def fast_winner():\n    return 42\n");
+    await pFast;
+    const titleElC = collectNodes(handleC.root, (n) => n.className === "mb-vizz-atlas-preview-title")[0];
+    assert.equal(titleElC.textContent, "src/core/cli.py");
+
+    resolvers.get("src/core/engine.rs")("pub fn slow_loser() {}\n");
+    await pSlow;
+    assert.equal(titleElC.textContent, "src/core/cli.py", "stale slower load must not overwrite newer file");
+    handleC.dispose();
+  });
+});
+
+// ── 16. P1.4: cancelPending() Aborts fileApiBase fetch() & Blocks Post-Cancel Timers ─
+
+test("cancelPending() aborts live fileApiBase fetch(), prevents fallback fetch, and blocks post-cancel timers", async () => {
+  const savedSetTimeout = globalThis.setTimeout;
+  const savedClearTimeout = globalThis.clearTimeout;
+  let timersArmed = 0;
+
+  await withMockBrowserEnv(
+    { withGlobals: { AtlasShell, VizCanvas, TooltipDock } },
+    async () => {
+      const views = new Map();
+      registerVizzAtlasPlugin({ registerView: (k, id, def) => views.set(`${k}:${id}`, def) });
+      const view = views.get("directory:vizz-atlas");
+
+      // Case A: live fileApiBase fetch receives AbortSignal + same-origin credentials and is aborted on cancelPending()
+      let fetchCalls = 0;
+      let capturedFetchInit = null;
+      let resolveFetch;
+      const containerA = makeEl("div");
+      const handleA = view.render(containerA, {
+        path: "live-api-repo",
+        fileApiBase: "/api/plugin/vizz-atlas",
+        loadDataset: async () => samplePayload(),
+        fetch: (_url, init) => {
+          fetchCalls++;
+          capturedFetchInit = init;
+          return new Promise((resolve) => {
+            resolveFetch = resolve;
+          });
+        },
+      });
+      await handleA.ready;
+
+      const openP = handleA.openFile("src/core/engine.rs");
+      assert.equal(fetchCalls, 1);
+      assert.ok(capturedFetchInit && capturedFetchInit.signal, "live fetch must pass AbortSignal");
+      assert.equal(capturedFetchInit.credentials, "same-origin");
+      assert.equal(capturedFetchInit.signal.aborted, false);
+
+      handleA.cancelPending();
+      assert.equal(capturedFetchInit.signal.aborted, true, "cancelPending() must abort live fetch");
+      resolveFetch({ ok: true, text: async () => "late body" });
+      await openP;
+      handleA.dispose();
+
+      // Case B: when both loadText and fileApiBase are configured, aborting loadText via cancelPending()
+      // must NEVER fall through to fire a fresh live fetch()!
+      let fallbackFetchCount = 0;
+      let rejectCustom;
+      const containerB = makeEl("div");
+      const handleB = view.render(containerB, {
+        path: "dual-loader-repo",
+        fileApiBase: "/api/plugin/vizz-atlas",
+        loadDataset: async () => samplePayload(),
+        loadText: () =>
+          new Promise((_res, rej) => {
+            rejectCustom = rej;
+          }),
+        fetch: async () => {
+          fallbackFetchCount++;
+          return { ok: true, text: async () => "should not fire" };
+        },
+      });
+      await handleB.ready;
+
+      const openP2 = handleB.openFile("src/core/engine.rs");
+      handleB.cancelPending();
+      rejectCustom(new Error("AbortError"));
+      await openP2;
+      assert.equal(
+        fallbackFetchCount,
+        0,
+        "cancelPending() must prevent ContentLoader from falling through to fileApiBase fetch()"
+      );
+      handleB.dispose();
+
+      // Case C: post-cancel pointerleave / click / filter interactions arm ZERO new setTimeout timers
+      const containerC = makeEl("div");
+      const handleC = view.render(containerC, {
+        path: "post-cancel-timers",
+        loadDataset: async () => samplePayload(),
+      });
+      await handleC.ready;
+
+      const rustRow = collectNodes(
+        handleC.root,
+        (n) => n.className === "mb-vizz-atlas-file-row" && n.getAttribute("data-family") === "rust"
+      )[0];
+      rustRow.dispatch("pointerenter", { clientX: 50, clientY: 50 });
+
+      handleC.cancelPending();
+
+      try {
+        globalThis.setTimeout = (...args) => {
+          timersArmed++;
+          return savedSetTimeout(...args);
+        };
+        globalThis.clearTimeout = savedClearTimeout;
+
+        rustRow.dispatch("pointerleave");
+        const tooltip = collectNodes(handleC.root, (n) => n.className === "mb-vizz-atlas-tooltip")[0];
+        tooltip.dispatch("mouseleave");
+        const rustPill = collectNodes(
+          handleC.root,
+          (n) => n.className === "mb-vizz-atlas-pill" && n.getAttribute("data-family") === "rust"
+        )[0];
+        rustPill.dispatch("click");
+        const closeBtn = collectNodes(handleC.root, (n) => n.className === "mb-vizz-atlas-preview-close")[0];
+        closeBtn.dispatch("click");
+
+        assert.equal(timersArmed, 0, "no setTimeout timers may be armed after cancelPending()");
+      } finally {
+        globalThis.setTimeout = savedSetTimeout;
+        globalThis.clearTimeout = savedClearTimeout;
+      }
+
+      handleC.dispose();
+    }
+  );
+});
+
+// ── 17. P2.8: Prototype Keys, Frozen Tooltip Preservation & Switch Cleanup ───
+
+test("createAtlasViewModel resists Object.prototype key collisions and docked tooltips respect freeze and dataset switch", async () => {
+  // 1. Prototype-key collision safety
+  const protoPayload = {
+    root: "proto-repo",
+    datasets: {
+      toString: {
+        id: "toString",
+        files: [
+          {
+            i: 0,
+            n: "weird.rs",
+            p: "src/weird.rs",
+            g: "__proto__",
+            cat: "toString",
+            fam: "__proto__",
+            loc: 25,
+            sc: 1,
+            l: 0,
+          },
+          {
+            i: 1,
+            n: "ctor.rs",
+            p: "src/ctor.rs",
+            g: "constructor",
+            cat: "constructor",
+            fam: "constructor",
+            loc: 15,
+            sc: 1,
+            l: 0,
+          },
+        ],
+        edges: [],
+      },
+    },
+  };
+  const vm = createAtlasViewModel(protoPayload, "toString");
+  assert.equal(vm.ok, true);
+  assert.equal(vm.activeDatasetId, "toString");
+  assert.equal(vm.stats.cats.toString, 1, "cat:'toString' must accumulate numerically, not concatenate Function.toString");
+  assert.equal(vm.stats.cats.constructor, 1);
+  assert.equal(Object.getPrototypeOf(vm.stats.cats), null);
+  assert.equal(vm.files[0].colorLight, "#64748b");
+  assert.equal(vm.groups.length, 2);
+
+  // 2. Frozen tooltip preservation while panelHovered / pinned, and hide on dataset switch
+  await withMockBrowserEnv(
+    { withGlobals: { VizCanvas, TooltipDock, AtlasShell } },
+    async () => {
+      const views = new Map();
+      registerVizzAtlasPlugin({ registerView: (k, id, def) => views.set(`${k}:${id}`, def) });
+      const view = views.get("directory:vizz-atlas");
+
+      const container = makeEl("div");
+      const handle = view.render(container, {
+        path: "tooltip-freeze-repo",
+        loadDataset: async () => samplePayload(),
+      });
+      await handle.ready;
+
+      const rows = collectNodes(handle.root, (n) => n.className === "mb-vizz-atlas-file-row");
+      assert.equal(rows.length, 3);
+      const tooltip = collectNodes(handle.root, (n) => n.className === "mb-vizz-atlas-tooltip")[0];
+      const ttTitle = collectNodes(tooltip, (n) => n.className === "ht-title")[0];
+
+      // Hover first file (engine.rs)
+      rows[0].dispatch("pointerenter", { clientX: 60, clientY: 60 });
+      assert.equal(ttTitle.textContent, "engine.rs");
+      assert.ok(tooltip.classList.contains("is-vis"));
+
+      // Enter tooltip panel -> freezes content against stray hovers on row 1 (cli.py)
+      tooltip.dispatch("mouseenter");
+      rows[1].dispatch("pointerenter", { clientX: 80, clientY: 90 });
+      assert.equal(
+        ttTitle.textContent,
+        "engine.rs",
+        "stray hover while panelHovered must NOT overwrite frozen tooltip text"
+      );
+
+      // Switching dataset must hide the active tooltip cleanly
+      handle.setDataset("lean_full");
+      assert.equal(
+        tooltip.classList.contains("is-vis"),
+        false,
+        "dataset switch must hide previous dataset's tooltip"
+      );
+
+      handle.dispose();
+    }
+  );
+});
+
+// ── 18. P2.9: Incoming Staged-Handoff Preserves Outgoing Sibling Before ready ─
+
+test("staged handoff: incoming render() appends root without destroying outgoing sibling before ready", async () => {
+  await withMockBrowserEnv({}, async () => {
+    const views = new Map();
+    registerVizzAtlasPlugin({ registerView: (k, id, def) => views.set(`${k}:${id}`, def) });
+    const view = views.get("directory:vizz-atlas");
+
+    const container = makeEl("div");
+    const outgoingSibling = makeEl("div");
+    outgoingSibling.className = "outgoing-active-view";
+    container.appendChild(outgoingSibling);
+
+    let resolveDataset;
+    const handle = view.render(container, {
+      path: "staged-incoming",
+      loadDataset: () =>
+        new Promise((resolve) => {
+          resolveDataset = resolve;
+        }),
+    });
+
+    // While ready is pending, outgoing sibling MUST remain mounted and incoming root stays hidden
+    assert.equal(container.children.length, 2, "must append rather than replaceChildren()");
+    assert.equal(container.children[0], outgoingSibling);
+    assert.equal(outgoingSibling.parentNode, container);
+    assert.equal(container.children[1], handle.root);
+    assert.equal(handle.root.style.display, "none");
+
+    resolveDataset(samplePayload());
+    await handle.ready;
+
+    // Once ready settles, incoming root is revealed and outgoing sibling remains intact for host dispose()
+    assert.equal(handle.root.style.display, "");
+    assert.equal(outgoingSibling.parentNode, container);
+
+    handle.dispose();
+    assert.equal(container.children.length, 1);
+    assert.equal(container.children[0], outgoingSibling);
+  });
+});
+
+// ── 19. P2.6 & P3.11: Retina CodeRiver, Filter Updates, Unavailable Notice, Escape & CSS ─
+
+test("CodeRiver Retina DPR, filtered dark series, VizDoc unavailable notice, doc.defaultView Escape, and styles.css parity", async () => {
+  const doc = createFakeDoc("dark");
+  doc.defaultView.devicePixelRatio = 2;
+
+  const capturedRiverCfgs = [];
+  const spyCodeRiver = {
+    ...CodeRiver,
+    renderRiver(ctx, rect, cfg) {
+      capturedRiverCfgs.push({ rect, cfg });
+      return CodeRiver.renderRiver(ctx, rect, cfg);
+    },
+  };
+
+  await withMockBrowserEnv(
+    {
+      doc,
+      withGlobals: {
+        VizDoc,
+        VizCanvas,
+        TooltipDock,
+        AtlasShell,
+        CanvasMotion,
+        CodeRiver: spyCodeRiver,
+      },
+    },
+    async () => {
+      const views = new Map();
+      registerVizzAtlasPlugin({ registerView: (k, id, def) => views.set(`${k}:${id}`, def) });
+      const view = views.get("directory:vizz-atlas");
+
+      const container = makeEl("div");
+      const handle = view.render(container, {
+        doc,
+        path: "retina-repo",
+        loadDataset: async () => samplePayload(),
+        loadText: async () => null, // Simulate 403/413/415/offline failure
+      });
+      await handle.ready;
+
+      // 1. Retina 2x DPR sizing on CodeRiver canvas (1280 x 240 physical pixels)
+      const riverCanvas = collectNodes(
+        handle.root,
+        (n) => n.className === "mb-vizz-atlas-river-canvas"
+      )[0];
+      assert.equal(riverCanvas.width, 1280);
+      assert.equal(riverCanvas.height, 240);
+      assert.equal(capturedRiverCfgs.length, 1);
+      assert.equal(capturedRiverCfgs[0].cfg.series.length, 2);
+      // Dark-mode series color differs from light-mode color
+      const coreSeries = capturedRiverCfgs[0].cfg.series.find((s) => s.id === "src/core");
+      assert.ok(coreSeries);
+      assert.notEqual(
+        coreSeries.dark.toLowerCase(),
+        coreSeries.color.toLowerCase(),
+        "CodeRiver series must carry distinct dark-mode color"
+      );
+
+      // 2. Filter updates rebuild CodeRiver with filtered series rather than identical unfiltered config
+      handle.setFilter({ family: "markdown" });
+      assert.equal(capturedRiverCfgs.length, 2);
+      assert.equal(capturedRiverCfgs[1].cfg.series.length, 1);
+      assert.equal(capturedRiverCfgs[1].cfg.series[0].id, "docs");
+
+      // 3. VizDoc unavailable notice when loadText returns null (0 GPU bytes, visible error notice)
+      await handle.openFile("docs/README.md");
+      assert.equal(
+        handle.getState().vizDocBudgetBytes,
+        0,
+        "unavailable file must NOT mount a blank TileRibbon"
+      );
+      const previewBody = collectNodes(
+        handle.root,
+        (n) => n.className === "mb-vizz-atlas-preview-ribbon"
+      )[0];
+      const previewErrs = collectNodes(previewBody, (n) => n.className.includes("is-error"));
+      assert.equal(previewErrs.length, 1);
+      assert.ok(previewErrs[0].children[0].textContent.includes("unavailable"));
+
+      // 4. Escape listener attaches to doc.defaultView and dismisses visible tooltip
+      const visibleRow = collectNodes(handle.root, (n) => n.className === "mb-vizz-atlas-file-row")[0];
+      const tooltip = collectNodes(handle.root, (n) => n.className === "mb-vizz-atlas-tooltip")[0];
+      visibleRow.dispatch("pointerenter", { clientX: 50, clientY: 60 });
+      assert.ok(tooltip.classList.contains("is-vis"));
+      doc.defaultView.dispatch("keydown", { key: "Escape" });
+      assert.equal(tooltip.classList.contains("is-vis"), false, "Escape on doc.defaultView must hide tooltip");
+
+      handle.dispose();
+      assert.equal(doc.defaultView.listenerCount("keydown"), 0, "dispose() must remove doc.defaultView Escape listener");
+    }
+  );
+
+  // 5. Verify styles.css aligns with VizCanvas .ht-*, .is-snap, .vz-ribbon-hover-tag, and removes dead/duplicate rules
+  const cssText = fs.readFileSync(
+    new URL("../../plugins/metabrowser-atlas/styles.css", import.meta.url),
+    "utf8"
+  );
+  for (const requiredSelector of [
+    ".mb-vizz-atlas-tooltip.is-snap",
+    ".mb-vizz-atlas-tooltip.is-pinned",
+    ".mb-vizz-atlas-tooltip .ht-fam-row",
+    ".mb-vizz-atlas-tooltip .ht-status-chip",
+    ".mb-vizz-atlas-tooltip .ht-kpis",
+    ".mb-vizz-atlas-tooltip .ht-kpi strong",
+    ".mb-vizz-atlas-tooltip .ht-kpi span",
+    ".mb-vizz-atlas-tooltip .ht-secondary",
+    ".mb-vizz-atlas-preview-ribbon .vz-ribbon-hover-tag",
+    ".mb-vizz-atlas-preview-ribbon .vz-ribbon-hover-tag.is-vis",
+  ]) {
+    assert.ok(cssText.includes(requiredSelector), `styles.css must define ${requiredSelector}`);
+  }
+  assert.ok(!cssText.includes(".mb-vizz-atlas-doc-excerpt"), "dead .mb-vizz-atlas-doc-excerpt rule must be removed");
+  assert.ok(!cssText.includes(".mb-vizz-atlas-dist-seg:hover"), "duplicate hover filter on dist-seg must be removed");
+  assert.match(
+    cssText,
+    /\.mb-vizz-atlas-path\s*\{[^}]*"Source Sans 3 Variable"/,
+    ".mb-vizz-atlas-path must include Source Sans 3 Variable in fallback stack"
+  );
 });

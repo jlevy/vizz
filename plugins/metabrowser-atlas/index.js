@@ -1,22 +1,25 @@
 // First-class metabrowser plugin adapter for the Vizz Repository & Lean 4 Atlas.
-// Copy the six flat scripts declared in plugin.toml extra_scripts from typescript/src/
-// beside plugin.toml when installing into a metabrowser plugins directory.
-// Follows the metabrowser Plugin SDK staged-handoff contract: cancelPending() halts
-// in-flight fetches, rAF loops, timers, and animations without clearing DOM, and
-// dispose() releases all owned resources and removes ONLY its own root node idempotently.
+// Uses the standalone extra_scripts bundling model: copy the six flat scripts declared
+// in plugin.toml extra_scripts from typescript/src/ beside plugin.toml when installing
+// into a metabrowser plugins directory.
+// Follows the metabrowser Plugin SDK staged-handoff contract: mounts via appendChild
+// without destroying outgoing siblings before ready, cancelPending() halts in-flight
+// fetches, rAF loops, timers, and animations without clearing DOM, and dispose()
+// releases all owned resources and removes ONLY its own root node idempotently.
 
 const DEFAULT_FALLBACK_COLOR = "#64748b";
 const REGISTERED_KINDS = Object.freeze(["directory", "repository", "folder"]);
 
+const RE_HEX_6 = /^#[0-9a-f]{6}$/i;
 const RE_HEX_COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 const NUM_TOK = "[-+]?(?:\\d+\\.?\\d*|\\.\\d+)%?";
 const HUE_TOK = "[-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:deg|rad|grad|turn)?";
 const RE_RGB_COMMA = new RegExp(
-  `^rgba?\\(\\s*${NUM_TOK}\\s*,\\s*${NUM_TOK}\\s*,\\s*${NUM_TOK}(?:\\s*,\\s*${NUM_TOK})?\\s*\\)$`,
+  `^rgba?\\(\\s*(${NUM_TOK})\\s*,\\s*(${NUM_TOK})\\s*,\\s*(${NUM_TOK})(?:\\s*,\\s*${NUM_TOK})?\\s*\\)$`,
   "i"
 );
 const RE_RGB_SPACE = new RegExp(
-  `^rgba?\\(\\s*${NUM_TOK}\\s+${NUM_TOK}\\s+${NUM_TOK}(?:\\s*\\/\\s*${NUM_TOK})?\\s*\\)$`,
+  `^rgba?\\(\\s*(${NUM_TOK})\\s+(${NUM_TOK})\\s+(${NUM_TOK})(?:\\s*\\/\\s*${NUM_TOK})?\\s*\\)$`,
   "i"
 );
 const RE_HSL_COMMA = new RegExp(
@@ -28,9 +31,13 @@ const RE_HSL_SPACE = new RegExp(
   "i"
 );
 const RE_OKLCH = new RegExp(
-  `^oklch\\(\\s*${NUM_TOK}\\s+${NUM_TOK}\\s+${HUE_TOK}(?:\\s*\\/\\s*${NUM_TOK})?\\s*\\)$`,
+  `^oklch\\(\\s*(none|${NUM_TOK})\\s+(none|${NUM_TOK})\\s+(none|${HUE_TOK})(?:\\s*\\/\\s*(?:none|${NUM_TOK}))?\\s*\\)$`,
   "i"
 );
+
+function hasOwn(obj, key) {
+  return obj != null && typeof obj === "object" && Object.prototype.hasOwnProperty.call(obj, key);
+}
 
 function getVizCanvas() {
   const vc = globalThis.VizCanvas;
@@ -73,6 +80,152 @@ function escHtml(raw) {
     .replace(/'/g, "&#39;");
 }
 
+function byteToHex(b) {
+  const n = Math.round(Math.max(0, Math.min(255, Number.isFinite(b) ? b : 0)));
+  return n < 16 ? "0" + n.toString(16) : n.toString(16);
+}
+
+function linearToSrgbChannel(x) {
+  const c = Math.max(0, Math.min(1, x));
+  return c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+}
+
+function oklchToLinearSrgb(L, C, hDeg) {
+  const hRad = (hDeg * Math.PI) / 180;
+  const a = C * Math.cos(hRad);
+  const bv = C * Math.sin(hRad);
+  const l_ = L + 0.3963377774 * a + 0.2158037573 * bv;
+  const m_ = L - 0.1055613458 * a - 0.0638541728 * bv;
+  const s_ = L - 0.0894841775 * a - 1.2914855480 * bv;
+  const l = l_ * l_ * l_;
+  const m = m_ * m_ * m_;
+  const s = s_ * s_ * s_;
+  return {
+    r: +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    g: -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    b: -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+  };
+}
+
+function inLinearSrgbGamut(rgb) {
+  const eps = 1e-6;
+  return (
+    rgb.r >= -eps &&
+    rgb.r <= 1 + eps &&
+    rgb.g >= -eps &&
+    rgb.g <= 1 + eps &&
+    rgb.b >= -eps &&
+    rgb.b <= 1 + eps
+  );
+}
+
+function oklchToHexFallback(L, C, hDeg) {
+  const safeL = Number.isFinite(L) ? Math.max(0, Math.min(1, L)) : 0.5;
+  const safeC = Number.isFinite(C) && C > 0 ? Math.min(C, 0.5) : 0;
+  const safeH = Number.isFinite(hDeg) ? ((hDeg % 360) + 360) % 360 : 0;
+  if (safeL <= 0) return "#000000";
+  if (safeL >= 1) return "#ffffff";
+  let rgb = oklchToLinearSrgb(safeL, safeC, safeH);
+  if (safeC > 0 && !inLinearSrgbGamut(rgb)) {
+    let lo = 0;
+    let hi = safeC;
+    let best = oklchToLinearSrgb(safeL, 0, safeH);
+    for (let i = 0; i < 24; i++) {
+      const mid = (lo + hi) * 0.5;
+      const cand = oklchToLinearSrgb(safeL, mid, safeH);
+      if (inLinearSrgbGamut(cand)) {
+        lo = mid;
+        best = cand;
+      } else {
+        hi = mid;
+      }
+    }
+    rgb = best;
+  }
+  return (
+    "#" +
+    byteToHex(Math.round(linearToSrgbChannel(rgb.r) * 255)) +
+    byteToHex(Math.round(linearToSrgbChannel(rgb.g) * 255)) +
+    byteToHex(Math.round(linearToSrgbChannel(rgb.b) * 255))
+  );
+}
+
+function parseOklchL(tok) {
+  if (tok.toLowerCase() === "none") return 0;
+  const v = parseFloat(tok);
+  return tok.endsWith("%") ? v / 100 : v;
+}
+
+function parseOklchC(tok) {
+  if (tok.toLowerCase() === "none") return 0;
+  const v = parseFloat(tok);
+  return tok.endsWith("%") ? v * 0.004 : v;
+}
+
+function parseOklchH(tok) {
+  const lower = tok.toLowerCase();
+  if (lower === "none") return 0;
+  const v = parseFloat(lower);
+  if (lower.endsWith("rad")) return v * (180 / Math.PI);
+  if (lower.endsWith("grad")) return v * 0.9;
+  if (lower.endsWith("turn")) return v * 360;
+  return v;
+}
+
+function parseRgbChan(tok) {
+  const v = parseFloat(tok);
+  if (!Number.isFinite(v)) return 0;
+  return tok.endsWith("%") ? (v / 100) * 255 : v;
+}
+
+function normalizeCssColorToHex(raw, fallbackHex) {
+  const fb =
+    typeof fallbackHex === "string" && RE_HEX_6.test(fallbackHex.trim())
+      ? fallbackHex.trim().toLowerCase()
+      : DEFAULT_FALLBACK_COLOR;
+  if (typeof raw !== "string") return fb;
+  const s = raw.trim();
+  if (!s || s.length > 64 || /[\x00-\x1f\x7f;{}'"`\\<>]/.test(s)) return fb;
+
+  if (RE_HEX_COLOR.test(s)) {
+    const body = s.slice(1).toLowerCase();
+    if (body.length === 3 || body.length === 4) {
+      return "#" + body[0] + body[0] + body[1] + body[1] + body[2] + body[2];
+    }
+    return "#" + body.slice(0, 6);
+  }
+
+  const okM = RE_OKLCH.exec(s);
+  if (okM) {
+    const L = parseOklchL(okM[1]);
+    const C = parseOklchC(okM[2]);
+    const H = parseOklchH(okM[3]);
+    if (Number.isFinite(L) && Number.isFinite(C) && Number.isFinite(H)) {
+      const vc = getVizCanvas();
+      const hex =
+        vc && typeof vc.oklchToHex === "function"
+          ? vc.oklchToHex(L, C, H)
+          : oklchToHexFallback(L, C, H);
+      if (typeof hex === "string" && RE_HEX_6.test(hex)) {
+        return hex.toLowerCase();
+      }
+    }
+    return fb;
+  }
+
+  const rgbM = RE_RGB_COMMA.exec(s) || RE_RGB_SPACE.exec(s);
+  if (rgbM) {
+    return (
+      "#" +
+      byteToHex(parseRgbChan(rgbM[1])) +
+      byteToHex(parseRgbChan(rgbM[2])) +
+      byteToHex(parseRgbChan(rgbM[3]))
+    );
+  }
+
+  return fb;
+}
+
 function isAllowedCssColor(s) {
   if (typeof s !== "string") return false;
   if (!s || s.length > 64 || /[\x00-\x1f\x7f;{}'"`\\<>]/.test(s)) return false;
@@ -103,6 +256,29 @@ function computeHoverColor(hex, isDark) {
     return vc.hoverColor(safe, !!isDark);
   }
   return safe;
+}
+
+function deriveDarkSeriesColor(lightHex, fallbackDarkHex) {
+  const safeLight = safeCssColor(lightHex, DEFAULT_FALLBACK_COLOR);
+  if (typeof fallbackDarkHex === "string" && fallbackDarkHex.trim()) {
+    const cand = safeCssColor(fallbackDarkHex, "");
+    if (cand && cand.toLowerCase() !== safeLight.toLowerCase()) return cand;
+  }
+  const vc = getVizCanvas();
+  if (
+    vc &&
+    typeof vc.hexToOklch === "function" &&
+    typeof vc.oklchToHex === "function" &&
+    RE_HEX_COLOR.test(safeLight)
+  ) {
+    const ok = vc.hexToOklch(safeLight);
+    if (ok) {
+      const liftedL = Math.min(0.8, Math.max(ok.L + 0.16, 0.68));
+      const liftedC = Math.min(0.22, ok.C * 1.05);
+      return vc.oklchToHex(liftedL, liftedC, ok.h);
+    }
+  }
+  return safeLight;
 }
 
 function formatCount(n) {
@@ -154,10 +330,10 @@ function inferVizDocKind(cat, ft) {
   return "code";
 }
 
-function mountChildOnly(container, node) {
-  if (!container || !node) return;
+function clearElementChildren(container) {
+  if (!container) return;
   if (typeof container.replaceChildren === "function") {
-    container.replaceChildren(node);
+    container.replaceChildren();
     return;
   }
   if (Array.isArray(container.children)) {
@@ -165,6 +341,15 @@ function mountChildOnly(container, node) {
       if (typeof container.removeChild === "function") container.removeChild(child);
     }
   }
+}
+
+function mountChildOnly(container, node) {
+  if (!container || !node) return;
+  if (typeof container.replaceChildren === "function") {
+    container.replaceChildren(node);
+    return;
+  }
+  clearElementChildren(container);
   if (typeof container.appendChild === "function") {
     container.appendChild(node);
   }
@@ -180,29 +365,42 @@ function renderSafeTooltip(spec) {
   const path = s.path == null ? "" : String(s.path);
   const parts = [];
   if (Array.isArray(s.badges) && s.badges.length > 0) {
-    const badgesHtml = s.badges
+    const chips = s.badges
       .filter((b) => b && b.label != null && String(b.label) !== "")
       .map((b) => {
+        const tone =
+          b.tone === "danger" || b.tone === "warn" || b.tone === "ok" || b.tone === "accent"
+            ? ` is-${b.tone}`
+            : "";
         const col = b.color ? safeCssColor(b.color) : "";
-        const styleAttr = col ? ` style="--badge-color:${col}"` : "";
-        return `<span class="ht-badge"${styleAttr}>${escHtml(b.label)}</span>`;
+        const styleAttr = col ? ` style="color:${col}"` : "";
+        const dot = col
+          ? `<span style="width:7px;height:7px;border-radius:50%;background:${col};display:inline-block;margin-right:4px;vertical-align:middle"></span>`
+          : "";
+        return `<span class="ht-status-chip${tone}"${styleAttr}>${dot}${escHtml(b.label)}</span>`;
       })
       .join("");
-    if (badgesHtml) parts.push(`<div class="ht-badges">${badgesHtml}</div>`);
+    if (chips) parts.push(`<div class="ht-fam-row">${chips}</div>`);
   }
   if (Array.isArray(s.kpis) && s.kpis.length > 0) {
-    const kpiHtml = s.kpis
-      .filter((k) => k && k.label != null)
+    const validKpis = s.kpis.filter((k) => k && k.label != null);
+    const kpiHtml = validKpis
       .map(
         (k) =>
-          `<div class="ht-kpi"><span class="ht-kpi-l">${escHtml(k.label)}</span>` +
-          `<span class="ht-kpi-v">${escHtml(k.value == null ? "" : k.value)}</span></div>`
+          `<div class="ht-kpi"><strong>${escHtml(k.value == null ? "" : k.value)}</strong>` +
+          `<span>${escHtml(k.label)}</span></div>`
       )
       .join("");
-    if (kpiHtml) parts.push(`<div class="ht-kpis">${kpiHtml}</div>`);
+    if (kpiHtml) {
+      const gridStyle =
+        validKpis.length < 4
+          ? ` style="grid-template-columns:repeat(${validKpis.length},minmax(0,1fr))"`
+          : "";
+      parts.push(`<div class="ht-kpis"${gridStyle}>${kpiHtml}</div>`);
+    }
   }
   if (s.note != null && String(s.note).trim() !== "") {
-    parts.push(`<div class="ht-note">${escHtml(s.note)}</div>`);
+    parts.push(`<div class="ht-secondary">${escHtml(s.note)}</div>`);
   }
   const html = parts.join("");
   const titleHtml = escHtml(title);
@@ -221,8 +419,9 @@ function renderSafeTooltip(spec) {
 }
 
 /**
- * Read host theme tokens from `metabrowser` CSS custom properties without mutating `doc`.
- * Falls back cleanly in browserless environments or when CSS variables are unset.
+ * Read live host theme tokens from `metabrowser` CSS custom properties without mutating `doc`.
+ * Normalizes OKLCH/RGB/hex color tokens to Canvas2D-safe `#rrggbb` hex strings via
+ * `VizCanvas.oklchToHex` when available, and falls back cleanly in browserless environments.
  */
 export function readHostTheme(doc) {
   const targetDoc =
@@ -233,13 +432,18 @@ export function readHostTheme(doc) {
   if (rootEl) {
     if (rootEl.dataset && rootEl.dataset.theme === "dark") {
       isDark = true;
-    } else if (typeof rootEl.getAttribute === "function" && rootEl.getAttribute("data-theme") === "dark") {
+    } else if (
+      typeof rootEl.getAttribute === "function" &&
+      rootEl.getAttribute("data-theme") === "dark"
+    ) {
       isDark = true;
     }
   }
 
   const getCsFn =
-    targetDoc && targetDoc.defaultView && typeof targetDoc.defaultView.getComputedStyle === "function"
+    targetDoc &&
+    targetDoc.defaultView &&
+    typeof targetDoc.defaultView.getComputedStyle === "function"
       ? (el) => targetDoc.defaultView.getComputedStyle(el)
       : typeof getComputedStyle === "function"
         ? getComputedStyle
@@ -260,6 +464,7 @@ export function readHostTheme(doc) {
     const trimmed = raw == null ? "" : String(raw).trim();
     return trimmed || fallback;
   };
+  const c = (prop, fallbackHex) => normalizeCssColorToHex(v(prop, ""), fallbackHex);
 
   return {
     isDark,
@@ -269,51 +474,63 @@ export function readHostTheme(doc) {
     ),
     fontSerif: v("--font-serif", '"KPress Quotes", "PT Serif", Georgia, serif'),
     fontMono: v("--font-mono", 'ui-monospace, "SF Mono", Menlo, Consolas, monospace'),
-    surface: v("--surface", isDark ? "#1f232d" : "#ffffff"),
-    surfaceRaised: v("--surface-raised", isDark ? "#1b1e27" : "#f8fafc"),
-    bg: v("--bg", isDark ? "#15171e" : "#fafafa"),
-    bgSubtle: v("--bg-subtle", isDark ? "#1d2029" : "#f3f4f6"),
-    hoverBg: v("--hover-bg", isDark ? "#2d3340" : "#f1f5f9"),
-    border: v("--border", isDark ? "#373d48" : "#cbd5e1"),
-    borderStrong: v("--border-strong", isDark ? "#49515f" : "#94a3b8"),
-    borderSubtle: v("--border-subtle", isDark ? "#353b45" : "#e2e8f0"),
-    text: v("--text", isDark ? "#e7ebef" : "#121212"),
-    textMeta: v("--text-sec", isDark ? "#b9c0cb" : "#384252"),
-    textMuted: v("--text-muted", isDark ? "#a4acb7" : "#64748b"),
-    accent: v("--accent", isDark ? "#68b5f8" : "#1474b8"),
-    accentSoft: v("--accent-soft", isDark ? "#183356" : "#dcebfe"),
-    codeBg: v("--code-bg", isDark ? "#262b36" : "#f5f7fa"),
-    statusError: v("--danger", isDark ? "#ff7064" : "#dc2828"),
-    statusWarn: v("--warn", isDark ? "#ff9858" : "#db7706"),
-    statusOk: v("--ok", isDark ? "#67d28a" : "#15803d"),
+    surface: c("--surface", isDark ? "#1f232d" : "#ffffff"),
+    surfaceRaised: c("--surface-raised", isDark ? "#1b1e27" : "#f8fafc"),
+    bg: c("--bg", isDark ? "#15171e" : "#fafafa"),
+    bgSubtle: c("--bg-subtle", isDark ? "#1d2029" : "#f3f4f6"),
+    hoverBg: c("--hover-bg", isDark ? "#2d3340" : "#f1f5f9"),
+    border: c("--border", isDark ? "#373d48" : "#cbd5e1"),
+    borderStrong: c("--border-strong", isDark ? "#49515f" : "#94a3b8"),
+    borderSubtle: c("--border-subtle", isDark ? "#353b45" : "#e2e8f0"),
+    text: c("--text", isDark ? "#e7ebef" : "#121212"),
+    textMeta: c("--text-sec", isDark ? "#b9c0cb" : "#384252"),
+    textMuted: c("--text-muted", isDark ? "#a4acb7" : "#64748b"),
+    accent: c("--accent", isDark ? "#68b5f8" : "#1474b8"),
+    accentSoft: c("--accent-soft", isDark ? "#183356" : "#dcebfe"),
+    codeBg: c("--code-bg", isDark ? "#262b36" : "#f5f7fa"),
+    statusError: c("--danger", isDark ? "#ff7064" : "#dc2828"),
+    statusWarn: c("--warn", isDark ? "#ff9858" : "#db7706"),
+    statusOk: c("--ok", isDark ? "#67d28a" : "#15803d"),
   };
 }
 
 function extractDatasetsMap(rawPayload) {
+  const emptyMap = Object.create(null);
   if (!rawPayload || typeof rawPayload !== "object") {
-    return { datasets: {}, rootName: "Repository", error: null };
+    return { datasets: emptyMap, rootName: "Repository", error: null };
   }
   if (rawPayload.type === "plugin_error") {
     const detail =
       typeof rawPayload.detail === "string" && rawPayload.detail.trim()
         ? rawPayload.detail.trim()
         : "Atlas sidekick returned an error";
-    return { datasets: {}, rootName: "Repository", error: detail };
+    return { datasets: emptyMap, rootName: "Repository", error: detail };
   }
-  if (typeof rawPayload.error === "string" && rawPayload.error.trim() && !rawPayload.datasets && !rawPayload.files) {
-    return { datasets: {}, rootName: "Repository", error: rawPayload.error.trim() };
+  if (
+    typeof rawPayload.error === "string" &&
+    rawPayload.error.trim() &&
+    !rawPayload.datasets &&
+    !rawPayload.files
+  ) {
+    return { datasets: emptyMap, rootName: "Repository", error: rawPayload.error.trim() };
   }
 
   const rootName =
     typeof rawPayload.root === "string" && rawPayload.root.trim()
       ? rawPayload.root.trim()
-      : rawPayload.meta && typeof rawPayload.meta.name === "string" && rawPayload.meta.name.trim()
+      : rawPayload.meta &&
+          typeof rawPayload.meta.name === "string" &&
+          rawPayload.meta.name.trim()
         ? rawPayload.meta.name.trim()
         : "Repository";
 
   // 1. Sidekick envelope: { datasets: { fdu_full, fdu_crates, lean_full }, overview, meta }
-  if (rawPayload.datasets && typeof rawPayload.datasets === "object" && !Array.isArray(rawPayload.datasets)) {
-    const dsMap = {};
+  if (
+    rawPayload.datasets &&
+    typeof rawPayload.datasets === "object" &&
+    !Array.isArray(rawPayload.datasets)
+  ) {
+    const dsMap = Object.create(null);
     for (const [k, val] of Object.entries(rawPayload.datasets)) {
       if (val && typeof val === "object" && Array.isArray(val.files)) {
         dsMap[k] = val;
@@ -324,12 +541,15 @@ function extractDatasetsMap(rawPayload) {
 
   // 2. Single dataset object: { id, files: [...], stats: {...} }
   if (Array.isArray(rawPayload.files)) {
-    const dsId = typeof rawPayload.id === "string" && rawPayload.id ? rawPayload.id : "fdu_full";
-    return { datasets: { [dsId]: rawPayload }, rootName, error: null };
+    const dsId =
+      typeof rawPayload.id === "string" && rawPayload.id ? rawPayload.id : "fdu_full";
+    const dsMap = Object.create(null);
+    dsMap[dsId] = rawPayload;
+    return { datasets: dsMap, rootName, error: null };
   }
 
   // 3. Raw build_all() dict: { fdu_full: {...}, fdu_crates: {...}, lean_full: {...} }
-  const dsMap = {};
+  const dsMap = Object.create(null);
   for (const [k, val] of Object.entries(rawPayload)) {
     if (val && typeof val === "object" && Array.isArray(val.files)) {
       dsMap[k] = val;
@@ -350,7 +570,8 @@ function datasetDisplayLabel(id, ds) {
 
 /**
  * Normalize a sidekick payload, raw `atlas_data.build_all()` bundle, single dataset,
- * or empty/error response into a deterministic, XSS-neutral view model. Never throws.
+ * or empty/error response into a deterministic, prototype-safe, XSS-neutral view model.
+ * Never throws.
  */
 export function createAtlasViewModel(rawPayload, activeDatasetId) {
   const { datasets, rootName, error } = extractDatasetsMap(rawPayload);
@@ -385,7 +606,7 @@ export function createAtlasViewModel(rawPayload, activeDatasetId) {
         cycleEdges: 0,
         sorryFiles: 0,
         sorryDecls: 0,
-        cats: {},
+        cats: Object.create(null),
       },
       topTypes: [],
       groups: [],
@@ -395,9 +616,9 @@ export function createAtlasViewModel(rawPayload, activeDatasetId) {
   }
 
   const chosenId =
-    typeof activeDatasetId === "string" && Object.prototype.hasOwnProperty.call(datasets, activeDatasetId)
+    typeof activeDatasetId === "string" && hasOwn(datasets, activeDatasetId)
       ? activeDatasetId
-      : Object.prototype.hasOwnProperty.call(datasets, "fdu_full")
+      : hasOwn(datasets, "fdu_full")
         ? "fdu_full"
         : dsIds[0];
 
@@ -409,10 +630,12 @@ export function createAtlasViewModel(rawPayload, activeDatasetId) {
   const isLean = chosenId === "lean_full" || Boolean(ds.isDag);
 
   const files = [];
-  const groupBuckets = new Map();
-  const famCounts = new Map();
-  const famLocs = new Map();
-  const catCounts = {};
+  const groupBuckets = Object.create(null);
+  const groupIds = [];
+  const famCounts = Object.create(null);
+  const famLocs = Object.create(null);
+  const famKeys = [];
+  const catCounts = Object.create(null);
   let totalLoc = 0;
   let totalSyms = 0;
 
@@ -421,16 +644,18 @@ export function createAtlasViewModel(rawPayload, activeDatasetId) {
     if (!f || typeof f !== "object") continue;
     // Preserve path and content key strictly verbatim (never decode %25 or %5C).
     const filePath = typeof f.p === "string" ? f.p : typeof f.path === "string" ? f.path : "";
-    const contentKey =
-      typeof f.ck === "string" && f.ck.length > 0 ? f.ck : filePath;
+    const contentKey = typeof f.ck === "string" && f.ck.length > 0 ? f.ck : filePath;
     const name =
       typeof f.n === "string" && f.n.length > 0
         ? f.n
         : filePath.split("/").pop() || `file-${idx}`;
     const family = typeof f.fam === "string" && f.fam ? f.fam : "other";
-    const palEntry = palette[family] && typeof palette[family] === "object" ? palette[family] : null;
+    const palEntry =
+      hasOwn(palette, family) && palette[family] && typeof palette[family] === "object"
+        ? palette[family]
+        : null;
     const colorLight = safeCssColor(palEntry && palEntry.light, DEFAULT_FALLBACK_COLOR);
-    const colorDark = safeCssColor(palEntry && palEntry.dark, colorLight);
+    const colorDark = safeCssColor(palEntry && palEntry.dark, deriveDarkSeriesColor(colorLight));
     const groupId = typeof f.g === "string" && f.g ? f.g : "root";
     const zone = typeof f.z === "string" && f.z ? f.z : "core";
     const category = typeof f.cat === "string" && f.cat ? f.cat : "other";
@@ -447,8 +672,13 @@ export function createAtlasViewModel(rawPayload, activeDatasetId) {
 
     totalLoc += loc;
     totalSyms += symbols;
-    famCounts.set(family, (famCounts.get(family) || 0) + 1);
-    famLocs.set(family, (famLocs.get(family) || 0) + loc);
+    if (!hasOwn(famCounts, family)) {
+      famKeys.push(family);
+      famCounts[family] = 0;
+      famLocs[family] = 0;
+    }
+    famCounts[family] += 1;
+    famLocs[family] += loc;
     catCounts[category] = (catCounts[category] || 0) + 1;
 
     const entry = {
@@ -480,50 +710,80 @@ export function createAtlasViewModel(rawPayload, activeDatasetId) {
     };
     files.push(entry);
 
-    if (!groupBuckets.has(groupId)) {
-      const gMeta = rawGroups[groupId] && typeof rawGroups[groupId] === "object" ? rawGroups[groupId] : null;
-      groupBuckets.set(groupId, {
+    if (!hasOwn(groupBuckets, groupId)) {
+      const gMeta =
+        hasOwn(rawGroups, groupId) &&
+        rawGroups[groupId] &&
+        typeof rawGroups[groupId] === "object"
+          ? rawGroups[groupId]
+          : null;
+      const gLight = safeCssColor(gMeta && gMeta.color, colorLight);
+      const explicitDark =
+        gMeta && typeof gMeta.dark === "string" && gMeta.dark.trim()
+          ? gMeta.dark
+          : gLight.toLowerCase() === colorLight.toLowerCase()
+            ? colorDark
+            : "";
+      const gDark = deriveDarkSeriesColor(gLight, explicitDark);
+      groupIds.push(groupId);
+      groupBuckets[groupId] = {
         id: groupId,
         label: gMeta && typeof gMeta.label === "string" && gMeta.label ? gMeta.label : groupId,
         zone: gMeta && typeof gMeta.zone === "string" && gMeta.zone ? gMeta.zone : zone,
-        color: safeCssColor(gMeta && gMeta.color, colorLight),
+        color: gLight,
+        colorLight: gLight,
+        colorDark: gDark,
         fileCount: 0,
         loc: 0,
         symbols: 0,
         files: [],
-      });
+      };
     }
-    const bucket = groupBuckets.get(groupId);
+    const bucket = groupBuckets[groupId];
     bucket.fileCount += 1;
     bucket.loc += loc;
     bucket.symbols += symbols;
     bucket.files.push(entry);
   }
 
-  const groups = Array.from(groupBuckets.values()).sort(
-    (a, b) => b.loc - a.loc || b.fileCount - a.fileCount || a.label.localeCompare(b.label)
-  );
+  const groups = groupIds
+    .map((gid) => groupBuckets[gid])
+    .sort((a, b) => b.loc - a.loc || b.fileCount - a.fileCount || a.label.localeCompare(b.label));
   for (const g of groups) {
     g.files.sort((a, b) => b.loc - a.loc || b.symbols - a.symbols || a.path.localeCompare(b.path));
   }
 
   // Build proportional top-types distribution (preferring LOC weight, falling back to file count).
   const denom = totalLoc > 0 ? totalLoc : Math.max(1, files.length);
-  const rawTop = Array.isArray(ds.topTypes) && ds.topTypes.length > 0
-    ? ds.topTypes
-    : Array.from(famCounts.entries())
-        .sort((a, b) => (famLocs.get(b[0]) || 0) - (famLocs.get(a[0]) || 0) || b[1] - a[1])
-        .slice(0, 12)
-        .map(([fam, count]) => ({ fam, count, loc: famLocs.get(fam) || 0 }));
+  const rawTop =
+    Array.isArray(ds.topTypes) && ds.topTypes.length > 0
+      ? ds.topTypes
+      : famKeys
+          .slice()
+          .sort((a, b) => (famLocs[b] || 0) - (famLocs[a] || 0) || (famCounts[b] || 0) - (famCounts[a] || 0))
+          .slice(0, 12)
+          .map((fam) => ({ fam, count: famCounts[fam] || 0, loc: famLocs[fam] || 0 }));
 
   const topTypes = [];
   for (const item of rawTop) {
     if (!item || typeof item !== "object") continue;
     const fam = typeof item.fam === "string" && item.fam ? item.fam : "other";
-    const palEntry = palette[fam] && typeof palette[fam] === "object" ? palette[fam] : null;
-    const count = safeNonNegInt(item.count != null ? item.count : famCounts.get(fam));
-    const loc = safeNonNegInt(item.loc != null ? item.loc : famLocs.get(fam));
+    const palEntry =
+      hasOwn(palette, fam) && palette[fam] && typeof palette[fam] === "object"
+        ? palette[fam]
+        : null;
+    const count = safeNonNegInt(
+      item.count != null ? item.count : hasOwn(famCounts, fam) ? famCounts[fam] : 0
+    );
+    const loc = safeNonNegInt(
+      item.loc != null ? item.loc : hasOwn(famLocs, fam) ? famLocs[fam] : 0
+    );
     const weight = totalLoc > 0 ? loc : count;
+    const light = safeCssColor(item.light || (palEntry && palEntry.light), DEFAULT_FALLBACK_COLOR);
+    const dark = safeCssColor(
+      item.dark || (palEntry && palEntry.dark),
+      deriveDarkSeriesColor(light)
+    );
     topTypes.push({
       fam,
       label:
@@ -535,12 +795,18 @@ export function createAtlasViewModel(rawPayload, activeDatasetId) {
       count,
       loc,
       share: Math.max(0, Math.min(1, weight / denom)),
-      light: safeCssColor(item.light || (palEntry && palEntry.light), DEFAULT_FALLBACK_COLOR),
-      dark: safeCssColor(
-        item.dark || (palEntry && palEntry.dark),
-        safeCssColor(item.light || (palEntry && palEntry.light), DEFAULT_FALLBACK_COLOR)
-      ),
+      light,
+      dark,
     });
+  }
+
+  let finalCats = catCounts;
+  if (rawStats.cats && typeof rawStats.cats === "object" && !Array.isArray(rawStats.cats)) {
+    const safeCats = Object.create(null);
+    for (const [ck, cv] of Object.entries(rawStats.cats)) {
+      safeCats[ck] = safeNonNegInt(cv);
+    }
+    finalCats = safeCats;
   }
 
   const stats = {
@@ -553,7 +819,7 @@ export function createAtlasViewModel(rawPayload, activeDatasetId) {
     cycleEdges: safeNonNegInt(rawStats.cycleEdges),
     sorryFiles: safeNonNegInt(rawStats.sorryFiles),
     sorryDecls: safeNonNegInt(rawStats.sorryDecls),
-    cats: rawStats.cats && typeof rawStats.cats === "object" ? { ...rawStats.cats } : catCounts,
+    cats: finalCats,
   };
 
   return {
@@ -578,11 +844,19 @@ export function createAtlasViewModel(rawPayload, activeDatasetId) {
 export function renderOverviewBar(container, viewModel, theme, opts = {}) {
   const doc = opts.doc || (typeof document !== "undefined" ? document : null);
   if (!container || !doc) {
-    return { root: null, activeFamily: null, setActiveFamily() {}, dispose() {} };
+    return {
+      root: null,
+      activeFamily: null,
+      setActiveFamily() {},
+      cancelPending() {},
+      dispose() {},
+    };
   }
   const pal = theme || readHostTheme(doc);
   const vm = viewModel || createAtlasViewModel(null);
-  let activeFamily = typeof opts.activeFamily === "string" && opts.activeFamily ? opts.activeFamily : null;
+  let activeFamily =
+    typeof opts.activeFamily === "string" && opts.activeFamily ? opts.activeFamily : null;
+  let cancelled = false;
   let disposed = false;
   const cleanups = [];
 
@@ -649,7 +923,7 @@ export function renderOverviewBar(container, viewModel, theme, opts = {}) {
   }
 
   function toggleFamily(fam) {
-    if (disposed) return;
+    if (disposed || cancelled) return;
     activeFamily = activeFamily === fam ? null : fam;
     syncActiveState();
     if (typeof opts.onSelectFamily === "function") {
@@ -672,10 +946,10 @@ export function renderOverviewBar(container, viewModel, theme, opts = {}) {
     seg.style.backgroundColor = baseColor;
 
     const onEnter = () => {
-      if (!disposed) seg.style.backgroundColor = hoverCol;
+      if (!disposed && !cancelled) seg.style.backgroundColor = hoverCol;
     };
     const onLeave = () => {
-      if (!disposed) seg.style.backgroundColor = baseColor;
+      if (!disposed && !cancelled) seg.style.backgroundColor = baseColor;
     };
     const onClick = () => toggleFamily(t.fam);
     seg.addEventListener("pointerenter", onEnter);
@@ -740,40 +1014,67 @@ export function renderOverviewBar(container, viewModel, theme, opts = {}) {
       return activeFamily;
     },
     setActiveFamily(nextFam) {
-      if (disposed) return;
+      if (disposed || cancelled) return;
       activeFamily = typeof nextFam === "string" && nextFam ? nextFam : null;
       syncActiveState();
+    },
+    cancelPending() {
+      cancelled = true;
     },
     dispose() {
       if (disposed) return;
       disposed = true;
+      cancelled = true;
       for (const fn of cleanups.splice(0)) fn();
       if (root.parentNode) root.parentNode.removeChild(root);
     },
   };
 }
 
-function buildLayerRiverConfig(vm, pal) {
+function matchesFileFilter(fileEntry, groupLabel, familyFilter, searchQuery) {
+  if (familyFilter && fileEntry.family !== familyFilter) return false;
+  if (searchQuery) {
+    const hay = `${fileEntry.name} ${fileEntry.path} ${groupLabel} ${fileEntry.familyLabel}`.toLowerCase();
+    if (!hay.includes(searchQuery)) return false;
+  }
+  return true;
+}
+
+function buildLayerRiverConfig(vm, pal, filterOpts = {}) {
+  const familyFilter =
+    typeof filterOpts.familyFilter === "string" && filterOpts.familyFilter
+      ? filterOpts.familyFilter
+      : null;
+  const searchQuery =
+    typeof filterOpts.searchQuery === "string" ? filterOpts.searchQuery.trim().toLowerCase() : "";
+
   const maxLayer = vm.files.reduce((acc, f) => Math.max(acc, f.layer), 0);
   const bucketCount = Math.max(2, Math.min(12, maxLayer + 1));
   const labels = [];
   for (let i = 0; i < bucketCount; i++) labels.push(`L${i}`);
 
-  const topGroups = vm.groups.slice(0, 6);
-  const series = topGroups.map((g) => {
+  const series = [];
+  for (const g of vm.groups) {
+    if (series.length >= 6) break;
+    const matched = g.files.filter((f) =>
+      matchesFileFilter(f, g.label, familyFilter, searchQuery)
+    );
+    if (matched.length === 0) continue;
     const values = new Array(bucketCount).fill(0);
-    for (const f of g.files) {
+    for (const f of matched) {
       const bi = Math.min(bucketCount - 1, Math.max(0, f.layer));
       values[bi] += Math.max(1, f.loc || 1);
     }
-    return {
+    const lightCol = safeCssColor(g.colorLight || g.color, DEFAULT_FALLBACK_COLOR);
+    const darkCol = safeCssColor(g.colorDark, deriveDarkSeriesColor(lightCol));
+    series.push({
       id: g.id,
       label: g.label,
-      color: safeCssColor(g.color, DEFAULT_FALLBACK_COLOR),
-      dark: safeCssColor(g.color, DEFAULT_FALLBACK_COLOR),
+      color: lightCol,
+      dark: darkCol,
       values,
-    };
-  });
+    });
+  }
 
   return {
     labels,
@@ -787,8 +1088,8 @@ function buildLayerRiverConfig(vm, pal) {
 
 /**
  * Render the interactive directory/subsystem atlas map with proportional LOC bars,
- * identity-preserving hover feedback, optional CodeRiver + CanvasMotion storyline
- * canvas, and click-to-open VizDoc file previews.
+ * identity-preserving hover feedback, optional Retina CodeRiver + CanvasMotion
+ * storyline canvas, and click-to-open VizDoc file previews.
  */
 export function renderDirectoryMap(container, viewModel, theme, opts = {}) {
   const doc = opts.doc || (typeof document !== "undefined" ? document : null);
@@ -797,16 +1098,76 @@ export function renderDirectoryMap(container, viewModel, theme, opts = {}) {
   }
   const pal = theme || readHostTheme(doc);
   const vm = viewModel || createAtlasViewModel(null);
-  let familyFilter = typeof opts.familyFilter === "string" && opts.familyFilter ? opts.familyFilter : null;
-  let searchQuery = typeof opts.searchQuery === "string" ? opts.searchQuery.trim().toLowerCase() : "";
+  let familyFilter =
+    typeof opts.familyFilter === "string" && opts.familyFilter ? opts.familyFilter : null;
+  let searchQuery =
+    typeof opts.searchQuery === "string" ? opts.searchQuery.trim().toLowerCase() : "";
   let cancelled = false;
   let disposed = false;
   let compositor = null;
   let riverCanvas = null;
+  let riverCssW = 640;
+  let riverCssH = 120;
+  let riverDpr = 1;
   const rowCleanups = [];
 
   const root = doc.createElement("div");
   root.className = "mb-vizz-atlas-map";
+
+  function resolveRiverDpr() {
+    const view = doc && doc.defaultView ? doc.defaultView : null;
+    const rawDpr =
+      view && Number.isFinite(view.devicePixelRatio)
+        ? view.devicePixelRatio
+        : Number.isFinite(globalThis.devicePixelRatio)
+          ? globalThis.devicePixelRatio
+          : 1;
+    return Math.max(1, Math.min(3, rawDpr));
+  }
+
+  function renderRiverFrame(transitionMode) {
+    if (disposed || cancelled || !riverCanvas || !CR) return;
+    riverDpr = resolveRiverDpr();
+    const measuredW =
+      container && Number.isFinite(container.clientWidth) && container.clientWidth > 640
+        ? Math.round(container.clientWidth)
+        : 640;
+    riverCssW = measuredW;
+    riverCssH = 120;
+    const physW = Math.max(1, Math.round(riverCssW * riverDpr));
+    const physH = Math.max(1, Math.round(riverCssH * riverDpr));
+    const riverCfg = buildLayerRiverConfig(vm, pal, { familyFilter, searchQuery });
+
+    const paintRiver = (targetCtx) => {
+      if (!targetCtx) return null;
+      if (typeof targetCtx.setTransform === "function") {
+        targetCtx.setTransform(riverDpr, 0, 0, riverDpr, 0, 0);
+      }
+      return CR.renderRiver(
+        targetCtx,
+        { x: 0, y: 0, w: riverCssW, h: riverCssH },
+        riverCfg
+      );
+    };
+
+    if (compositor) {
+      compositor.render({
+        tw: physW,
+        th: physH,
+        transition: transitionMode,
+        paint: paintRiver,
+      });
+    } else if (typeof riverCanvas.getContext === "function") {
+      if (riverCanvas.width !== physW) riverCanvas.width = physW;
+      if (riverCanvas.height !== physH) riverCanvas.height = physH;
+      const ctx2d = riverCanvas.getContext("2d");
+      if (ctx2d) {
+        if (typeof ctx2d.setTransform === "function") ctx2d.setTransform(1, 0, 0, 1, 0, 0);
+        if (typeof ctx2d.clearRect === "function") ctx2d.clearRect(0, 0, physW, physH);
+        paintRiver(ctx2d);
+      }
+    }
+  }
 
   // Optional CodeRiver storyline strip when CodeRiver is loaded and groups exist
   const CR = getCodeRiver();
@@ -821,31 +1182,23 @@ export function renderDirectoryMap(container, viewModel, theme, opts = {}) {
       : "Subsystem Strata River (Dependency Depth)";
     riverCanvas = doc.createElement("canvas");
     riverCanvas.className = "mb-vizz-atlas-river-canvas";
-    riverCanvas.width = 640;
-    riverCanvas.height = 120;
+    riverDpr = resolveRiverDpr();
+    riverCssW =
+      container && Number.isFinite(container.clientWidth) && container.clientWidth > 640
+        ? Math.round(container.clientWidth)
+        : 640;
+    riverCssH = 120;
+    riverCanvas.width = Math.round(riverCssW * riverDpr);
+    riverCanvas.height = Math.round(riverCssH * riverDpr);
     riverCanvas.setAttribute("aria-label", "CodeRiver structural layer streamgraph");
     riverWrap.appendChild(riverHead);
     riverWrap.appendChild(riverCanvas);
     root.appendChild(riverWrap);
 
-    const riverCfg = buildLayerRiverConfig(vm, pal);
-    const paintRiver = (targetCtx) => {
-      if (!targetCtx) return null;
-      return CR.renderRiver(targetCtx, { x: 0, y: 0, w: 640, h: 120 }, riverCfg);
-    };
-
     if (CM && typeof CM.createStageCompositor === "function") {
       compositor = CM.createStageCompositor(riverCanvas);
-      compositor.render({
-        tw: 640,
-        th: 120,
-        transition: "none",
-        paint: paintRiver,
-      });
-    } else if (typeof riverCanvas.getContext === "function") {
-      const ctx2d = riverCanvas.getContext("2d");
-      if (ctx2d) paintRiver(ctx2d);
     }
+    renderRiverFrame("none");
   }
 
   const groupsHost = doc.createElement("div");
@@ -857,7 +1210,7 @@ export function renderDirectoryMap(container, viewModel, theme, opts = {}) {
   }
 
   function renderGroups() {
-    if (disposed) return;
+    if (disposed || cancelled) return;
     clearRowListeners();
     const frag = [];
     const maxFileLoc = Math.max(
@@ -867,14 +1220,9 @@ export function renderDirectoryMap(container, viewModel, theme, opts = {}) {
 
     let visibleCount = 0;
     for (const g of vm.groups) {
-      const matched = g.files.filter((f) => {
-        if (familyFilter && f.family !== familyFilter) return false;
-        if (searchQuery) {
-          const hay = `${f.name} ${f.path} ${g.label} ${f.familyLabel}`.toLowerCase();
-          if (!hay.includes(searchQuery)) return false;
-        }
-        return true;
-      });
+      const matched = g.files.filter((f) =>
+        matchesFileFilter(f, g.label, familyFilter, searchQuery)
+      );
       if (matched.length === 0) continue;
       visibleCount += matched.length;
 
@@ -903,7 +1251,10 @@ export function renderDirectoryMap(container, viewModel, theme, opts = {}) {
       list.className = "mb-vizz-atlas-file-list";
 
       for (const f of matched) {
-        const baseColor = safeCssColor(pal.isDark ? f.colorDark : f.colorLight, DEFAULT_FALLBACK_COLOR);
+        const baseColor = safeCssColor(
+          pal.isDark ? f.colorDark : f.colorLight,
+          DEFAULT_FALLBACK_COLOR
+        );
         const hoverCol = computeHoverColor(baseColor, pal.isDark);
 
         const row = doc.createElement("button");
@@ -957,7 +1308,7 @@ export function renderDirectoryMap(container, viewModel, theme, opts = {}) {
           }
         };
         const onLeave = () => {
-          if (disposed) return;
+          if (disposed || cancelled) return;
           swatch.style.backgroundColor = baseColor;
           barFill.style.backgroundColor = baseColor;
           if (typeof opts.onLeaveFile === "function") {
@@ -997,9 +1348,7 @@ export function renderDirectoryMap(container, viewModel, theme, opts = {}) {
     if (typeof groupsHost.replaceChildren === "function") {
       groupsHost.replaceChildren(...frag);
     } else {
-      if (Array.isArray(groupsHost.children)) {
-        for (const c of groupsHost.children.slice()) groupsHost.removeChild(c);
-      }
+      clearElementChildren(groupsHost);
       for (const n of frag) groupsHost.appendChild(n);
     }
   }
@@ -1010,24 +1359,15 @@ export function renderDirectoryMap(container, viewModel, theme, opts = {}) {
   return {
     root,
     updateFilter(next = {}) {
-      if (disposed) return;
-      if (Object.prototype.hasOwnProperty.call(next, "family")) {
+      if (disposed || cancelled) return;
+      if (hasOwn(next, "family")) {
         familyFilter = typeof next.family === "string" && next.family ? next.family : null;
       }
-      if (Object.prototype.hasOwnProperty.call(next, "query")) {
+      if (hasOwn(next, "query")) {
         searchQuery = typeof next.query === "string" ? next.query.trim().toLowerCase() : "";
       }
       renderGroups();
-      if (compositor && riverCanvas && CR) {
-        const riverCfg = buildLayerRiverConfig(vm, pal);
-        compositor.render({
-          tw: riverCanvas.width || 640,
-          th: riverCanvas.height || 120,
-          transition: "layout",
-          paint: (targetCtx) =>
-            CR.renderRiver(targetCtx, { x: 0, y: 0, w: 640, h: 120 }, riverCfg),
-        });
-      }
+      renderRiverFrame("layout");
     },
     cancelPending() {
       cancelled = true;
@@ -1054,8 +1394,12 @@ export function renderDirectoryMap(container, viewModel, theme, opts = {}) {
   };
 }
 
-function buildFileTooltipSpec(fileEntry, vm) {
-  const badges = [{ label: fileEntry.familyLabel, color: fileEntry.colorLight }];
+function buildFileTooltipSpec(fileEntry, vm, isDark = false) {
+  const famColor = safeCssColor(
+    isDark ? fileEntry.colorDark : fileEntry.colorLight,
+    DEFAULT_FALLBACK_COLOR
+  );
+  const badges = [{ label: fileEntry.familyLabel, color: famColor }];
   if (fileEntry.inCycle) badges.push({ label: "SCC Cycle", tone: "warn" });
   if (fileEntry.status === "sorry") badges.push({ label: "Open Sorry", tone: "danger" });
   if (fileEntry.status === "hotspot") badges.push({ label: "Hotspot", tone: "accent" });
@@ -1100,12 +1444,17 @@ export default function registerVizzAtlasPlugin(mb) {
     let disposed = false;
     let rawPayload = null;
     let viewModel = createAtlasViewModel(null);
-    let activeDatasetId = typeof safeCtx.initialDataset === "string" ? safeCtx.initialDataset : "fdu_full";
+    let activeDatasetId =
+      typeof safeCtx.initialDataset === "string" ? safeCtx.initialDataset : "fdu_full";
     let activeFamily = null;
     let searchQuery = "";
     let previewToken = 0;
+    let previewOpen = false;
+    let activePreviewDoc = null;
+    let previewScopedAbort = null;
 
     const abortController = typeof AbortController === "function" ? new AbortController() : null;
+    const activeSignalsByPath = new Map();
     const pendingRafs = new Set();
     const pendingTimers = new Set();
     const cleanups = [];
@@ -1114,7 +1463,6 @@ export default function registerVizzAtlasPlugin(mb) {
     const VZ = getVizDoc();
     const TD = getTooltipDock();
 
-    let themeController = null;
     let contentLoader = null;
     let dockController = null;
     let vzRegistry = null;
@@ -1122,29 +1470,95 @@ export default function registerVizzAtlasPlugin(mb) {
     let overviewHandle = null;
     let mapHandle = null;
 
-    if (Shell && typeof Shell.createThemeController === "function") {
-      themeController = Shell.createThemeController({
-        doc,
-        storageKey: null,
-      });
+    function createScopedAbort() {
+      if (typeof AbortController !== "function") {
+        return { controller: null, signal: undefined, cleanup() {} };
+      }
+      const child = new AbortController();
+      const parentSig = abortController ? abortController.signal : null;
+      if (!parentSig) {
+        return { controller: child, signal: child.signal, cleanup() {} };
+      }
+      if (parentSig.aborted) {
+        child.abort();
+        return { controller: child, signal: child.signal, cleanup() {} };
+      }
+      const onParentAbort = () => child.abort();
+      parentSig.addEventListener("abort", onParentAbort, { once: true });
+      return {
+        controller: child,
+        signal: child.signal,
+        cleanup() {
+          parentSig.removeEventListener("abort", onParentAbort);
+        },
+      };
     }
+
+    function abortPreviewFetch() {
+      if (previewScopedAbort) {
+        if (
+          previewScopedAbort.controller &&
+          !previewScopedAbort.controller.signal.aborted
+        ) {
+          previewScopedAbort.controller.abort();
+        }
+        previewScopedAbort.cleanup();
+        previewScopedAbort = null;
+      }
+    }
+
+    function resolveFetchImpl() {
+      if (typeof safeCtx.fetch === "function") return safeCtx.fetch;
+      if (typeof fetch === "function") return fetch;
+      return null;
+    }
+
+    const liveApiBase =
+      typeof safeCtx.fileApiBase === "string" && safeCtx.fileApiBase.trim().length > 0
+        ? safeCtx.fileApiBase.trim()
+        : null;
+
+    const hasCustomFileLoader =
+      typeof safeCtx.loadText === "function" || typeof safeCtx.fetchText === "function";
 
     if (Shell && typeof Shell.createContentLoader === "function") {
       contentLoader = Shell.createContentLoader({
-        liveApiBase: typeof safeCtx.fileApiBase === "string" ? safeCtx.fileApiBase : null,
-        customProvider: async (filePath) => {
-          if (disposed || cancelled) return null;
-          if (typeof safeCtx.loadText === "function") {
-            const loaded = await safeCtx.loadText(filePath, { signal: abortController?.signal });
-            return typeof loaded === "string" ? loaded : null;
+        liveApiBase,
+        fetchFn: (url) => {
+          if (disposed || cancelled || (abortController && abortController.signal.aborted)) {
+            return null;
           }
-          if (typeof safeCtx.fetchText === "function") {
-            const url = `/api/plugin/vizz-atlas/file?path=${encodeURIComponent(filePath)}`;
-            const loaded = await safeCtx.fetchText(url, { signal: abortController?.signal });
-            return typeof loaded === "string" ? loaded : null;
+          let sig = abortController ? abortController.signal : undefined;
+          try {
+            const parsedUrl = new URL(url, "http://127.0.0.1");
+            const reqPath = parsedUrl.searchParams.get("path");
+            if (reqPath && activeSignalsByPath.has(reqPath)) {
+              sig = activeSignalsByPath.get(reqPath);
+            }
+          } catch (_) {
+            // Keep view-level signal
           }
-          return null;
+          if (sig && sig.aborted) return null;
+          const fetchImpl = resolveFetchImpl();
+          if (!fetchImpl) return null;
+          return fetchImpl(url, { signal: sig, credentials: "same-origin" });
         },
+        customProvider: hasCustomFileLoader
+          ? async (filePath) => {
+              const sig = activeSignalsByPath.get(filePath) || abortController?.signal;
+              if (disposed || cancelled || (sig && sig.aborted)) return null;
+              if (typeof safeCtx.loadText === "function") {
+                const loaded = await safeCtx.loadText(filePath, { signal: sig });
+                return typeof loaded === "string" ? loaded : null;
+              }
+              if (typeof safeCtx.fetchText === "function") {
+                const url = `/api/plugin/vizz-atlas/file?path=${encodeURIComponent(filePath)}`;
+                const loaded = await safeCtx.fetchText(url, { signal: sig });
+                return typeof loaded === "string" ? loaded : null;
+              }
+              return null;
+            }
+          : undefined,
       });
     }
 
@@ -1153,11 +1567,8 @@ export default function registerVizzAtlasPlugin(mb) {
     }
 
     function readCurrentTheme() {
-      const hostTokens = readHostTheme(doc);
-      if (themeController && typeof themeController.readPalette === "function") {
-        return { ...hostTokens, ...themeController.readPalette() };
-      }
-      return hostTokens;
+      // Always read live host theme without mutating doc.documentElement.
+      return readHostTheme(doc);
     }
 
     function scheduleRaf(cb) {
@@ -1178,6 +1589,12 @@ export default function registerVizzAtlasPlugin(mb) {
       }, ms);
       pendingTimers.add(id);
       return id;
+    }
+
+    function clearTrackedTimer(id) {
+      if (id == null) return;
+      pendingTimers.delete(id);
+      if (typeof clearTimeout === "function") clearTimeout(id);
     }
 
     // Build owned root DOM shell
@@ -1267,7 +1684,19 @@ export default function registerVizzAtlasPlugin(mb) {
     root.appendChild(stage);
     root.appendChild(tooltipPanel);
 
-    mountChildOnly(container, root);
+    // Preserve any outgoing sibling view in a shared staged-handoff container by
+    // appending our root hidden until ready rather than calling replaceChildren().
+    const hasOutgoingSibling = Array.isArray(container.children) && container.children.length > 0;
+    if (hasOutgoingSibling) {
+      root.style.display = "none";
+      root.setAttribute("data-vizz-staged", "pending");
+    }
+    if (typeof container.appendChild === "function") {
+      container.appendChild(root);
+    }
+
+    const hostKeyTarget =
+      (doc && doc.defaultView) || (typeof window !== "undefined" ? window : null);
 
     if (Shell && typeof Shell.createDockController === "function" && TD) {
       dockController = Shell.createDockController({
@@ -1276,12 +1705,22 @@ export default function registerVizzAtlasPlugin(mb) {
         stageEl: stage,
         plateId: "vizz-atlas",
         handleEscape: true,
-        keyTarget: typeof window !== "undefined" ? window : null,
+        keyTarget: hostKeyTarget,
+        setTimeoutFn: (fn, ms) => scheduleTimer(fn, ms),
+        clearTimeoutFn: (id) => clearTrackedTimer(id),
       });
     }
 
+    function hideTooltip() {
+      if (dockController && typeof dockController.hide === "function") {
+        dockController.hide();
+      } else if (tooltipPanel.classList && typeof tooltipPanel.classList.remove === "function") {
+        tooltipPanel.classList.remove("is-vis");
+      }
+    }
+
     function renderStatusState(heading, detail, isError) {
-      if (disposed) return;
+      if (disposed || cancelled) return;
       const box = doc.createElement("div");
       box.className = isError ? "mb-vizz-atlas-state is-error" : "mb-vizz-atlas-state";
       const h = doc.createElement("p");
@@ -1295,32 +1734,75 @@ export default function registerVizzAtlasPlugin(mb) {
       mountChildOnly(mapSlot, box);
     }
 
+    function renderPreviewUnavailable(fileEntry) {
+      const box = doc.createElement("div");
+      box.className = "mb-vizz-atlas-state is-error";
+      const h = doc.createElement("p");
+      h.className = "mb-vizz-atlas-state-title";
+      h.textContent = "File preview unavailable";
+      const p = doc.createElement("p");
+      p.className = "mb-vizz-atlas-state-detail";
+      p.textContent = `Could not load ${fileEntry.path || fileEntry.name} (unsupported, oversized, forbidden, or offline).`;
+      box.appendChild(h);
+      box.appendChild(p);
+      mountChildOnly(previewBody, box);
+    }
+
     function closePreview() {
+      previewToken += 1;
+      previewOpen = false;
+      abortPreviewFetch();
       if (activeRibbon && typeof activeRibbon.dispose === "function") {
         activeRibbon.dispose();
         activeRibbon = null;
       }
+      activePreviewDoc = null;
+      clearElementChildren(previewBody);
       if (previewPane.classList && typeof previewPane.classList.remove === "function") {
         previewPane.classList.remove("is-open");
       }
       previewTitle.textContent = "Select a file to preview";
     }
 
-    async function loadFileTextVerbatim(filePath) {
-      if (disposed || cancelled) return null;
+    async function loadFileTextVerbatim(filePath, signal) {
+      const sig = signal || abortController?.signal;
+      if (disposed || cancelled || (sig && sig.aborted)) return null;
       if (contentLoader && typeof contentLoader.getText === "function") {
-        return contentLoader.getText(filePath);
+        const hadPrev = activeSignalsByPath.has(filePath);
+        const prevSig = activeSignalsByPath.get(filePath);
+        if (sig) activeSignalsByPath.set(filePath, sig);
+        try {
+          return await contentLoader.getText(filePath);
+        } finally {
+          if (sig) {
+            if (hadPrev) activeSignalsByPath.set(filePath, prevSig);
+            else activeSignalsByPath.delete(filePath);
+          }
+        }
       }
       if (typeof safeCtx.loadText === "function") {
-        const res = await safeCtx.loadText(filePath, { signal: abortController?.signal });
+        const res = await safeCtx.loadText(filePath, { signal: sig });
         return typeof res === "string" ? res : null;
       }
       if (typeof safeCtx.fetchText === "function") {
         const res = await safeCtx.fetchText(
           `/api/plugin/vizz-atlas/file?path=${encodeURIComponent(filePath)}`,
-          { signal: abortController?.signal }
+          { signal: sig }
         );
         return typeof res === "string" ? res : null;
+      }
+      if (liveApiBase !== null) {
+        const fetchImpl = resolveFetchImpl();
+        if (!fetchImpl || (sig && sig.aborted)) return null;
+        const prefix = liveApiBase === "/" ? "" : liveApiBase.replace(/\/+$/, "");
+        const res = await fetchImpl(
+          `${prefix}/file?path=${encodeURIComponent(filePath)}`,
+          { signal: sig, credentials: "same-origin" }
+        );
+        if (res && res.ok) {
+          const txt = await res.text();
+          return typeof txt === "string" ? txt : null;
+        }
       }
       return null;
     }
@@ -1328,6 +1810,12 @@ export default function registerVizzAtlasPlugin(mb) {
     async function openFilePreview(fileEntry) {
       if (disposed || cancelled || !fileEntry) return;
       const myToken = ++previewToken;
+      previewOpen = true;
+      abortPreviewFetch();
+      const scopedAbort = createScopedAbort();
+      previewScopedAbort = scopedAbort;
+      const datasetAtStart = activeDatasetId;
+
       previewTitle.textContent = fileEntry.path || fileEntry.name;
       if (previewPane.classList && typeof previewPane.classList.add === "function") {
         previewPane.classList.add("is-open");
@@ -1335,21 +1823,50 @@ export default function registerVizzAtlasPlugin(mb) {
 
       let rawText = null;
       try {
-        rawText = await loadFileTextVerbatim(fileEntry.contentKey || fileEntry.path);
+        rawText = await loadFileTextVerbatim(
+          fileEntry.contentKey || fileEntry.path,
+          scopedAbort.signal
+        );
       } catch (_) {
         rawText = null;
+      } finally {
+        scopedAbort.cleanup();
+        if (previewScopedAbort === scopedAbort) {
+          previewScopedAbort = null;
+        }
       }
-      if (disposed || cancelled || myToken !== previewToken) return;
 
-      const textBody = typeof rawText === "string" ? rawText : "";
+      if (
+        disposed ||
+        cancelled ||
+        !previewOpen ||
+        myToken !== previewToken ||
+        activeDatasetId !== datasetAtStart ||
+        (scopedAbort.signal && scopedAbort.signal.aborted)
+      ) {
+        return;
+      }
+
       if (activeRibbon && typeof activeRibbon.dispose === "function") {
         activeRibbon.dispose();
         activeRibbon = null;
       }
+      activePreviewDoc = null;
+      clearElementChildren(previewBody);
+
+      if (typeof rawText !== "string") {
+        renderPreviewUnavailable(fileEntry);
+        return;
+      }
 
       if (VZ && vzRegistry && typeof VZ.mountTileRibbon === "function") {
         const theme = readCurrentTheme();
-        const dpr = Math.min(3, globalThis.devicePixelRatio || 1);
+        const view = doc && doc.defaultView ? doc.defaultView : null;
+        const rawDpr =
+          view && Number.isFinite(view.devicePixelRatio)
+            ? view.devicePixelRatio
+            : globalThis.devicePixelRatio || 1;
+        const dpr = Math.min(3, Math.max(1, rawDpr));
         const lodPolicy = VZ.createLodPolicy("retina", dpr);
         const ft = inferVizDocFileType(fileEntry.path, fileEntry.fileType);
         const dl = vzRegistry.getDisplayList(
@@ -1359,17 +1876,18 @@ export default function registerVizzAtlasPlugin(mb) {
             name: fileEntry.name,
             kind: inferVizDocKind(fileEntry.category, ft),
             ft,
-            bytes: textBody.length,
+            bytes: rawText.length,
           },
-          textBody
+          rawText
         );
+        activePreviewDoc = dl;
         activeRibbon = VZ.mountTileRibbon(previewBody, {
           registry: vzRegistry,
           theme,
           lodPolicy,
           initialZoom: 0.42,
           onJumpLine: (ln) => {
-            if (!disposed && typeof safeCtx.jumpToLine === "function") {
+            if (!disposed && !cancelled && typeof safeCtx.jumpToLine === "function") {
               safeCtx.jumpToLine(ln, fileEntry.path);
             }
           },
@@ -1378,7 +1896,7 @@ export default function registerVizzAtlasPlugin(mb) {
       } else {
         const pre = doc.createElement("pre");
         pre.className = "mb-vizz-atlas-fallback-pre";
-        pre.textContent = textBody || "(File content unavailable)";
+        pre.textContent = rawText;
         mountChildOnly(previewBody, pre);
       }
     }
@@ -1389,7 +1907,7 @@ export default function registerVizzAtlasPlugin(mb) {
     }
 
     function renderDatasetView() {
-      if (disposed) return;
+      if (disposed || cancelled) return;
       viewModel = createAtlasViewModel(rawPayload, activeDatasetId);
       activeDatasetId = viewModel.activeDatasetId || activeDatasetId;
       titleEl.textContent = `${viewModel.rootName} Atlas`;
@@ -1411,6 +1929,7 @@ export default function registerVizzAtlasPlugin(mb) {
           if (disposed || cancelled || dsInfo.id === activeDatasetId) return;
           activeDatasetId = dsInfo.id;
           activeFamily = null;
+          hideTooltip();
           closePreview();
           renderDatasetView();
         };
@@ -1421,9 +1940,7 @@ export default function registerVizzAtlasPlugin(mb) {
       if (typeof dsSwitcher.replaceChildren === "function") {
         dsSwitcher.replaceChildren(...tabNodes);
       } else {
-        if (Array.isArray(dsSwitcher.children)) {
-          for (const c of dsSwitcher.children.slice()) dsSwitcher.removeChild(c);
-        }
+        clearElementChildren(dsSwitcher);
         for (const n of tabNodes) dsSwitcher.appendChild(n);
       }
 
@@ -1466,30 +1983,43 @@ export default function registerVizzAtlasPlugin(mb) {
         searchQuery,
         onHoverFile: (fileEntry, pointer) => {
           if (disposed || cancelled) return;
-          const rendered = renderSafeTooltip(buildFileTooltipSpec(fileEntry, viewModel));
-          ttTitle.textContent = rendered.title;
-          ttPath.textContent = rendered.path;
-          ttMeta.innerHTML = rendered.html;
+          const renderTooltipBody = () => {
+            const liveTheme = readCurrentTheme();
+            const rendered = renderSafeTooltip(
+              buildFileTooltipSpec(fileEntry, viewModel, liveTheme.isDark)
+            );
+            ttTitle.textContent = rendered.title;
+            ttPath.textContent = rendered.path;
+            ttMeta.innerHTML = rendered.html;
+          };
           if (dockController) {
             dockController.show({
               hitId: fileEntry.contentKey,
               pointer,
               stageEl: stage,
               plateId: "vizz-atlas",
+              onRender: renderTooltipBody,
             });
-          } else if (tooltipPanel.classList && typeof tooltipPanel.classList.add === "function") {
-            tooltipPanel.classList.add("is-vis");
+          } else {
+            renderTooltipBody();
+            if (tooltipPanel.classList && typeof tooltipPanel.classList.add === "function") {
+              tooltipPanel.classList.add("is-vis");
+            }
           }
         },
         onLeaveFile: () => {
-          if (disposed) return;
+          if (disposed || cancelled) return;
           if (dockController) {
             dockController.scheduleHide();
-          } else if (tooltipPanel.classList && typeof tooltipPanel.classList.remove === "function") {
+          } else if (
+            tooltipPanel.classList &&
+            typeof tooltipPanel.classList.remove === "function"
+          ) {
             tooltipPanel.classList.remove("is-vis");
           }
         },
         onSelectFile: (fileEntry) => {
+          if (disposed || cancelled) return;
           void openFilePreview(fileEntry);
         },
       });
@@ -1504,7 +2034,8 @@ export default function registerVizzAtlasPlugin(mb) {
     cleanups.push(() => searchInput.removeEventListener("input", onSearchInput));
 
     const onPreviewCloseClick = () => {
-      if (!disposed) closePreview();
+      if (disposed || cancelled) return;
+      closePreview();
     };
     previewClose.addEventListener("click", onPreviewCloseClick);
     cleanups.push(() => previewClose.removeEventListener("click", onPreviewCloseClick));
@@ -1535,6 +2066,14 @@ export default function registerVizzAtlasPlugin(mb) {
 
       if (cancelled || disposed) return;
       renderDatasetView();
+      if (hasOutgoingSibling) {
+        root.style.display = "";
+        if (typeof root.removeAttribute === "function") {
+          root.removeAttribute("data-vizz-staged");
+        } else {
+          root.setAttribute("data-vizz-staged", "ready");
+        }
+      }
 
       // Schedule one post-paint verification tick (cancellable via cancelPending)
       scheduleRaf(() => {
@@ -1546,8 +2085,14 @@ export default function registerVizzAtlasPlugin(mb) {
 
     function cancelPending() {
       cancelled = true;
+      previewToken += 1;
+      abortPreviewFetch();
       if (abortController && !abortController.signal.aborted) {
         abortController.abort();
+      }
+      activeSignalsByPath.clear();
+      if (contentLoader && typeof contentLoader.clear === "function") {
+        contentLoader.clear();
       }
       if (typeof cancelAnimationFrame === "function") {
         for (const id of pendingRafs) cancelAnimationFrame(id);
@@ -1566,11 +2111,15 @@ export default function registerVizzAtlasPlugin(mb) {
       if (mapHandle && typeof mapHandle.cancelPending === "function") {
         mapHandle.cancelPending();
       }
+      if (overviewHandle && typeof overviewHandle.cancelPending === "function") {
+        overviewHandle.cancelPending();
+      }
     }
 
     function dispose() {
       if (disposed) return;
       disposed = true;
+      previewOpen = false;
       cancelPending();
       clearSwitcherListeners();
       for (const fn of cleanups.splice(0)) fn();
@@ -1578,6 +2127,7 @@ export default function registerVizzAtlasPlugin(mb) {
         activeRibbon.dispose();
         activeRibbon = null;
       }
+      activePreviewDoc = null;
       if (overviewHandle) {
         overviewHandle.dispose();
         overviewHandle = null;
@@ -1593,10 +2143,6 @@ export default function registerVizzAtlasPlugin(mb) {
       if (contentLoader && typeof contentLoader.clear === "function") {
         contentLoader.clear();
         contentLoader = null;
-      }
-      if (themeController && typeof themeController.dispose === "function") {
-        themeController.dispose();
-        themeController = null;
       }
       if (vzRegistry && typeof vzRegistry.dispose === "function") {
         vzRegistry.dispose();
@@ -1615,16 +2161,17 @@ export default function registerVizzAtlasPlugin(mb) {
         if (disposed || cancelled || typeof nextId !== "string" || !nextId) return;
         activeDatasetId = nextId;
         activeFamily = null;
+        hideTooltip();
         closePreview();
         renderDatasetView();
       },
       setFilter(next = {}) {
         if (disposed || cancelled) return;
-        if (Object.prototype.hasOwnProperty.call(next, "family")) {
+        if (hasOwn(next, "family")) {
           activeFamily = typeof next.family === "string" && next.family ? next.family : null;
           if (overviewHandle) overviewHandle.setActiveFamily(activeFamily);
         }
-        if (Object.prototype.hasOwnProperty.call(next, "query")) {
+        if (hasOwn(next, "query")) {
           searchQuery = typeof next.query === "string" ? next.query.trim().toLowerCase() : "";
           searchInput.value = searchQuery;
         }
@@ -1643,7 +2190,16 @@ export default function registerVizzAtlasPlugin(mb) {
       },
       refreshTheme() {
         if (disposed || cancelled) return;
+        hideTooltip();
+        const theme = readCurrentTheme();
         renderDatasetView();
+        if (activeRibbon) {
+          if (typeof activeRibbon.setTheme === "function") {
+            activeRibbon.setTheme(theme);
+          } else if (activePreviewDoc && typeof activeRibbon.setDoc === "function") {
+            activeRibbon.setDoc(activePreviewDoc, { theme });
+          }
+        }
       },
       scheduleIdleCheck(cb, ms = 16) {
         return scheduleTimer(cb, ms);
@@ -1656,6 +2212,7 @@ export default function registerVizzAtlasPlugin(mb) {
           searchQuery,
           cancelled,
           disposed,
+          previewOpen,
           fileCount: viewModel.files.length,
           hasVizDocRegistry: Boolean(vzRegistry),
           vizDocBudgetBytes: vzRegistry ? vzRegistry.budget.stats().totalBytes : 0,
