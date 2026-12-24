@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -224,16 +225,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "serve":
         if args.data_json is not None and args.mode != "mathlib":
             p_serve.error("--data-json is only supported with --mode mathlib")
-        return serve.serve_forever(
-            repo_root=args.path.resolve(),
-            host=args.host,
-            port=args.port,
-            mode=args.mode,
-            data_json=args.data_json.resolve() if args.data_json is not None else None,
-            use_fdu=not args.no_fdu,
-            fonts_dir=args.fonts_dir,
-            open_browser=bool(args.open),
-        )
+        try:
+            return serve.serve_forever(
+                repo_root=args.path.resolve(),
+                host=args.host,
+                port=args.port,
+                mode=args.mode,
+                data_json=args.data_json.resolve() if args.data_json is not None else None,
+                use_fdu=not args.no_fdu,
+                fonts_dir=args.fonts_dir,
+                open_browser=bool(args.open),
+            )
+        except (ValueError, FileNotFoundError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
 
     return 2
 
