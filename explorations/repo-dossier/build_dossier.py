@@ -82,7 +82,12 @@ def render_dossier_html(
     js_parts: list[str] = []
     for rel in WEB_KIT_SCRIPTS:
         js_parts.append(f"/* === {rel} === */\n" + (assets / rel).read_text(encoding="utf-8"))
-    for local_js in ("dossier_plates.js", "dossier_app.js"):
+    for local_js in (
+        "dossier_plates_arch.js",
+        "dossier_plates_code.js",
+        "dossier_plates.js",
+        "dossier_app.js",
+    ):
         js_parts.append(
             f"/* === {local_js} === */\n" + (_HERE / local_js).read_text(encoding="utf-8")
         )
