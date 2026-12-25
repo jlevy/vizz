@@ -1,0 +1,268 @@
+"""Build a self-contained offline One-Page Repository Orientation Dossier HTML file.
+
+Bundles @vizz/web-kit CSS layers, all seven @vizz/web-kit zero-dependency runtime
+modules (VizDoc, VizCanvas, TooltipDock, CanvasMotion, AtlasShell, CodeRiver,
+PlateRegistry), the dossier stylesheet and interactive plates/app scripts, and the
+extracted ``vizz.dossier/1`` JSON payload into one standalone HTML document.
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+# Allow running directly as `python explorations/repo-dossier/build_dossier.py ...`
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+from extract_dossier import extract_dossier  # noqa: E402
+
+from vizz._assets import web_dir  # noqa: E402
+from vizz.atomic_write import write_text_atomic  # noqa: E402
+
+WEB_KIT_CSS_LAYERS: tuple[str, ...] = (
+    "styles/tokens.css",
+    "styles/layout.css",
+    "styles/components.css",
+)
+
+WEB_KIT_SCRIPTS: tuple[str, ...] = (
+    "vizdoc.js",
+    "viz_canvas.js",
+    "tooltip_dock.js",
+    "canvas_motion.js",
+    "atlas_shell.js",
+    "code_river.js",
+    "plate_registry.js",
+)
+
+
+def _escape_script_json(payload: dict[str, Any]) -> str:
+    """Serialize JSON safely for inline ``<script>`` embedding (preventing ``</script>`` breaks)."""
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return raw.replace("</", "<\\/").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+
+def _safe_inline_script(source: str) -> str:
+    """Guard literal closing script tags inside inlined JS source files."""
+    return source.replace("</script>", "<\\/script>").replace("</SCRIPT>", "<\\/SCRIPT>")
+
+
+def _safe_inline_style(source: str) -> str:
+    """Guard literal closing style tags inside inlined CSS files."""
+    return source.replace("</style>", "<\\/style>").replace("</STYLE>", "<\\/STYLE>")
+
+
+def render_dossier_html(dossier: dict[str, Any]) -> str:
+    """Assemble the standalone offline One-Page Repository Orientation Dossier HTML."""
+    assets = web_dir()
+    css_parts: list[str] = []
+    for rel in WEB_KIT_CSS_LAYERS:
+        css_parts.append(f"/* === {rel} === */\n" + (assets / rel).read_text(encoding="utf-8"))
+    css_parts.append(
+        "/* === dossier.css === */\n" + (_HERE / "dossier.css").read_text(encoding="utf-8")
+    )
+    combined_css = _safe_inline_style("\n\n".join(css_parts))
+
+    js_parts: list[str] = []
+    for rel in WEB_KIT_SCRIPTS:
+        js_parts.append(f"/* === {rel} === */\n" + (assets / rel).read_text(encoding="utf-8"))
+    for local_js in ("dossier_plates.js", "dossier_app.js"):
+        js_parts.append(
+            f"/* === {local_js} === */\n" + (_HERE / local_js).read_text(encoding="utf-8")
+        )
+    combined_js = _safe_inline_script("\n\n;\n".join(js_parts))
+
+    repo_info = dossier.get("repo") or {}
+    repo_label = str(repo_info.get("fullName") or repo_info.get("name") or "Repository")
+    head_sha = str(repo_info.get("headSha") or "")
+    title_suffix = f" ({head_sha})" if head_sha else ""
+    page_title = html.escape(f"{repo_label}{title_suffix} · Repository Orientation Dossier")
+
+    json_blob = _escape_script_json(dossier)
+
+    return f"""<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{page_title}</title>
+<style>
+{combined_css}
+</style>
+</head>
+<body>
+<header class="dossier-deck" id="dossier-deck" role="banner"></header>
+
+<main class="dossier-page" id="dossier-page">
+  <section class="dossier-band" id="band-overview" aria-labelledby="h-overview"></section>
+  <section class="dossier-band" id="band-architecture" aria-labelledby="h-architecture"></section>
+  <section class="dossier-band" id="band-complexity" aria-labelledby="h-complexity"></section>
+  <section class="dossier-band" id="band-anatomy" aria-labelledby="h-anatomy"></section>
+  <section class="dossier-band" id="band-dependencies" aria-labelledby="h-dependencies"></section>
+  <section class="dossier-band" id="band-evolution" aria-labelledby="h-evolution"></section>
+  <footer class="dossier-footer" id="dossier-footer"></footer>
+</main>
+
+<!-- Level 2: Calm 2-Slot Anchored Hover Preview Card (shared across all Canvas2D plates) -->
+<div class="hover-panel" id="hover-panel" role="dialog" aria-label="File or component preview">
+  <div class="hover-thumb-col is-empty" id="ht-thumb-col" tabindex="0" role="button" aria-label="Expand document in full VizDoc Reader">
+    <div class="hover-thumb-frame">
+      <canvas id="ht-thumb-canvas" width="128" height="200"></canvas>
+      <div class="hover-thumb-overlay">Click to read full file</div>
+    </div>
+    <div class="hover-thumb-cap" id="ht-thumb-cap">VizDoc Preview</div>
+    <div class="hover-thumb-zoom-cta">Expand full reader &rarr;</div>
+  </div>
+  <div class="hover-text-col">
+    <div class="ht-top-row">
+      <div>
+        <div class="ht-title" id="ht-title"></div>
+        <div class="ht-path" id="ht-path"></div>
+      </div>
+      <div class="ht-pin-row">
+        <span class="ht-pin-badge">Pinned</span>
+        <button type="button" class="ht-unpin-btn" id="ht-unpin-btn" aria-label="Close pinned preview">&times;</button>
+      </div>
+    </div>
+    <div class="ht-meta" id="ht-meta"></div>
+    <div class="ht-actions is-empty" id="ht-actions">
+      <button type="button" class="btn ht-zoom-btn" id="ht-zoom-btn">Open in VizDoc Reader</button>
+    </div>
+  </div>
+</div>
+
+<!-- Instant ⌘K / / Command Palette (searches all files + all parsed symbols) -->
+<div class="cmdk-bg" id="cmdk-bg" role="dialog" aria-modal="true" aria-label="Search files and symbols">
+  <div class="cmdk-card">
+    <div class="cmdk-input-row">
+      <input type="search" class="cmdk-input" id="cmdk-input" placeholder="Jump to any file, function, class, type, or doc heading..." autocomplete="off" spellcheck="false">
+      <span class="kbd-hint">ESC</span>
+    </div>
+    <div class="cmdk-stats" id="cmdk-stats"></div>
+    <div class="cmdk-results" id="cmdk-results" role="listbox"></div>
+  </div>
+</div>
+
+<!-- Level 3: Continuous Full-Height VizDoc Document & Code Reader -->
+<div class="reader-bg" id="reader-bg" role="dialog" aria-modal="true" aria-label="Full file reader">
+  <div class="reader-card" id="reader-card">
+    <div class="reader-head" id="reader-head"></div>
+    <div class="reader-body is-ribbon" id="reader-body">
+      <aside class="reader-minimap-col" aria-label="Synchronized VizDoc minimap">
+        <div class="reader-minimap-bar">
+          <span class="rail-mode-btn is-active" style="border:1px solid var(--border-strong)">VizDoc L3 Ribbon</span>
+          <span class="rail-zpct" id="reader-ribbon-meta"></span>
+        </div>
+        <div class="reader-ribbon-host" id="reader-ribbon-host"></div>
+      </aside>
+      <div class="reader-main" id="reader-main"></div>
+      <aside class="reader-side" id="reader-side" aria-label="Outline and dependencies"></aside>
+    </div>
+  </div>
+</div>
+
+<script>
+window.__VIZZ_DOSSIER__ = {json_blob};
+</script>
+<script>
+{combined_js}
+</script>
+<script>
+if (window.VizzDossierApp && typeof window.VizzDossierApp.mount === "function") {{
+  window.VizzDossierApp.mount(window.__VIZZ_DOSSIER__);
+}}
+</script>
+</body>
+</html>
+"""
+
+
+def build_dossier_html(
+    repo_root: Path,
+    out_path: Path,
+    *,
+    overlay_path: Path | None = None,
+    dossier_json_path: Path | None = None,
+    include_github: bool = False,
+) -> dict[str, Any]:
+    """Extract (or load) a ``vizz.dossier/1`` payload and emit standalone HTML."""
+    if dossier_json_path is not None:
+        dossier = json.loads(dossier_json_path.read_text(encoding="utf-8"))
+    else:
+        dossier = extract_dossier(
+            repo_root,
+            overlay_path=overlay_path,
+            include_github=include_github,
+        )
+    html_text = render_dossier_html(dossier)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    write_text_atomic(out_path, html_text, encoding="utf-8")
+    return dossier
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Build a standalone One-Page Repository Orientation Dossier HTML file."
+    )
+    parser.add_argument("repo", type=Path, help="Path to the target Git repository.")
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=Path("dist/vizz-dossier.html"),
+        help="Destination HTML file path.",
+    )
+    parser.add_argument(
+        "--overlay",
+        type=Path,
+        default=None,
+        help="Optional path to a curated vizz.dossier.overlay/1 JSON file.",
+    )
+    parser.add_argument(
+        "--dossier-json",
+        type=Path,
+        default=None,
+        help="Optional pre-extracted vizz.dossier/1 JSON file to render without re-extracting.",
+    )
+    parser.add_argument(
+        "--github",
+        dest="include_github",
+        action="store_true",
+        default=False,
+        help="Query optional GitHub social-proof metadata via `gh repo view`.",
+    )
+    parser.add_argument(
+        "--no-github",
+        dest="include_github",
+        action="store_false",
+        help="Skip GitHub CLI metadata queries (offline mode, default).",
+    )
+    args = parser.parse_args(argv)
+
+    dossier = build_dossier_html(
+        args.repo.resolve(),
+        args.out.resolve(),
+        overlay_path=args.overlay.resolve() if args.overlay else None,
+        dossier_json_path=args.dossier_json.resolve() if args.dossier_json else None,
+        include_github=args.include_github,
+    )
+    size_kib = args.out.resolve().stat().st_size / 1024.0
+    kpis = dossier.get("kpis") or {}
+    print(
+        f"Dossier built: {args.out} ({size_kib:.1f} KiB, "
+        f"{kpis.get('totalFiles', 0)} files, {kpis.get('totalSymbols', 0)} symbols, "
+        f"{len(dossier.get('packages') or [])} packages, "
+        f"{kpis.get('codeEdges', 0)} code edges, "
+        f"{kpis.get('codeCycles', 0)} code cycles)"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
