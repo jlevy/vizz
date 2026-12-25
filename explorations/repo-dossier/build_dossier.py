@@ -25,6 +25,7 @@ from extract_dossier import extract_dossier  # noqa: E402
 
 from vizz._assets import web_dir  # noqa: E402
 from vizz.atomic_write import write_text_atomic  # noqa: E402
+from vizz.build_atlas import build_embedded_font_css, discover_fonts_dir  # noqa: E402
 
 WEB_KIT_CSS_LAYERS: tuple[str, ...] = (
     "styles/tokens.css",
@@ -59,10 +60,18 @@ def _safe_inline_style(source: str) -> str:
     return source.replace("</style>", "<\\/style>").replace("</STYLE>", "<\\/STYLE>")
 
 
-def render_dossier_html(dossier: dict[str, Any]) -> str:
+def render_dossier_html(
+    dossier: dict[str, Any],
+    *,
+    fonts_dir: Path | None = None,
+) -> str:
     """Assemble the standalone offline One-Page Repository Orientation Dossier HTML."""
     assets = web_dir()
     css_parts: list[str] = []
+    resolved_fonts = discover_fonts_dir(fonts_dir)
+    embedded_fonts = build_embedded_font_css(resolved_fonts)
+    if embedded_fonts:
+        css_parts.append("/* === embedded metabrowser/kpress webfonts === */\n" + embedded_fonts)
     for rel in WEB_KIT_CSS_LAYERS:
         css_parts.append(f"/* === {rel} === */\n" + (assets / rel).read_text(encoding="utf-8"))
     css_parts.append(
@@ -191,6 +200,7 @@ def build_dossier_html(
     overlay_path: Path | None = None,
     dossier_json_path: Path | None = None,
     include_github: bool = False,
+    fonts_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Extract (or load) a ``vizz.dossier/1`` payload and emit standalone HTML."""
     if dossier_json_path is not None:
@@ -201,7 +211,7 @@ def build_dossier_html(
             overlay_path=overlay_path,
             include_github=include_github,
         )
-    html_text = render_dossier_html(dossier)
+    html_text = render_dossier_html(dossier, fonts_dir=fonts_dir)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(out_path, html_text, encoding="utf-8")
     return dossier
@@ -222,13 +232,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--overlay",
         type=Path,
         default=None,
-        help="Optional path to a curated vizz.dossier.overlay/1 JSON file.",
+        help="Optional path to a curated vizz.dossier.overlay/2 JSON file.",
     )
     parser.add_argument(
         "--dossier-json",
         type=Path,
         default=None,
         help="Optional pre-extracted vizz.dossier/1 JSON file to render without re-extracting.",
+    )
+    parser.add_argument(
+        "--fonts-dir",
+        type=Path,
+        default=None,
+        help="Optional directory of vendored KPress WOFF2 fonts (or set ATLAS_FONTS_DIR).",
     )
     parser.add_argument(
         "--github",
@@ -245,19 +261,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    resolved_fonts = discover_fonts_dir(args.fonts_dir.resolve() if args.fonts_dir else None)
     dossier = build_dossier_html(
         args.repo.resolve(),
         args.out.resolve(),
         overlay_path=args.overlay.resolve() if args.overlay else None,
         dossier_json_path=args.dossier_json.resolve() if args.dossier_json else None,
         include_github=args.include_github,
+        fonts_dir=resolved_fonts,
     )
     size_kib = args.out.resolve().stat().st_size / 1024.0
     kpis = dossier.get("kpis") or {}
+    font_note = "embedded KPress fonts" if resolved_fonts else "system font fallback"
     print(
-        f"Dossier built: {args.out} ({size_kib:.1f} KiB, "
+        f"Dossier built: {args.out} ({size_kib:.1f} KiB, {font_note}, "
         f"{kpis.get('totalFiles', 0)} files, {kpis.get('totalSymbols', 0)} symbols, "
         f"{len(dossier.get('packages') or [])} packages, "
+        f"{len(dossier.get('annotations') or [])} spatial annotations, "
         f"{kpis.get('codeEdges', 0)} code edges, "
         f"{kpis.get('codeCycles', 0)} code cycles)"
     )

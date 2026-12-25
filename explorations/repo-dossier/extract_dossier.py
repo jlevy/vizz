@@ -1671,6 +1671,45 @@ def _build_seams(
     return seams
 
 
+def _extract_schema_keys(text: str, rel_path: str) -> list[str]:
+    """Extract up to 8 top-level keys or targets from structured config/data files."""
+    if not text:
+        return []
+    ext = posixpath.splitext(rel_path.lower())[1]
+    base = posixpath.basename(rel_path)
+    keys: list[str] = []
+    if ext == ".json":
+        try:
+            obj = json.loads(text)
+            if isinstance(obj, dict):
+                keys = [str(k) for k in list(obj.keys())[:8]]
+        except ValueError:
+            pass
+    elif ext == ".toml":
+        try:
+            obj = tomllib.loads(text)
+            if isinstance(obj, dict):
+                keys = [str(k) for k in list(obj.keys())[:8]]
+        except tomllib.TOMLDecodeError:
+            pass
+    elif ext in {".yml", ".yaml"}:
+        for line in text.splitlines():
+            if line and not line[0].isspace() and not line.startswith("#") and ":" in line:
+                k = line.split(":", 1)[0].strip().strip("'\"")
+                if k and k not in keys:
+                    keys.append(k)
+                    if len(keys) >= 8:
+                        break
+    elif base == "Makefile" or ext == ".mk":
+        for line in text.splitlines():
+            m = re.match(r"^([A-Za-z0-9_.-]+)\s*:(?!=)", line)
+            if m and not m.group(1).startswith(".") and m.group(1) not in keys:
+                keys.append(m.group(1))
+                if len(keys) >= 8:
+                    break
+    return keys
+
+
 def _apply_overlay(
     overlay_path: Path | None,
     repo_root: Path,
@@ -1682,7 +1721,7 @@ def _apply_overlay(
         return None
     raw = json.loads(overlay_path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
-        raise ValueError(f"Overlay must be a JSON object: {overlay_path}")
+        raise TypeError(f"Overlay must be a JSON object: {overlay_path}")
     overlay = dict(raw)
     ov_c, behind = str(overlay.get("commit") or ""), None
     if ov_c and head_sha:
@@ -1701,12 +1740,13 @@ def _apply_overlay(
         )
     overlay["commitsBehind"] = behind
 
-    pkg_by_id, dir_m, dir_b = {str(p["id"]): p for p in packages}, {}, {}
+    pkg_by_id = {str(p["id"]): p for p in packages}
     for comp in overlay.get("componentMaturity", []):
         if not isinstance(comp, dict):
             continue
         cpath = str(comp.get("path") or comp.get("dir") or "").strip("/")
-        rating, balance = comp.get("rating") or comp.get("maturity"), comp.get("complexityBalance")
+        rating = comp.get("rating") or comp.get("maturity")
+        balance = comp.get("complexityBalance")
         tp = pkg_by_id.get(str(comp.get("id") or "")) or next(
             (p for p in packages if cpath and str(p["dir"]).strip("/") == cpath), None
         )
@@ -1717,44 +1757,266 @@ def _apply_overlay(
                 tp["complexityBalance"], tp["provenance"] = balance, "curated"
             if isinstance(comp.get("summary"), str) and comp["summary"]:
                 tp["summary"] = comp["summary"]
+            if isinstance(comp.get("evidence"), str) and comp["evidence"]:
+                tp["evidence"] = comp["evidence"]
             if isinstance(comp.get("gaps"), list):
                 tp["gaps"] = list(dict.fromkeys([*tp["gaps"], *(str(g) for g in comp["gaps"])]))
-        if cpath and isinstance(rating, str):
-            dir_m[cpath] = rating
-        if cpath and isinstance(balance, str):
-            dir_b[cpath] = balance
 
-    exact_v = {
-        it["path"].strip("/"): it["verdict"]
-        for it in overlay.get("complexityAssessments", [])
-        if isinstance(it, dict)
-        and isinstance(it.get("path"), str)
-        and isinstance(it.get("verdict"), str)
-    }
-    glob_v = [
-        (it["pathGlob"], it["verdict"])
-        for it in overlay.get("complexityAssessments", [])
-        if isinstance(it, dict)
-        and isinstance(it.get("pathGlob"), str)
-        and isinstance(it.get("verdict"), str)
-    ]
-    s_dm, s_db = (
-        sorted(dir_m.items(), key=lambda kv: -len(kv[0])),
-        sorted(dir_b.items(), key=lambda kv: -len(kv[0])),
-    )
-    for f in files:
-        fp = str(f["path"])
-        f["maturity"] = next(
-            (m for d, m in s_dm if fp == d or fp.startswith(d + "/")), f["maturity"]
-        )
-        f["complexityBalance"] = (
-            exact_v.get(fp)
-            or next((v for pat, v in glob_v if fnmatch.fnmatch(fp, pat)), None)
-            or next(
-                (b for d, b in s_db if fp == d or fp.startswith(d + "/")), f["complexityBalance"]
-            )
-        )
+    # Keep `files[]` strictly pure structural telemetry: do NOT stamp blunt
+    # directory-wide complexityBalance verdicts across random files. Nuanced
+    # assessments live in the unevenly distributed `annotations` layer instead.
+    _ = files
     return overlay
+
+
+_POSTURE_RANK: dict[str, int] = {
+    "boundary-friction": 0,
+    "possible-accidental": 1,
+    "essential-core": 2,
+    "clean-piercing": 3,
+    "transitional-overlap": 4,
+    "verification-gap": 5,
+    "structural-note": 6,
+}
+
+
+def _build_annotations(
+    packages: Sequence[Mapping[str, Any]],
+    files: Sequence[Mapping[str, Any]],
+    docs: Sequence[Mapping[str, Any]],
+    audit: Mapping[str, Any],
+    kpis: Mapping[str, Any],
+    overlay: Mapping[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Build unevenly distributed spatial review annotations over pure code structure.
+
+    Tier 2 heuristic annotations fire automatically on any repository (zero overlay
+    required) strictly where structural contours warrant attention. Tier 3 curated
+    annotations from an optional overlay enrich or supersede generic heuristic entries
+    via `replaces`, leaving ordinary files un-stamped.
+    """
+    file_by_path = {str(f["path"]): f for f in files}
+    all_paths = sorted(file_by_path.keys())
+    heuristics: dict[str, dict[str, Any]] = {}
+
+    def _pkgs_for(targets: Sequence[str], fallback: Sequence[str] = ()) -> list[str]:
+        found: list[str] = []
+        for tp in targets:
+            f = file_by_path.get(tp)
+            pid = str(f["packageId"]) if f and f.get("packageId") else ""
+            if pid and pid not in found:
+                found.append(pid)
+        for pid in fallback:
+            if pid and pid not in found:
+                found.append(pid)
+        return found
+
+    # 1. Private-helper piercings (grouped by fromPath -> toPackage)
+    pierce_groups: dict[tuple[str, str], list[Mapping[str, Any]]] = defaultdict(list)
+    for pp in audit.get("privatePiercings", []):
+        pierce_groups[(str(pp["fromPath"]), str(pp["toPackage"]))].append(pp)
+    for (from_path, to_pkg), items in sorted(pierce_groups.items()):
+        from_pkg = str(items[0].get("fromPackage") or "repo")
+        aid = f"h-pierce-{from_pkg}-{to_pkg}"
+        targets = [from_path]
+        syms_desc: list[str] = []
+        lines: list[int] = []
+        for it in items:
+            tp = it.get("toPath")
+            if isinstance(tp, str) and tp and tp not in targets:
+                targets.append(tp)
+            if isinstance(it.get("line"), int):
+                lines.append(int(it["line"]))
+            s = ", ".join(it.get("symbols") or []) or str(it.get("module") or "")
+            syms_desc.append(f"{it.get('module')} ({s})" if s != it.get("module") else s)
+        heuristics[aid] = {
+            "id": aid,
+            "scope": "seam",
+            "targets": targets,
+            "packages": _pkgs_for(targets, (from_pkg, to_pkg)),
+            "lineRange": [min(lines), max(lines)] if lines else None,
+            "posture": "boundary-friction",
+            "provenance": "measured",
+            "title": f"Private cross-package access: {from_pkg} → {to_pkg}",
+            "observation": f"{from_path} reaches across package boundaries into private internals of `{to_pkg}`.",
+            "whyItMatters": "Internal refactors inside the target package can silently break callers; a small public seam avoids the coupling.",
+            "evidence": "; ".join(syms_desc),
+        }
+
+    # 2. Unwired exported modules (0 shipping runtime callers)
+    for uw in audit.get("unwiredExports", []):
+        up = str(uw["path"])
+        base = posixpath.basename(up)
+        aid = f"h-unwired-{base}"
+        exp_c = int(uw.get("explorationCallers", 0))
+        exp_note = f", {exp_c} exploration" if exp_c > 0 else ""
+        heuristics[aid] = {
+            "id": aid,
+            "scope": "file",
+            "targets": [up],
+            "packages": _pkgs_for([up]),
+            "lineRange": [1, min(60, int(uw.get("physicalLoc") or 1))],
+            "posture": "possible-accidental",
+            "provenance": "heuristic",
+            "title": f"Unwired exported module: {base}",
+            "observation": f"Exported module ({int(uw['physicalLoc']):,} physical LOC, {uw['symbolCount']} symbols) has 0 shipping runtime consumers.",
+            "whyItMatters": "Abstractions built ahead of live call sites carry maintenance and cognitive cost until real callers adopt them.",
+            "evidence": f"0 shipping callers · {uw['testCallers']} test · {uw['wrapperCallers']} wrapper{exp_note}",
+        }
+
+    # 3. High wrapper/declaration ceremony clusters
+    for cp in audit.get("ceremonyPackages", []):
+        if int(cp["wrapperFiles"]) >= 4 and float(cp["ratio"]) >= 1.0:
+            pid = str(cp["packageId"])
+            aid = f"h-ceremony-{pid}"
+            wpaths = [
+                str(f["path"]) for f in files if f["packageId"] == pid and bool(f.get("isWrapper"))
+            ]
+            heuristics[aid] = {
+                "id": aid,
+                "scope": "cluster",
+                "targets": wpaths,
+                "packages": [pid],
+                "lineRange": None,
+                "posture": "possible-accidental",
+                "provenance": "heuristic",
+                "title": f"Wrapper & declaration ceremony in `{cp['name']}` ({cp['wrapperFiles']}:{cp['runtimeFiles']})",
+                "observation": f"{cp['wrapperFiles']} thin facade/type files ({cp['wrapperLoc']:,} LOC) wrap {cp['runtimeFiles']} runtime modules.",
+                "whyItMatters": "Hand-maintained shim layers inflate directory scanning noise and can drift from runtime exports.",
+                "evidence": f"{cp['ratio']}x overall ratio · {cp['exportedRatio']}x exported ratio",
+            }
+
+    # 4. Mixed exported & unexported scripts inside one package src/
+    for pkg in packages:
+        if pkg.get("exportedFiles") and len(pkg.get("unexportedFiles") or []) >= 2:
+            pid = str(pkg["id"])
+            aid = f"h-mixed-src-{pid}"
+            unexp = list(pkg["unexportedFiles"])
+            heuristics[aid] = {
+                "id": aid,
+                "scope": "cluster",
+                "targets": unexp,
+                "packages": [pid],
+                "lineRange": None,
+                "posture": "boundary-friction",
+                "provenance": "measured",
+                "title": f"Unexported scripts co-located in `{pkg['dir']}/src/`",
+                "observation": f"{len(unexp)} unexported application script(s) sit beside {len(pkg['exportedFiles'])} exported package entries.",
+                "whyItMatters": "Co-locating library exports and app globals under one source tree makes package boundaries harder to infer by inspection.",
+                "evidence": f"{len(unexp)} unexported file(s) in {pkg['dir']}/src/",
+            }
+
+    # 5. High-tangle hubs (neutral observational note unless curated overrides)
+    for th in audit.get("tangleHotspots", [])[:4]:
+        tp = str(th["path"])
+        base = posixpath.basename(tp)
+        aid = f"h-tangle-{base}"
+        heuristics[aid] = {
+            "id": aid,
+            "scope": "file",
+            "targets": [tp],
+            "packages": _pkgs_for([tp]),
+            "lineRange": None,
+            "posture": "structural-note",
+            "provenance": "heuristic",
+            "title": f"High-centrality hub: {base} (fi*fo = {th['tangleIndex']})",
+            "observation": f"Bridges {th['inCode']} incoming callers and {th['outCode']} outgoing dependencies across {th['physicalLoc']:,} physical LOC.",
+            "whyItMatters": "High tangle can indicate either an essential top-level orchestrator or mixed concerns worth splitting.",
+            "evidence": f"in={th['inCode']} · out={th['outCode']} · fi*fo={th['tangleIndex']} · {th['loc']:,} LOC",
+        }
+
+    # 6. Stale docs drift
+    stale_docs = [d for d in docs if d.get("staleFindings")]
+    if stale_docs:
+        aid = "h-doc-drift"
+        heuristics[aid] = {
+            "id": aid,
+            "scope": "cluster",
+            "targets": [str(d["path"]) for d in stale_docs],
+            "packages": _pkgs_for([str(d["path"]) for d in stale_docs], ("docs",)),
+            "lineRange": [int(stale_docs[0]["staleFindings"][0]["line"]), int(stale_docs[0]["staleFindings"][0]["line"])],
+            "posture": "verification-gap",
+            "provenance": "heuristic",
+            "title": f"Documentation status drift across {len(stale_docs)} doc(s)",
+            "observation": "Top-level docs contain 'planned/future' phrases referring to capabilities already present in the working tree.",
+            "whyItMatters": "Stale architecture descriptions mislead new readers on first orientation.",
+            "evidence": "; ".join(
+                f"{d['path']}:{d['staleFindings'][0]['line']} ({d['staleFindings'][0]['phrase']})"
+                for d in stale_docs[:4]
+            ),
+        }
+
+    # 7. Pure code DAG vs isolated doc-link loop
+    if int(kpis.get("codeCycles", 0)) == 0 and int(kpis.get("docLinkCycles", 0)) > 0:
+        loop_docs = [str(d["path"]) for d in docs if int(d.get("inLinks", 0)) > 0][:6]
+        aid = "h-doc-loop"
+        heuristics[aid] = {
+            "id": aid,
+            "scope": "cluster",
+            "targets": loop_docs,
+            "packages": _pkgs_for(loop_docs, ("docs",)),
+            "lineRange": None,
+            "posture": "structural-note",
+            "provenance": "measured",
+            "title": f"Pure code DAG (0 cycles); {kpis['docLinkCycles']} Markdown link loop(s) isolated",
+            "observation": "Mutual navigation links between docs form a harmless prose ring that is separated from code-layer SCC analysis.",
+            "whyItMatters": "Naive whole-repo link graphs falsely flag documentation cross-links as architectural dependency cycles.",
+            "evidence": f"0 code cycles · {kpis['docLinkCycles']} doc-link SCC(s) across {len(loop_docs)} linked docs",
+        }
+
+    # Merge curated Tier 3 spatial annotations (if overlay provides them)
+    curated_out: list[dict[str, Any]] = []
+    replaced_ids: set[str] = set()
+    if overlay and isinstance(overlay.get("annotations"), list):
+        for raw_ann in overlay["annotations"]:
+            if not isinstance(raw_ann, dict) or not raw_ann.get("id"):
+                continue
+            for rep in raw_ann.get("replaces") or []:
+                if isinstance(rep, str):
+                    replaced_ids.add(rep)
+            targets: list[str] = []
+            for tp in raw_ann.get("targets") or []:
+                if isinstance(tp, str) and tp in file_by_path and tp not in targets:
+                    targets.append(tp)
+            for pat in raw_ann.get("targetGlobs") or []:
+                if isinstance(pat, str):
+                    for ap in all_paths:
+                        if fnmatch.fnmatch(ap, pat) and ap not in targets:
+                            targets.append(ap)
+            lr = raw_ann.get("lineRange")
+            line_range = (
+                [int(lr[0]), int(lr[1])]
+                if isinstance(lr, list) and len(lr) == 2 and all(isinstance(x, int) for x in lr)
+                else None
+            )
+            curated_out.append(
+                {
+                    "id": str(raw_ann["id"]),
+                    "scope": str(raw_ann.get("scope") or ("cluster" if len(targets) > 1 else "file")),
+                    "targets": targets,
+                    "packages": _pkgs_for(targets, raw_ann.get("packages") or ()),
+                    "lineRange": line_range,
+                    "posture": str(raw_ann.get("posture") or "structural-note"),
+                    "provenance": str(raw_ann.get("provenance") or "curated"),
+                    "title": str(raw_ann.get("title") or raw_ann["id"]),
+                    "observation": str(raw_ann.get("observation") or ""),
+                    "whyItMatters": str(raw_ann.get("whyItMatters") or ""),
+                    "evidence": str(raw_ann.get("evidence") or ""),
+                }
+            )
+
+    remaining_heuristics = [
+        ann for aid, ann in heuristics.items() if aid not in replaced_ids
+    ]
+    combined = [*curated_out, *remaining_heuristics]
+    combined.sort(
+        key=lambda a: (
+            0 if a["provenance"] == "curated" else 1,
+            _POSTURE_RANK.get(str(a["posture"]), 9),
+            str(a["id"]),
+        )
+    )
+    return combined
 
 
 def _build_complexity_audit(
@@ -2205,6 +2467,7 @@ def extract_dossier(
         cu, cv = doc_scc_of[int(de["f"])], doc_scc_of[int(de["t"])]
         de["cyc"] = 1 if (cu == cv and len(doc_sccs[cu]) > 1) else 0
 
+    all_paths_set = set(rel_paths)
     files: list[dict[str, Any]] = []
     for i, rec in enumerate(records):
         rel, met = rec.rel_path, snapshot.metrics_by_path[rec.rel_path]
@@ -2222,6 +2485,13 @@ def extract_dossier(
             len(code_out[i]),
         )
         b_ts, m_ts, c_cnt = file_git.get(rel, (None, None, 0))
+        rel_txt = texts.get(rel, "")
+        is_wrap = role == "authored-source" and _is_wrapper_file(rel, rel_txt, ploc, all_paths_set)
+        s_keys = (
+            _extract_schema_keys(rel_txt, rel)
+            if role in {"config-ci", "fixture"} or fi["grp"] == "data"
+            else []
+        )
         files.append(
             {
                 "i": i,
@@ -2255,10 +2525,12 @@ def extract_dossier(
                 "modTs": m_ts,
                 "commits": c_cnt,
                 "exported": rel in exported_all,
+                "isWrapper": is_wrap,
                 "isMonolith": role == "authored-source" and fi["grp"] == "code" and ploc >= 1000,
+                "schemaKeys": s_keys,
                 "maturity": None,
                 "complexityBalance": None,
-                "lead": _extract_lead(texts.get(rel, ""), rel),
+                "lead": _extract_lead(rel_txt, rel),
             }
         )
 
@@ -2402,6 +2674,7 @@ def extract_dossier(
     )
     audit = _build_complexity_audit(packages, files, code_edges, private_piercings, texts)
     diagnostics = _build_diagnostics(kpis, packages, files, docs_catalog, audit, overlay, texts)
+    annotations = _build_annotations(packages, files, docs_catalog, audit, kpis, overlay)
 
     return {
         "schema": SCHEMA_VERSION,
@@ -2424,6 +2697,7 @@ def extract_dossier(
         "edges": {"code": code_edges, "doc": doc_edges},
         "docsCatalog": docs_catalog,
         "complexityAudit": audit,
+        "annotations": annotations,
         "diagnostics": diagnostics,
         "overlay": overlay,
         "fileContentsGzB64": _build_contents_gz_b64(records, texts),
