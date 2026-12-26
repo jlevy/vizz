@@ -20,6 +20,7 @@ OVERLAY_PATH = DOSSIER_DIR / "vizz_overlay.json"
 if str(DOSSIER_DIR) not in sys.path:
     sys.path.insert(0, str(DOSSIER_DIR))
 
+import build_dossier as bd  # noqa: E402
 import extract_dossier as ed  # noqa: E402
 
 REQUIRED_TOP_KEYS = {
@@ -39,6 +40,7 @@ REQUIRED_TOP_KEYS = {
     "edges",
     "docsCatalog",
     "complexityAudit",
+    "annotations",
     "diagnostics",
     "overlay",
     "fileContentsGzB64",
@@ -165,10 +167,30 @@ def test_vizz_edges_seams_docs_and_complexity_audit(vizz_dossier: dict[str, Any]
         assert f["i"] == idx
         assert f["tangleIndex"] == f["inCode"] * f["outCode"]
         assert len(f["symbols"]) <= ed.MAX_SYMBOLS_PER_FILE
-    assert files_by_path["typescript/src/vizdoc.js"]["complexityBalance"] == "essential"
-    assert files_by_path["typescript/src/plate_registry.js"]["complexityBalance"] == "accidental"
-    assert files_by_path["python/hatch_build.py"]["complexityBalance"] == "clean-piercing"
-    assert files_by_path["python/src/vizz/atlas_data.py"]["complexityBalance"] == "accidental"
+        # Pure structural base layer: files must NOT be stamped with blunt per-file verdicts.
+        assert f["complexityBalance"] is None
+        assert isinstance(f["isWrapper"], bool)
+        assert isinstance(f["schemaKeys"], list)
+
+    assert files_by_path["typescript/src/vizdoc.mjs"]["isWrapper"] is True
+    assert files_by_path["typescript/src/vizdoc.js"]["isWrapper"] is False
+    assert "project" in files_by_path["python/pyproject.toml"]["schemaKeys"]
+
+    # Uneven spatial annotations sit only where real structural contours warrant nuance
+    annotations = vizz_dossier["annotations"]
+    assert 8 <= len(annotations) <= 18
+    ann_by_id = {a["id"]: a for a in annotations}
+    assert ann_by_id["ann-vizdoc-essential"]["posture"] == "essential-core"
+    assert ann_by_id["ann-plate-registry-unwired"]["posture"] == "possible-accidental"
+    assert ann_by_id["ann-hatch-clean-piercing"]["posture"] == "clean-piercing"
+    assert ann_by_id["ann-sidekick-piercing"]["posture"] == "boundary-friction"
+    assert len(ann_by_id["ann-quad-ceremony"]["targets"]) >= 24
+    # Replaced heuristic IDs must not duplicate curated entries
+    assert "h-pierce-metabrowser-atlas-python" not in ann_by_id
+    assert "h-tangle-serve.py" not in ann_by_id
+    # Majority of ordinary files remain completely un-stamped
+    annotated_paths = {p for a in annotations for p in a["targets"]}
+    assert len(annotated_paths) < len(vizz_dossier["files"]) * 0.55
 
     audit = vizz_dossier["complexityAudit"]
     unwired_paths = {u["path"] for u in audit["unwiredExports"]}
@@ -319,9 +341,27 @@ def test_synthetic_mini_repo_all_detectors(tmp_path: Path) -> None:
     assert d["kpis"]["harnessFiles"] == 2
     assert d["kpis"]["fixtureFiles"] == 1
 
-    # Unwired export surfaces ONLY unused.js (not used.js)
+    # Unwired export surfaces ONLY unused.js (not used.js), plus heuristic annotations without overlay
     unwired_paths = [u["path"] for u in d["complexityAudit"]["unwiredExports"]]
     assert unwired_paths == ["web/src/unused.js"]
+    assert any(
+        a["id"] == "h-unwired-unused.js" and a["posture"] == "possible-accidental"
+        for a in d["annotations"]
+    )
+    assert any(
+        a["scope"] == "seam" and a["posture"] == "boundary-friction" for a in d["annotations"]
+    )
+    assert all(f["complexityBalance"] is None for f in d["files"])
+
+    # Verify embedded Metabrowser/KPress font CSS injection in build_dossier.render_dossier_html
+    fonts_dir = tmp_path / "fonts"
+    fonts_dir.mkdir()
+    (fonts_dir / "source-sans-3-latin-wght-normal.woff2").write_bytes(b"wOF2-sans-stub")
+    (fonts_dir / "pt-serif-latin-400-normal.woff2").write_bytes(b"wOF2-serif-stub")
+    html_with_fonts = bd.render_dossier_html(d, fonts_dir=fonts_dir)
+    assert 'font-family: "Source Sans 3 Variable"' in html_with_fonts
+    assert 'font-family: "PT Serif"' in html_with_fonts
+    assert "data:font/woff2;base64," in html_with_fonts
 
     # Private piercings surface ONLY cross-package adapter.py (not same-package cli.py or test_cli.py)
     piercings = d["complexityAudit"]["privatePiercings"]
