@@ -155,7 +155,7 @@
   function formatAuthorsSummary(authors) {
     const list = Array.isArray(authors) ? authors.filter((a) => a && (a.name || a.sharePct != null)) : [];
     if (!list.length) return "No author data";
-    const head = list.slice(0, 4).map((a) => `<strong>${esc(String(a.name || "Unknown").trim() || "Unknown")}</strong> ${a.sharePct}%`).join(" · ");
+    const head = list.slice(0, 4).map((a) => `<strong>${esc(String(a.name || "Unknown").trim() || "Unknown")}</strong> ${esc(a.sharePct)}%`).join(" · ");
     const rem = list.length - 4;
     return rem > 0 ? `${head} · <span class="readout-hint">+${rem} other${pl(rem)}</span>` : head;
   }
@@ -1060,11 +1060,26 @@
         if ((Number(p.docLoc) || 0) > 0) return Number(p.docLoc);
         return files.filter((f) => f && f.packageId === p.id && (f.role === "doc" || f.category === "doc")).reduce((a, f) => a + (Number(f.loc) || 0), 0);
       };
+      const pkgDomColor = (pid, dark) => {
+        const byCol = new Map();
+        for (const f of files) {
+          if (!f || f.packageId !== pid || f.role === "generated-harness" || f.role === "fixture") continue;
+          const col = dark ? (f.colorDark || f.colorLight) : (f.colorLight || f.colorDark);
+          if (col) byCol.set(col, (byCol.get(col) || 0) + Math.max(1, Number(f.loc) || 1));
+        }
+        let best = null, bestW = -1;
+        for (const [col, w] of byCol.entries()) if (w > bestW) { bestW = w; best = col; }
+        return best;
+      };
       const pkgChipsHtml = packages.map((p) => {
-        const ml = matHex(p.maturity, false), md = matHex(p.maturity, true);
+        const hasMat = !!(p.maturity && p.maturity !== "unknown");
+        const ml = safeColor(hasMat ? matHex(p.maturity, false) : (pkgDomColor(p.id, false) || matHex(p.maturity, false)));
+        const md = safeColor(hasMat ? matHex(p.maturity, true) : (pkgDomColor(p.id, true) || matHex(p.maturity, true)));
         const srcLoc = Number(p.sourceLoc) || 0;
+        const srcFiles = Number(p.sourceFiles) || 0;
         const docLoc = pkgDocLocFallback(p);
-        const isDocChip = p.ecosystem === "docs" || docLoc > srcLoc || srcLoc === 0;
+        const docFiles = (Number(p.docFiles) || 0) > 0 ? Number(p.docFiles) : files.filter((f) => f && f.packageId === p.id && (f.role === "doc" || f.category === "doc")).length;
+        const isDocChip = p.ecosystem === "docs" || (srcFiles === 0 && (docFiles > 0 || docLoc > 0)) || (docFiles > srcFiles && docLoc > srcLoc * 2);
         const chipLoc = isDocChip && docLoc > 0 ? docLoc : srcLoc;
         return `<button type="button" class="pkg-chip" data-pkg-id="${esc(p.id)}" title="${esc(p.name || p.id)}"><span class="dot" data-col-l="${ml}" data-col-d="${md}" style="background:${isDark() ? md : ml}"></span><span>${esc(shortPkgChipName(p))}</span><span class="pkg-chip-loc">${fmtCompactLoc(chipLoc)} LOC</span></button>`;
       }).join("");

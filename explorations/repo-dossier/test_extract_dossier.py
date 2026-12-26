@@ -63,9 +63,9 @@ CANONICAL_ROLES = {
 
 def _decode_embedded(b64_payload: str) -> dict[str, str]:
     raw = gzip.decompress(base64.b64decode(b64_payload))
-    data = json.loads(raw.decode("utf-8"))
+    data: Any = json.loads(raw.decode("utf-8"))
     assert isinstance(data, dict)
-    return data
+    return {str(k): str(v) for k, v in data.items()}
 
 
 @pytest.fixture(scope="module")

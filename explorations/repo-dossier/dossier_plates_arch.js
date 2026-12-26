@@ -313,7 +313,28 @@
   }
 
   function makeArchBlueprintPlate(VC) {
-    const cardAccent = (pkg, pal) => (pkg.isExternal ? SEAM_COLORS[pal.isDark ? "dark" : "light"].external : MATURITY_COLORS[pal.isDark ? "dark" : "light"][pkg.maturity] || pal.accent);
+    const dominantPkgHex = (pFiles, isDark) => {
+      const byCol = new Map();
+      for (const f of pFiles || []) {
+        if (!f || f.role === "generated-harness" || f.role === "fixture") continue;
+        const col = familyHex(f, isDark, null);
+        if (col) byCol.set(col, (byCol.get(col) || 0) + Math.max(1, Number(f.loc) || 1));
+      }
+      let best = null, bestW = -1;
+      for (const [col, w] of byCol.entries()) if (w > bestW) { bestW = w; best = col; }
+      return best;
+    };
+    const cardAccent = (cardOrPkg, pal) => {
+      const c = cardOrPkg && cardOrPkg.pkg ? cardOrPkg : null;
+      const pkg = c ? c.pkg : cardOrPkg;
+      const m = pal.isDark ? "dark" : "light";
+      if (pkg && pkg.isExternal) return SEAM_COLORS[m].external;
+      if (pkg && pkg.maturity && pkg.maturity !== "unknown" && MATURITY_COLORS[m][pkg.maturity]) {
+        return MATURITY_COLORS[m][pkg.maturity];
+      }
+      const dom = c ? (pal.isDark ? c.domColorDark : c.domColorLight) : null;
+      return dom || MATURITY_COLORS[m].unknown || pal.accent;
+    };
     const shortSeamLabel = (sm) => {
       const cls = sm.classification || "declared-seam";
       if (cls === "private-piercing") return sm.label && sm.label.length <= 24 ? sm.label : "private._* breach";
@@ -321,7 +342,7 @@
     };
 
     function drawCard(ctx, c, pal, outCol, outW) {
-      const pkg = c.pkg, acc = cardAccent(pkg, pal), m = pal.isDark ? "dark" : "light";
+      const pkg = c.pkg, acc = cardAccent(c, pal), m = pal.isDark ? "dark" : "light";
       VC.drawCrispRect(ctx, c.x, c.y, c.w, c.h, {
         fillStyle: pkg.isExternal ? VC.hexWithAlpha(acc, pal.isDark ? 0.12 : 0.06) : pal.surfaceRaised,
         strokeStyle: outCol || (pkg.isExternal ? VC.hexWithAlpha(acc, 0.75) : pal.borderStrong),
@@ -383,7 +404,9 @@
           VC.drawCrispRect(ctx, lm.x, lm.y, lm.w, lm.h, { fillStyle: VC.hexWithAlpha(pal.borderSubtle, pal.isDark ? 0.32 : 0.42), lineWidth: 0 });
           VC.drawCrispRect(ctx, lm.x, lm.y, barW, lm.h, { fillStyle: VC.hexWithAlpha(fCol, 0.16), lineWidth: 0 });
           VC.drawCrispRect(ctx, lm.x, lm.y, 2, lm.h, { fillStyle: VC.hexWithAlpha(fCol, pal.isDark ? 0.85 : 0.78), lineWidth: 0 });
-          const locStr = fmtLoc(lm.file.loc), locW = Math.min(34, locStr.length * 5.4 + 6);
+          const isDocLm = lm.file && (lm.file.role === "doc" || lm.file.category === "doc");
+          const lmLocVal = isDocLm ? (Number(lm.file.physicalLoc) || Number(lm.file.loc) || 0) : (Number(lm.file.loc) || 0);
+          const locStr = fmtLoc(lmLocVal), locW = Math.min(34, locStr.length * 5.4 + 6);
           const midY = lm.y + lm.h * 0.5 + 0.3;
           if (lm.w >= 106) {
             drawTxt(VC, ctx, lm.file.name || "", lm.x + 6, midY, lm.w - 10 - locW, `500 8.8px ${pal.fontMono}`, pal.textMeta, "left", "middle");
@@ -558,8 +581,8 @@
           const resolvedDL = rawDL > 0 ? rawDL : fbDL;
           const isDocsPkg = !pkg.isExternal && (
             pkg.ecosystem === "docs" ||
-            resolvedDL > srcLoc ||
-            (hasNoSrc && (resolvedDF > 0 || resolvedDL > 0))
+            (hasNoSrc && (resolvedDF > 0 || resolvedDL > 0)) ||
+            (resolvedDF > (Number(pkg.sourceFiles) || 0) && resolvedDL > srcLoc * 2)
           );
           const docFiles = resolvedDF > 0 ? resolvedDF : (Number(pkg.sourceFiles) || 0);
           const docLoc = resolvedDL > 0 ? resolvedDL : srcLoc;
@@ -591,7 +614,7 @@
         }
 
         const privTargets = new Set(rawSeams.filter((sm) => sm.classification === "private-piercing").map((sm) => extAlias.get(sm.to) || sm.to));
-        const topPad = dims.h < 300 ? 16 : 52, botPad = dims.h < 300 ? 14 : 24;
+        const topPad = dims.h < 300 ? 16 : 52, botPad = dims.h < 300 ? 14 : (rows.length >= 2 && rawSeams.length >= 8 ? 44 : 26);
         const rowGap = rows.length <= 1 ? 0 : rows.length === 2 && dims.h >= 320 ? 82 : Math.max(16, Math.min(48, Math.round((dims.h - topPad - botPad) * 0.16 / Math.max(1, rows.length - 1))));
         const availH = Math.max(48 * rows.length, dims.h - topPad - botPad - rowGap * Math.max(0, rows.length - 1));
         const rowH = rows.length === 1
@@ -638,6 +661,8 @@
             const card = {
               pkg, row: rIdx, col: cIdx, x: cx, y, w, h, strata, privateChamber,
               isDocsPkg: item.isDocsPkg, docFiles: item.docFiles, docLoc: item.docLoc,
+              domColorLight: pkg.isExternal ? null : dominantPkgHex(item.pFiles, false),
+              domColorDark: pkg.isExternal ? null : dominantPkgHex(item.pFiles, true),
               pFiles: item.pFiles, landmarks: [], hasBottomRightPin: false,
             };
             cards.push(card); cardById.set(pkg.id, card); cx += w + colGap;
@@ -842,10 +867,11 @@
           let cand = c.pFiles.filter((f) => f && (f.role === "authored-source" || f.role === "doc"));
           if (!cand.length) cand = c.pFiles.filter((f) => f && f.role !== "test" && f.role !== "generated-harness" && f.role !== "fixture");
           if (!cand.length) continue;
-          const isDocsLandmarkPkg = c.pkg.ecosystem === "docs" || (Number(c.pkg.sourceFiles) || 0) === 0;
+          const isDocsLandmarkPkg = !!c.isDocsPkg || (Number(c.pkg.sourceFiles) || 0) === 0;
+          const lmLoc = (f) => ((f.role === "doc" || f.category === "doc") ? (Number(f.physicalLoc) || Number(f.loc) || 0) : (Number(f.loc) || 0));
           cand = cand.slice().sort((a, b) =>
             landmarkTier(a, isDocsLandmarkPkg) - landmarkTier(b, isDocsLandmarkPkg) ||
-            (Number(b.loc) || 0) - (Number(a.loc) || 0) ||
+            lmLoc(b) - lmLoc(a) ||
             String(a.name || "").localeCompare(String(b.name || ""))
           );
           const lzTop = c.y + 55;
@@ -856,7 +882,7 @@
           if (maxRows < 1) continue;
           const barH = clamp(Math.floor((availLzH - (maxRows - 1) * gap) / maxRows), minBarH, 15);
           const topFiles = cand.slice(0, maxRows);
-          const maxLoc = Math.max(1, ...topFiles.map((f) => Number(f.loc) || 0));
+          const maxLoc = Math.max(1, ...topFiles.map(lmLoc));
           const stackH = maxRows * barH + (maxRows - 1) * gap;
           // Anchor smoothly toward lower half of available interior space
           const startY = Math.round(lzTop + Math.max(0, (availLzH - stackH) * 0.55));
@@ -868,7 +894,7 @@
             const lw = Math.max(24, c.w - sidePad * 2 - (hitsPin ? 20 : 0));
             c.landmarks.push({
               file: f, x: c.x + sidePad, y: ly, w: lw, h: barH,
-              frac: clamp((Number(f.loc) || 0) / maxLoc, 0.14, 1),
+              frac: clamp(lmLoc(f) / maxLoc, 0.14, 1),
             });
           }
         }
@@ -943,8 +969,8 @@
           const hit = layout.seams.find((s) => s.seam.id === ptrSeam.id);
           if (hit) {
             VC.drawCrispRect(ctx, 0, 0, layout.w, layout.h, { fillStyle: pal.bg, alpha: 0.44, lineWidth: 0 });
-            drawCard(ctx, hit.src, pal, VC.hoverColor(cardAccent(hit.src.pkg, pal), pal.isDark), 2);
-            drawCard(ctx, hit.tgt, pal, VC.hoverColor(cardAccent(hit.tgt.pkg, pal), pal.isDark), 2);
+            drawCard(ctx, hit.src, pal, VC.hoverColor(cardAccent(hit.src, pal), pal.isDark), 2);
+            drawCard(ctx, hit.tgt, pal, VC.hoverColor(cardAccent(hit.tgt, pal), pal.isDark), 2);
             drawSeamArc(ctx, hit, pal, { alpha: 1, lineWidth: 2.6, arrowSize: 8.5 });
             drawHoverSeamPills(ctx, [hit], layout, pal, []);
           }
@@ -952,8 +978,8 @@
           const card = layout.cardById.get(effPkgId), peers = new Set(), hlSeams = [];
           VC.drawCrispRect(ctx, 0, 0, layout.w, layout.h, { fillStyle: pal.bg, alpha: 0.44, lineWidth: 0 });
           for (const s of layout.seams) if (s.seam.from === effPkgId || s.seam.to === effPkgId) { peers.add(s.seam.from); peers.add(s.seam.to); hlSeams.push(s); }
-          for (const pid of peers) if (pid !== effPkgId) { const pc = layout.cardById.get(pid); if (pc) drawCard(ctx, pc, pal, cardAccent(pc.pkg, pal), 1.5); }
-          const hCol = VC.hoverColor(cardAccent(card.pkg, pal), pal.isDark);
+          for (const pid of peers) if (pid !== effPkgId) { const pc = layout.cardById.get(pid); if (pc) drawCard(ctx, pc, pal, cardAccent(pc, pal), 1.5); }
+          const hCol = VC.hoverColor(cardAccent(card, pal), pal.isDark);
           drawCard(ctx, card, pal, hCol, 2);
           VC.drawCrispRect(ctx, card.x, card.y, card.w, card.h, { fillStyle: VC.hexWithAlpha(hCol, pal.isDark ? 0.14 : 0.08), lineWidth: 0 });
           for (const s of hlSeams) drawSeamArc(ctx, s, pal, { alpha: 0.98, lineWidth: 2.2, arrowSize: 7.5 });
@@ -962,7 +988,7 @@
 
         if (layout.selectedPackageId && layout.cardById.has(layout.selectedPackageId)) {
           const sc = layout.cardById.get(layout.selectedPackageId);
-          VC.drawCrispRect(ctx, sc.x - 2, sc.y - 2, sc.w + 4, sc.h + 4, { strokeStyle: VC.hoverColor(cardAccent(sc.pkg, pal), pal.isDark), lineWidth: 2 });
+          VC.drawCrispRect(ctx, sc.x - 2, sc.y - 2, sc.w + 4, sc.h + 4, { strokeStyle: VC.hoverColor(cardAccent(sc, pal), pal.isDark), lineWidth: 2 });
         }
       },
       hitTest(layout, x, y) {
