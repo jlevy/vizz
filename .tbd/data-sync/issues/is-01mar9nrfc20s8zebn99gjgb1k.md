@@ -5,7 +5,7 @@ title: "Dossier Layer 5: multi-repo scale and zero-overlay polish verified on fd
 kind: feature
 status: in_progress
 priority: 1
-version: 3
+version: 4
 delegate: antigravity-c080debd@spud10.local
 labels: []
 dependencies: []
@@ -13,10 +13,10 @@ parent_id: is-01mapjejcsk67mef8ksrh5yywf
 hold: null
 hold_until: null
 created_at: 2026-12-26T04:27:50.123Z
-updated_at: 2026-12-26T04:43:46.211Z
+updated_at: 2026-12-26T05:07:23.863Z
 started_at: 2026-12-26T04:28:03.258Z
 ---
 
 ## Notes
 
-Layer 5 PR #16 (Draft, Stack #15): multi-repo scale & zero-overlay polish verified live on fdu (1,233 files) and metabrowser (3,201 files, 55,344 symbols).
+PR #16 updated to commit 8ab25b5: addressed Review A (A1-A4) and Round-2 Design Critic (P1-1, P1-2); 7/7 CI checks green (35/35 across Stack #15).
