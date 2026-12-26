@@ -121,6 +121,26 @@ function createMockElement(tag, id, doc) {
           doc._byId.set(nestedId, createMockElement(nestedTag, nestedId, doc));
         }
       }
+      if (inner.includes("doc-thumb-canvas")) {
+        const canvases = [];
+        const cvRe = /<canvas\b[^>]*class="[^"]*\bdoc-thumb-canvas\b[^"]*"[^>]*>/g;
+        let cm;
+        while ((cm = cvRe.exec(inner)) !== null) {
+          const tagStr = cm[0];
+          const cv = createMockElement("canvas", "", doc);
+          cv.className = "doc-thumb-canvas";
+          const attrRe = /\b(data-[a-z-]+|width|height)="([^"]*)"/g;
+          let am;
+          while ((am = attrRe.exec(tagStr)) !== null) {
+            const [, ak, av] = am;
+            cv.setAttribute(ak, av);
+            if (ak === "width") cv.width = Number(av) || cv.width;
+            if (ak === "height") cv.height = Number(av) || cv.height;
+          }
+          canvases.push(cv);
+        }
+        doc._docThumbCanvases = canvases;
+      }
     },
     get textContent() { return text; },
     set textContent(v) { text = String(v == null ? "" : v); },
@@ -147,7 +167,12 @@ function createMockElement(tag, id, doc) {
     getBoundingClientRect() { return { left: 0, top: 0, right: el.clientWidth, bottom: el.clientHeight, width: el.clientWidth, height: el.clientHeight }; },
     getContext(kind) { return kind === "2d" ? (el._ctx || (el._ctx = createMockCtx())) : null; },
     querySelector() { return null; },
-    querySelectorAll() { return []; },
+    querySelectorAll(sel) {
+      if (sel === "canvas.doc-thumb-canvas" && el.id === "docs-contact-strip") {
+        return Array.isArray(doc._docThumbCanvases) ? doc._docThumbCanvases : [];
+      }
+      return [];
+    },
     closest() { return null; },
     scrollIntoView() {},
     focus() {},
@@ -939,6 +964,412 @@ test("H4: Band 6 docs contact strip caps initial thumbnails at 32 and renders .d
     assert.equal(cardMatches.length, 32, `expected 32 capped doc cards, got ${cardMatches.length}`);
     assert.ok(stripHtml.includes("docs-show-all-btn"));
     assert.ok(stripHtml.includes("Show all 42 documents"));
+    app.dispose();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+// ── 5. Layer 5B Multi-Repo Scale Polish Tests ─────────────────────────────
+
+test("Layer 5B (Band 1): compacts >7 authored languages into +N other chip and groups multi-mode Delivery Modes", () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dossier = makeSyntheticDossier({ withOverlay: false });
+    dossier.languages = [
+      { family: "python", label: "Python", colorLight: "#0285d5", colorDark: "#5caef3", authoredFiles: 50, authoredLoc: 35000, sharePct: 35.0 },
+      { family: "javascript", label: "JavaScript", colorLight: "#b87408", colorDark: "#f0b443", authoredFiles: 30, authoredLoc: 25000, sharePct: 25.0 },
+      { family: "rust", label: "Rust", colorLight: "#cc5121", colorDark: "#ed845f", authoredFiles: 20, authoredLoc: 15000, sharePct: 15.0 },
+      { family: "typescript", label: "TypeScript", colorLight: "#007e8c", colorDark: "#2ec9d6", authoredFiles: 12, authoredLoc: 10000, sharePct: 10.0 },
+      { family: "css", label: "CSS", colorLight: "#7c54c7", colorDark: "#b493f5", authoredFiles: 8, authoredLoc: 5000, sharePct: 5.0 },
+      { family: "html", label: "HTML", colorLight: "#157a4c", colorDark: "#4fd18e", authoredFiles: 6, authoredLoc: 4000, sharePct: 4.0 },
+      { family: "shell", label: "Shell", colorLight: "#5e7180", colorDark: "#95a8b8", authoredFiles: 5, authoredLoc: 3000, sharePct: 3.0 },
+      { family: "yaml", label: "YAML", colorLight: "#a66d08", colorDark: "#e6b84c", authoredFiles: 4, authoredLoc: 1200, sharePct: 1.2 },
+      { family: "toml", label: "TOML", colorLight: "#6b57c7", colorDark: "#a89bff", authoredFiles: 3, authoredLoc: 900, sharePct: 0.9 },
+      { family: "sql", label: "SQL", colorLight: "#008491", colorDark: "#2ecad0", authoredFiles: 2, authoredLoc: 500, sharePct: 0.5 },
+      { family: "json", label: "JSON", colorLight: "#6d767e", colorDark: "#9ea8b3", authoredFiles: 2, authoredLoc: 400, sharePct: 0.4 },
+    ];
+    dossier.kpis.authoredSourceLoc = 100000;
+    dossier.packages.unshift({
+      id: "metabrowser-devtools",
+      name: "metabrowser-devtools",
+      dir: "devtools",
+      ecosystem: "python+typescript",
+      version: "0.9.0",
+      private: false,
+      license: "MIT",
+      deliveryModes: ["cjs", "library", "cli", "wheel/sdist", "local-server"],
+      entrypoints: [],
+      dependencies: [],
+      devDependencies: [],
+      supplyChain: { lockfile: "uv.lock", coolOff: "14 days", ignoreScripts: true },
+      sourceFiles: 20,
+      sourceLoc: 6400,
+      testFiles: 10,
+      testLoc: 3200,
+      docFiles: 1,
+      docLoc: 120,
+      exportedFiles: [],
+      unexportedFiles: [],
+      wrapperFiles: 0,
+      runtimeFiles: 20,
+      ceremonyRatio: 0,
+      maturity: "production",
+      complexityBalance: null,
+      summary: "Multi-mode devtools package.",
+      gaps: [],
+      provenance: "measured",
+    });
+
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+    const ovHtml = doc.getElementById("band-overview").innerHTML;
+
+    // Long-tail language compaction: top 7 shown individually + 1 collapsed "+4 other (3.0%)" chip
+    assert.ok(ovHtml.includes("+4 other"), "expected collapsed '+4 other' chip in Band 1 language legend");
+    assert.ok(ovHtml.includes("(3.0%)"), "expected collapsed tail share '(3.0%)' in Band 1 language legend");
+    assert.ok(ovHtml.includes('data-preview-summary="lang:__other__"'), "expected hover preview key on collapsed chip");
+    assert.ok(ovHtml.includes("YAML: 1,200 LOC"), "expected collapsed languages listed in hover title");
+
+    // Grouped Delivery Modes: metabrowser-devtools appears ONCE with crisp human labels, never 5x repeated
+    const asideStart = ovHtml.indexOf("Delivery Modes");
+    const asideEnd = ovHtml.indexOf("Signal Provenance");
+    assert.ok(asideStart > 0 && asideEnd > asideStart);
+    const deliverySlice = ovHtml.slice(asideStart, asideEnd);
+    const occurrences = deliverySlice.match(/metabrowser-devtools/g) || [];
+    assert.equal(occurrences.length, 1, `expected metabrowser-devtools once in Delivery Modes, got ${occurrences.length}`);
+    assert.ok(
+      deliverySlice.includes("CLI · Library · Local Server · Wheel/sdist · CJS"),
+      `expected grouped human delivery mode labels, got: ${deliverySlice}`
+    );
+
+    app.dispose();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("Layer 5B (Band 2): Documentation chip uses docLoc when docLoc > sourceLoc, ext:__more__ renders '+N deps' cleanly, and resting pills avoid collisions", () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dossier = makeSyntheticDossier({ withOverlay: false });
+    // Give Documentation package a small helper script so sourceLoc > 0 while docLoc >> sourceLoc
+    const docsPkg = dossier.packages.find((p) => p.id === "docs");
+    docsPkg.sourceFiles = 2;
+    docsPkg.sourceLoc = 240;
+    docsPkg.docFiles = 64;
+    docsPkg.docLoc = 158000;
+
+    // Add 3 extra plugins + 14 external deps across multiple packages to trigger ext:__more__ ("+11 external deps")
+    // and >2 crowded private-piercing seams in the same vertical band
+    for (let k = 1; k <= 3; k++) {
+      const pid = `plugin-${k}`;
+      dossier.packages.push({
+        id: pid, name: `Plugin ${k}`, dir: `plugins/${pid}`, ecosystem: "plugin",
+        version: "0.1.0", private: true, license: "MIT", deliveryModes: ["host-plugin"],
+        entrypoints: [], dependencies: [], devDependencies: [],
+        supplyChain: { lockfile: null, coolOff: null, ignoreScripts: false },
+        sourceFiles: 3, sourceLoc: 320 + k * 40, testFiles: 1, testLoc: 80, docFiles: 0, docLoc: 0,
+        exportedFiles: [], unexportedFiles: [], wrapperFiles: 0, runtimeFiles: 3, ceremonyRatio: 0,
+        maturity: "beta", complexityBalance: null, summary: `Plugin ${k}`, gaps: [], provenance: "measured",
+      });
+      dossier.files.push({
+        i: 200 + k, path: `plugins/${pid}/handler_${k}.py`, name: `handler_${k}.py`, dir: `plugins/${pid}`,
+        packageId: pid, group: "plugins", zone: "plugin", role: "authored-source", category: "code",
+        family: "python", colorLight: "#0285d5", colorDark: "#5caef3", loc: 260, physicalLoc: 300, bytes: 7200,
+        symbolCount: 4, symbols: [], inCode: 0, outCode: 1, inAll: 0, outAll: 1, wsiCode: 0, wsoCode: 1,
+        layerCode: 1, shellCode: "app", cycCode: 0, tangleIndex: 0, bornTs: 1766600000, modTs: 1766600000,
+        commits: 2, exported: false, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "beta",
+        complexityBalance: null, lead: `Handler ${k}`,
+      });
+      // Crowded private-piercing seams sharing the same vertical corridor
+      dossier.seams.push({
+        id: `priv-${k}`, from: pid, to: "python", kind: "private-import",
+        classification: "private-piercing", label: `Private internal imports (${k + 2})`,
+        detail: "Pierces private helper", files: [`plugins/${pid}/handler_${k}.py`],
+      });
+    }
+    // Add code-first vs CSS/MD files to python package so code landmarks beat styles.css & CHANGELOG.md
+    dossier.files.push(
+      { i: 250, path: "python/styles.css", name: "styles.css", dir: "python", packageId: "python", group: "python", zone: "core", role: "authored-source", category: "code", family: "css", colorLight: "#7c54c7", colorDark: "#b493f5", loc: 2400, physicalLoc: 2600, bytes: 60000, symbolCount: 0, symbols: [], inCode: 0, outCode: 0, inAll: 0, outAll: 0, wsiCode: 0, wsoCode: 0, layerCode: 0, shellCode: "satellite", cycCode: 0, tangleIndex: 0, bornTs: 1766600000, modTs: 1766600000, commits: 2, exported: false, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "Stylesheet" },
+      { i: 251, path: "python/CHANGELOG.md", name: "CHANGELOG.md", dir: "python", packageId: "python", group: "python", zone: "core", role: "doc", category: "doc", family: "markdown", colorLight: "#0070b6", colorDark: "#2c98eb", loc: 3100, physicalLoc: 3400, bytes: 80000, symbolCount: 0, symbols: [], inCode: 0, outCode: 0, inAll: 0, outAll: 0, wsiCode: 0, wsoCode: 0, layerCode: 0, shellCode: "doc", cycCode: 0, tangleIndex: 0, bornTs: 1766600000, modTs: 1766600000, commits: 2, exported: false, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "Changelog" }
+    );
+    // 14 external deps, with 4 packages referencing deps that fold into ext:__more__
+    const callers = ["python", "typescript", "host-plugin", "plugin-1"];
+    for (let d = 0; d < 14; d++) {
+      const caller = callers[d % callers.length];
+      dossier.seams.push({
+        id: `ext-seam-${d}`, from: caller, to: `ext:dep${d}`, kind: "external-engine",
+        classification: "external", label: `dep${d}>=1.0`, detail: `External dep${d}`, files: [],
+      });
+    }
+
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+    const archHtml = doc.getElementById("band-architecture").innerHTML;
+    assert.ok(archHtml.includes("158k LOC"), "Documentation .pkg-chip must display docLoc (158k LOC) when docLoc > sourceLoc");
+    assert.equal(archHtml.includes("240 LOC"), false, "Documentation .pkg-chip must not fall back to tiny sourceLoc");
+
+    // Inspect rendered arch_blueprint directly
+    const reg = PlateRegistry.createPlateRegistry();
+    DossierPlates.registerDossierPlates(reg, { VizCanvas, VizDoc });
+    const archRenderer = PlateRegistry.createPlateRenderer(reg.get("arch_blueprint"), { surfaceFactory: createMockSurface });
+    const ctx = createMockCtx();
+    const res = archRenderer.render(ctx, dossier, { showReviewLens: true }, { w: 960, h: 480, dpr: 1 }, AtlasShell.DEFAULT_PALETTES.light, null);
+    assert.equal(ctx.getSaveDepth(), 0);
+
+    const moreCard = res.layout.cards.find((c) => c.pkg.id === "ext:__more__");
+    assert.ok(moreCard, "expected consolidated ext:__more__ card");
+    // Render paintBase directly on an inspecting mock ctx to verify exact drawn strings
+    const baseCtx = createMockCtx();
+    reg.get("arch_blueprint").paintBase(baseCtx, res.layout, AtlasShell.DEFAULT_PALETTES.light);
+    const drawnTexts = baseCtx.ops.filter((op) => Array.isArray(op) && op[0] === "fillText").map((op) => String(op[1]));
+    assert.equal(drawnTexts.some((t) => t.includes("ext:__more__") || /^ext:/i.test(t)), false, `never render raw ext: ID, saw: ${drawnTexts.join(" | ")}`);
+    assert.ok(drawnTexts.some((t) => /^\+\d+ deps$/.test(t)), `expected compact '+N deps' title on narrow ext:__more__ card, saw: ${drawnTexts.join(" | ")}`);
+    assert.ok(drawnTexts.some((t) => t.includes("64 docs · 158k LOC")), "expected Documentation enclosure to show docFiles/docLoc");
+
+    // Deduplicated ext:__more__ resting seam pills: AT MOST ONE across the entire diagram
+    const moreRestPills = res.layout.seams.filter((s) => s.showPill && (s.seam.to === "ext:__more__" || s.seam.from === "ext:__more__"));
+    assert.ok(moreRestPills.length <= 1, `expected <= 1 resting ext:__more__ pill, got ${moreRestPills.length}`);
+
+    // Crowded >2 identical private-piercing resting pills in the same vertical band deduplicate cleanly
+    const privBreachPills = res.layout.seams.filter((s) => s.showPill && s.seam.classification === "private-piercing" && /^private\._\* breach/.test(s.restPillLabel || ""));
+    assert.equal(privBreachPills.length, 1, `expected 3 crowded private._* breach pills to consolidate into 1, got ${privBreachPills.length}`);
+    assert.equal(privBreachPills[0].restPillLabel, "private._* breach ×3");
+
+    // Code-first landmark priority: python package shows .py files before styles.css / CHANGELOG.md
+    const pyCard = res.layout.cards.find((c) => c.pkg.id === "python");
+    assert.ok(pyCard && pyCard.landmarks.length >= 2);
+    assert.equal(pyCard.landmarks[0].file.name, "serve.py");
+    assert.equal(pyCard.landmarks[1].file.name, "engine.py");
+
+    // Narrow plugin enclosure (68 <= w < 96) still gets landmarks instead of looking empty
+    const narrowPlugins = res.layout.cards.filter((c) => c.pkg.ecosystem === "plugin" && c.w >= 68 && c.h >= 92);
+    assert.ok(narrowPlugins.length > 0 && narrowPlugins.every((c) => c.landmarks.length >= 1), "narrow plugin enclosures must populate landmarks");
+
+    // Resting seam pills must not collide with each other (< 4px) or with Review Lens pins
+    const activeBoxes = res.layout.seams.filter((s) => s.showPill && s.pillBox).map((s) => s.pillBox);
+    const overlaps = (a, b, pad) => a.x < b.x + b.w + pad && a.x + a.w + pad > b.x && a.y < b.y + b.h + pad && a.y + a.h + pad > b.y;
+    for (let i = 0; i < activeBoxes.length; i++) {
+      for (let j = i + 1; j < activeBoxes.length; j++) {
+        assert.equal(overlaps(activeBoxes[i], activeBoxes[j], 3.9), false, `resting seam pills ${i} and ${j} collided`);
+      }
+      for (const pin of res.layout.pins) {
+        const pinBox = { x: pin.x - 8, y: pin.y - 8, w: 16, h: 16 };
+        assert.equal(overlaps(activeBoxes[i], pinBox, 3.5), false, `resting seam pill ${i} collided with pin #${pin.annIndex}`);
+      }
+    }
+
+    archRenderer.dispose();
+    app.dispose();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("Layer 5B (Band 3): complexity_terrain spreads uncoupled x=0 wall and scales dense non-annotated glyphs (>400 files)", () => {
+  const reg = PlateRegistry.createPlateRegistry();
+  DossierPlates.registerDossierPlates(reg, { VizCanvas, VizDoc });
+  const dossier = makeSyntheticDossier({ withOverlay: false });
+  for (let k = 0; k < 420; k++) {
+    dossier.files.push({
+      i: 500 + k, path: `python/src/mod_${k}.py`, name: `mod_${k}.py`, dir: "python/src",
+      packageId: "python", group: "python", zone: "core", role: "authored-source", category: "code",
+      family: "python", colorLight: "#0285d5", colorDark: "#5caef3", loc: 20 + (k % 300), physicalLoc: 25 + (k % 300),
+      bytes: 800, symbolCount: 4, symbols: [], inCode: 0, outCode: 0, inAll: 0, outAll: 0,
+      wsiCode: 0, wsoCode: 0, layerCode: 0, shellCode: "satellite", cycCode: 0, tangleIndex: 0,
+      bornTs: 1766600000, modTs: 1766600000, commits: 1, exported: true, isWrapper: false, isMonolith: false,
+      schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "",
+    });
+  }
+  const terDef = reg.get("complexity_terrain");
+  const layout = terDef.computeLayout(dossier, { showReviewLens: true, includeAllRoles: false }, { w: 920, h: 520, dpr: 1 });
+  assert.equal(layout.denseTerrain, true);
+  assert.equal(layout.veryDenseTerrain, true);
+  const uncoupledXs = layout.pts.filter((pt) => (pt.f.inCode || 0) + (pt.f.outCode || 0) === 0).map((pt) => pt.x);
+  const spanX = Math.max(...uncoupledXs) - Math.min(...uncoupledXs);
+  assert.ok(spanX > 10.5 && spanX <= 14.5, `expected ~14px (±7px) uncoupled x jitter span, got ${spanX.toFixed(2)}px`);
+  assert.ok(uncoupledXs.every((x) => x >= layout.padL + 5 && x <= layout.padL + layout.plotW - 5));
+  const synthPt = layout.pts.find((pt) => pt.f.i === 500);
+  const expectedBaseR = 3.0 + Math.sqrt(4) * 0.42;
+  assert.ok(Math.abs(synthPt.r - expectedBaseR * 0.85) < 0.01, "expected 0.85x radius scaling for dense non-annotated glyphs");
+  const baseCtx = createMockCtx();
+  terDef.paintBase(baseCtx, layout, AtlasShell.DEFAULT_PALETTES.light);
+  assert.equal(baseCtx.getSaveDepth(), 0);
+});
+
+test("Layer 5B (Band 4): mnemonic_wall demotes minified 1-line chunk-V3YWWTDH.mjs out of top specimens and preserves schema header spacing", () => {
+  const reg = PlateRegistry.createPlateRegistry();
+  DossierPlates.registerDossierPlates(reg, { VizCanvas, VizDoc });
+  const dossier = makeSyntheticDossier({ withOverlay: false });
+
+  // Populate typescript bay with 26 normal authored files (> specimen grid cap) + minified bundles + long-named schema with 2-digit badge
+  for (let k = 0; k < 26; k++) {
+    dossier.files.push({
+      i: 300 + k, path: `typescript/src/module_${k}.js`, name: `module_${k}.js`, dir: "typescript/src",
+      packageId: "typescript", group: "typescript", zone: "web", role: "authored-source", category: "code",
+      family: "javascript", colorLight: "#b87408", colorDark: "#f0b443", loc: 240 + k * 25, physicalLoc: 260 + k * 25,
+      bytes: 7000 + k * 400, symbolCount: 8, symbols: [{ n: `fn_${k}`, k: "function", l: 1, e: 10 }],
+      inCode: 1, outCode: 1, inAll: 1, outAll: 1, wsiCode: 1, wsoCode: 1, layerCode: 0, shellCode: "core",
+      cycCode: 0, tangleIndex: 0, bornTs: 1766600000, modTs: 1766600000, commits: 3, exported: true,
+      isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "",
+    });
+  }
+  dossier.files.push(
+    {
+      i: 390, path: "typescript/dist/chunk-V3YWWTDH.mjs", name: "chunk-V3YWWTDH.mjs", dir: "typescript/dist",
+      packageId: "typescript", group: "typescript", zone: "web", role: "authored-source", category: "code",
+      family: "javascript", colorLight: "#b87408", colorDark: "#f0b443", loc: 1, physicalLoc: 1,
+      bytes: 185000, symbolCount: 320, symbols: [], inCode: 2, outCode: 1, inAll: 2, outAll: 1,
+      wsiCode: 2, wsoCode: 1, layerCode: 0, shellCode: "core", cycCode: 0, tangleIndex: 0,
+      bornTs: 1766600000, modTs: 1766600000, commits: 1, exported: false, isWrapper: false, isMonolith: false,
+      schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "Minified chunk",
+    },
+    {
+      i: 391, path: "typescript/dist/vendor.min.js", name: "vendor.min.js", dir: "typescript/dist",
+      packageId: "typescript", group: "typescript", zone: "web", role: "authored-source", category: "code",
+      family: "javascript", colorLight: "#b87408", colorDark: "#f0b443", loc: 2, physicalLoc: 2,
+      bytes: 92000, symbolCount: 140, symbols: [], inCode: 1, outCode: 0, inAll: 1, outAll: 0,
+      wsiCode: 1, wsoCode: 0, layerCode: 0, shellCode: "bedrock", cycCode: 0, tangleIndex: 0,
+      bornTs: 1766600000, modTs: 1766600000, commits: 1, exported: false, isWrapper: false, isMonolith: false,
+      schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "Minified vendor",
+    },
+    {
+      i: 392, path: "typescript/file-rollup-conformance.schema.json", name: "file-rollup-conformance.schema.json", dir: "typescript",
+      packageId: "typescript", group: "typescript", zone: "web", role: "config-ci", category: "data",
+      family: "json", colorLight: "#cc5121", colorDark: "#ed845f", loc: 3300, physicalLoc: 3300,
+      bytes: 95000, symbolCount: 0, symbols: [], inCode: 0, outCode: 0, inAll: 0, outAll: 0,
+      wsiCode: 0, wsoCode: 0, layerCode: 0, shellCode: "satellite", cycCode: 0, tangleIndex: 0,
+      bornTs: 1766600000, modTs: 1766600000, commits: 2, exported: false, isWrapper: false, isMonolith: false,
+      schemaKeys: ["$schema", "title", "properties", "required"], maturity: "alpha-verified", complexityBalance: null, lead: "Schema",
+    }
+  );
+  // Pad annotations so the schema file gets a 2-digit review badge (#29)
+  while (dossier.annotations.length < 28) {
+    dossier.annotations.push({ id: `pad-${dossier.annotations.length}`, scope: "file", targets: [], packages: [], posture: "structural-note", provenance: "heuristic", title: "Pad", observation: "" });
+  }
+  dossier.annotations.push({
+    id: "ann-schema-29", scope: "file", targets: ["typescript/file-rollup-conformance.schema.json"],
+    packages: ["typescript"], lineRange: [1, 10], posture: "structural-note", provenance: "heuristic",
+    title: "Large conformance schema", observation: "3.3k LOC schema",
+  });
+
+  const wallDef = reg.get("mnemonic_wall");
+  const data = { dossier, contentCache: new Map(), vizDocBudget: VizDoc.createSurfaceBudget() };
+  const st = { colorAxis: "family", lodMode: "retina", viewZoom: 1, panX: 0, panY: 0, includeHarness: false, includeFixtures: false, showReviewLens: true };
+  const layout = wallDef.computeLayout(data, st, { w: 960, h: 520, dpr: 1 });
+
+  const tsCards = layout.cards.filter((c) => c.bayId === "typescript").map((c) => c.file.name);
+  assert.equal(tsCards.includes("chunk-V3YWWTDH.mjs"), false, `minified chunk must be demoted out of specimen cards, got: ${tsCards.join(", ")}`);
+  assert.equal(tsCards.includes("vendor.min.js"), false, `minified .min.js must be demoted out of specimen cards, got: ${tsCards.join(", ")}`);
+  assert.ok(layout.microTiles.some((t) => t.file.name === "chunk-V3YWWTDH.mjs"), "minified chunk remains 100% accounted in micro-tile strip");
+
+  // Verify schema card header leaves >= 8px gap between truncated filename and "3.3k" even with 2-digit badge (29)
+  const schemaCard = layout.cards.find((c) => c.file.name === "file-rollup-conformance.schema.json");
+  assert.ok(schemaCard && schemaCard.kind === "schema", "expected conformance schema specimen card");
+  const ctx = createMockCtx();
+  wallDef.paintBase(ctx, layout, AtlasShell.DEFAULT_PALETTES.light);
+  assert.equal(ctx.getSaveDepth(), 0);
+  const cardTexts = ctx.ops.filter(
+    (op) => Array.isArray(op) && op[0] === "fillText" &&
+      op[2] >= schemaCard.x && op[2] <= schemaCard.x + schemaCard.w &&
+      op[3] >= schemaCard.y && op[3] <= schemaCard.y + 20
+  );
+  const nameOp = cardTexts.find((op) => String(op[1]).startsWith("file-"));
+  const locOp = cardTexts.find((op) => String(op[1]) === "3.3k");
+  assert.ok(nameOp, "expected schema filename fillText");
+  assert.ok(locOp, `expected schema LOC '3.3k' fillText on ${schemaCard.w.toFixed(0)}px card`);
+  const nameRight = nameOp[2] + ctx.measureText(nameOp[1]).width;
+  const locLeft = locOp[2] - ctx.measureText(locOp[1]).width;
+  assert.ok(locLeft - nameRight >= 8, `expected >= 8px gap between '${nameOp[1]}' and '${locOp[1]}', got ${(locLeft - nameRight).toFixed(1)}px`);
+});
+
+test("Layer 5B (Band 6): fallback doc thumbnail preserves real physicalLoc (not 12L), warmEmbedded repaints thumbs, and Authors shows top 4 + +N others", async () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dossier = makeSyntheticDossier({ withOverlay: false });
+    // Add a huge unembedded doc (exceeded 10 MiB archive budget, so NOT in fileContentsGzB64)
+    const hugePath = "docs/HUGE_LEDGER.md";
+    dossier.files.push({
+      i: 410, path: hugePath, name: "HUGE_LEDGER.md", dir: "docs", packageId: "docs", group: "docs", zone: "docs",
+      role: "doc", category: "doc", family: "markdown", colorLight: "#0070b6", colorDark: "#2c98eb",
+      loc: 9400, physicalLoc: 10186, bytes: 418000, symbolCount: 0, symbols: [],
+      inCode: 0, outCode: 0, inAll: 5, outAll: 2, wsiCode: 0, wsoCode: 0, layerCode: 0, shellCode: "doc",
+      cycCode: 0, tangleIndex: 0, bornTs: 1766600000, modTs: 1766600000, commits: 12,
+      exported: false, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: null,
+      complexityBalance: null, lead: "Large unembedded ledger.",
+    });
+    dossier.docsCatalog.push({
+      path: hugePath, title: "Huge Ledger", loc: 9400, physicalLoc: 10186, words: 45000, frontmatter: {},
+      headings: Array.from({ length: 10 }, (_, idx) => ({ level: idx === 0 ? 1 : 2, text: `Section ${idx + 1}`, line: 1 + idx * 950 })),
+      hasGuidelinesFooter: true, inLinks: 5, outLinks: 2, inLinkPaths: [], outLinkPaths: [], staleFindings: [],
+    });
+    // Add 6 authors to verify top 4 + "+2 others" formatting
+    dossier.gitHistory.authors = [
+      { name: "Alice Dev", commits: 60, sharePct: 60.0 },
+      { name: "Bob Reviewer", commits: 15, sharePct: 15.0 },
+      { name: "Carol Maintainer", commits: 10, sharePct: 10.0 },
+      { name: "dependabot[bot]", commits: 8, sharePct: 8.0 },
+      { name: "Eve Tester", commits: 4, sharePct: 4.0 },
+      { name: "CI Bot", commits: 3, sharePct: 3.0 },
+    ];
+
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+
+    // Wait for background warmEmbedded() to resolve and auto-repaint doc thumbs
+    await new Promise((r) => setTimeout(r, 25));
+
+    const thumbs = doc.getElementById("docs-contact-strip").querySelectorAll("canvas.doc-thumb-canvas");
+    const hugeCv = thumbs.find((cv) => cv.getAttribute("data-doc-path") === hugePath);
+    const readmeCv = thumbs.find((cv) => cv.getAttribute("data-doc-path") === "README.md");
+    assert.ok(hugeCv && hugeCv._ctx, "expected rendered canvas for unembedded HUGE_LEDGER.md");
+    assert.ok(readmeCv && readmeCv._ctx, "expected rendered canvas for embedded README.md");
+
+    const hugeTexts = hugeCv._ctx.ops.filter((op) => Array.isArray(op) && op[0] === "fillText").map((op) => String(op[1]));
+    assert.ok(
+      hugeTexts.some((t) => /10\.2kL/.test(t)),
+      `expected fallback doc thumbnail footer to preserve real 10,186L (10.2kL), saw: ${hugeTexts.join(" | ")}`
+    );
+    assert.equal(
+      hugeTexts.some((t) => /\b1[012]L\b/.test(t)),
+      false,
+      `fallback doc thumbnail must NEVER report 12L stub line count, saw: ${hugeTexts.join(" | ")}`
+    );
+
+    // Embedded README.md auto-repainted with real cached text after warmEmbedded()
+    assert.equal(readmeCv._paintedStamp, "0:1", "expected warmEmbedded() to repaint visible embedded doc thumb with full text");
+
+    // Authors summary shows top 4 authors + "+2 others"
+    const readoutHtml = doc.getElementById("river-hover-readout").innerHTML;
+    assert.ok(readoutHtml.includes("Alice Dev") && readoutHtml.includes("dependabot[bot]"));
+    assert.ok(readoutHtml.includes("+2 others"), `expected '+2 others' in Band 6 Authors summary, got: ${readoutHtml}`);
+    assert.equal(readoutHtml.includes("Eve Tester"), false);
+
     app.dispose();
   } finally {
     if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;

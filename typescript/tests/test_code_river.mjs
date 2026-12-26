@@ -434,3 +434,48 @@ test("M3 and M6 on-canvas pills mutate live state directly and highlightLeanLine
     else globalThis.MathlibViews = saved.MathlibViews;
   }
 });
+
+test("renderRiver suppresses colliding penultimate x-axis tick labels near the right-aligned endpoint", () => {
+  const labels = Array.from({ length: 14 }, (_, i) => `#${i * 4 + 1}-${i * 4 + 4} · 20:58`);
+  const series = [
+    { id: "ts", label: "typescript/", color: "#b45309", values: labels.map((_, i) => 2000 + i * 250) },
+    { id: "py", label: "python/", color: "#2563eb", values: labels.map((_, i) => 1200 + i * 180) },
+  ];
+  const pal = {
+    isDark: false, surface: "#ffffff", bg: "#f8fafc", border: "#cbd5e1", borderSubtle: "#e2e8f0",
+    text: "#16161a", textMeta: "#3b3b42", textMuted: "#64748b", accent: "#1474b8",
+    fontSans: "sans-serif", fontSerif: "serif", fontMono: "monospace",
+  };
+
+  for (const w of [420, 640, 920, 1200]) {
+    const drawnTicks = [];
+    const baseCtx = createMockCtx();
+    const ctx = Object.assign({}, baseCtx, {
+      measureText(txt) { return { width: String(txt || "").length * 6.5 }; },
+      fillText(txt, x, y) {
+        const s = String(txt || "");
+        if (s.startsWith("#")) {
+          const tw = this.measureText(s).width;
+          const align = this.textAlign || "left";
+          const left = align === "right" ? x - tw : align === "center" ? x - tw * 0.5 : x;
+          drawnTicks.push({ label: s, left, right: left + tw, y });
+        }
+        baseCtx.fillText(txt, x, y);
+      },
+    });
+    CodeRiver.renderRiver(
+      ctx,
+      { x: 0, y: 0, w, h: 260 },
+      { labels, series, mode: "silhouette", unit: "LOC", labelValueMode: "last", pal }
+    );
+    assert.ok(drawnTicks.length >= 2, `expected at least 2 x-axis ticks at width=${w}`);
+    assert.equal(drawnTicks[0].label, labels[0], `first tick must render at width=${w}`);
+    assert.equal(drawnTicks[drawnTicks.length - 1].label, labels[labels.length - 1], `final tick must render at width=${w}`);
+    for (let i = 1; i < drawnTicks.length; i++) {
+      assert.ok(
+        drawnTicks[i].left >= drawnTicks[i - 1].right + 8,
+        `x-axis tick overlap at width=${w}: "${drawnTicks[i - 1].label}" [${drawnTicks[i - 1].left.toFixed(1)}, ${drawnTicks[i - 1].right.toFixed(1)}] vs "${drawnTicks[i].label}" [${drawnTicks[i].left.toFixed(1)}, ${drawnTicks[i].right.toFixed(1)}]`
+      );
+    }
+  }
+});
