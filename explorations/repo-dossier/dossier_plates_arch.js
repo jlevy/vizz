@@ -508,14 +508,18 @@
       }
     }
 
-    // Deduplicate identical (from, to, label) parallel seam pills and nudge in 2D so ZERO overlap or arc-slicing occurs
+    // Deduplicate identical parallel/generic hover seam pills and nudge in 2D so ZERO overlap or header occlusion occurs
     function drawHoverSeamPills(ctx, seamItems, layout, pal, avoidRects) {
       if (!seamItems.length) return;
       const m = pal.isDark ? "dark" : "light", groups = new Map(), order = [];
+      const foldGeneric = seamItems.length > 3;
       for (const s of seamItems) {
         const cls = s.seam.classification || "declared-seam";
         const baseLbl = String(s.seam.label || cls);
-        const key = `${s.seam.from}|${s.seam.to}|${baseLbl}`;
+        const isGenericDeclared = cls === "declared-seam" && /^cross-package import$/i.test(baseLbl);
+        const key = (foldGeneric && (isGenericDeclared || cls === "external"))
+          ? `${cls}|${baseLbl}`
+          : `${s.seam.from}|${s.seam.to}|${baseLbl}`;
         let g = groups.get(key);
         if (!g) { g = { s, baseLbl, cls, count: 0, sumX: 0, sumY: 0 }; groups.set(key, g); order.push(g); }
         g.count += 1; g.sumX += s.pillX; g.sumY += s.pillY;
@@ -532,7 +536,9 @@
         };
       });
       ctx.restore();
-      const solved = solveSeamPillBoxes(items, layout, avoidRects, []);
+      const cardHeaders = (layout.cards || []).map((c) => ({ x: c.x, y: c.y, w: c.w, h: Math.min(40, c.h) }));
+      const mergedAvoid = Array.isArray(avoidRects) ? avoidRects.concat(cardHeaders) : cardHeaders;
+      const solved = solveSeamPillBoxes(items, layout, mergedAvoid, []);
       paintSolvedPills(ctx, solved, pal);
     }
 
@@ -596,11 +602,12 @@
         if (!top.length && bot.length) top.push(...bot.splice(0, Math.ceil(bot.length / 2)));
         while (top.length > Math.max(4, Math.ceil(rawNodes.length * 0.6))) bot.unshift(top.pop());
 
-        // M4 Narrow-viewport wrapping: wrap into 3+ rows if dims.w < row.length * 90 + padX * 2
+        // Narrow-viewport & high-cardinality wrapping: keep desktop enclosures legible (>=130px) by wrapping into 3+ balanced rows
         const padX = dims.w < 440 ? 10 : 24;
-        const maxPerRow = Math.max(1, Math.floor((dims.w - padX * 2) / 90));
+        const minCardW = dims.w >= 760 ? 130 : 90;
+        const maxPerRow = Math.max(1, Math.floor((dims.w - padX * 2) / minCardW));
         let rows = bot.length ? [top, bot] : top.length ? [top] : [];
-        if (rows.some((r) => dims.w < r.length * 90 + padX * 2)) {
+        if (rows.some((r) => dims.w < r.length * minCardW + padX * 2)) {
           const flat = top.concat(bot);
           const numRows = Math.max(1, Math.ceil(flat.length / maxPerRow));
           const baseSz = Math.floor(flat.length / numRows), rem = flat.length % numRows;
@@ -762,6 +769,25 @@
           }
         }
 
+        // Deduplicate resting external-dependency pills per unique target (e.g. 11 crates -> anyhow collapses to "anyhow ×11")
+        const extByTarget = new Map();
+        for (const se of seams) {
+          if (!se.showPill || se.seam.classification !== "external") continue;
+          const tgtId = se.tgt && se.tgt.pkg ? se.tgt.pkg.id : se.seam.to;
+          if (!extByTarget.has(tgtId)) extByTarget.set(tgtId, []);
+          extByTarget.get(tgtId).push(se);
+        }
+        for (const [tgtId, list] of extByTarget.entries()) {
+          if (list.length <= 1) continue;
+          const byX = list.slice().sort((a, b) => a.midX - b.midX);
+          const rep = byX[Math.floor(byX.length * 0.5)];
+          if (tgtId !== "ext:__more__") {
+            rep.restPillLabel = `${rep.restPillLabel} ×${list.length}`;
+            rep.pillW = Math.min(196, Math.max(52, Math.ceil(rep.restPillLabel.length * 6.2) + 14));
+          }
+          for (const other of list) if (other !== rep) other.showPill = false;
+        }
+
         // First solve resting seam pills in 2D avoiding cards (so seam pins & hitTest share the solved geometry)
         const preRestItems = seams.filter((se) => se.showPill).map((se) => ({
           lbl: se.restPillLabel, pw: se.pillW, ph: 17, col: "#0277bd",
@@ -909,8 +935,10 @@
         const pal = normPal(rawPal), m = pal.isDark ? "dark" : "light";
         VC.drawCrispRect(ctx, 0, 0, layout.w, layout.h, { fillStyle: pal.bg, lineWidth: 0 });
         if (!layout.cards.length) { drawTxt(VC, ctx, "No packages discovered for architecture blueprint.", layout.w * 0.5, layout.h * 0.5, Math.max(40, layout.w - 40), `500 12px ${pal.fontSans}`, pal.textMuted, "center", "middle"); return; }
+        // Paint multi-row jump arcs (e.g. Row 1 -> Row 3 externals) behind middle-row enclosures at rest so they never strike through card text
+        for (const s of layout.seams) if (Math.abs(s.src.row - s.tgt.row) >= 2) drawSeamArc(ctx, s, pal, { alpha: 0.34 });
         for (const c of layout.cards) drawCard(ctx, c, pal, null, 1);
-        for (const s of layout.seams) drawSeamArc(ctx, s, pal, null);
+        for (const s of layout.seams) if (Math.abs(s.src.row - s.tgt.row) < 2) drawSeamArc(ctx, s, pal, null);
         // Paint resting key seam pills AFTER all seam arcs with the same 2D collision solver (>= 4px gap, zero pin overlap)
         ctx.save(); ctx.font = `600 9.5px ${pal.fontSans}`;
         const restItems = [];
