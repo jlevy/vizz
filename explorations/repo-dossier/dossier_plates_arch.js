@@ -238,20 +238,29 @@
   }
 
   function compactPkgTitle(pkg, maxW, ctx) {
-    const raw = String((pkg && (pkg.name || pkg.id)) || "");
-    if (!raw) return "";
-    if (!ctx || typeof ctx.measureText !== "function" || ctx.measureText(raw).width <= maxW) return raw;
     const id = String((pkg && pkg.id) || "");
+    const cleanId = id.replace(/^ext:/, "");
+    const rawName = String((pkg && pkg.name) || "").trim();
+    const raw = rawName && !rawName.startsWith("ext:")
+      ? rawName
+      : (id === "ext:__more__" ? "+more deps" : cleanId);
+    if (!raw) return "";
+    if (id === "ext:__more__") {
+      if (!ctx || typeof ctx.measureText !== "function" || ctx.measureText(raw).width <= maxW) return raw;
+      return raw.replace(/\s*external\s*deps/i, " deps");
+    }
+    if (!ctx || typeof ctx.measureText !== "function" || ctx.measureText(raw).width <= maxW) return raw;
     const eco = String((pkg && pkg.ecosystem) || "").toLowerCase();
-    if ((eco === "plugin" || String((pkg && pkg.dir) || "").startsWith("plugins/")) && id && id.length < raw.length) {
-      if (ctx.measureText(id).width <= maxW) return id;
+    const safeId = id.startsWith("ext:") ? cleanId : id;
+    if ((eco === "plugin" || String((pkg && pkg.dir) || "").startsWith("plugins/")) && safeId && safeId.length < raw.length) {
+      if (ctx.measureText(safeId).width <= maxW) return safeId;
     }
     const amp = raw.indexOf(" & ");
     if (amp >= 5) {
       const head = raw.slice(0, amp).trim();
       if (ctx.measureText(head).width <= maxW) return head;
     }
-    if (id && id.length < raw.length && id.length >= 4 && ctx.measureText(id).width <= maxW) return id;
+    if (safeId && safeId.length < raw.length && safeId.length >= 4 && ctx.measureText(safeId).width <= maxW) return safeId;
     return raw;
   }
 
@@ -332,7 +341,7 @@
       if (mat) drawTxt(VC, ctx, mat, c.x + c.w - 8, c.y + 9.5, matRes, `600 9px ${pal.fontSans}`, VC.hexWithAlpha(acc, 0.9), "right", "top");
 
       if (c.h >= 42) {
-        drawTxt(VC, ctx, pkg.isExternal ? "external engine" : `${pkg.dir || "."}/`, c.x + 8, c.y + 24, c.w - 16, `500 10px ${pal.fontMono}`, pal.textMuted);
+        drawTxt(VC, ctx, pkg.isExternal ? (pkg.id === "ext:__more__" ? "external deps" : "external engine") : `${pkg.dir || "."}/`, c.x + 8, c.y + 24, c.w - 16, `500 10px ${pal.fontMono}`, pal.textMuted);
       }
       if (!pkg.isExternal && c.h >= 58) {
         const subLine = c.isDocsPkg
@@ -370,7 +379,7 @@
         // Internal Landmark Micro-Bars (Creative Push #4): genuine proportional density inside enclosures
         for (let i = 0; i < c.landmarks.length; i++) {
           const lm = c.landmarks[i], fCol = familyHex(lm.file, pal.isDark, acc);
-          const barW = Math.max(12, Math.round(lm.w * lm.frac));
+          const barW = Math.max(8, Math.round(lm.w * lm.frac));
           VC.drawCrispRect(ctx, lm.x, lm.y, lm.w, lm.h, { fillStyle: VC.hexWithAlpha(pal.borderSubtle, pal.isDark ? 0.32 : 0.42), lineWidth: 0 });
           VC.drawCrispRect(ctx, lm.x, lm.y, barW, lm.h, { fillStyle: VC.hexWithAlpha(fCol, 0.16), lineWidth: 0 });
           VC.drawCrispRect(ctx, lm.x, lm.y, 2, lm.h, { fillStyle: VC.hexWithAlpha(fCol, pal.isDark ? 0.85 : 0.78), lineWidth: 0 });
@@ -379,6 +388,8 @@
           if (lm.w >= 106) {
             drawTxt(VC, ctx, lm.file.name || "", lm.x + 6, midY, lm.w - 10 - locW, `500 8.8px ${pal.fontMono}`, pal.textMeta, "left", "middle");
             drawTxt(VC, ctx, locStr, lm.x + lm.w - 3, midY, locW, `500 8.5px ${pal.fontMono}`, pal.textMuted, "right", "middle");
+          } else if (c.w < 96 || lm.w < 80) {
+            drawTxt(VC, ctx, lm.file.name || "", lm.x + 5, midY, lm.w - 7, `500 8.2px ${pal.fontMono}`, pal.textMeta, "left", "middle");
           } else {
             drawTxt(VC, ctx, `${lm.file.name || ""} · ${locStr}`, lm.x + 5, midY, lm.w - 7, `500 8.5px ${pal.fontMono}`, pal.textMeta, "left", "middle");
           }
@@ -416,6 +427,64 @@
       });
     }
 
+    const PILL_OFFSETS = [
+      [0, 0], [0, -22], [0, 22], [-42, 0], [42, 0],
+      [-42, -22], [42, -22], [-42, 22], [42, 22],
+      [0, -44], [0, 44], [-84, 0], [84, 0],
+      [-84, -22], [84, -22], [-84, 22], [84, 22],
+      [-42, -44], [42, -44], [-42, 44], [42, 44],
+      [-126, 0], [126, 0], [0, -66], [0, 66],
+      [-126, -22], [126, -22], [-126, 22], [126, 22],
+      [-84, -44], [84, -44], [-84, 44], [84, 44],
+      [-168, 0], [168, 0], [-126, -44], [126, -44],
+      [-126, 44], [126, 44], [0, -88], [0, 88],
+      [-168, -24], [168, -24], [-168, 24], [168, 24],
+      [-210, 0], [210, 0], [-210, -24], [210, -24], [-210, 24], [210, 24],
+    ];
+
+    // Shared 2D bounding-box collision solver used for BOTH resting and hover seam pills (>= 4px gap)
+    function solveSeamPillBoxes(items, layout, avoidRects, hardAvoidRects) {
+      const placed = [], results = [];
+      const avoid = Array.isArray(avoidRects) ? avoidRects : [];
+      const hardAvoid = Array.isArray(hardAvoidRects) ? hardAvoidRects : [];
+      const ordered = items.slice().sort((a, b) => a.ay - b.ay || a.ax - b.ax);
+      for (const it of ordered) {
+        const maxX = Math.max(6, layout.w - it.pw - 6), maxY = Math.max(6, layout.h - it.ph - 6);
+        let best = null, bestScore = Infinity;
+        for (let oi = 0; oi < PILL_OFFSETS.length; oi++) {
+          const [ox, oy] = PILL_OFFSETS[oi];
+          const rx = clamp(Math.round(it.ax - it.pw * 0.5 + ox), 6, maxX);
+          const ry = clamp(Math.round(it.ay - it.ph * 0.5 + oy), 6, maxY);
+          const box = { x: rx, y: ry, w: it.pw, h: it.ph };
+          let hardHits = 0;
+          for (const p of placed) if (rectsOverlap(box, p, 4)) hardHits += 1;
+          for (const h of hardAvoid) if (rectsOverlap(box, h, 4)) hardHits += 1;
+          let avoidHits = 0;
+          for (const a of avoid) if (rectsOverlap(box, a, 2)) avoidHits += 1;
+          const distPen = Math.hypot(rx + it.pw * 0.5 - it.ax, ry + it.ph * 0.5 - it.ay) * 0.015;
+          const sc = hardHits * 1000 + avoidHits * 20 + distPen;
+          if (sc < bestScore) { bestScore = sc; best = box; }
+          if (hardHits === 0 && avoidHits === 0) break;
+        }
+        placed.push(best);
+        results.push({ item: it, box: best });
+      }
+      return results;
+    }
+
+    function paintSolvedPills(ctx, solved, pal) {
+      for (const { item: it, box } of solved) {
+        const cx = box.x + box.w * 0.5, cy = box.y + box.h * 0.5;
+        if (Math.hypot(cx - it.ax, cy - it.ay) > 18) {
+          ctx.save();
+          ctx.beginPath(); ctx.moveTo(it.ax, it.ay); ctx.lineTo(cx, cy);
+          ctx.strokeStyle = VC.hexWithAlpha(it.col, 0.5); ctx.lineWidth = 0.8; ctx.setLineDash([2.5, 2.5]); ctx.stroke();
+          ctx.restore();
+        }
+        drawSeamPill(ctx, box.x, box.y, box.w, box.h, it.lbl, it.col, it.isPriv, pal);
+      }
+    }
+
     // Deduplicate identical (from, to, label) parallel seam pills and nudge in 2D so ZERO overlap or arc-slicing occurs
     function drawHoverSeamPills(ctx, seamItems, layout, pal, avoidRects) {
       if (!seamItems.length) return;
@@ -430,9 +499,9 @@
       }
       ctx.save();
       ctx.font = `600 9.5px ${pal.fontSans}`;
-      const ph = 17, placed = [], items = order.map((g) => {
+      const ph = 17, items = order.map((g) => {
         const lbl = g.count > 1 ? `${g.baseLbl} ×${g.count}` : g.baseLbl;
-        const pw = Math.min(184, Math.max(52, Math.ceil(ctx.measureText(lbl).width) + 12));
+        const pw = Math.min(196, Math.max(52, Math.ceil(ctx.measureText(lbl).width) + 14));
         return {
           lbl, pw, ph, col: SEAM_COLORS[m][g.cls] || SEAM_COLORS[m]["declared-seam"],
           isPriv: g.cls === "private-piercing",
@@ -440,45 +509,8 @@
         };
       });
       ctx.restore();
-
-      const offsets = [
-        [0, 0], [0, -21], [0, 21], [0, -42], [0, 42],
-        [-38, -21], [38, -21], [-38, 21], [38, 21],
-        [-74, 0], [74, 0], [0, -63], [0, 63],
-        [-74, -22], [74, -22], [-74, 22], [74, 22],
-        [-112, 0], [112, 0], [0, -84], [0, 84],
-        [-112, -26], [112, -26], [-112, 26], [112, 26],
-      ];
-      items.sort((a, b) => a.ay - b.ay || a.ax - b.ax);
-      const avoid = Array.isArray(avoidRects) ? avoidRects : [];
-
-      for (const it of items) {
-        const maxX = Math.max(6, layout.w - it.pw - 6), maxY = Math.max(6, layout.h - it.ph - 6);
-        let best = null, bestScore = Infinity;
-        for (let oi = 0; oi < offsets.length; oi++) {
-          const [ox, oy] = offsets[oi];
-          const rx = clamp(Math.round(it.ax - it.pw * 0.5 + ox), 6, maxX);
-          const ry = clamp(Math.round(it.ay - it.ph * 0.5 + oy), 6, maxY);
-          const box = { x: rx, y: ry, w: it.pw, h: it.ph };
-          let pillOverlap = 0;
-          for (const p of placed) if (rectsOverlap(box, p, 3)) pillOverlap += 1;
-          let avoidOverlap = 0;
-          for (const a of avoid) if (rectsOverlap(box, a, 2)) avoidOverlap += 1;
-          const distPen = Math.hypot(rx + it.pw * 0.5 - it.ax, ry + it.ph * 0.5 - it.ay) * 0.015;
-          const sc = pillOverlap * 1000 + avoidOverlap * 15 + distPen;
-          if (sc < bestScore) { bestScore = sc; best = box; }
-          if (pillOverlap === 0 && avoidOverlap === 0) break;
-        }
-        placed.push(best);
-        const cx = best.x + best.w * 0.5, cy = best.y + best.h * 0.5;
-        if (Math.hypot(cx - it.ax, cy - it.ay) > 18) {
-          ctx.save();
-          ctx.beginPath(); ctx.moveTo(it.ax, it.ay); ctx.lineTo(cx, cy);
-          ctx.strokeStyle = VC.hexWithAlpha(it.col, 0.5); ctx.lineWidth = 0.8; ctx.setLineDash([2.5, 2.5]); ctx.stroke();
-          ctx.restore();
-        }
-        drawSeamPill(ctx, best.x, best.y, best.w, best.h, it.lbl, it.col, it.isPriv, pal);
-      }
+      const solved = solveSeamPillBoxes(items, layout, avoidRects, []);
+      paintSolvedPills(ctx, solved, pal);
     }
 
     return {
@@ -514,16 +546,23 @@
           rawNodes.push(mkExt("ext:__more__", `+${rest.length} external deps`, rest.map((e) => e.replace(/^ext:/, "")).join(", ")));
         } else for (const eid of extIds) rawNodes.push(extMap.get(eid));
 
-        // Resolve docs-package mass for every package (P0 #6)
+        // Resolve docs-package mass for every package (P0 #6 + docLoc > sourceLoc rule)
         const enrichItem = (pkg, rank) => {
           const pFiles = filesByPkg.get(pkg.id) || [];
           const pDocs = pFiles.filter((f) => f.role === "doc" || f.category === "doc");
           const hasNoSrc = (Number(pkg.sourceFiles) || 0) === 0;
+          const srcLoc = Number(pkg.sourceLoc) || 0;
           const rawDF = Number(pkg.docFiles) || 0, rawDL = Number(pkg.docLoc) || 0;
           const fbDF = pDocs.length, fbDL = pDocs.reduce((a, f) => a + (Number(f.loc) || 0), 0);
-          const isDocsPkg = !pkg.isExternal && ((hasNoSrc && (rawDF > 0 || fbDF > 0)) || pkg.ecosystem === "docs");
-          const docFiles = rawDF > 0 ? rawDF : fbDF > 0 ? fbDF : (Number(pkg.sourceFiles) || 0);
-          const docLoc = rawDL > 0 ? rawDL : fbDL > 0 ? fbDL : (Number(pkg.sourceLoc) || 0);
+          const resolvedDF = rawDF > 0 ? rawDF : fbDF;
+          const resolvedDL = rawDL > 0 ? rawDL : fbDL;
+          const isDocsPkg = !pkg.isExternal && (
+            pkg.ecosystem === "docs" ||
+            resolvedDL > srcLoc ||
+            (hasNoSrc && (resolvedDF > 0 || resolvedDL > 0))
+          );
+          const docFiles = resolvedDF > 0 ? resolvedDF : (Number(pkg.sourceFiles) || 0);
+          const docLoc = resolvedDL > 0 ? resolvedDL : srcLoc;
           const hasStrata = !pkg.isExternal && (pkg.exportedFiles || []).length > 0 && (pkg.unexportedFiles || []).length > 0;
           return { pkg, rank, isDocsPkg, docFiles, docLoc, hasStrata, pFiles };
         };
@@ -620,11 +659,13 @@
           buckets.get(k).push(nsm);
         }
 
-        const seams = [], placedPills = [], labeledPairs = new Set();
+        const seams = [], labeledPairs = new Set();
+        let shownMoreExtPill = false;
         for (const sm of normSeams) {
           const src = cardById.get(sm.from), tgt = cardById.get(sm.to), k = sm.from < sm.to ? `${sm.from}||${sm.to}` : `${sm.to}||${sm.from}`;
           const grp = buckets.get(k), slot = grp.indexOf(sm), shift = (slot - (grp.length - 1) * 0.5) * 16;
           const isPriv = sm.classification === "private-piercing", isClean = sm.classification === "clean-piercing";
+          const isMoreExt = sm.from === "ext:__more__" || sm.to === "ext:__more__";
           let x0, y0, x1, y1, curvature, breachX = null, breachY = null;
           if (src.row === tgt.row) {
             const goR = tgt.x >= src.x, useBot = isPriv ? true : isClean ? false : slot % 2 === 1;
@@ -642,28 +683,111 @@
             if (isPriv && tgt.privateChamber) { breachX = x1; breachY = tgt.privateChamber.y + tgt.privateChamber.h * 0.5; }
           }
           const maxOffset = src.row === tgt.row ? 36 : 42, q = quadControl(x0, y0, x1, y1, curvature, maxOffset);
-          const isKey = (isPriv || isClean || sm.classification === "external") && !labeledPairs.has(`${k}:${sm.classification}`);
-          if (isKey) labeledPairs.add(`${k}:${sm.classification}`);
-          const estW = Math.min(148, Math.max(56, shortSeamLabel(sm).length * 6.0 + 14));
-          let pillX = clamp(q.midX, estW * 0.5 + 8, Math.max(estW * 0.5 + 8, dims.w - estW * 0.5 - 8)), pillY = clamp(q.midY, 14, Math.max(14, dims.h - 14));
-          if (isKey) {
-            for (let t = 0; t < 5; t++) {
-              const cand = { x: pillX - estW * 0.5, y: pillY - 8, w: estW, h: 16 };
-              if (!cards.some((c) => rectsOverlap(cand, c, 2)) && !placedPills.some((p) => rectsOverlap(cand, p, 3))) break;
-              pillY = clamp(pillY + (t % 2 === 0 ? 18 : -18) * (Math.floor(t / 2) + 1), 14, Math.max(14, dims.h - 14));
-            }
-            placedPills.push({ x: pillX - estW * 0.5, y: pillY - 8, w: estW, h: 16 });
+          let isKey = (isPriv || isClean || sm.classification === "external") && !labeledPairs.has(`${k}:${sm.classification}`);
+          if (isKey && isMoreExt) {
+            if (shownMoreExtPill) isKey = false;
+            else shownMoreExtPill = true;
           }
-          seams.push({ seam: sm, src, tgt, x0, y0, x1, y1, breachX, breachY, curvature, maxOffset, ...q, pillX, pillY, pillW: estW, showPill: isKey, canvasW: dims.w });
+          if (isKey) labeledPairs.add(`${k}:${sm.classification}`);
+          const baseLbl = shortSeamLabel(sm);
+          const estW = Math.min(196, Math.max(52, Math.ceil(baseLbl.length * 6.2) + 14));
+          seams.push({
+            seam: sm, src, tgt, x0, y0, x1, y1, breachX, breachY, curvature, maxOffset, ...q,
+            pillX: clamp(q.midX, estW * 0.5 + 8, Math.max(estW * 0.5 + 8, dims.w - estW * 0.5 - 8)),
+            pillY: clamp(q.midY, 14, Math.max(14, dims.h - 14)),
+            pillW: estW, pillH: 17, pillBox: null, restPillLabel: baseLbl, showPill: isKey, canvasW: dims.w,
+          });
         }
+
+        // Deduplicate identical resting private-piercing labels when >2 seams crowd the same vertical band
+        const seamAnnTargets = new Set();
+        for (const ann of rawAnns) if (ann && ann.scope === "seam") {
+          for (const tp of ann.targets || []) if (tp) seamAnnTargets.add(tp);
+        }
+        const privByLabel = new Map();
+        for (const se of seams) {
+          if (!se.showPill || se.seam.classification !== "private-piercing") continue;
+          const lbl = se.restPillLabel;
+          if (!privByLabel.has(lbl)) privByLabel.set(lbl, []);
+          privByLabel.get(lbl).push(se);
+        }
+        for (const [lbl, list] of privByLabel.entries()) {
+          if (list.length <= 2) continue;
+          const byY = list.slice().sort((a, b) => a.midY - b.midY || a.midX - b.midX);
+          const clusters = [];
+          for (const se of byY) {
+            const cur = clusters[clusters.length - 1];
+            if (cur && Math.abs(se.midY - cur[0].midY) <= 52) cur.push(se);
+            else clusters.push([se]);
+          }
+          for (const cl of clusters) {
+            if (cl.length <= 2) continue;
+            const byX = cl.slice().sort((a, b) => a.midX - b.midX);
+            const medX = byX[Math.floor(byX.length * 0.5)].midX;
+            let rep = byX[Math.floor(byX.length * 0.5)];
+            let bestRepScore = -Infinity;
+            for (const cand of byX) {
+              const annHit = (cand.seam.files || []).some((fp) => seamAnnTargets.has(fp)) ? 100 : 0;
+              const sc = annHit - Math.abs(cand.midX - medX) * 0.1;
+              if (sc > bestRepScore) { bestRepScore = sc; rep = cand; }
+            }
+            rep.restPillLabel = `${lbl} ×${cl.length}`;
+            rep.pillW = Math.min(196, Math.max(52, Math.ceil(rep.restPillLabel.length * 6.2) + 14));
+            for (const other of cl) if (other !== rep) other.showPill = false;
+          }
+        }
+
+        // First solve resting seam pills in 2D avoiding cards (so seam pins & hitTest share the solved geometry)
+        const preRestItems = seams.filter((se) => se.showPill).map((se) => ({
+          lbl: se.restPillLabel, pw: se.pillW, ph: 17, col: "#0277bd",
+          isPriv: se.seam.classification === "private-piercing",
+          ax: se.midX, ay: se.midY, seamRef: se,
+        }));
+        const preSolvedPills = solveSeamPillBoxes(preRestItems, { w: dims.w, h: dims.h }, cards, []);
+        for (const { item, box } of preSolvedPills) {
+          item.seamRef.pillX = box.x + box.w * 0.5;
+          item.seamRef.pillY = box.y + box.h * 0.5;
+          item.seamRef.pillW = box.w;
+          item.seamRef.pillH = box.h;
+          item.seamRef.pillBox = box;
+        }
+        const restPillBoxes = preSolvedPills.map((r) => r.box);
 
         // Uneven Spatial Review Lens: quiet circled numeral badges ONLY on 3–5 targeted places
         // Card pins parked cleanly at bottom-right corner (c.x + c.w - 13, c.y + c.h - 13), away from top-right maturity label
         const showReviewLens = s.showReviewLens !== false, pins = [], pinnedCards = new Set(), pinnedSeams = new Set();
-        const addPin = (ann, annIndex, kind, targetObj, x, y) => {
-          let px = clamp(x, 12, Math.max(12, dims.w - 12)), py = clamp(y, 12, Math.max(12, dims.h - 12));
-          for (const prev of pins) if (Math.hypot(px - prev.x, py - prev.y) < 20) px = clamp(px - 20, 12, Math.max(12, dims.w - 12));
-          pins.push({ annotation: ann, annIndex, kind, seam: kind === "seam" ? targetObj : null, card: kind === "package" ? targetObj : null, file: (ann.targets || []).map((tp) => filesByPath.get(tp)).find(Boolean) || null, x: px, y: py });
+        const addPin = (ann, annIndex, kind, targetObj, x, y, avoidPills) => {
+          const trySpots = [[x, y]];
+          if (avoidPills && kind === "seam" && targetObj && targetObj.showPill && targetObj.pillBox) {
+            const b = targetObj.pillBox;
+            trySpots.push(
+              [b.x - 13, b.y + b.h * 0.5],
+              [b.x + b.w + 13, b.y + b.h * 0.5],
+              [b.x + b.w * 0.5, b.y - 13],
+              [b.x + b.w * 0.5, b.y + b.h + 13],
+              [b.x - 13, b.y - 11],
+              [b.x + b.w + 13, b.y - 11],
+              [b.x - 13, b.y + b.h + 11],
+              [b.x + b.w + 13, b.y + b.h + 11],
+              [targetObj.midX, targetObj.midY - 18],
+              [targetObj.midX, targetObj.midY + 18]
+            );
+          } else {
+            trySpots.push([x - 20, y], [x + 20, y], [x, y - 20], [x, y + 20]);
+          }
+          let chosenX = clamp(x, 12, Math.max(12, dims.w - 12)), chosenY = clamp(y, 12, Math.max(12, dims.h - 12));
+          let bestPen = Infinity;
+          for (const [cx, cy] of trySpots) {
+            const px = clamp(cx, 12, Math.max(12, dims.w - 12)), py = clamp(cy, 12, Math.max(12, dims.h - 12));
+            const pBox = { x: px - 9, y: py - 9, w: 18, h: 18 };
+            let pen = 0;
+            for (const prev of pins) if (Math.hypot(px - prev.x, py - prev.y) < 20) pen += 1000;
+            if (avoidPills) for (const pb of restPillBoxes) if (rectsOverlap(pBox, pb, 4)) pen += 500;
+            pen += Math.hypot(px - x, py - y) * 0.05;
+            if (pen < bestPen) { bestPen = pen; chosenX = px; chosenY = py; }
+            if (pen < 10) break;
+          }
+          pins.push({ annotation: ann, annIndex, kind, seam: kind === "seam" ? targetObj : null, card: kind === "package" ? targetObj : null, file: (ann.targets || []).map((tp) => filesByPath.get(tp)).find(Boolean) || null, x: chosenX, y: chosenY });
         };
         for (const mode of ["seam", "package", "cluster"]) {
           for (let i = 0; i < rawAnns.length && pins.length < 5; i++) {
@@ -675,27 +799,55 @@
               for (const se of seams) if (!pinnedSeams.has(se.seam.id)) {
                 let sc = (ann.posture === "boundary-friction" && se.seam.classification === "private-piercing" ? 6 : 0) + (ann.posture === "clean-piercing" && se.seam.classification === "clean-piercing" ? 6 : 0) + (pkgs.has(se.seam.from) ? 2 : 0) + (pkgs.has(se.seam.to) ? 2 : 0);
                 for (const sf of se.seam.files || []) if (tgts.has(sf)) sc += 3;
+                if (se.showPill) sc += 1;
                 if (sc > bestSc) { bestSc = sc; best = se; }
               }
-              if (best) { pinnedSeams.add(best.seam.id); addPin(ann, i + 1, "seam", best, best.showPill ? best.pillX - best.pillW * 0.5 - 12 : best.midX, best.showPill ? best.pillY : best.midY); }
+              if (best) {
+                pinnedSeams.add(best.seam.id);
+                const bx = best.showPill && best.pillBox ? best.pillBox.x - 13 : best.midX;
+                const by = best.showPill && best.pillBox ? best.pillBox.y + best.pillBox.h * 0.5 : best.midY;
+                addPin(ann, i + 1, "seam", best, bx, by, true);
+              }
             } else if (mode === "package" || ((ann.posture === "boundary-friction" || ann.posture === "verification-gap") && (ann.packages || []).length === 1)) {
               const card = (ann.packages || []).map((pid) => cardById.get(pid)).find((c) => c && !pinnedCards.has(c.pkg.id));
               if (card) {
                 pinnedCards.add(card.pkg.id);
                 card.hasBottomRightPin = true;
-                addPin(ann, i + 1, "package", card, card.x + card.w - 13, card.y + card.h - 13);
+                addPin(ann, i + 1, "package", card, card.x + card.w - 13, card.y + card.h - 13, false);
               }
             }
           }
         }
 
         // Compute internal landmark micro-bars for every non-external, non-strata enclosure with vertical room
+        const RE_NON_CODE_FAM = /^(?:css|scss|less|html|svg|json|jsonl|yaml|toml|markdown|text)$/i;
+        const RE_NON_CODE_EXT = /\.(?:css|scss|less|html|svg|md|markdown|json|jsonl|ya?ml|toml)$/i;
+        const landmarkTier = (f, isDocsPkg) => {
+          if (isDocsPkg) {
+            if (f.role === "doc" || f.category === "doc") return 0;
+            if (f.role === "authored-source") return 1;
+            return 2;
+          }
+          const isAuthored = f.role === "authored-source";
+          const isCodeCat = f.category === "code";
+          const isStyleOrData = RE_NON_CODE_FAM.test(String(f.family || "")) || RE_NON_CODE_EXT.test(String(f.name || ""));
+          if (isAuthored && isCodeCat && !isStyleOrData) return 0;
+          if (isAuthored && isCodeCat) return 1;
+          if (isAuthored) return 2;
+          if (f.role === "doc") return 3;
+          return 4;
+        };
         for (const c of cards) {
-          if (c.pkg.isExternal || c.strata || c.h < 92 || c.w < 92) continue;
+          if (c.pkg.isExternal || c.strata || c.h < 92 || c.w < 68) continue;
           let cand = c.pFiles.filter((f) => f && (f.role === "authored-source" || f.role === "doc"));
           if (!cand.length) cand = c.pFiles.filter((f) => f && f.role !== "test" && f.role !== "generated-harness" && f.role !== "fixture");
           if (!cand.length) continue;
-          cand = cand.slice().sort((a, b) => (Number(b.loc) || 0) - (Number(a.loc) || 0) || String(a.name || "").localeCompare(String(b.name || "")));
+          const isDocsLandmarkPkg = c.pkg.ecosystem === "docs" || (Number(c.pkg.sourceFiles) || 0) === 0;
+          cand = cand.slice().sort((a, b) =>
+            landmarkTier(a, isDocsLandmarkPkg) - landmarkTier(b, isDocsLandmarkPkg) ||
+            (Number(b.loc) || 0) - (Number(a.loc) || 0) ||
+            String(a.name || "").localeCompare(String(b.name || ""))
+          );
           const lzTop = c.y + 55;
           const lzBot = c.privateChamber ? c.privateChamber.y - 5 : c.y + c.h - 7;
           const availLzH = lzBot - lzTop;
@@ -704,17 +856,18 @@
           if (maxRows < 1) continue;
           const barH = clamp(Math.floor((availLzH - (maxRows - 1) * gap) / maxRows), minBarH, 15);
           const topFiles = cand.slice(0, maxRows);
-          const maxLoc = Math.max(1, Number(topFiles[0].loc) || 1);
+          const maxLoc = Math.max(1, ...topFiles.map((f) => Number(f.loc) || 0));
           const stackH = maxRows * barH + (maxRows - 1) * gap;
           // Anchor smoothly toward lower half of available interior space
           const startY = Math.round(lzTop + Math.max(0, (availLzH - stackH) * 0.55));
+          const sidePad = c.w < 96 ? 6 : 8;
           for (let li = 0; li < topFiles.length; li++) {
             const f = topFiles[li], ly = startY + li * (barH + gap);
             if (ly + barH > lzBot + 1) break;
             const hitsPin = showReviewLens && c.hasBottomRightPin && (ly + barH >= c.y + c.h - 24);
-            const lw = Math.max(36, c.w - 16 - (hitsPin ? 20 : 0));
+            const lw = Math.max(24, c.w - sidePad * 2 - (hitsPin ? 20 : 0));
             c.landmarks.push({
-              file: f, x: c.x + 8, y: ly, w: lw, h: barH,
+              file: f, x: c.x + sidePad, y: ly, w: lw, h: barH,
               frac: clamp((Number(f.loc) || 0) / maxLoc, 0.14, 1),
             });
           }
@@ -732,14 +885,26 @@
         if (!layout.cards.length) { drawTxt(VC, ctx, "No packages discovered for architecture blueprint.", layout.w * 0.5, layout.h * 0.5, Math.max(40, layout.w - 40), `500 12px ${pal.fontSans}`, pal.textMuted, "center", "middle"); return; }
         for (const c of layout.cards) drawCard(ctx, c, pal, null, 1);
         for (const s of layout.seams) drawSeamArc(ctx, s, pal, null);
-        // Paint resting key seam pills AFTER all seam arcs so no arc slices a pill
+        // Paint resting key seam pills AFTER all seam arcs with the same 2D collision solver (>= 4px gap, zero pin overlap)
         ctx.save(); ctx.font = `600 9.5px ${pal.fontSans}`;
+        const restItems = [];
         for (const s of layout.seams) if (s.showPill) {
           const cls = s.seam.classification || "declared-seam", col = SEAM_COLORS[m][cls] || SEAM_COLORS[m]["declared-seam"];
-          const lbl = shortSeamLabel(s.seam), pw = Math.min(176, Math.max(48, Math.ceil(ctx.measureText(lbl).width) + 12));
-          drawSeamPill(ctx, clamp(s.pillX - pw * 0.5, 6, Math.max(6, s.canvasW - pw - 6)), s.pillY - 8, pw, 16, lbl, col, cls === "private-piercing", pal);
+          const lbl = s.restPillLabel || shortSeamLabel(s.seam);
+          const pw = Math.min(196, Math.max(52, Math.ceil(ctx.measureText(lbl).width) + 14));
+          restItems.push({ lbl, pw, ph: 17, col, isPriv: cls === "private-piercing", ax: s.midX, ay: s.midY, seamRef: s });
         }
         ctx.restore();
+        const pinAvoid = layout.showReviewLens ? layout.pins.map((p) => ({ x: p.x - 9.5, y: p.y - 9.5, w: 19, h: 19 })) : [];
+        const solvedRest = solveSeamPillBoxes(restItems, layout, layout.cards, pinAvoid);
+        for (const { item, box } of solvedRest) {
+          item.seamRef.pillX = box.x + box.w * 0.5;
+          item.seamRef.pillY = box.y + box.h * 0.5;
+          item.seamRef.pillW = box.w;
+          item.seamRef.pillH = box.h;
+          item.seamRef.pillBox = box;
+        }
+        paintSolvedPills(ctx, solvedRest, pal);
         if (layout.showReviewLens) for (const pin of layout.pins) drawNumBadge(VC, ctx, pin.x, pin.y, pin.annIndex, postureHex(pin.annotation.posture, pal.isDark), pal, false, 7.5);
       },
       paintOverlay(ctx, layout, hover, rawPal) {
@@ -1054,13 +1219,18 @@
         const toX = (xv) => padL + ((xv - xMin) / Math.max(0.1, xMax - xMin)) * plotW;
         const toY = (yv) => padT + topGutter + innerH - ((yv - yMin) / Math.max(0.1, yMax - yMin)) * innerH;
 
+        const denseTerrain = visFiles.length > 220;
+        const veryDenseTerrain = visFiles.length > 400;
         const pts = [], ptByIdx = new Map(), ptByPath = new Map();
         for (let idx = 0; idx < visFiles.length; idx++) {
           const f = visFiles[idx], xv = xVal(f), yv = yVal(f), seed = (Number(f.i) || idx) + 1;
-          const jx = (Number(f.inCode) || 0) + (Number(f.outCode) || 0) === 0 ? (hash01(seed * 37 + 3) - 0.5) * 9 : (hash01(seed * 19 + 5) - 0.5) * 3;
-          const x = clamp(fin(toX(xv) + jx, padL + 8), padL + 6, padL + plotW - 6);
+          const isUncoupled = (Number(f.inCode) || 0) + (Number(f.outCode) || 0) === 0;
+          const jx = isUncoupled ? (hash01(seed * 37 + 3) - 0.5) * (denseTerrain ? 14 : 9) : (hash01(seed * 19 + 5) - 0.5) * 3;
+          const x = clamp(fin(toX(xv) + jx, padL + 8), padL + 5, padL + plotW - 5);
           const y = clamp(fin(toY(yv) + (hash01(seed * 29 + 7) - 0.5) * 3, padT + topGutter + innerH - 6), padT + topGutter + 4, padT + plotH - botGutter - 4);
-          const r = clamp(3.0 + Math.sqrt(Math.max(0, Number(f.symbolCount) || 0)) * 0.42, 3.2, 8.5);
+          const baseR = clamp(3.0 + Math.sqrt(Math.max(0, Number(f.symbolCount) || 0)) * 0.42, 3.2, 8.5);
+          const isAnnTarget = showReviewLens && f.path && annTargetPaths.has(f.path);
+          const r = veryDenseTerrain && !isAnnTarget ? baseR * 0.85 : baseR;
           const pt = { f, x, y, xv, yv, r, shape: glyphShape(f, pkgById), primaryAnn: null, primaryAnnIndex: null };
           pts.push(pt); ptByIdx.set(f.i, pt); if (f.path) ptByPath.set(f.path, pt);
         }
@@ -1233,7 +1403,7 @@
           qy: toY(clamp(Math.log10(250), yMin + (yMax - yMin) * 0.32, yMin + (yMax - yMin) * 0.66)),
           xTicks: xTicks.map((v, i) => ({ v, x: toX(Math.log2(1 + v)), label: v === 30 && i === xTicks.length - 1 ? "30+" : String(v) })),
           yTicks: yTicks.map((v) => ({ v, y: toY(Math.log10(v)), label: fmtLoc(v) })),
-          pts, ptByIdx, kde, annItems: rawItems, showReviewLens,
+          pts, ptByIdx, kde, annItems: rawItems, showReviewLens, denseTerrain, veryDenseTerrain,
           selectedPackageId: s.selectedPackageId || null,
           edgesCode: (d.edges && d.edges.code) || [],
         };
@@ -1296,7 +1466,9 @@
         const selPkg = layout.selectedPackageId;
         for (let i = 0; i < layout.pts.length; i++) {
           const pt = layout.pts[i];
-          drawGlyph(ctx, pt, familyHex(pt.f, pal.isDark, pal.textMuted), pal, { alpha: selPkg && pt.f.packageId !== selPkg ? 0.18 : 1 });
+          const isAnn = !!(layout.showReviewLens && pt.primaryAnn);
+          const baseAlpha = layout.denseTerrain && !isAnn ? 0.72 : 1;
+          drawGlyph(ctx, pt, familyHex(pt.f, pal.isDark, pal.textMuted), pal, { alpha: selPkg && pt.f.packageId !== selPkg ? 0.18 : baseAlpha });
         }
         if (layout.showReviewLens) {
           // Paint quiet pins first, then focal callout labels on top

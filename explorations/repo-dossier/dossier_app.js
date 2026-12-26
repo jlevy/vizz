@@ -52,6 +52,20 @@
     { id: "churn", label: "Commit Churn (Δ LOC)" },
   ];
   const DOC_THUMB_INITIAL_CAP = 32;
+  const LANG_LEGEND_MAX = 7;
+  const DELIVERY_MODE_LABELS = Object.freeze({
+    cli: "CLI", "cli-binary": "CLI Binary", library: "Library", "local-server": "Local Server",
+    "wheel/sdist": "Wheel/sdist", cjs: "CJS", esm: "ESM", "browser-umd": "Browser UMD",
+    "css-tokens": "CSS Tokens", "js-package": "JS Package", "rust-lib": "Rust Lib",
+    "rust-crate": "Rust Crate", "pyo3-extension": "PyO3 Extension", "host-plugin": "Host Plugin",
+    "python-sidekick": "Python Sidekick", docs: "Docs", tooling: "Tooling", sandbox: "Sandbox",
+    python: "Python", typescript: "TypeScript", rust: "Rust", plugin: "Plugin", package: "Package",
+  });
+  const DELIVERY_MODE_ORDER = Object.freeze([
+    "cli", "cli-binary", "library", "local-server", "wheel/sdist", "pyo3-extension",
+    "rust-lib", "rust-crate", "esm", "cjs", "browser-umd", "css-tokens", "js-package",
+    "host-plugin", "python-sidekick", "tooling", "docs", "sandbox",
+  ]);
   const FALLBACK_MATURITY = {
     light: { "alpha-verified": "#0277bd", production: "#157a4c", beta: "#00898f", "contract-only": "#c46d12", prototype: "#7c54c7", sandbox: "#5e7180", drifting: "#c93b2b", unwired: "#a83a6d", unknown: "#77808a" },
     dark: { "alpha-verified": "#5caef3", production: "#4cd48d", beta: "#2ecad0", "contract-only": "#f3a74d", prototype: "#b493f5", sandbox: "#95a8b8", drifting: "#f27468", unwired: "#ec7db0", unknown: "#9ea8b3" },
@@ -98,6 +112,53 @@
     const m = /^Merge pull request #(\d+) from [^/]+\/(?:feat\/)?(.+)$/i.exec(s);
     return m ? `PR #${m[1]} · ${m[2]}` : (s.length > 42 ? `${s.slice(0, 39)}…` : s);
   };
+  const formatDeliveryModeLabel = (raw) => {
+    const s = String(raw || "").trim();
+    if (!s) return "Package";
+    const key = s.toLowerCase();
+    if (DELIVERY_MODE_LABELS[key]) return DELIVERY_MODE_LABELS[key];
+    if (/[A-Z]/.test(s) || /\s/.test(s)) return s;
+    return s.split(/[-_]+/).filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+  };
+  function buildDeliveryEntries(pkgs) {
+    const list = Array.isArray(pkgs) ? pkgs : [];
+    const groupedPkgs = [], modeMap = new Map();
+    const orderIdx = (m) => { const idx = DELIVERY_MODE_ORDER.indexOf(String(m || "").toLowerCase()); return idx >= 0 ? idx : 99; };
+    for (const p of list) {
+      if (!p) continue;
+      const pkgName = String(p.name || p.id || "package");
+      const rawModes = Array.isArray(p.deliveryModes) && p.deliveryModes.length ? p.deliveryModes : [p.ecosystem || "package"];
+      const seenMode = new Set(), uniqModes = [];
+      for (const rm of rawModes) {
+        const s = String(rm || "").trim(), k = s.toLowerCase();
+        if (!s || seenMode.has(k)) continue;
+        seenMode.add(k); uniqModes.push(s);
+      }
+      if (uniqModes.length >= 3) {
+        uniqModes.sort((a, b) => orderIdx(a) - orderIdx(b) || a.localeCompare(b));
+        groupedPkgs.push({ label: pkgName, value: uniqModes.map(formatDeliveryModeLabel).join(" · ") });
+      } else {
+        for (const m of uniqModes) {
+          const ml = formatDeliveryModeLabel(m);
+          if (!modeMap.has(ml)) modeMap.set(ml, []);
+          const arr = modeMap.get(ml);
+          if (!arr.includes(pkgName)) arr.push(pkgName);
+        }
+      }
+    }
+    const modeRows = Array.from(modeMap.entries()).map(([ml, ns]) => ({
+      label: ml,
+      value: ns.length > 4 ? `${ns.slice(0, 3).join(", ")} +${ns.length - 3} more` : ns.join(", "),
+    }));
+    return groupedPkgs.concat(modeRows).slice(0, 6);
+  }
+  function formatAuthorsSummary(authors) {
+    const list = Array.isArray(authors) ? authors.filter((a) => a && (a.name || a.sharePct != null)) : [];
+    if (!list.length) return "No author data";
+    const head = list.slice(0, 4).map((a) => `<strong>${esc(String(a.name || "Unknown").trim() || "Unknown")}</strong> ${a.sharePct}%`).join(" · ");
+    const rem = list.length - 4;
+    return rem > 0 ? `${head} · <span class="readout-hint">+${rem} other${pl(rem)}</span>` : head;
+  }
 
   function buildSearchIndex(dossier) {
     const items = [];
@@ -496,9 +557,11 @@
         if (exp || unexp) rows.push({ label: "Exports", value: `${exp} exported · ${unexp} unexported` });
         if (p.supplyChain && p.supplyChain.coolOff) rows.push({ label: "Supply Chain", value: `${p.supplyChain.lockfile || "lock"} · ${p.supplyChain.coolOff}` });
         (p.gaps || []).slice(0, 2).forEach((g) => rows.push({ label: "Gap", value: g }));
-        const isDocPkg = (Number(p.sourceLoc) || 0) === 0 && (Number(p.docLoc) || 0) > 0;
+        const pDocLoc = (Number(p.docLoc) || 0) > 0 ? Number(p.docLoc) : files.filter((f) => f && f.packageId === p.id && (f.role === "doc" || f.category === "doc")).reduce((a, f) => a + (Number(f.loc) || 0), 0);
+        const pDocFiles = (Number(p.docFiles) || 0) > 0 ? Number(p.docFiles) : files.filter((f) => f && f.packageId === p.id && (f.role === "doc" || f.category === "doc")).length;
+        const isDocPkg = p.ecosystem === "docs" || pDocLoc > (Number(p.sourceLoc) || 0) || ((Number(p.sourceLoc) || 0) === 0 && pDocLoc > 0);
         const pkgKpis = isDocPkg
-          ? [{ label: "Doc LOC", value: fmtNum(p.docLoc) }, { label: "Docs", value: p.docFiles || 0 }, { label: "Test LOC", value: fmtNum(p.testLoc) }, { label: "Ceremony", value: `${Number(p.ceremonyRatio || 0).toFixed(1)}×` }]
+          ? [{ label: "Doc LOC", value: fmtNum(pDocLoc) }, { label: "Docs", value: pDocFiles || 0 }, { label: "Test LOC", value: fmtNum(p.testLoc) }, { label: "Ceremony", value: `${Number(p.ceremonyRatio || 0).toFixed(1)}×` }]
           : [{ label: "Src LOC", value: fmtNum(p.sourceLoc) }, { label: "Test LOC", value: fmtNum(p.testLoc) }, { label: "Files", value: p.sourceFiles || 0 }, { label: "Ceremony", value: `${Number(p.ceremonyRatio || 0).toFixed(1)}×` }];
         return renderSpecWithFormattedNote({
           title: p.name || p.id, path: `${p.dir || p.id}${p.version ? ` · v${p.version}` : ""}`,
@@ -826,11 +889,14 @@
     // ── Band 1: Editorial Masthead, Inline Hairline Telemetry & Reading Rail ─
     const overviewEl = $("band-overview");
     if (overviewEl) {
-      const deliveryMap = new Map();
-      packages.forEach((p) => (Array.isArray(p.deliveryModes) && p.deliveryModes.length ? p.deliveryModes : [p.ecosystem || "package"]).forEach((m) => { if (!deliveryMap.has(m)) deliveryMap.set(m, []); deliveryMap.get(m).push(p.name || p.id); }));
-      const deliveryHtml = Array.from(deliveryMap.entries()).slice(0, 5).map(([m, ns]) => `<div><strong>${esc(m)}:</strong> ${esc(ns.join(", "))}</div>`).join("") || `<div><strong>Source:</strong> Standalone repository</div>`;
+      const deliveryEntries = buildDeliveryEntries(packages);
+      const deliveryHtml = deliveryEntries.map((row) => `<div><strong>${esc(row.label)}:</strong> ${esc(row.value)}</div>`).join("") || `<div><strong>Source:</strong> Standalone repository</div>`;
       const social = repo.social || {}, repoUrl = safeHref(repo.url), testRatio = kpis.authoredSourceLoc > 0 ? (kpis.testLoc / kpis.authoredSourceLoc).toFixed(2) : "0.00";
-      const roles = Array.isArray(dossier.roles) ? dossier.roles : [], authoredLangs = (Array.isArray(dossier.languages) ? dossier.languages : []).filter((l) => Number(l.authoredLoc) > 0);
+      const roles = Array.isArray(dossier.roles) ? dossier.roles : [];
+      const authoredLangs = (Array.isArray(dossier.languages) ? dossier.languages : [])
+        .filter((l) => Number(l.authoredLoc) > 0)
+        .slice()
+        .sort((a, b) => (Number(b.authoredLoc) || 0) - (Number(a.authoredLoc) || 0));
       const topFilesBy = (pred) => files.filter(pred).sort((a, b) => (Number(b.loc) || 0) - (Number(a.loc) || 0)).slice(0, 5);
       const docLoopCnt = Number(kpis.docLinkCycles) || 0;
       const telemItems = [
@@ -842,19 +908,42 @@
         { key: "telem:harness", lbl: "Harness Isolated", val: fmtNum(kpis.harnessLoc), sub: `${fmtNum(kpis.harnessFiles)} harness · ${fmtNum(kpis.fixtureFiles)} fixture`, cls: "", top: topFilesBy((f) => f.role === "generated-harness" || f.role === "fixture"), note: "Isolated from authored source metrics so dot-dir harnesses and fixtures never skew totals." },
       ];
       telemItems.forEach((t) => summaryPreviews.set(t.key, { spec: { title: t.lbl, path: `${t.val} · ${t.sub}`, rows: t.rows || t.top.map((f) => ({ label: f.path, value: `${fmtNum(f.loc)} LOC`, detail: `${f.symbolCount || 0} syms` })), note: t.note }, file: t.top[0] || null }));
-      const renderTrack = (prefix, items, getV, getL, getCL, getCD, matchFn) => {
-        const tot = items.reduce((a, x) => a + Math.max(0, Number(getV(x) || 0)), 0) || 1, bar = [], leg = [];
-        items.forEach((x) => {
-          const v = Math.max(0, Number(getV(x) || 0)); if (!v) return;
-          const pct = ((v / tot) * 100).toFixed(1), key = `${prefix}:${x.id || x.family}`, top = topFilesBy((f) => matchFn(f, x)), cl = safeColor(getCL(x)), cd = safeColor(getCD(x) || getCL(x));
+      const renderTrack = (prefix, items, getV, getL, getCL, getCD, matchFn, maxLegend) => {
+        const nonZero = items.filter((x) => Math.max(0, Number(getV(x) || 0)) > 0);
+        const tot = nonZero.reduce((a, x) => a + Math.max(0, Number(getV(x) || 0)), 0) || 1;
+        const bar = [], leg = [], tail = [];
+        const compactTail = Number(maxLegend) > 0 && nonZero.length > Number(maxLegend);
+        nonZero.forEach((x, rank) => {
+          const v = Math.max(0, Number(getV(x) || 0));
+          const pctNum = (v / tot) * 100, pct = pctNum.toFixed(1), key = `${prefix}:${x.id || x.family}`;
+          const top = topFilesBy((f) => matchFn(f, x)), cl = safeColor(getCL(x)), cd = safeColor(getCD(x) || getCL(x));
           summaryPreviews.set(key, { spec: { title: getL(x), path: `${fmtNum(v)} LOC (${pct}%)`, rows: top.map((f) => ({ label: f.path, value: `${fmtNum(f.loc)} LOC` })), note: `Top files in ${getL(x)} (largest file previewed).` }, file: top[0] || null });
-          bar.push(`<span class="strat-seg" data-preview-summary="${esc(key)}" data-col-l="${cl}" data-col-d="${cd}" style="width:${((v / tot) * 100).toFixed(2)}%;background:${cl}"></span>`);
-          leg.push(`<span class="strat-leg-item" data-preview-summary="${esc(key)}"><span class="dot" data-col-l="${cl}" data-col-d="${cd}" style="background:${cl}"></span>${esc(getL(x))} <span class="muted">${fmtNum(v)} (${pct}%)</span></span>`);
+          bar.push(`<span class="strat-seg" data-preview-summary="${esc(key)}" data-col-l="${cl}" data-col-d="${cd}" style="width:${pctNum.toFixed(2)}%;background:${cl}"></span>`);
+          if (compactTail && (rank >= Number(maxLegend) || (rank >= 1 && pctNum < 1.0))) {
+            tail.push({ x, v, pct, top });
+          } else {
+            leg.push(`<span class="strat-leg-item" data-preview-summary="${esc(key)}"><span class="dot" data-col-l="${cl}" data-col-d="${cd}" style="background:${cl}"></span>${esc(getL(x))} <span class="muted">${fmtNum(v)} (${pct}%)</span></span>`);
+          }
         });
+        if (tail.length) {
+          const tailLoc = tail.reduce((a, t) => a + t.v, 0), tailPct = ((tailLoc / tot) * 100).toFixed(1);
+          const oKey = `${prefix}:__other__`, tailFile = (tail[0] && tail[0].top && tail[0].top[0]) || null;
+          const tailTitle = tail.map((t) => `${getL(t.x)}: ${fmtNum(t.v)} LOC (${t.pct}%)`).join(" · ");
+          summaryPreviews.set(oKey, {
+            spec: {
+              title: `+${tail.length} Other Language${pl(tail.length)}`,
+              path: `${fmtNum(tailLoc)} LOC (${tailPct}%)`,
+              rows: tail.map((t) => ({ label: getL(t.x), value: `${fmtNum(t.v)} LOC`, detail: `${t.pct}%` })),
+              note: `Collapsed long-tail authored languages (${tail.map((t) => getL(t.x)).join(", ")}).`,
+            },
+            file: tailFile,
+          });
+          leg.push(`<span class="strat-leg-item strat-leg-other" data-preview-summary="${esc(oKey)}" title="${esc(tailTitle)}"><span class="dot" data-col-l="#7b848e" data-col-d="#95a1ae" style="background:#7b848e"></span>+${tail.length} other <span class="muted">(${tailPct}%)</span></span>`);
+        }
         return { bar: bar.join(""), leg: leg.join("") };
       };
-      const roleTrack = renderTrack("role", roles, (r) => r.loc, (r) => r.label || r.id, (r) => r.colorLight, (r) => r.colorDark, (f, r) => f.role === r.id);
-      const langTrack = renderTrack("lang", authoredLangs, (l) => l.authoredLoc, (l) => l.label || l.family, (l) => l.colorLight, (l) => l.colorDark, (f, l) => f.role === "authored-source" && f.family === l.family);
+      const roleTrack = renderTrack("role", roles, (r) => r.loc, (r) => r.label || r.id, (r) => r.colorLight, (r) => r.colorDark, (f, r) => f.role === r.id, 0);
+      const langTrack = renderTrack("lang", authoredLangs, (l) => l.authoredLoc, (l) => l.label || l.family, (l) => l.colorLight, (l) => l.colorDark, (f, l) => f.role === "authored-source" && f.family === l.family, LANG_LEGEND_MAX);
       const commitsCnt = Number(kpis.commits) || 0, authorsCnt = Number(kpis.authors) || 0, ciCnt = Number(kpis.ciJobs) || 0;
       const metaParts = [
         `<span class="meta-pair">License <strong>${esc(repo.license || "Unknown")}</strong></span>`,
@@ -974,7 +1063,9 @@
       const pkgChipsHtml = packages.map((p) => {
         const ml = matHex(p.maturity, false), md = matHex(p.maturity, true);
         const srcLoc = Number(p.sourceLoc) || 0;
-        const chipLoc = srcLoc === 0 ? pkgDocLocFallback(p) : srcLoc;
+        const docLoc = pkgDocLocFallback(p);
+        const isDocChip = p.ecosystem === "docs" || docLoc > srcLoc || srcLoc === 0;
+        const chipLoc = isDocChip && docLoc > 0 ? docLoc : srcLoc;
         return `<button type="button" class="pkg-chip" data-pkg-id="${esc(p.id)}" title="${esc(p.name || p.id)}"><span class="dot" data-col-l="${ml}" data-col-d="${md}" style="background:${isDark() ? md : ml}"></span><span>${esc(shortPkgChipName(p))}</span><span class="pkg-chip-loc">${fmtCompactLoc(chipLoc)} LOC</span></button>`;
       }).join("");
       archEl.innerHTML = `<div class="band-head"><div><div class="band-kicker">02 · Runtime &amp; Packaging Topology</div><h2 class="band-title" id="h-architecture">System-Boundary &amp; Interface-Port Blueprint</h2><p class="band-sub">Proportional package boundaries, interface ports, internal export strata, and cross-boundary piercings. Hover any package or seam; click to cross-filter Bands 2–5.</p></div><div class="band-controls"><span id="arch-filter-slot"></span><span class="prov-tag is-measured"><span class="prov-dot"></span>${packages.length} package${pl(packages.length)} · ${seams.length} seam${pl(seams.length)}</span></div></div><div class="dossier-plate"><div class="dossier-stage stage-arch"><canvas id="canvas-arch"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span class="legend-item"><span class="legend-line" style="color:var(--accent)"></span>Declared Seam</span><span class="legend-item"><span class="legend-line is-dashed" style="color:var(--ok)"></span>Clean Piercing</span><span class="legend-item"><span class="legend-line is-dashed" style="color:var(--danger)"></span>Private Piercing</span><span class="legend-item"><span class="legend-line" style="color:var(--text-muted)"></span>External Engine</span><span class="legend-item"><span class="note-num" style="width:15px;height:15px;font-size:9px">1</span>Review Pins</span></div><span>Hover packages, seams, or chips · Click package to filter</span></div><div class="pkg-hover-strip" id="pkg-hover-strip">${pkgChipsHtml}</div></div>`;
@@ -1173,7 +1264,7 @@
         const commitsTxt = bCommits != null ? ` · ${fmtNum(bCommits)} commit${pl(bCommits)}` : "";
         riverReadout.innerHTML = `<span><strong>${esc(hit.structuredTip.label)}</strong> · ${metricTxt}${commitsTxt}${soloNote}</span><span class="readout-metrics">${(hit.structuredTip.rows || []).slice(0, 4).map((r) => `<span><strong>${esc(r.label)}</strong> ${fmtNum(r.value)} (${r.pct}%)</span>`).join("") || '<span class="readout-hint">No activity in slice</span>'}</span>`;
       } else {
-        riverReadout.innerHTML = `<span>Authors: ${authors.slice(0, 3).map((a) => `<strong>${esc(a.name)}</strong> ${a.sharePct}%`).join(" · ") || "No author data"}${soloNote}</span><span class="readout-hint">${ms.length} milestone${pl(ms.length)} · Hover streamgraph for slice breakdown · Click stream to solo</span>`;
+        riverReadout.innerHTML = `<span>Authors: ${formatAuthorsSummary(authors)}${soloNote}</span><span class="readout-hint">${ms.length} milestone${pl(ms.length)} · Hover streamgraph for slice breakdown · Click stream to solo</span>`;
       }
     }
 
@@ -1201,6 +1292,29 @@
       }));
     }
 
+    function buildFallbackDocDisplayList(f, d) {
+      const realLines = Math.max(1, displayLines(f) || displayLines(d));
+      const desc = Object.assign(makeDocDesc(f), { loc: realLines });
+      const hds = (d && Array.isArray(d.headings) ? d.headings : []).slice(0, 24);
+      const coarseBlocks = [];
+      const hasTopHeading = hds.some((hd) => hd && Number(hd.line) > 0 && Number(hd.line) <= 2);
+      if (!hasTopHeading && ((d && d.title) || f.name)) coarseBlocks.push([0, 1, 1, String((d && d.title) || f.name)]);
+      for (let hi = 0; hi < hds.length; hi++) {
+        const hd = hds[hi];
+        if (!hd || !hd.text) continue;
+        const rawLn = Number(hd.line);
+        const ln = rawLn > 0
+          ? clamp(Math.round(rawLn), 1, realLines)
+          : clamp(Math.round(1 + ((hi + 1) / (hds.length + 1)) * Math.max(1, realLines - 1)), 1, realLines);
+        coarseBlocks.push([clamp((Number(hd.level) || 2) - 1, 0, 2), ln, ln, String(hd.text)]);
+      }
+      if (coarseBlocks.length) desc.doc = coarseBlocks;
+      const dl = VZ.buildDisplayList(desc, null);
+      dl.totalLines = realLines;
+      if (dl.meta) dl.meta.totalLines = realLines;
+      return dl;
+    }
+
     function paintOneDocThumb(cv, force) {
       if (!cv || !VZ || !VZ.renderFitStrip) return;
       const p = cv.getAttribute("data-doc-path");
@@ -1211,9 +1325,16 @@
       cv._paintedStamp = stamp;
       const cw = Number(cv.getAttribute("data-cw")) || 110, ch = Number(cv.getAttribute("data-ch")) || 150;
       const f = filesByPath.get(p) || { i: -1, path: p, name: p.split("/").pop(), family: "markdown", role: "doc", loc: 0, physicalLoc: 0 }, d = docsByPath.get(p);
-      const text = raw != null ? trimTrailingNl(raw) : [`# ${(d && d.title) || f.name}`, ...((d && d.headings) || []).slice(0, 10).map((hd) => `${"#".repeat(clamp(Number(hd.level) || 2, 1, 3))} ${hd.text}`), f.lead || ""].filter(Boolean).join("\n");
-      const dl = vizRegistry ? vizRegistry.getDisplayList(makeDocDesc(f), text) : VZ.buildDisplayList(makeDocDesc(f), text);
-      VZ.renderFitStrip(cv, dl, getPal(), activeLodPolicy, { width: cw, height: ch, accentColor: fileAccent(f), registry: vizRegistry, ftTag: "MD", symCount: (d && d.headings ? d.headings.length : 0) });
+      const symCnt = d && d.headings ? d.headings.length : 0;
+      if (raw != null) {
+        const text = trimTrailingNl(raw);
+        const desc = Object.assign(makeDocDesc(f), { loc: Math.max(1, displayLines(f) || displayLines(d)) });
+        const dl = vizRegistry ? vizRegistry.getDisplayList(desc, text) : VZ.buildDisplayList(desc, text);
+        VZ.renderFitStrip(cv, dl, getPal(), activeLodPolicy, { width: cw, height: ch, accentColor: fileAccent(f), registry: vizRegistry, ftTag: "MD", symCount: symCnt });
+      } else {
+        const dl = buildFallbackDocDisplayList(f, d);
+        VZ.renderFitStrip(cv, dl, getPal(), activeLodPolicy, { width: cw, height: ch, accentColor: fileAccent(f), registry: null, ftTag: "MD", symCount: symCnt });
+      }
     }
 
     function observeOrPaintDocThumbs(forceRepaint) {
@@ -1224,6 +1345,14 @@
         return;
       }
       if (docThumbObserver) { docThumbObserver.disconnect(); docThumbObserver = null; }
+      const toObserve = [];
+      for (const cv of canvases) {
+        const wasPainted = Boolean(cv._paintedStamp);
+        if (forceRepaint) cv._paintedStamp = null;
+        if (forceRepaint && wasPainted) paintOneDocThumb(cv, true);
+        else toObserve.push(cv);
+      }
+      if (!toObserve.length) return;
       docThumbObserver = new IntersectionObserver((entries) => {
         for (const entry of entries) {
           if (entry.isIntersecting) {
@@ -1232,10 +1361,7 @@
           }
         }
       }, { rootMargin: "160px 0px" });
-      canvases.forEach((cv) => {
-        if (forceRepaint) cv._paintedStamp = null;
-        docThumbObserver.observe(cv);
-      });
+      toObserve.forEach((cv) => docThumbObserver.observe(cv));
     }
     cleanups.push(() => { if (docThumbObserver) { docThumbObserver.disconnect(); docThumbObserver = null; } });
 
@@ -1432,8 +1558,10 @@
     }
 
     // ── Background Content Warming + Global Repaint & Resize Lifecycle ──────
+    let disposed = false;
     if (contentLoader && typeof contentLoader.warmEmbedded === "function") {
       contentLoader.warmEmbedded().then((arch) => {
+        if (disposed) return;
         if (arch && typeof arch === "object") {
           contentWarmEpoch += 1;
           paintPlate("mnemonic_wall", "none");
@@ -1485,7 +1613,6 @@
 
     repaintAllCanvases("none");
 
-    let disposed = false;
     function dispose() {
       if (disposed) return;
       disposed = true;

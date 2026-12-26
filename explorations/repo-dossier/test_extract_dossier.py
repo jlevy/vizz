@@ -661,8 +661,145 @@ def test_fdu_repo_agnostic_portability_smoke() -> None:
         )
     pkg_ids = {p["id"] for p in d["packages"]}
     assert {"fdu-core", "fdu", "fdu-py"}.issubset(pkg_ids)
+    # Multi-repo docs hygiene: data dumps like subject-package-lock.json.txt must never enter docsCatalog
+    doc_paths = {doc["path"] for doc in d["docsCatalog"]}
+    assert not any(p.endswith("subject-package-lock.json.txt") for p in doc_paths)
+    assert all(not p.endswith(".json.txt") for p in doc_paths)
     # M3: Uncompressed embedded archive stays bounded <= 10.5 MiB (10 MiB budget)
     raw_archive = gzip.decompress(base64.b64decode(d["fileContentsGzB64"]))
     assert len(raw_archive) <= int(10.5 * 1024 * 1024)
     embedded = json.loads(raw_archive.decode("utf-8"))
     assert "Cargo.toml" in embedded
+
+
+def test_extract_lead_skips_html_badges_and_frontmatter() -> None:
+    metabrowser_readme = (
+        '<p align="center"><img src="images/metabrowser-icon.png" '
+        'alt="Metabrowser app icon" width="192"></p>\n\n'
+        '<h1 align="center">Metabrowser</h1>\n\n'
+        "Metabrowser is a lightweight browser for reading [files](docs/files.md), "
+        "data, and `git` changes.\n"
+        "Second sentence should not crowd the subtitle.\n"
+    )
+    assert ed._extract_lead(metabrowser_readme, "README.md") == (
+        "Metabrowser is a lightweight browser for reading files, data, and git changes."
+    )
+
+    badge_readme = (
+        "---\n"
+        "title: Widget\n"
+        "---\n\n"
+        "# Widget\n\n"
+        "[![CI](https://img.shields.io/ci.svg)](https://example.com/ci) "
+        "[![PyPI](https://img.shields.io/pypi.svg)](https://example.com/pypi)\n"
+        "![Screenshot](images/demo.png)\n\n"
+        "---\n\n"
+        "```shell\n"
+        "widget run\n"
+        "```\n\n"
+        "Fast [`widget`](https://example.com) runner for local trees.\n"
+    )
+    assert ed._extract_lead(badge_readme, "README.md") == ("Fast widget runner for local trees.")
+
+    heading_only = (
+        "<!-- comment -->\n"
+        '<div align="center">\n'
+        '  <img src="logo.png" width="64">\n'
+        "</div>\n\n"
+        "# Fallback `Heading` Title\n\n"
+        "```sh\n"
+        "echo only code\n"
+        "```\n"
+    )
+    assert ed._extract_lead(heading_only, "README.md") == "Fallback Heading Title"
+
+
+def test_docs_hygiene_chunk_classification_and_embed_priority(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Direct role classification checks
+    assert ed._classify_role("static/vendor/chunks/chunk-V3YWWTDH.mjs", "") == "generated-harness"
+    assert ed._classify_role("chunk-V3YWWTDH.mjs", "") == "generated-harness"
+    assert ed._classify_role("static/vendor/chart.umd.min.js", "") == "generated-harness"
+    assert ed._classify_role("static/vendor/app.bundle.js", "") == "generated-harness"
+    assert ed._classify_role("exp/exp-151-browser-timing.json.txt", "") == "fixture"
+    assert ed._classify_role("logs/ci.log.txt", "") == "fixture"
+    assert ed._classify_role("data/results.csv.txt", "") == "fixture"
+    assert ed._classify_role("data/manifest.tsv.txt", "") == "fixture"
+    assert ed._classify_role("docs/subject-package-lock.json.txt", "") == "fixture"
+    assert ed._classify_role("skills-lock.json", "") == "config-ci"
+    assert ed._classify_role("src/license_check.py", "") == "authored-source"
+
+    repo = tmp_path / "hygiene"
+    (repo / "docs").mkdir(parents=True)
+    (repo / "src").mkdir(parents=True)
+    (repo / "static" / "vendor" / "chunks").mkdir(parents=True)
+    (repo / "static" / "vendor" / "licenses").mkdir(parents=True)
+
+    (repo / "README.md").write_text(
+        '<p align="center"><img src="icon.png" width="128"></p>\n\n'
+        "[![Build](https://img.shields.io/build.svg)](https://example.com)\n\n"
+        "# Hygiene Demo\n\n"
+        "A clean multi-repo tool documented in [Architecture](docs/architecture.md).\n",
+        encoding="utf-8",
+    )
+    (repo / "docs" / "architecture.md").write_text(
+        "# Architecture\n\n" + ("Detailed architecture prose.\n" * 60),
+        encoding="utf-8",
+    )
+    (repo / "docs" / "guide.rst").write_text(
+        "User Guide\n==========\n\nClear prose documentation.\n",
+        encoding="utf-8",
+    )
+    (repo / "docs" / "exp-151-browser-timing.json.txt").write_text(
+        '{"timing": [1, 2, 3]}\n' * 100,
+        encoding="utf-8",
+    )
+    (repo / "docs" / "subject-package-lock.json.txt").write_text(
+        '{"lockfileVersion": 3}\n' * 100,
+        encoding="utf-8",
+    )
+    (repo / "LICENSE").write_text("MIT License\nPermission is hereby granted.\n", encoding="utf-8")
+    (repo / "LICENSE.md").write_text("# MIT License\n", encoding="utf-8")
+    (repo / "COPYING.md").write_text("# GNU GPL\n", encoding="utf-8")
+    (repo / "NOTICE.md").write_text("# Third-Party Notices\n", encoding="utf-8")
+    (repo / "THIRD-PARTY.md").write_text("# Third-Party Licenses\n", encoding="utf-8")
+    (repo / "EPL-2.0.md").write_text("# Eclipse Public License - v 2.0\n", encoding="utf-8")
+    (repo / "GPL-3.0.md").write_text("# GPL 3.0\n", encoding="utf-8")
+    (repo / "static" / "vendor" / "licenses" / "mermaid.bundled.txt").write_text(
+        "# Eclipse Public License - v 2.0\n" * 80,
+        encoding="utf-8",
+    )
+    (repo / "static" / "vendor" / "chunks" / "chunk-V3YWWTDH.mjs").write_text(
+        "export const x = 1;\n",
+        encoding="utf-8",
+    )
+    for idx in range(6):
+        (repo / "src" / f"module_{idx}.py").write_text(
+            f'"""Module {idx}."""\n' + (f"VAL_{idx} = 'x' * 60\n" * 40),
+            encoding="utf-8",
+        )
+
+    # Constrain total embed budget and per-file cap so prominent docs outrank bulky code modules
+    # and oversized top docs embed a clean line-bounded prefix instead of falling back to stubs
+    monkeypatch.setattr(ed, "MAX_EMBED_BYTES", 1500)
+    monkeypatch.setattr(ed, "MAX_EMBED_TOTAL_BYTES", 4500)
+    d = ed.extract_dossier(repo, overlay_path=None, include_github=False)
+
+    assert d["repo"]["description"] == "A clean multi-repo tool documented in Architecture."
+    doc_paths = {doc["path"] for doc in d["docsCatalog"]}
+    assert doc_paths == {"README.md", "docs/architecture.md", "docs/guide.rst"}
+
+    files_by_path = {f["path"]: f for f in d["files"]}
+    assert files_by_path["static/vendor/chunks/chunk-V3YWWTDH.mjs"]["role"] == "generated-harness"
+    assert files_by_path["docs/exp-151-browser-timing.json.txt"]["role"] == "fixture"
+    assert files_by_path["docs/subject-package-lock.json.txt"]["role"] == "fixture"
+
+    embedded = _decode_embedded(d["fileContentsGzB64"])
+    assert "README.md" in embedded
+    assert "docs/architecture.md" in embedded
+    assert "Truncated for offline dossier archive" in embedded["docs/architecture.md"]
+    assert "docs/guide.rst" in embedded
+    # Budget is tight enough that not all bulky code modules fit, proving doc priority won
+    embedded_mods = [p for p in embedded if p.startswith("src/module_")]
+    assert len(embedded_mods) < 6
