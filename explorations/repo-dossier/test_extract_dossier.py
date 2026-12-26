@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import base64
+import copy
 import gzip
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -17,11 +19,14 @@ VIZZ_ROOT = DOSSIER_DIR.parents[1]
 FDU_ROOT = VIZZ_ROOT.parent / "fdu"
 OVERLAY_PATH = DOSSIER_DIR / "vizz_overlay.json"
 
-if str(DOSSIER_DIR) not in sys.path:
-    sys.path.insert(0, str(DOSSIER_DIR))
-
-import build_dossier as bd  # noqa: E402
-import extract_dossier as ed  # noqa: E402
+try:
+    import build_dossier as bd
+    import extract_dossier as ed
+except ImportError:
+    if str(DOSSIER_DIR) not in sys.path:
+        sys.path.insert(0, str(DOSSIER_DIR))
+    import build_dossier as bd
+    import extract_dossier as ed
 
 REQUIRED_TOP_KEYS = {
     "schema",
@@ -119,10 +124,22 @@ def test_vizz_languages_git_history_and_packages(vizz_dossier: dict[str, Any]) -
     assert gh["bucketUnit"] not in {"none", "month"}
     assert 8 <= len(gh["river"]["labels"]) <= 20
     assert gh["river"]["series"]
-    for s in gh["river"]["series"]:
+    assert len(gh["river"]["deltaSeries"]) == len(gh["river"]["series"])
+    assert len(gh["river"]["bucketCommits"]) == len(gh["river"]["labels"])
+    assert sum(gh["river"]["bucketCommits"]) == gh["totalCommits"]
+    for s, ds in zip(gh["river"]["series"], gh["river"]["deltaSeries"], strict=True):
         assert len(s["values"]) == len(gh["river"]["labels"])
+        assert ds["id"] == s["id"]
+        assert ds["colorLight"] == s["colorLight"]
+        assert ds["colorDark"] == s["colorDark"]
+        assert len(ds["values"]) == len(gh["river"]["labels"])
+        assert all(v >= 0 for v in ds["values"])
     assert any(m["kind"] == "init" for m in gh["milestones"])
     assert any(m["kind"] == "pr-merge" for m in gh["milestones"])
+    for m in gh["milestones"]:
+        assert isinstance(m["bucketIdx"], int)
+        assert 0 <= m["bucketIdx"] < len(gh["river"]["labels"])
+    assert next(m for m in gh["milestones"] if m["kind"] == "init")["bucketIdx"] == 0
 
     pkgs = {p["id"]: p for p in vizz_dossier["packages"]}
     for expected in (
@@ -135,6 +152,8 @@ def test_vizz_languages_git_history_and_packages(vizz_dossier: dict[str, Any]) -
         "docs",
     ):
         assert expected in pkgs
+    assert pkgs["docs"]["docFiles"] >= 5
+    assert pkgs["docs"]["docLoc"] >= 1000
     ts_pkg = pkgs["typescript"]
     assert len(ts_pkg["exportedFiles"]) >= 32
     assert len(ts_pkg["unexportedFiles"]) == 8
@@ -198,6 +217,7 @@ def test_vizz_edges_seams_docs_and_complexity_audit(vizz_dossier: dict[str, Any]
     assert "typescript/src/vizdoc.js" not in unwired_paths
 
     piercings = audit["privatePiercings"]
+    assert not any(p["fromPath"].endswith("build_dossier.py") for p in piercings)
     assert any(
         p["fromPath"] == "plugins/metabrowser-atlas/sidekick.py" and p["module"] == "vizz._assets"
         for p in piercings
@@ -218,6 +238,7 @@ def test_vizz_edges_seams_docs_and_complexity_audit(vizz_dossier: dict[str, Any]
     assert docs_by_path["docs/design-principles.md"]["inLinks"] >= 5
     assert docs_by_path["docs/design-principles.md"]["hasGuidelinesFooter"] is True
     assert docs_by_path["README.md"]["staleFindings"]
+    assert all("`" not in d["title"] for d in vizz_dossier["docsCatalog"])
 
     sev_rank = {"high": 0, "warn": 1, "info": 2}
     ranks = [sev_rank[d["severity"]] for d in vizz_dossier["diagnostics"]]
@@ -254,7 +275,7 @@ def test_synthetic_mini_repo_all_detectors(tmp_path: Path) -> None:
     )
     (repo / "docs").mkdir()
     (repo / "docs" / "guide.md").write_text(
-        "---\ntitle: Guide\n---\n# Guide\n\nBack to [README](../README.md).\n"
+        "# `Guide` for `minilib`\n\nBack to [README](../README.md).\n"
     )
 
     # Python package + sibling plugin piercing private internals
@@ -376,6 +397,11 @@ def test_synthetic_mini_repo_all_detectors(tmp_path: Path) -> None:
     assert readme["hasGuidelinesFooter"] is True
     assert len(readme["staleFindings"]) == 1
     assert "minicli deploy" in readme["staleFindings"][0]["phrase"]
+    guide_doc = next(doc for doc in d["docsCatalog"] if doc["path"] == "docs/guide.md")
+    assert guide_doc["title"] == "Guide for minilib"
+    docs_pkg = next(p for p in d["packages"] if p["id"] == "docs")
+    assert docs_pkg["docFiles"] == 1
+    assert docs_pkg["docLoc"] > 0
 
     # Secrets excluded from embedded file archive
     embedded = _decode_embedded(d["fileContentsGzB64"])
@@ -398,6 +424,207 @@ def test_synthetic_mini_repo_all_detectors(tmp_path: Path) -> None:
     assert d_git["kpis"]["commits"] == 1
     assert d_git["kpis"]["authors"] == 1
     assert d_git["repo"]["headSha"]
+    assert d_git["gitHistory"]["river"]["bucketCommits"] == [1]
+    assert len(d_git["gitHistory"]["river"]["deltaSeries"]) == len(
+        d_git["gitHistory"]["river"]["series"]
+    )
+    assert d_git["gitHistory"]["milestones"][0]["bucketIdx"] == 0
+
+
+def test_render_dossier_html_escapes_html5_script_breakouts(vizz_dossier: dict[str, Any]) -> None:
+    hostile = "<!-- <script>alert(1)</script> --> </ScRiPt> </StYlE>"
+    mutated = copy.deepcopy(vizz_dossier)
+    mutated["repo"]["name"] = hostile
+    mutated["repo"]["fullName"] = f"org/{hostile}"
+    mutated["repo"]["description"] = hostile
+    if isinstance(mutated.get("overlay"), dict):
+        mutated["overlay"]["purpose"]["summary"] = hostile
+    if mutated.get("docsCatalog"):
+        mutated["docsCatalog"][0]["title"] = hostile
+
+    rendered = bd.render_dossier_html(mutated)
+    # Exactly the 3 template <script>...</script> blocks must appear; zero injected tags.
+    assert len(re.findall(r"<script\b", rendered, flags=re.IGNORECASE)) == 3
+    assert len(re.findall(r"</script", rendered, flags=re.IGNORECASE)) == 3
+    assert "<!-- <script>" not in rendered
+    assert "</ScRiPt>" not in rendered
+    assert bd._safe_inline_script("x</ScRiPt>y</script>z") == r"x<\/ScRiPt>y<\/script>z"
+    assert bd._safe_inline_style("x</StYlE>y</style>z") == r"x<\/StYlE>y<\/style>z"
+
+
+def test_malformed_manifests_do_not_crash(tmp_path: Path) -> None:
+    repo = tmp_path / "malformed"
+    repo.mkdir()
+    (repo / "README.md").write_text("# Malformed Manifests\n")
+
+    (repo / "web").mkdir()
+    (repo / "web" / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "bad-web",
+                "dependencies": ["bad"],
+                "devDependencies": "oops",
+                "exports": 123,
+                "description": ["not-a-string"],
+            }
+        )
+    )
+    (repo / "web" / "index.js").write_text("export const x = 1;\n")
+
+    (repo / "py").mkdir()
+    (repo / "py" / "pyproject.toml").write_text(
+        '[project]\nname = "bad-py"\ndependencies = "string"\nscripts = "oops"\n'
+        'dependency-groups = "invalid"\n'
+    )
+    (repo / "py" / "mod.py").write_text("def ok():\n    return 1\n")
+
+    (repo / "rs" / "src").mkdir(parents=True)
+    (repo / "rs" / "Cargo.toml").write_text(
+        '[package]\nname = "bad-rs"\nversion = "0.1.0"\n'
+        'dependencies = ["bad"]\ndev-dependencies = "oops"\n'
+    )
+    (repo / "rs" / "src" / "lib.rs").write_text("pub fn f() -> i32 { 1 }\n")
+
+    (repo / "plugins" / "bad").mkdir(parents=True)
+    (repo / "plugins" / "bad" / "plugin.toml").write_text(
+        '[plugin]\nid = "bad"\nextra_scripts = "not-a-list"\ndata_hook = "bad"\n'
+    )
+    (repo / "plugins" / "bad" / "index.js").write_text("console.log(1);\n")
+
+    d = ed.extract_dossier(repo, include_github=False)
+    pkgs = {p["name"]: p for p in d["packages"]}
+    assert pkgs["bad-web"]["dependencies"] == []
+    assert pkgs["bad-web"]["devDependencies"] == []
+    assert pkgs["bad-py"]["dependencies"] == []
+    assert pkgs["bad-rs"]["dependencies"] == []
+    assert pkgs["bad"]["dependencies"] == []
+
+
+def test_secret_path_filtering_and_archive_exclusion(tmp_path: Path) -> None:
+    for secret_rel in (
+        ".env",
+        ".env.local",
+        "config/prod.env",
+        ".envrc",
+        ".htpasswd",
+        ".ssh/id_test",
+        ".aws/config",
+        "secrets/api.txt",
+        "vault.kdbx",
+        "certs/app.keystore",
+        "keys/deploy.ppk",
+        "config/credentials.json",
+        "gcp-credentials-prod.json",
+    ):
+        assert ed._is_secret_path(secret_rel) is True, f"expected secret: {secret_rel}"
+
+    for safe_rel in (
+        ".env.example",
+        ".env.sample",
+        ".env.template",
+        "config/.env.example",
+        "config/settings.json",
+        "README.md",
+    ):
+        assert ed._is_secret_path(safe_rel) is False, f"expected safe: {safe_rel}"
+
+    repo = tmp_path / "sec"
+    (repo / "config").mkdir(parents=True)
+    (repo / "README.md").write_text("# Sec Test\n")
+    (repo / ".env.example").write_text("PORT=8080\n")
+    (repo / ".envrc").write_text("export TOKEN=secret\n")
+    (repo / "config" / "prod.env").write_text("DB_PASS=secret\n")
+    (repo / "config" / "credentials.json").write_text('{"secret":"nope"}\n')
+
+    d = ed.extract_dossier(repo, include_github=False)
+    embedded = _decode_embedded(d["fileContentsGzB64"])
+    assert "README.md" in embedded
+    assert ".env.example" in embedded
+    assert ".envrc" not in embedded
+    assert "config/prod.env" not in embedded
+    assert "config/credentials.json" not in embedded
+
+
+def test_rust_mod_no_synthetic_cycles_and_heuristic_ids(tmp_path: Path) -> None:
+    # 1. Rust crate where lib.rs declares `mod a; mod b;` and submodules reference `crate::Item`
+    #    and `super::Item` must NOT produce synthetic 2-cycles back to lib.rs or parent modules.
+    rust_repo = tmp_path / "rust_dag"
+    (rust_repo / "src" / "a").mkdir(parents=True)
+    (rust_repo / "Cargo.toml").write_text(
+        '[package]\nname = "demo_crate"\nversion = "0.1.0"\nedition = "2021"\n'
+    )
+    (rust_repo / "src" / "lib.rs").write_text("pub struct RootError;\npub mod a;\npub mod b;\n")
+    (rust_repo / "src" / "a.rs").write_text(
+        "use crate::RootError;\npub mod sub;\npub struct AItem;\npub fn make() -> RootError { RootError }\n"
+    )
+    (rust_repo / "src" / "a" / "sub.rs").write_text(
+        "use crate::RootError;\nuse super::AItem;\npub fn helper(_: AItem) -> RootError { RootError }\n"
+    )
+    (rust_repo / "src" / "b.rs").write_text(
+        "use crate::a::AItem;\nuse crate::RootError;\npub fn run(_: AItem) -> RootError { RootError }\n"
+    )
+
+    d_rust = ed.extract_dossier(rust_repo, include_github=False)
+    assert d_rust["kpis"]["codeCycles"] == 0
+    lib_entry = next(f for f in d_rust["files"] if f["path"] == "src/lib.rs")
+    assert lib_entry["cycCode"] == 0
+
+    # 2. Genuine code cycle emits Tier 2 `h-code-cycles` + collision-free piercing/unwired IDs.
+    cyc_repo = tmp_path / "cyc_and_ids"
+    (cyc_repo / "pypkg" / "src" / "corelib").mkdir(parents=True)
+    (cyc_repo / "pypkg" / "pyproject.toml").write_text(
+        '[project]\nname = "corelib"\nversion = "0.1.0"\n'
+    )
+    (cyc_repo / "pypkg" / "src" / "corelib" / "__init__.py").write_text("")
+    (cyc_repo / "pypkg" / "src" / "corelib" / "_secret.py").write_text("X = 1\n")
+    (cyc_repo / "pypkg" / "src" / "corelib" / "alpha.py").write_text(
+        "from corelib import beta\ndef a(): return beta.b()\n"
+    )
+    (cyc_repo / "pypkg" / "src" / "corelib" / "beta.py").write_text(
+        "from corelib import alpha\ndef b(): return alpha.a()\n"
+    )
+    # Two files in the same plugin piercing corelib._secret must merge into one annotation without overwrite
+    (cyc_repo / "plugins" / "p1").mkdir(parents=True)
+    (cyc_repo / "plugins" / "p1" / "plugin.toml").write_text('[plugin]\nid = "p1"\n')
+    (cyc_repo / "plugins" / "p1" / "caller_one.py").write_text(
+        "from corelib._secret import X\nA = X\n"
+    )
+    (cyc_repo / "plugins" / "p1" / "caller_two.py").write_text(
+        "from corelib._secret import X\nB = X\n"
+    )
+    # Two unwired exports sharing basename `helper.js` must receive distinct annotation IDs
+    (cyc_repo / "web" / "src" / "alpha").mkdir(parents=True)
+    (cyc_repo / "web" / "src" / "beta").mkdir(parents=True)
+    (cyc_repo / "web" / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "colliding-web",
+                "exports": {
+                    "./a": "./src/alpha/helper.js",
+                    "./b": "./src/beta/helper.js",
+                },
+            }
+        )
+    )
+    (cyc_repo / "web" / "src" / "alpha" / "helper.js").write_text("export const a = 1;\n")
+    (cyc_repo / "web" / "src" / "beta" / "helper.js").write_text("export const b = 2;\n")
+
+    d_cyc = ed.extract_dossier(cyc_repo, include_github=False)
+    assert d_cyc["kpis"]["codeCycles"] == 1
+    anns = {a["id"]: a for a in d_cyc["annotations"]}
+    assert "h-code-cycles" in anns
+    assert anns["h-code-cycles"]["scope"] == "cluster"
+    assert anns["h-code-cycles"]["posture"] == "boundary-friction"
+    assert "pypkg/src/corelib/alpha.py" in anns["h-code-cycles"]["targets"]
+    assert "pypkg/src/corelib/beta.py" in anns["h-code-cycles"]["targets"]
+
+    pierce_ann = anns["h-pierce-p1-pypkg"]
+    assert "plugins/p1/caller_one.py" in pierce_ann["targets"]
+    assert "plugins/p1/caller_two.py" in pierce_ann["targets"]
+
+    unwired_anns = [a for a in d_cyc["annotations"] if a["id"].startswith("h-unwired-")]
+    assert len(unwired_anns) == 2
+    assert len({a["id"] for a in unwired_anns}) == 2
 
 
 @pytest.mark.skipif(not FDU_ROOT.is_dir(), reason="Sibling fdu repository checkout not present")
@@ -416,7 +643,26 @@ def test_fdu_repo_agnostic_portability_smoke() -> None:
     assert d["kpis"]["ciJobs"] >= 5
     assert d["kpis"]["commits"] >= 100
     assert d["gitHistory"]["bucketUnit"] in {"week", "month"}
+    # H7: Rust `mod` + `crate::` resolution must not drag crate lib.rs roots into synthetic cycles
+    assert d["kpis"]["codeCycles"] <= 5
+    cyclic_files = [f for f in d["files"] if f["cycCode"] > 0]
+    assert len(cyclic_files) <= 35
+    for lib_rel in (
+        "crates/fdu-core/src/lib.rs",
+        "crates/fdu/src/lib.rs",
+        "crates/fdu-py/src/lib.rs",
+    ):
+        lib_rec = next((f for f in d["files"] if f["path"] == lib_rel), None)
+        assert lib_rec is not None and lib_rec["cycCode"] == 0
+    if d["kpis"]["codeCycles"] > 0:
+        assert any(
+            a["id"] == "h-code-cycles" and a["posture"] == "boundary-friction"
+            for a in d["annotations"]
+        )
     pkg_ids = {p["id"] for p in d["packages"]}
     assert {"fdu-core", "fdu", "fdu-py"}.issubset(pkg_ids)
-    embedded = _decode_embedded(d["fileContentsGzB64"])
+    # M3: Uncompressed embedded archive stays bounded <= 10.5 MiB (10 MiB budget)
+    raw_archive = gzip.decompress(base64.b64decode(d["fileContentsGzB64"]))
+    assert len(raw_archive) <= int(10.5 * 1024 * 1024)
+    embedded = json.loads(raw_archive.decode("utf-8"))
     assert "Cargo.toml" in embedded

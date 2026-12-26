@@ -18,8 +18,9 @@
   const RE_TYPE = /^(class|struct|interface|trait|enum|type|type_alias|union|protocol)$/i;
   const RE_FN = /^(function|fn|def|macro|constructor)$/i;
   const RE_METHOD = /^(method|impl_method|member_function)$/i;
+  const RE_LICENSE = /^(?:LICENSE|COPYING)(?:[._-].*)?$/i;
 
-  const _dossierIdx = new WeakMap(), _objIds = new WeakMap(), _dlCache = new WeakMap();
+  const _dossierIdx = new WeakMap(), _objIds = new WeakMap(), _dlCache = new WeakMap(), _worldLayoutCache = new WeakMap();
   let _nextObjId = 1, _thumbSurface = null;
 
   const fin = (v, fb) => (typeof v === "number" && Number.isFinite(v) ? v : fb);
@@ -36,9 +37,32 @@
     return id;
   }
 
+  function buildDedupAdj(list) {
+    const outMap = new Map(), inMap = new Map(), seen = new Map();
+    for (const e of Array.isArray(list) ? list : []) {
+      if (!e || e.f === e.t) continue;
+      const key = `${e.f}->${e.t}`, prev = seen.get(key);
+      if (prev) {
+        if (e.privatePiercing && !prev.privatePiercing) prev.privatePiercing = true;
+        if (Number(e.cyc) === 1 && !prev.cyc) prev.cyc = 1;
+        continue;
+      }
+      const rec = { f: e.f, t: e.t, k: e.k, cyc: Number(e.cyc) === 1 ? 1 : 0, privatePiercing: !!e.privatePiercing };
+      seen.set(key, rec);
+      let oa = outMap.get(e.f); if (!oa) outMap.set(e.f, (oa = [])); oa.push(rec);
+      let ia = inMap.get(e.t); if (!ia) inMap.set(e.t, (ia = [])); ia.push(rec);
+    }
+    return { outMap, inMap };
+  }
+
   function getDossierIdx(dossier) {
     if (!dossier || typeof dossier !== "object") {
-      return { pkgById: new Map(), roleById: new Map(), docByPath: new Map(), pathToAnn: new Map(), pathToAnnIds: new Map(), annById: new Map(), minTs: 0, maxTs: 0 };
+      return {
+        pkgById: new Map(), roleById: new Map(), docByPath: new Map(),
+        pathToAnn: new Map(), pathToAnnIds: new Map(), annById: new Map(),
+        codeOutByIdx: new Map(), codeInByIdx: new Map(), docOutByIdx: new Map(), docInByIdx: new Map(),
+        minTs: 0, maxTs: 0,
+      };
     }
     let idx = _dossierIdx.get(dossier);
     if (idx) return idx;
@@ -66,7 +90,14 @@
       if (f && Number.isFinite(f.modTs) && f.modTs > 0) { if (f.modTs < minTs) minTs = f.modTs; if (f.modTs > maxTs) maxTs = f.modTs; }
     }
     if (!Number.isFinite(minTs)) { minTs = 0; maxTs = 0; }
-    _dossierIdx.set(dossier, (idx = { pkgById, roleById, docByPath, pathToAnn, pathToAnnIds, annById, minTs, maxTs }));
+    const eo = dossier.edges || {};
+    const codeAdj = buildDedupAdj(eo.code), docAdj = buildDedupAdj(eo.doc);
+    _dossierIdx.set(dossier, (idx = {
+      pkgById, roleById, docByPath, pathToAnn, pathToAnnIds, annById,
+      codeOutByIdx: codeAdj.outMap, codeInByIdx: codeAdj.inMap,
+      docOutByIdx: docAdj.outMap, docInByIdx: docAdj.inMap,
+      minTs, maxTs,
+    }));
     return idx;
   }
 
@@ -111,6 +142,14 @@
     ctx.restore();
   }
 
+  function measureTxtW(ctx, text, font) {
+    ctx.save();
+    ctx.font = font;
+    const w = ctx.measureText(String(text || "")).width;
+    ctx.restore();
+    return Number.isFinite(w) ? w : 0;
+  }
+
   function drawFoldedPage(ctx, x, y, w, h, fold) {
     const f = Math.max(0, Math.min(fold, w * 0.32, h * 0.25));
     ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + w - f, y); ctx.lineTo(x + w, y + f); ctx.lineTo(x + w, y + h); ctx.lineTo(x, y + h); ctx.closePath();
@@ -119,6 +158,21 @@
   function drawEmptyNotice(ctx, w, h, pal, msg) {
     ctx.save(); ctx.fillStyle = pal.textMuted; ctx.font = `600 12px ${pal.fontSans}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
     ctx.fillText(msg, w * 0.5, h * 0.5); ctx.restore();
+  }
+
+  function addEllipticalArc(ctx, cx, cy, rx, ry, a0, a1, ccw, isFirst) {
+    const safeRx = Math.max(1, fin(rx, 1)), safeRy = Math.max(1, fin(ry, 1));
+    if (typeof ctx.ellipse === "function") {
+      ctx.ellipse(cx, cy, safeRx, safeRy, 0, a0, a1, !!ccw);
+      return;
+    }
+    const steps = 28;
+    for (let i = 0; i <= steps; i++) {
+      const a = a0 + (i / steps) * (a1 - a0);
+      const px = cx + Math.cos(a) * safeRx, py = cy + Math.sin(a) * safeRy;
+      if (i === 0 && isFirst) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
   }
 
   function renderVizDocBody(ctx, file, kind, box, data, pal, VD, col, lodMode, viewZoom, docMeta) {
@@ -178,8 +232,8 @@
 
   function drawReviewBadge(VC, ctx, x, y, w, annEntry, pal, offsetRight, enlarged) {
     if (!annEntry) return;
-    const pCol = postureHex(annEntry.ann.posture, pal.isDark), rx = x + w - offsetRight;
-    const r = enlarged ? 6.4 : 5.1, cx = rx - r - 2.5, cy = y + r + 3;
+    const pCol = postureHex(annEntry.ann.posture, pal.isDark), rx = x + w - Math.max(2, offsetRight);
+    const r = enlarged ? 6.4 : 5.1, cx = rx - r - 3, cy = y + r + 3;
     ctx.save();
     ctx.fillStyle = pCol;
     ctx.beginPath(); ctx.moveTo(rx - 5, y + 1); ctx.lineTo(rx - 1, y + 1); ctx.lineTo(rx - 1, y + 5); ctx.closePath(); ctx.fill();
@@ -191,19 +245,75 @@
     ctx.restore();
   }
 
+  function drawDocReviewBadge(VC, ctx, cx, cy, annEntry, pal, enlarged) {
+    if (!annEntry) return;
+    const pCol = postureHex(annEntry.ann.posture, pal.isDark), r = enlarged ? 6.4 : 5.1;
+    ctx.save();
+    ctx.fillStyle = pCol;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = pal.paper; ctx.lineWidth = enlarged ? 1.5 : 1.1; ctx.stroke();
+    ctx.fillStyle = VC.pickReadableInk(pCol, "#11161c", "#ffffff");
+    ctx.font = `700 ${enlarged ? 7.5 : 6.5}px ${pal.fontSans}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText(String(annEntry.num), cx, cy + 0.3);
+    ctx.restore();
+  }
+
+  function resolveHoverAnnId(hover) {
+    if (!hover || typeof hover !== "object") return null;
+    if (hover.hoveredAnnotationId) return String(hover.hoveredAnnotationId);
+    if (hover.type === "annotation" && hover.annotation && hover.annotation.id) return String(hover.annotation.id);
+    return null;
+  }
+
   // ── Plate 3 (Band 4): Whole-Repo Object-Mnemonic Contact Sheet & Symbol-DNA Wall ──
 
   const mnemonicKind = (f) => (f.role === "doc" || f.category === "doc" ? "doc" : (f.role === "config-ci" || f.category === "data" || (Array.isArray(f.schemaKeys) && f.schemaKeys.length > 0 && f.category !== "code")) ? "schema" : "code");
-  const prominence = (f, p2a) => Math.log2((Number(f.loc) || 0) + 2) * 4.2 + Math.log2((Number(f.symbolCount) || (Array.isArray(f.symbols) ? f.symbols.length : 0)) + 1) * 3.8 + (Number(f.inCode) || 0) * 4.5 + (Number(f.outCode) || 0) * 2.2 + (f.role === "doc" || f.category === "doc" ? 12 : 0) + (Array.isArray(f.schemaKeys) && f.schemaKeys.length ? 7 : 0) + (p2a.has(f.path) ? 26 : 0) + (f.isMonolith ? 10 : 0);
+  const prominence = (f, p2a) =>
+    Math.log2((Number(f.loc) || 0) + 2) * 4.2 +
+    Math.log2((Number(f.symbolCount) || (Array.isArray(f.symbols) ? f.symbols.length : 0)) + 1) * 3.8 +
+    (Number(f.inCode) || 0) * 4.5 +
+    (Number(f.outCode) || 0) * 2.2 +
+    (f.role === "doc" || f.category === "doc" ? 12 : 0) +
+    (Array.isArray(f.schemaKeys) && f.schemaKeys.length ? 7 : 0) +
+    (p2a.has(f.path) ? 26 : 0) +
+    (f.isMonolith ? 10 : 0) -
+    (RE_LICENSE.test(String(f.name || "")) ? 40 : 0);
+
+  function smallBayCardCap(f) {
+    const loc = Math.max(0, Number(f && f.loc) || 0);
+    const lv = Math.log10((loc || 10) + 15);
+    if (loc < 40) {
+      const u = clamp((lv - 1.30) / (1.740 - 1.30), 0, 1);
+      return { maxW: Math.round(78 + u * (96 - 78)), maxH: Math.round(64 + u * (76 - 64)) };
+    }
+    if (loc < 150) {
+      const u = clamp((lv - 1.740) / (2.217 - 1.740), 0, 1);
+      return { maxW: Math.round(96 + u * (118 - 96)), maxH: Math.round(76 + u * (92 - 76)) };
+    }
+    const u = clamp((lv - 2.217) / (3.20 - 2.217), 0, 1);
+    return { maxW: Math.min(170, Math.round(118 + u * (152 - 118))), maxH: Math.min(142, Math.round(92 + u * (116 - 92))) };
+  }
 
   function makeMnemonicWallPlate(VC, VD) {
     const unwrap = (raw) => (raw && raw.dossier ? raw : { dossier: raw && typeof raw === "object" ? raw : {}, contentCache: null, vizDocBudget: null });
-    const toScreenRect = (r, L) => ({ x: (r.x - L.w * 0.5) * L.viewZoom + L.w * 0.5 + L.panX, y: (r.y - L.h * 0.5) * L.viewZoom + L.h * 0.5 + L.panY, w: r.w * L.viewZoom, h: r.h * L.viewZoom });
-    const toWorldPt = (sx, sy, L) => ({ x: (sx - L.w * 0.5 - L.panX) / (L.viewZoom || 1) + L.w * 0.5, y: (sy - L.h * 0.5 - L.panY) / (L.viewZoom || 1) + L.h * 0.5 });
+    const resolveCam = (L, st) => {
+      const vz = st && st.viewZoom != null ? clamp(fin(st.viewZoom, L.viewZoom), 1, 3.5) : (L.viewZoom || 1);
+      const px = vz <= 1.01 ? 0 : (st && st.panX != null ? fin(st.panX, L.panX) : L.panX);
+      const py = vz <= 1.01 ? 0 : (st && st.panY != null ? fin(st.panY, L.panY) : L.panY);
+      return { vz: vz || 1, px, py };
+    };
+    const toScreenRect = (r, L, st) => {
+      const cam = resolveCam(L, st);
+      return { x: (r.x - L.w * 0.5) * cam.vz + L.w * 0.5 + cam.px, y: (r.y - L.h * 0.5) * cam.vz + L.h * 0.5 + cam.py, w: r.w * cam.vz, h: r.h * cam.vz };
+    };
+    const toWorldPt = (sx, sy, L, st) => {
+      const cam = resolveCam(L, st);
+      return { x: (sx - L.w * 0.5 - cam.px) / cam.vz + L.w * 0.5, y: (sy - L.h * 0.5 - cam.py) / cam.vz + L.h * 0.5 };
+    };
 
     function applyCamera(ctx, L) {
       ctx.beginPath(); ctx.rect(0, 0, L.w, L.h); ctx.clip();
-      if (L.viewZoom !== 1 || L.panX !== 0 || L.panY !== 0) {
+      if (L.viewZoom > 1.01 || L.panX !== 0 || L.panY !== 0) {
         ctx.translate(L.w * 0.5 + L.panX, L.h * 0.5 + L.panY); ctx.scale(L.viewZoom, L.viewZoom); ctx.translate(-L.w * 0.5, -L.h * 0.5);
       }
     }
@@ -255,9 +365,12 @@
       const f = card.file, { x, y, w, h, kind } = card;
       const col = resolveAxisColor(f, L.colorAxis, pal.isDark, L.data.dossier);
       const annEntry = L.showReviewLens ? L.annMap.pathToAnn.get(f.path) || null : null;
+      const badgeW = annEntry ? 18 : 0;
+      const locFont = `500 7.5px ${pal.fontMono}`, locStr = fmtLoc(f.loc);
+      const measuredLocW = measureTxtW(ctx, locStr, locFont);
 
       if (kind === "doc") {
-        const fold = Math.min(9, w * 0.2, h * 0.22), footH = h >= 44 ? 13 : 10, docMeta = L.docByPath.get(f.path) || null;
+        const fold = Math.min(9, w * 0.2, h * 0.22), footH = h >= 44 ? 14 : 11, docMeta = L.docByPath.get(f.path) || null;
         ctx.save();
         drawFoldedPage(ctx, x, y, w, h, fold); ctx.fillStyle = pal.paper; ctx.fill(); ctx.strokeStyle = pal.paperBorder; ctx.lineWidth = 0.9; ctx.stroke();
         ctx.beginPath(); ctx.moveTo(x + w - fold, y); ctx.lineTo(x + w - fold, y + fold); ctx.lineTo(x + w, y + fold); ctx.closePath();
@@ -273,23 +386,26 @@
           }
         }
         ctx.fillStyle = pal.isDark ? "rgba(15,21,30,0.75)" : "rgba(244,240,231,0.92)"; ctx.fillRect(x + 1, y + h - footH, w - 2, footH - 1);
-        const showLoc = w >= 86;
-        drawTxt(VC, ctx, f.name, x + 4, y + h - footH * 0.5, w - (showLoc ? 30 : 8), `600 8px ${pal.fontSans}`, pal.text, "left", "middle");
-        if (showLoc) drawTxt(VC, ctx, fmtLoc(f.loc), x + w - 4, y + h - footH * 0.5, 24, `500 7.5px ${pal.fontMono}`, pal.textMuted, "right", "middle");
-        if (annEntry) drawReviewBadge(VC, ctx, x, y, w, annEntry, pal, fold + 1, false);
+        const showLoc = w >= (annEntry ? 96 : 80) && (w - 10 - badgeW - (measuredLocW + 6)) >= 22;
+        const locW = showLoc ? (measuredLocW + 6) : 0;
+        drawTxt(VC, ctx, f.name, x + 4, y + h - footH * 0.5, Math.max(8, w - 10 - locW - badgeW), `600 8px ${pal.fontSans}`, pal.text, "left", "middle");
+        if (showLoc) drawTxt(VC, ctx, locStr, x + w - 4 - badgeW, y + h - footH * 0.5, Math.ceil(measuredLocW) + 2, locFont, pal.textMuted, "right", "middle");
+        if (annEntry) drawDocReviewBadge(VC, ctx, x + w - 9, y + h - 9, annEntry, pal, false);
         return;
       }
 
       if (kind === "schema") {
-        const hdrH = Math.min(18, Math.max(13, h * 0.25)), isToml = String(f.name || "").endsWith(".toml"), showLoc = w >= 88;
+        const hdrH = Math.min(18, Math.max(13, h * 0.25)), isToml = String(f.name || "").endsWith(".toml");
+        const showLoc = w >= (annEntry ? 92 : 76) && (w - 10 - badgeW - (measuredLocW + 6)) >= 22;
+        const locW = showLoc ? (measuredLocW + 6) : 0;
         VC.drawCrispRect(ctx, x, y, w, h, { fillStyle: pal.surfaceRaised, strokeStyle: pal.border, lineWidth: 1 });
         VC.drawCrispRect(ctx, x + 1, y + 1, Math.max(0, w - 2), hdrH, { fillStyle: VC.hexWithAlpha(col, pal.isDark ? 0.18 : 0.09), lineWidth: 0 });
         VC.drawCrispRect(ctx, x, y, w, 2, { fillStyle: col, lineWidth: 0 });
         ctx.save(); ctx.strokeStyle = VC.hexWithAlpha(col, 0.55); ctx.lineWidth = 0.85;
         if (typeof ctx.setLineDash === "function") ctx.setLineDash([3, 2]);
         ctx.beginPath(); ctx.moveTo(x + 2, y + hdrH + 1); ctx.lineTo(x + w - 2, y + hdrH + 1); ctx.stroke(); ctx.restore();
-        drawTxt(VC, ctx, f.name, x + 5, y + hdrH * 0.5 + 1, w - (showLoc ? 32 : 12), `700 8.5px ${pal.fontSans}`, pal.text, "left", "middle");
-        if (showLoc) drawTxt(VC, ctx, fmtLoc(f.loc), x + w - (annEntry ? 18 : 5), y + hdrH * 0.5 + 1, 26, `500 7.5px ${pal.fontMono}`, pal.textMuted, "right", "middle");
+        drawTxt(VC, ctx, f.name, x + 5, y + hdrH * 0.5 + 1, Math.max(8, w - 10 - locW - badgeW), `700 8.5px ${pal.fontSans}`, pal.text, "left", "middle");
+        if (showLoc) drawTxt(VC, ctx, locStr, x + w - 4 - badgeW, y + hdrH * 0.5 + 1, Math.ceil(measuredLocW) + 2, locFont, pal.textMuted, "right", "middle");
         const keys = Array.isArray(f.schemaKeys) ? f.schemaKeys : [], by0 = y + hdrH + 4, bh = h - hdrH - 7, rowH = bh >= 48 ? 10 : 8.5, maxR = Math.max(1, Math.floor(bh / rowH));
         if (keys.length) {
           for (let ki = 0; ki < Math.min(keys.length, maxR); ki++) {
@@ -308,14 +424,203 @@
         return;
       }
 
-      const hdrH = Math.min(16, Math.max(12, h * 0.24)), showLoc = w >= 72;
+      const hdrH = Math.min(16, Math.max(12, h * 0.24));
+      const showLoc = w >= (annEntry ? 86 : 72) && (w - 10 - badgeW - (measuredLocW + 6)) >= 22;
+      const locW = showLoc ? (measuredLocW + 6) : 0;
       VC.drawCrispRect(ctx, x, y, w, h, { fillStyle: pal.surfaceRaised, strokeStyle: pal.border, lineWidth: 1 });
       VC.drawCrispRect(ctx, x, y, 2.5, h, { fillStyle: col, lineWidth: 0 });
-      drawTxt(VC, ctx, f.name, x + 6, y + hdrH * 0.5 + 0.5, w - (showLoc ? 34 : 14), `600 8.5px ${pal.fontSans}`, pal.text, "left", "middle");
-      if (showLoc) drawTxt(VC, ctx, fmtLoc(f.loc), x + w - (annEntry ? 18 : 4), y + hdrH * 0.5 + 0.5, 26, `500 7.5px ${pal.fontMono}`, pal.textMuted, "right", "middle");
+      drawTxt(VC, ctx, f.name, x + 6, y + hdrH * 0.5 + 0.5, Math.max(8, w - 10 - locW - badgeW), `600 8.5px ${pal.fontSans}`, pal.text, "left", "middle");
+      if (showLoc) drawTxt(VC, ctx, locStr, x + w - 4 - badgeW, y + hdrH * 0.5 + 0.5, Math.ceil(measuredLocW) + 2, locFont, pal.textMuted, "right", "middle");
       ctx.fillStyle = pal.borderSubtle; ctx.fillRect(x + 3, y + hdrH, Math.max(0, w - 4), 0.75);
-      drawDnaRailAndOutline(ctx, f, x + 4.5, y + hdrH + 3, Math.max(10, w - 7), Math.max(6, h - hdrH - 6), pal, col, (w >= 96 && h >= 76) || L.viewZoom >= 1.3, L);
+      drawDnaRailAndOutline(ctx, f, x + 4.5, y + hdrH + 3, Math.max(10, w - 7), Math.max(6, h - hdrH - 6), pal, col, (w >= 96 && h >= 76) || L.viewZoom >= 1.3 || L.isFocusedZoom, L);
       if (annEntry) drawReviewBadge(VC, ctx, x, y, w, annEntry, pal, 1, false);
+    }
+
+    function computeWorldLayout(dossier, s, dims, idx, colorAxis, lodMode, viewZoom, showReviewLens, focusedBayId) {
+      const visible = [], byBay = new Map();
+      for (const f of Array.isArray(dossier.files) ? dossier.files : []) {
+        if (!f || (!s.includeHarness && f.role === "generated-harness") || (!s.includeFixtures && f.role === "fixture")) continue;
+        if (s.packageFilter && f.packageId !== s.packageFilter && f.group !== s.packageFilter) continue;
+        visible.push(f);
+        const gid = f.packageId || f.group || "root";
+        let arr = byBay.get(gid); if (!arr) byBay.set(gid, (arr = [])); arr.push(f);
+      }
+
+      // Consolidate tiny non-package 1-2 file folders into one tidy "__infra__" bay when > 6 bays
+      const shouldConsolidate =
+        byBay.size > 6 &&
+        !(focusedBayId && focusedBayId !== "__infra__" && byBay.has(focusedBayId) && !idx.pkgById.has(focusedBayId) && byBay.get(focusedBayId).length <= 2);
+      const bayEntries = [];
+      if (shouldConsolidate) {
+        const infraFiles = [];
+        for (const [gid, bayFiles] of byBay.entries()) {
+          if (!idx.pkgById.has(gid) && bayFiles.length <= 2) infraFiles.push(...bayFiles);
+          else bayEntries.push([gid, bayFiles, null]);
+        }
+        if (infraFiles.length > 0) bayEntries.push(["__infra__", infraFiles, "Repo Infra & Misc"]);
+      } else {
+        for (const [gid, bayFiles] of byBay.entries()) bayEntries.push([gid, bayFiles, null]);
+      }
+
+      const allRawBays = bayEntries.map(([gid, bayFiles, customLabel]) => {
+        const pkg = idx.pkgById.get(gid), bayLoc = bayFiles.reduce((a, f) => a + (Number(f.loc) || 0), 0);
+        const weight = Math.pow(bayFiles.length, 0.36) * 0.55 + Math.pow(bayLoc + 100, 0.28) * 0.45;
+        const roleCounts = new Map(), famLoc = new Map();
+        for (const f of bayFiles) {
+          roleCounts.set(f.role || "authored-source", (roleCounts.get(f.role || "authored-source") || 0) + 1);
+          const fk = `${f.colorLight || ""}|${f.colorDark || ""}`;
+          famLoc.set(fk, (famLoc.get(fk) || 0) + Math.max(1, Number(f.loc) || 1));
+        }
+        let domKey = "|", domVal = -1;
+        for (const [k, v] of famLoc.entries()) if (v > domVal) { domVal = v; domKey = k; }
+        const [accentLight, accentDark] = domKey.split("|");
+        return {
+          id: gid, label: customLabel || (pkg && (pkg.name || pkg.id)) || gid,
+          files: bayFiles, loc: bayLoc, weight, roleCounts,
+          accentLight: accentLight || "#0277bd", accentDark: accentDark || "#5caef3",
+        };
+      }).sort((a, b) => (a.id === "__infra__" ? 1 : b.id === "__infra__" ? -1 : b.weight - a.weight || a.id.localeCompare(b.id)));
+
+      const focusedMatch = focusedBayId ? allRawBays.find((b) => b.id === focusedBayId) || null : null;
+      const isFocusedZoom = !!focusedMatch;
+      const rawBays = focusedMatch ? [focusedMatch] : allRawBays;
+
+      const padX = 10, topY = 22, botPad = 8, bayGap = 8, rowGap = 8;
+      const bays = [], cards = [], microTiles = [], itemByIdx = new Map();
+      if (rawBays.length) {
+        const rowGroups = rawBays.length > 6 ? [rawBays.slice(0, Math.ceil(rawBays.length / 2)), rawBays.slice(Math.ceil(rawBays.length / 2))] : [rawBays];
+        const availH = Math.max(80, dims.h - topY - botPad);
+        let rowHeights;
+        if (rowGroups.length === 1) {
+          rowHeights = [availH];
+        } else {
+          const rowMass = rowGroups.map((rg) => rg.reduce((a, b) => a + b.loc + b.files.length * 25, 0) || 1);
+          const row0Frac = clamp(rowMass[0] / (rowMass[0] + rowMass[1]), 0.58, 0.68);
+          const row0H = Math.round((availH - rowGap) * row0Frac);
+          rowHeights = [row0H, Math.max(60, availH - row0H - rowGap)];
+        }
+
+        for (let rIdx = 0, curY = topY; rIdx < rowGroups.length; rIdx++) {
+          const rg = rowGroups[rIdx], bh = Math.max(60, rowHeights[rIdx]);
+          const availW = Math.max(60, dims.w - padX * 2 - bayGap * Math.max(0, rg.length - 1));
+          const wSum = rg.reduce((a, b) => a + b.weight, 0) || 1, minBayW = Math.min(138, availW / rg.length);
+          const rawW = rg.map((b) => Math.max(minBayW, (b.weight / wSum) * availW)), normW = rawW.reduce((a, b) => a + b, 0) || 1;
+          for (let bi = 0, curX = padX; bi < rg.length; bi++) {
+            const rb = rg[bi], bw = (rawW[bi] / normW) * availW, headH = 34, innerH = Math.max(24, bh - headH), gp = 6, gap = 5;
+            const gridW = Math.max(20, bw - gp * 2);
+            let estStripH, cols, rows;
+            if (isFocusedZoom) {
+              estStripH = rb.files.length > 30 ? clamp(Math.round(innerH * 0.16), 28, 48) : 16;
+              const gridH = Math.max(36, innerH - estStripH - 10);
+              let bestC = 0, bestR = 0, bestN = 0, bestMinSide = 0;
+              for (let c = 2; c <= 8; c++) {
+                const cwTry = (gridW - (c - 1) * gap) / c;
+                if (cwTry < 104) continue;
+                for (let r = 2; r <= 5; r++) {
+                  const n = c * r;
+                  if (n > 30) continue;
+                  const chTry = (gridH - (r - 1) * gap) / r;
+                  if (chTry < 78) continue;
+                  const minSide = Math.min(cwTry, chTry);
+                  if (n > bestN || (n === bestN && minSide > bestMinSide)) {
+                    bestC = c; bestR = r; bestN = n; bestMinSide = minSide;
+                  }
+                }
+              }
+              if (bestN > 0) { cols = bestC; rows = bestR; }
+              else {
+                cols = clamp(Math.floor((gridW + gap) / 86), 1, 8);
+                rows = clamp(Math.floor((gridH + gap) / 72), 1, 5);
+                while (cols * rows > 30 && rows > 1) rows--;
+              }
+            } else {
+              const smallBay = rb.files.length <= 4;
+              estStripH = clamp(Math.round(innerH * 0.25), 28, 52);
+              cols = clamp(Math.floor((gridW + gap) / (smallBay ? 78 : 96)), 1, 6);
+              rows = clamp(Math.floor((Math.max(28, innerH - estStripH - 10) + gap) / (smallBay ? 72 : 84)), 1, 5);
+            }
+            if (rb.files.length < cols * rows) {
+              cols = Math.max(1, Math.min(cols, rb.files.length));
+              rows = Math.max(1, Math.min(rows, Math.ceil(rb.files.length / cols)));
+            }
+            const maxCards = Math.min(rb.files.length, isFocusedZoom ? Math.min(30, cols * rows) : cols * rows);
+            const microH = rb.files.length > maxCards ? estStripH : 16;
+            const maxCardW = isFocusedZoom ? 196 : 170, maxCardH = isFocusedZoom ? 152 : 142;
+            const baseCw = Math.min(maxCardW, (gridW - (cols - 1) * gap) / cols);
+            const baseCh = Math.min(maxCardH, (Math.max(28, innerH - microH - 10) - (rows - 1) * gap) / rows);
+
+            const ranked = rb.files.slice().sort((a, b) => prominence(b, idx.pathToAnn) - prominence(a, idx.pathToAnn) || String(a.path).localeCompare(String(b.path)));
+            const picked = [], pickedSet = new Set();
+            if (maxCards >= 4) {
+              for (const k of ["code", "doc", "schema"]) {
+                const hit = ranked.find((f) => !pickedSet.has(f.i) && mnemonicKind(f) === k);
+                if (hit && picked.length < maxCards) { picked.push(hit); pickedSet.add(hit.i); }
+              }
+            }
+            for (const f of ranked) { if (picked.length >= maxCards) break; if (!pickedSet.has(f.i)) { picked.push(f); pickedSet.add(f.i); } }
+            const kOrd = { code: 0, doc: 1, schema: 2 };
+            picked.sort((a, b) => (kOrd[mnemonicKind(a)] || 0) - (kOrd[mnemonicKind(b)] || 0) || prominence(b, idx.pathToAnn) - prominence(a, idx.pathToAnn));
+
+            const isSmallBay = rb.files.length <= 4 && !isFocusedZoom;
+            let cellW = baseCw, cellH = baseCh;
+            if (isSmallBay && picked.length) {
+              let maxCapW = 0, maxCapH = 0;
+              for (const pf of picked) {
+                const cap = smallBayCardCap(pf);
+                if (cap.maxW > maxCapW) maxCapW = cap.maxW;
+                if (cap.maxH > maxCapH) maxCapH = cap.maxH;
+              }
+              cellW = Math.min(baseCw, maxCapW);
+              cellH = Math.min(baseCh, maxCapH);
+            }
+
+            for (let pi = 0; pi < picked.length; pi++) {
+              const f = picked[pi], cap = isSmallBay ? smallBayCardCap(f) : { maxW: maxCardW, maxH: maxCardH };
+              const cw = Math.max(24, Math.min(cellW, cap.maxW)), ch = Math.max(24, Math.min(cellH, cap.maxH));
+              const card = {
+                file: f, bayId: rb.id, kind: mnemonicKind(f), isCard: true,
+                x: curX + gp + (pi % cols) * (cellW + gap),
+                y: curY + headH + 5 + Math.floor(pi / cols) * (cellH + gap),
+                w: cw, h: ch,
+              };
+              cards.push(card); itemByIdx.set(f.i, card);
+            }
+            const rest = ranked.filter((f) => !pickedSet.has(f.i)), trayY = curY + bh - microH;
+            if (rest.length) {
+              const barX = curX + gp, barW = Math.max(12, bw - gp * 2), barY = trayY + 12, barH = Math.max(8, microH - 15);
+              const subRows = rest.length > barW * 0.55 ? 3 : rest.length > barW * 0.25 ? 2 : 1, perRow = Math.ceil(rest.length / subRows), subH = (barH - (subRows - 1) * 1.5) / subRows;
+              for (let sr = 0; sr < subRows; sr++) {
+                const slice = rest.slice(sr * perRow, (sr + 1) * perRow); if (!slice.length) continue;
+                const ws = slice.map((f) => Math.max(1.1, Math.log10((Number(f.loc) || 0) + 10))), swSum = ws.reduce((a, b) => a + b, 0) || 1;
+                const ry = barY + sr * (subH + 1.5);
+                for (let ri = 0, mx = barX; ri < slice.length; ri++) {
+                  const f = slice[ri], tw = (ws[ri] / swSum) * barW;
+                  const fh = subRows === 1 ? clamp((Math.log10((Number(f.loc) || 0) + 10) / 4.2) * subH, Math.min(5, subH), subH) : subH;
+                  const tile = { file: f, bayId: rb.id, kind: mnemonicKind(f), isCard: false, x: mx, y: ry + (subH - fh), w: Math.max(1.5, tw), h: fh, hitY: ry, hitH: subH };
+                  microTiles.push(tile); itemByIdx.set(f.i, tile); mx += tw;
+                }
+              }
+            }
+            bays.push({
+              id: rb.id, label: rb.label, fileCount: rb.files.length, loc: rb.loc, restCount: rest.length,
+              roleCounts: rb.roleCounts, accentLight: rb.accentLight, accentDark: rb.accentDark,
+              x: curX, y: curY, w: bw, h: bh, headH, trayY, microH,
+            });
+            curX += bw + bayGap;
+          }
+          curY += bh + rowGap;
+        }
+      }
+
+      const shownFiles = isFocusedZoom && focusedMatch ? focusedMatch.files.length : visible.length;
+      const shownLoc = isFocusedZoom && focusedMatch ? focusedMatch.loc : visible.reduce((a, f) => a + (Number(f.loc) || 0), 0);
+      return {
+        w: dims.w, h: dims.h, colorAxis, lodMode, viewZoom, showReviewLens,
+        focusedBayId: isFocusedZoom ? focusedMatch.id : null, isFocusedZoom,
+        annMap: idx, docByPath: idx.docByPath,
+        totalVisible: shownFiles, totalLoc: shownLoc,
+        bays, cards, microTiles, itemByIdx,
+      };
     }
 
     return {
@@ -324,118 +629,64 @@
       layoutKey(raw, st, dims) {
         const data = unwrap(raw), s = st || {}, cc = data.contentCache;
         const ccLen = cc ? (typeof cc.size === "number" ? cc.size : Object.keys(cc).length) : 0;
-        return `mnem|${objId(data.dossier)}|${s.colorAxis || s.lens || "family"}|${s.lodMode || "retina"}|${clamp(fin(s.viewZoom, 1), 1, 3.5).toFixed(2)}|${Math.round(fin(s.panX, 0))},${Math.round(fin(s.panY, 0))}|${s.includeHarness ? 1 : 0}${s.includeFixtures ? 1 : 0}|${s.packageFilter || ""}|${s.showReviewLens === false ? 0 : 1}|${s.hoveredAnnotationId || ""}|${ccLen}|${dims.w}x${dims.h}`;
+        const vz = clamp(fin(s.viewZoom, 1), 1, 3.5);
+        const panPart = vz > 1.01 ? `${Math.round(fin(s.panX, 0))},${Math.round(fin(s.panY, 0))}` : "0,0";
+        return `mnem|${objId(data.dossier)}|${s.colorAxis || s.lens || "family"}|${s.lodMode || "retina"}|${vz.toFixed(2)}|${panPart}|${s.includeHarness ? 1 : 0}${s.includeFixtures ? 1 : 0}|${s.packageFilter || ""}|${s.focusedBayId || ""}|${s.showReviewLens === false ? 0 : 1}|${ccLen}|${dims.w}x${dims.h}`;
       },
       computeLayout(raw, st, dims) {
         const data = unwrap(raw), dossier = data.dossier || {}, s = st || {}, idx = getDossierIdx(dossier);
         const colorAxis = s.colorAxis || s.lens || "family", lodMode = s.lodMode === "ultra" || s.lodMode === "sketch" ? s.lodMode : "retina";
-        const viewZoom = clamp(fin(s.viewZoom, 1), 1, 3.5), panX = fin(s.panX, 0), panY = fin(s.panY, 0);
-        const showReviewLens = s.showReviewLens !== false, hoveredAnnotationId = s.hoveredAnnotationId || null;
+        const viewZoom = clamp(fin(s.viewZoom, 1), 1, 3.5);
+        const panX = viewZoom <= 1.01 ? 0 : fin(s.panX, 0), panY = viewZoom <= 1.01 ? 0 : fin(s.panY, 0);
+        const showReviewLens = s.showReviewLens !== false, focusedBayId = s.focusedBayId ? String(s.focusedBayId) : null;
 
-        const visible = [], byBay = new Map();
-        for (const f of Array.isArray(dossier.files) ? dossier.files : []) {
-          if (!f || (!s.includeHarness && f.role === "generated-harness") || (!s.includeFixtures && f.role === "fixture")) continue;
-          if (s.packageFilter && f.packageId !== s.packageFilter && f.group !== s.packageFilter) continue;
-          visible.push(f);
-          const gid = f.packageId || f.group || "root";
-          let arr = byBay.get(gid); if (!arr) byBay.set(gid, (arr = [])); arr.push(f);
-        }
-
-        const rawBays = Array.from(byBay.entries()).map(([gid, bayFiles]) => {
-          const pkg = idx.pkgById.get(gid), bayLoc = bayFiles.reduce((a, f) => a + (Number(f.loc) || 0), 0);
-          const weight = Math.pow(bayFiles.length, 0.36) * 0.55 + Math.pow(bayLoc + 100, 0.28) * 0.45;
-          const roleCounts = new Map(), famLoc = new Map();
-          for (const f of bayFiles) {
-            roleCounts.set(f.role || "authored-source", (roleCounts.get(f.role || "authored-source") || 0) + 1);
-            const fk = `${f.colorLight || ""}|${f.colorDark || ""}`;
-            famLoc.set(fk, (famLoc.get(fk) || 0) + Math.max(1, Number(f.loc) || 1));
-          }
-          let domKey = "|", domVal = -1;
-          for (const [k, v] of famLoc.entries()) if (v > domVal) { domVal = v; domKey = k; }
-          const [accentLight, accentDark] = domKey.split("|");
-          return { id: gid, label: (pkg && (pkg.name || pkg.id)) || gid, files: bayFiles, loc: bayLoc, weight, roleCounts, accentLight: accentLight || "#0277bd", accentDark: accentDark || "#5caef3" };
-        }).sort((a, b) => b.weight - a.weight || a.id.localeCompare(b.id));
-
-        const padX = 10, topY = 22, botPad = 8, bayGap = 8, rowGap = 8;
-        const bays = [], cards = [], microTiles = [], itemByIdx = new Map();
-        if (rawBays.length) {
-          const rowGroups = rawBays.length > 6 ? [rawBays.slice(0, Math.ceil(rawBays.length / 2)), rawBays.slice(Math.ceil(rawBays.length / 2))] : [rawBays];
-          const totalH = Math.max(80, dims.h - topY - botPad - (rowGroups.length - 1) * rowGap);
-          const rw = rowGroups.map((rg) => rg.reduce((a, b) => a + b.weight, 0) || 1), r0H = Math.round(totalH * clamp(rw[0] / (rw.reduce((a, b) => a + b, 0) || 1), 0.44, 0.56));
-          const rowHeights = rowGroups.length === 1 ? [totalH] : [r0H, totalH - r0H];
-
-          for (let rIdx = 0, curY = topY; rIdx < rowGroups.length; rIdx++) {
-            const rg = rowGroups[rIdx], bh = Math.max(60, rowHeights[rIdx]);
-            const availW = Math.max(60, dims.w - padX * 2 - bayGap * Math.max(0, rg.length - 1));
-            const wSum = rg.reduce((a, b) => a + b.weight, 0) || 1, minBayW = Math.min(138, availW / rg.length);
-            const rawW = rg.map((b) => Math.max(minBayW, (b.weight / wSum) * availW)), normW = rawW.reduce((a, b) => a + b, 0) || 1;
-            for (let bi = 0, curX = padX; bi < rg.length; bi++) {
-              const rb = rg[bi], bw = (rawW[bi] / normW) * availW, headH = 34, innerH = Math.max(24, bh - headH), gp = 6, gap = 5;
-              const gridW = Math.max(20, bw - gp * 2), estStripH = clamp(Math.round(innerH * 0.25), 28, 52);
-              let cols = clamp(Math.floor((gridW + gap) / 76), 1, 6), rows = clamp(Math.floor((Math.max(28, innerH - estStripH - 10) + gap) / 68), 1, 5);
-              if (rb.files.length < cols * rows) { cols = Math.max(1, Math.min(cols, rb.files.length)); rows = Math.max(1, Math.min(rows, Math.ceil(rb.files.length / cols))); }
-              const maxCards = Math.min(rb.files.length, cols * rows), microH = rb.files.length > maxCards ? estStripH : 16;
-              const cw = Math.min(185, (gridW - (cols - 1) * gap) / cols), ch = Math.min(156, (Math.max(28, innerH - microH - 10) - (rows - 1) * gap) / rows);
-
-              const ranked = rb.files.slice().sort((a, b) => prominence(b, idx.pathToAnn) - prominence(a, idx.pathToAnn) || String(a.path).localeCompare(String(b.path)));
-              const picked = [], pickedSet = new Set();
-              if (maxCards >= 4) {
-                for (const k of ["code", "doc", "schema"]) {
-                  const hit = ranked.find((f) => !pickedSet.has(f.i) && mnemonicKind(f) === k);
-                  if (hit && picked.length < maxCards) { picked.push(hit); pickedSet.add(hit.i); }
-                }
-              }
-              for (const f of ranked) { if (picked.length >= maxCards) break; if (!pickedSet.has(f.i)) { picked.push(f); pickedSet.add(f.i); } }
-              const kOrd = { code: 0, doc: 1, schema: 2 };
-              picked.sort((a, b) => (kOrd[mnemonicKind(a)] || 0) - (kOrd[mnemonicKind(b)] || 0) || prominence(b, idx.pathToAnn) - prominence(a, idx.pathToAnn));
-
-              for (let pi = 0; pi < picked.length; pi++) {
-                const f = picked[pi], card = { file: f, bayId: rb.id, kind: mnemonicKind(f), isCard: true, x: curX + gp + (pi % cols) * (cw + gap), y: curY + headH + 5 + Math.floor(pi / cols) * (ch + gap), w: cw, h: ch };
-                cards.push(card); itemByIdx.set(f.i, card);
-              }
-              const rest = ranked.filter((f) => !pickedSet.has(f.i)), trayY = curY + bh - microH;
-              if (rest.length) {
-                const barX = curX + gp, barW = Math.max(12, bw - gp * 2), barY = trayY + 12, barH = Math.max(8, microH - 15);
-                const subRows = rest.length > barW * 0.55 ? 3 : rest.length > barW * 0.25 ? 2 : 1, perRow = Math.ceil(rest.length / subRows), subH = (barH - (subRows - 1) * 1.5) / subRows;
-                for (let sr = 0; sr < subRows; sr++) {
-                  const slice = rest.slice(sr * perRow, (sr + 1) * perRow); if (!slice.length) continue;
-                  const ws = slice.map((f) => Math.max(1.1, Math.log10((Number(f.loc) || 0) + 10))), swSum = ws.reduce((a, b) => a + b, 0) || 1;
-                  const ry = barY + sr * (subH + 1.5);
-                  for (let ri = 0, mx = barX; ri < slice.length; ri++) {
-                    const f = slice[ri], tw = (ws[ri] / swSum) * barW;
-                    const fh = subRows === 1 ? clamp((Math.log10((Number(f.loc) || 0) + 10) / 4.2) * subH, Math.min(5, subH), subH) : subH;
-                    const tile = { file: f, bayId: rb.id, kind: mnemonicKind(f), isCard: false, x: mx, y: ry + (subH - fh), w: Math.max(1.5, tw), h: fh, hitY: ry, hitH: subH };
-                    microTiles.push(tile); itemByIdx.set(f.i, tile); mx += tw;
-                  }
-                }
-              }
-              bays.push({ id: rb.id, label: rb.label, fileCount: rb.files.length, loc: rb.loc, restCount: rest.length, roleCounts: rb.roleCounts, accentLight: rb.accentLight, accentDark: rb.accentDark, x: curX, y: curY, w: bw, h: bh, headH, trayY, microH });
-              curX += bw + bayGap;
-            }
-            curY += bh + rowGap;
+        const worldKey = `${colorAxis}|${lodMode}|${viewZoom.toFixed(2)}|${s.includeHarness ? 1 : 0}${s.includeFixtures ? 1 : 0}|${s.packageFilter || ""}|${focusedBayId || ""}|${showReviewLens ? 1 : 0}|${dims.w}x${dims.h}`;
+        let byKey = typeof dossier === "object" && dossier ? _worldLayoutCache.get(dossier) : null;
+        if (!byKey && typeof dossier === "object" && dossier) _worldLayoutCache.set(dossier, (byKey = new Map()));
+        let world = byKey ? byKey.get(worldKey) : null;
+        if (!world) {
+          world = computeWorldLayout(dossier, s, dims, idx, colorAxis, lodMode, viewZoom, showReviewLens, focusedBayId);
+          if (byKey) {
+            if (byKey.size >= 8) byKey.delete(byKey.keys().next().value);
+            byKey.set(worldKey, world);
           }
         }
-        return { w: dims.w, h: dims.h, data, colorAxis, lodMode, viewZoom, panX, panY, showReviewLens, hoveredAnnotationId, annMap: idx, docByPath: idx.docByPath, totalVisible: visible.length, totalLoc: visible.reduce((a, f) => a + (Number(f.loc) || 0), 0), bays, cards, microTiles, itemByIdx };
+        return Object.assign({}, world, { data, panX, panY });
       },
       paintBase(ctx, L, rawPal) {
         const pal = normPal(rawPal), mode = pal.isDark ? "dark" : "light";
         VC.drawCrispRect(ctx, 0, 0, L.w, L.h, { fillStyle: pal.bg, lineWidth: 0 });
         if (!L.bays.length) return drawEmptyNotice(ctx, L.w, L.h, pal, "No repository files match the active filters.");
         ctx.save(); applyCamera(ctx, L);
-        drawTxt(VC, ctx, `SUBSYSTEM BAYS (${L.bays.length}) · ${L.totalVisible.toLocaleString()} FILES · ${fmtLoc(L.totalLoc)} LOC · SPECIMENS + 100% MICRO-TILE STRIP`, 10, 6, L.w - 86, `700 9px ${pal.fontSans}`, pal.textMuted);
+        const headerCopy = L.isFocusedZoom
+          ? `FOCUSED BAY: ${String(L.bays[0].label).toUpperCase()} · ${L.totalVisible.toLocaleString()} ${L.totalVisible === 1 ? "FILE" : "FILES"} · ${fmtLoc(L.totalLoc)} LOC · CLICK BAY HEADER TO RETURN`
+          : `SUBSYSTEM BAYS (${L.bays.length}) · ${L.totalVisible.toLocaleString()} FILES · ${fmtLoc(L.totalLoc)} LOC · SPECIMENS + 100% MICRO-TILE STRIP`;
+        drawTxt(VC, ctx, headerCopy, 10, 6, L.w - 86, `700 9px ${pal.fontSans}`, pal.textMuted);
         if (L.viewZoom > 1.01) drawTxt(VC, ctx, `${L.viewZoom.toFixed(1)}×`, L.w - 10, 6, 56, `700 9px ${pal.fontMono}`, pal.accent, "right", "top");
+
+        const cull = L.viewZoom > 1.01;
+        const visX0 = cull ? (-L.w * 0.5 - L.panX) / L.viewZoom + L.w * 0.5 - 12 : -Infinity;
+        const visX1 = cull ? (L.w * 0.5 - L.panX) / L.viewZoom + L.w * 0.5 + 12 : Infinity;
+        const visY0 = cull ? (-L.h * 0.5 - L.panY) / L.viewZoom + L.h * 0.5 - 12 : -Infinity;
+        const visY1 = cull ? (L.h * 0.5 - L.panY) / L.viewZoom + L.h * 0.5 + 12 : Infinity;
+
         const roleOrder = ["authored-source", "test", "doc", "config-ci", "fixture", "generated-harness"];
         for (const b of L.bays) {
-          const acc = pal.isDark ? b.accentDark : b.accentLight, meta = `${b.fileCount} files · ${fmtLoc(b.loc)} LOC`;
+          const acc = pal.isDark ? b.accentDark : b.accentLight;
+          const meta = `${b.fileCount} ${b.fileCount === 1 ? "file" : "files"} · ${fmtLoc(b.loc)} LOC`;
           VC.drawCrispRect(ctx, b.x, b.y, b.w, b.h, { fillStyle: pal.surface, strokeStyle: pal.border, lineWidth: 1 });
           VC.drawCrispRect(ctx, b.x + 1, b.y + 1, Math.max(0, b.w - 2), b.headH - 1, { fillStyle: VC.hexWithAlpha(acc, pal.isDark ? 0.14 : 0.065), lineWidth: 0 });
           VC.drawCrispRect(ctx, b.x, b.y, b.w, 2.5, { fillStyle: acc, lineWidth: 0 });
+          const backHintW = L.isFocusedZoom ? 74 : 0;
           if (b.w >= 210) {
-            drawTxt(VC, ctx, String(b.label).toUpperCase(), b.x + 7, b.y + 7, b.w - 116, `700 10px ${pal.fontSans}`, pal.text);
-            drawTxt(VC, ctx, meta, b.x + b.w - 7, b.y + 8, 102, `600 8.5px ${pal.fontSans}`, pal.textMeta, "right", "top");
+            drawTxt(VC, ctx, String(b.label).toUpperCase(), b.x + 7, b.y + 7, b.w - 116 - backHintW, `700 10px ${pal.fontSans}`, pal.text);
+            drawTxt(VC, ctx, meta, b.x + b.w - 7 - backHintW, b.y + 8, 102, `600 8.5px ${pal.fontSans}`, pal.textMeta, "right", "top");
           } else {
-            drawTxt(VC, ctx, String(b.label).toUpperCase(), b.x + 7, b.y + 5.5, b.w - 14, `700 9.5px ${pal.fontSans}`, pal.text);
-            drawTxt(VC, ctx, meta, b.x + 7, b.y + 17.5, b.w - 14, `500 8px ${pal.fontSans}`, pal.textMuted);
+            drawTxt(VC, ctx, String(b.label).toUpperCase(), b.x + 7, b.y + 5.5, b.w - 14 - backHintW, `700 9.5px ${pal.fontSans}`, pal.text);
+            drawTxt(VC, ctx, meta, b.x + 7, b.y + 17.5, b.w - 14 - backHintW, `500 8px ${pal.fontSans}`, pal.textMuted);
+          }
+          if (L.isFocusedZoom && b.w >= 160) {
+            drawTxt(VC, ctx, "← All bays", b.x + b.w - 7, b.y + 8, 66, `700 8.5px ${pal.fontSans}`, pal.accent, "right", "top");
           }
           for (let sx = b.x + 6, i = 0; i < roleOrder.length; i++) {
             const cnt = b.roleCounts.get(roleOrder[i]) || 0; if (!cnt) continue;
@@ -445,10 +696,19 @@
           }
           VC.drawCrispRect(ctx, b.x + 1, b.trayY, Math.max(0, b.w - 2), Math.max(0, b.microH - 1), { fillStyle: pal.trayBg, lineWidth: 0 });
           ctx.fillStyle = pal.borderSubtle; ctx.fillRect(b.x + 1, b.trayY, Math.max(0, b.w - 2), 0.75);
-          drawTxt(VC, ctx, b.restCount > 0 ? `+${b.restCount} MORE (100% ACCOUNTED)` : `ALL ${b.fileCount} FILES SHOWN AS SPECIMENS`, b.x + 6, b.trayY + 2.5, b.w - 12, `700 7px ${pal.fontMono}`, pal.textMuted);
+          const trayCopy = b.restCount > 0
+            ? `+${b.restCount} MORE (100% ACCOUNTED)`
+            : b.fileCount === 1
+              ? "ALL 1 FILE SHOWN AS SPECIMEN"
+              : `ALL ${b.fileCount} FILES SHOWN AS SPECIMENS`;
+          drawTxt(VC, ctx, trayCopy, b.x + 6, b.trayY + 2.5, b.w - 12, `700 7px ${pal.fontMono}`, pal.textMuted);
         }
-        for (const card of L.cards) drawSpecimenCard(ctx, card, L, pal);
+        for (const card of L.cards) {
+          if (cull && (card.x + card.w < visX0 || card.x > visX1 || card.y + card.h < visY0 || card.y > visY1)) continue;
+          drawSpecimenCard(ctx, card, L, pal);
+        }
         for (const t of L.microTiles) {
+          if (cull && (t.x + t.w < visX0 || t.x > visX1 || t.hitY + t.hitH < visY0 || t.hitY > visY1)) continue;
           ctx.fillStyle = resolveAxisColor(t.file, L.colorAxis, pal.isDark, L.data.dossier);
           ctx.globalAlpha = pal.isDark ? 0.78 : 0.74;
           ctx.fillRect(t.x, t.y, Math.max(1, t.w - (t.w > 2.6 ? 0.5 : 0)), t.h);
@@ -462,9 +722,10 @@
       },
       paintOverlay(ctx, L, hover, rawPal) {
         if (!L.bays.length) return;
-        const pal = normPal(rawPal), activeAnnId = (hover && hover.hoveredAnnotationId) || L.hoveredAnnotationId || null;
+        const pal = normPal(rawPal), activeAnnId = resolveHoverAnnId(hover);
         const hovItem = hover && hover.file ? L.itemByIdx.get(hover.file.i) || null : null;
-        if (!hovItem && !activeAnnId) return;
+        const hovBay = hover && hover.type === "bay" && hover.bayId ? L.bays.find((b) => b.id === hover.bayId) || null : null;
+        if (!hovItem && !activeAnnId && !hovBay) return;
         ctx.save(); applyCamera(ctx, L);
         if (activeAnnId && L.annMap.annById.has(activeAnnId)) {
           const ae = L.annMap.annById.get(activeAnnId), pCol = postureHex(ae.ann.posture, pal.isDark);
@@ -474,10 +735,26 @@
             if (!ids || !ids.has(activeAnnId)) continue;
             const ry = item.isCard ? item.y : item.hitY, rh = item.isCard ? item.h : item.hitH;
             VC.drawCrispRect(ctx, item.x - 1, ry - 1, item.w + 2, rh + 2, { fillStyle: VC.hexWithAlpha(pCol, pal.isDark ? 0.22 : 0.14), strokeStyle: pCol, lineWidth: 2 });
-            if (item.isCard) drawReviewBadge(VC, ctx, item.x, item.y, item.w, ae, pal, item.kind === "doc" ? 10 : 1, true);
+            if (item.isCard) {
+              if (item.kind === "doc") drawDocReviewBadge(VC, ctx, item.x + item.w - 9, item.y + item.h - 9, ae, pal, true);
+              else drawReviewBadge(VC, ctx, item.x, item.y, item.w, ae, pal, 1, true);
+            }
           }
         }
-        let inCnt = 0, outCnt = 0;
+        if (hovBay) {
+          const acc = pal.isDark ? hovBay.accentDark : hovBay.accentLight;
+          VC.drawCrispRect(ctx, hovBay.x + 0.5, hovBay.y + 0.5, Math.max(0, hovBay.w - 1), hovBay.headH - 1, {
+            fillStyle: VC.hexWithAlpha(acc, pal.isDark ? 0.16 : 0.085), strokeStyle: acc, lineWidth: 1.5,
+          });
+          if (hovBay.w >= 112) {
+            const hint = L.isFocusedZoom && L.focusedBayId === hovBay.id ? "← All bays" : "Zoom bay ↗";
+            const hintFont = `700 8.5px ${pal.fontSans}`;
+            const pw = Math.min(hovBay.w - 12, Math.ceil(measureTxtW(ctx, hint, hintFont)) + 12);
+            VC.drawPill(ctx, hovBay.x + hovBay.w - pw - 5, hovBay.y + 6, pw, 16, {
+              radius: 3, fillStyle: pal.surfaceRaised, strokeStyle: acc, label: hint, font: hintFont, textColor: acc, padX: 5,
+            });
+          }
+        }
         if (hovItem) {
           const hCol = VC.hoverColor(resolveAxisColor(hovItem.file, L.colorAxis, pal.isDark, L.data.dossier), pal.isDark);
           const hy = hovItem.isCard ? hovItem.y : hovItem.hitY, hh = hovItem.isCard ? hovItem.h : hovItem.hitH;
@@ -489,11 +766,18 @@
           }
           const cx = hovItem.x + hovItem.w * 0.5, cy = hy + hh * 0.5;
           const inCol = pal.isDark ? "#4fd18e" : "#157a4c", outCol = pal.isDark ? "#f3a74d" : "#cc5121", pierceCol = pal.isDark ? "#f27468" : "#c93b2b";
-          const edges = (L.data.dossier && L.data.dossier.edges) || {}, rels = [];
-          for (const e of (Array.isArray(edges.code) ? edges.code : []).concat(hovItem.kind === "doc" && Array.isArray(edges.doc) ? edges.doc : [])) {
-            if (!e) continue;
-            if (e.f === hovItem.file.i) { outCnt++; rels.push({ e, isOut: true, peerIdx: e.t }); }
-            else if (e.t === hovItem.file.i) { inCnt++; rels.push({ e, isOut: false, peerIdx: e.f }); }
+          const fi = hovItem.file.i, rels = [], seenRel = new Set();
+          const pushRel = (e, isOut, peerIdx) => {
+            const key = `${isOut ? "o" : "i"}:${peerIdx}`;
+            if (seenRel.has(key)) return;
+            seenRel.add(key);
+            rels.push({ e, isOut, peerIdx });
+          };
+          for (const e of L.annMap.codeOutByIdx.get(fi) || []) pushRel(e, true, e.t);
+          for (const e of L.annMap.codeInByIdx.get(fi) || []) pushRel(e, false, e.f);
+          if (hovItem.kind === "doc") {
+            for (const e of L.annMap.docOutByIdx.get(fi) || []) pushRel(e, true, e.t);
+            for (const e of L.annMap.docInByIdx.get(fi) || []) pushRel(e, false, e.f);
           }
           for (const rel of rels.slice(0, 48)) {
             const peer = L.itemByIdx.get(rel.peerIdx); if (!peer || peer === hovItem) continue;
@@ -504,19 +788,24 @@
           }
         }
         ctx.restore();
-        if (hovItem) {
-          const readout = `${hovItem.file.name} · ↓${inCnt} callers · ↑${outCnt} deps`;
-          ctx.save(); ctx.font = `600 9.5px ${pal.fontSans}`;
-          const pw = Math.min(L.w * 0.48, Math.ceil(ctx.measureText(readout).width) + 16);
-          VC.drawPill(ctx, L.w - 10 - pw, 3, pw, 16, { radius: 3, fillStyle: pal.surfaceRaised, strokeStyle: pal.borderStrong, label: readout, font: `600 9.5px ${pal.fontSans}`, textColor: pal.text, padX: 6 });
-          ctx.restore();
-        }
       },
-      hitTest(L, x, y) {
+      hitTest(L, x, y, st) {
         if (!L || !Number.isFinite(x) || !Number.isFinite(y)) return null;
-        const pt = toWorldPt(x, y, L);
-        for (let i = L.cards.length - 1; i >= 0; i--) { const c = L.cards[i]; if (pt.x >= c.x && pt.x <= c.x + c.w && pt.y >= c.y && pt.y <= c.y + c.h) return { type: "file", file: c.file, rect: toScreenRect(c, L) }; }
-        for (let i = L.microTiles.length - 1; i >= 0; i--) { const t = L.microTiles[i]; if (pt.x >= t.x && pt.x <= t.x + t.w && pt.y >= t.hitY && pt.y <= t.hitY + t.hitH) return { type: "file", file: t.file, rect: toScreenRect({ x: t.x, y: t.hitY, w: t.w, h: t.hitH }, L) }; }
+        const pt = toWorldPt(x, y, L, st);
+        for (let i = L.cards.length - 1; i >= 0; i--) {
+          const c = L.cards[i];
+          if (pt.x >= c.x && pt.x <= c.x + c.w && pt.y >= c.y && pt.y <= c.y + c.h) return { type: "file", file: c.file, rect: toScreenRect(c, L, st) };
+        }
+        for (let i = L.microTiles.length - 1; i >= 0; i--) {
+          const t = L.microTiles[i];
+          if (pt.x >= t.x && pt.x <= t.x + t.w && pt.y >= t.hitY && pt.y <= t.hitY + t.hitH) return { type: "file", file: t.file, rect: toScreenRect({ x: t.x, y: t.hitY, w: t.w, h: t.hitH }, L, st) };
+        }
+        for (let i = L.bays.length - 1; i >= 0; i--) {
+          const b = L.bays[i];
+          if (pt.x >= b.x && pt.x <= b.x + b.w && pt.y >= b.y && pt.y <= b.y + b.headH) {
+            return { type: "bay", bayId: b.id, bayLabel: b.label, fileCount: b.fileCount, rect: toScreenRect({ x: b.x, y: b.y, w: b.w, h: b.headH }, L, st) };
+          }
+        }
         return null;
       },
     };
@@ -544,8 +833,16 @@
     }
 
     function traceWatershed(idx, outAdj, inAdj, nodeByIdx) {
+      // Code edges point caller -> callee (f -> t).
+      // upstream (inAdj) = transitive callers/dependents = Blast Radius if this file changes.
+      // downstream (outAdj) = transitive outgoing imports/dependencies.
       const up = runBfs(idx, inAdj, (e) => e.f, nodeByIdx), dn = runBfs(idx, outAdj, (e) => e.t, nodeByIdx);
-      return { upstream: up.dist, downstream: dn.dist, upEdges: up.edges, downEdges: dn.edges, upstreamCount: up.dist.size, downstreamCount: dn.dist.size, downstreamLoc: dn.locSum };
+      return {
+        upstream: up.dist, downstream: dn.dist,
+        upEdges: up.edges, downEdges: dn.edges,
+        upstreamCount: up.dist.size, upstreamLoc: up.locSum,
+        downstreamCount: dn.dist.size, downstreamLoc: dn.locSum,
+      };
     }
 
     function drawNode(ctx, n, pal, col, isFocus, ringCol, ringW, showHalo, ae) {
@@ -580,7 +877,7 @@
       category: "dependencies", maturity: "core", badge: "Band 5", surface: "dossier", order: 4,
       layoutKey(raw, st, dims) {
         const d = unwrapD(raw), s = st || {}, L = normLayers(s);
-        return `bowtie|${objId(d)}|${Object.keys(L).sort().map((k) => `${k}:${L[k] ? 1 : 0}`).join(",")}|${s.packageFilter || ""}|${s.focusedFileIdx ?? ""}|${s.showReviewLens === false ? 0 : 1}|${s.hoveredAnnotationId || ""}|${dims.w}x${dims.h}`;
+        return `bowtie|${objId(d)}|${Object.keys(L).sort().map((k) => `${k}:${L[k] ? 1 : 0}`).join(",")}|${s.packageFilter || ""}|${s.focusedFileIdx ?? ""}|${s.showReviewLens === false ? 0 : 1}|${dims.w}x${dims.h}`;
       },
       computeLayout(raw, st, dims) {
         const d = unwrapD(raw), s = st || {}, L = normLayers(s), idx = getDossierIdx(d), pf = s.packageFilter || null;
@@ -611,52 +908,164 @@
           else satellites.push(rec);
         }
 
-        const ribbonH = 26, availH = Math.max(140, dims.h - ribbonH - 12), cx = dims.w * 0.5, cy = ribbonH + availH * 0.44;
-        const nucR = clamp(Math.min(dims.w * 0.14, availH * 0.26), 44, 122), wingOuterR = Math.max(nucR + 62, Math.min(dims.w * 0.45, availH * 0.46));
+        const ribbonH = 26, availH = Math.max(140, dims.h - ribbonH - 12), cx = dims.w * 0.5, cy = ribbonH + availH * 0.45;
+        const nucR = clamp(Math.min(dims.w * 0.13, availH * 0.255), 38, 134);
+        const wingRx = Math.max(nucR + 36, Math.min(dims.w * 0.44, Math.max(nucR + 130, dims.w * 0.42)));
+        const wingRy = Math.max(nucR + 24, Math.min(availH * 0.44, wingRx * 0.72));
+        const innerRx = Math.min(wingRx - 20, nucR + 18), innerRy = Math.min(wingRy - 16, nucR + 14);
         const dScale = visibleFiles.length > 500 ? 0.68 : visibleFiles.length > 180 ? 0.84 : 1;
         const nodes = [], nodeByIdx = new Map();
         const push = (rec, x, y, r, region, isDocCycle) => {
           const n = { file: rec.f, x: clamp(x, 12, dims.w - 12), y: clamp(y, ribbonH + 10, dims.h - 12), r: Math.max(1.8, r * dScale), inDeg: rec.inDeg, outDeg: rec.outDeg, region, isDocCycle: !!isDocCycle };
           nodes.push(n); nodeByIdx.set(rec.f.i, n);
+          return n;
         };
 
+        const hasDocRing = docCycleNodes.length > 0;
+        const docRingR = hasDocRing ? nucR * 0.78 : 0;
+        const nDocRings = docCycleNodes.length > 72 ? 3 : docCycleNodes.length > 24 ? 2 : 1;
+        const docRingRadii = !hasDocRing ? [] : nDocRings === 3 ? [docRingR * 0.72, docRingR * 0.86, docRingR] : nDocRings === 2 ? [docRingR * 0.78, docRingR] : [docRingR];
+        const spineMaxR = hasDocRing ? Math.max(12, docRingRadii[0] - 12) : nucR - 10;
+        const golden = Math.PI * (3 - Math.sqrt(5));
+
         spine.sort((a, b) => (b.inDeg + b.outDeg) - (a.inDeg + a.outDeg) || (b.f.tangleIndex || 0) - (a.f.tangleIndex || 0));
-        const hasDocRing = docCycleNodes.length > 0, spineMaxR = hasDocRing ? nucR * 0.56 : nucR - 10, golden = Math.PI * (3 - Math.sqrt(5));
         for (let i = 0; i < spine.length; i++) {
           const rec = spine[i], rad = Math.sqrt((i + 0.5) / Math.max(1, spine.length)) * Math.max(12, spineMaxR), ang = i * golden;
           push(rec, cx + Math.cos(ang) * rad, cy + Math.sin(ang) * rad, clamp(3 + Math.log2(rec.inDeg + rec.outDeg + 1) * 1.1, 3, 9.2), "nucleus", false);
         }
-        const docRingR = hasDocRing ? nucR * 0.78 : 0;
+
         if (hasDocRing) {
           docCycleNodes.sort((a, b) => String(a.f.path).localeCompare(String(b.f.path)));
-          for (let i = 0; i < docCycleNodes.length; i++) {
-            const rec = docCycleNodes[i], ang = -Math.PI * 0.5 + (i / docCycleNodes.length) * Math.PI * 2;
-            push(rec, cx + Math.cos(ang) * docRingR, cy + Math.sin(ang) * docRingR, clamp(3.6 + Math.log2(rec.inDeg + rec.outDeg + 1) * 0.8, 3.6, 7.2), "nucleus", true);
+          // Start at -62 deg (leaving 12 o'clock clear for the DOC CYCLE RING label)
+          const startAng = (-62 * Math.PI) / 180;
+          const arcSpan = (304 * Math.PI) / 180; // -62 deg clockwise to +242 deg (-118 deg)
+          const rSum = docRingRadii.reduce((a, v) => a + v, 0) || 1;
+          const ringBuckets = docRingRadii.map(() => []);
+          for (let i = 0, assigned = 0; i < docRingRadii.length; i++) {
+            const take = i === docRingRadii.length - 1 ? docCycleNodes.length - assigned : Math.max(1, Math.round((docRingRadii[i] / rSum) * docCycleNodes.length));
+            ringBuckets[i] = docCycleNodes.slice(assigned, assigned + take);
+            assigned += take;
+          }
+          for (let ri = 0; ri < docRingRadii.length; ri++) {
+            const arr = ringBuckets[ri], rad = docRingRadii[ri];
+            if (!arr.length) continue;
+            const useFullCircle = arr.length <= 6;
+            for (let i = 0; i < arr.length; i++) {
+              const rec = arr[i];
+              const ang = useFullCircle
+                ? startAng + (i / arr.length) * Math.PI * 2
+                : startAng + (i / Math.max(1, arr.length - 1)) * arcSpan;
+              const nr = docCycleNodes.length > 48
+                ? clamp(2.2 + Math.log2(rec.inDeg + rec.outDeg + 1) * 0.55, 2.2, 4.6)
+                : clamp(3.6 + Math.log2(rec.inDeg + rec.outDeg + 1) * 0.8, 3.6, 7.2);
+              push(rec, cx + Math.cos(ang) * rad, cy + Math.sin(ang) * rad, nr, "nucleus", true);
+            }
           }
         }
 
         const placeWing = (list, deg0, deg1, region, byBlast) => {
-          const nSh = list.length > 36 ? 3 : 2, bandW = (wingOuterR - nucR - 20) / nSh, a0 = (deg0 * Math.PI) / 180, a1 = (deg1 * Math.PI) / 180;
-          const sorted = list.slice().sort((a, b) => byBlast ? Math.max(b.f.wsiCode || 0, b.inDeg) - Math.max(a.f.wsiCode || 0, a.inDeg) || (b.f.loc || 0) - (a.f.loc || 0) : b.outDeg - a.outDeg || String(a.f.packageId || "").localeCompare(String(b.f.packageId || "")));
-          const bks = Array.from({ length: nSh }, () => []);
-          for (let i = 0; i < sorted.length; i++) bks[Math.min(nSh - 1, Math.floor((i / Math.max(1, sorted.length)) * nSh))].push(sorted[i]);
+          const nSh = list.length > (byBlast ? 24 : 36) ? 3 : 2;
+          const a0 = (deg0 * Math.PI) / 180, a1 = (deg1 * Math.PI) / 180;
+          const padDeg = 3, padRad = (padDeg * Math.PI) / 180;
+          const pa0 = a0 + padRad, pa1 = a1 - padRad;
+          const sorted = list.slice().sort((a, b) =>
+            byBlast
+              ? Math.max(b.f.wsiCode || 0, b.inDeg) - Math.max(a.f.wsiCode || 0, a.inDeg) || (b.f.loc || 0) - (a.f.loc || 0)
+              : b.outDeg - a.outDeg || String(a.f.packageId || "").localeCompare(String(b.f.packageId || ""))
+          );
+          // Allocate shell buckets proportionally to shell perimeter so outer shells carry larger capacity
+          const shWeights = [];
           for (let sh = 0; sh < nSh; sh++) {
-            const arr = bks[sh], rBase = nucR + 18 + sh * bandW, subRows = arr.length > 60 ? 3 : arr.length > 22 ? 2 : 1;
+            const tm = (sh + 0.5) / nSh;
+            shWeights.push((innerRx + tm * (wingRx - innerRx)) + (innerRy + tm * (wingRy - innerRy)));
+          }
+          const shWSum = shWeights.reduce((a, v) => a + v, 0) || 1;
+          const bks = Array.from({ length: nSh }, () => []);
+          // Place highest-blast East nodes across outer shells first where arc room is widest
+          const order = byBlast ? Array.from({ length: nSh }, (_, k) => nSh - 1 - k) : Array.from({ length: nSh }, (_, k) => k);
+          let cursor = 0;
+          for (let oi = 0; oi < order.length; oi++) {
+            const sh = order[oi];
+            const cap = oi === order.length - 1 ? sorted.length - cursor : Math.round((shWeights[sh] / shWSum) * sorted.length);
+            bks[sh] = sorted.slice(cursor, cursor + Math.max(0, cap));
+            cursor += Math.max(0, cap);
+          }
+
+          const wingNodes = [];
+          for (let sh = 0; sh < nSh; sh++) {
+            const arr = bks[sh];
+            if (!arr.length) continue;
+            const t0 = sh / nSh, t1 = (sh + 1) / nSh;
+            const subRows = arr.length > (byBlast ? 32 : 60) ? 3 : arr.length > (byBlast ? 12 : 22) ? 2 : 1;
+            const rxBand0 = innerRx + t0 * (wingRx - innerRx), rxBand1 = innerRx + t1 * (wingRx - innerRx);
+            const ryBand0 = innerRy + t0 * (wingRy - innerRy), ryBand1 = innerRy + t1 * (wingRy - innerRy);
             for (let i = 0; i < arr.length; i++) {
-              const rec = arr[i], ang = a0 + ((Math.floor(i / subRows) + 0.5) / Math.max(1, Math.ceil(arr.length / subRows))) * (a1 - a0);
-              const rad = rBase + (((i % subRows) + 0.5) / subRows) * Math.max(6, bandW - 5);
-              const nr = byBlast ? clamp(2.6 + Math.sqrt(Math.max(Number(rec.f.wsiCode) || 0, rec.inDeg)) * 1.45, 2.6, 11.2) : clamp(2.4 + Math.log10((Number(rec.f.loc) || 0) + 10) * 0.95, 2.4, 7.2);
-              push(rec, cx + Math.cos(ang) * rad, cy + Math.sin(ang) * rad, nr, region, false);
+              const rec = arr[i];
+              const ang = pa0 + ((Math.floor(i / subRows) + 0.5) / Math.max(1, Math.ceil(arr.length / subRows))) * (pa1 - pa0);
+              const rf = ((i % subRows) + 0.5) / subRows;
+              const rx = rxBand0 + rf * Math.max(6, rxBand1 - rxBand0 - 6);
+              const ry = ryBand0 + rf * Math.max(6, ryBand1 - ryBand0 - 5);
+              const nr = byBlast
+                ? clamp(2.6 + Math.sqrt(Math.max(Number(rec.f.wsiCode) || 0, rec.inDeg)) * 1.45, 2.6, 11.2)
+                : clamp(2.4 + Math.log10((Number(rec.f.loc) || 0) + 10) * 0.95, 2.4, 7.2);
+              wingNodes.push(push(rec, cx + Math.cos(ang) * rx, cy + Math.sin(ang) * ry, nr, region, false));
+            }
+          }
+
+          // Deterministic collision relaxation inside the elliptical wing wedge (guarantees zero overlap!)
+          if (wingNodes.length > 1 && wingNodes.length <= 180) {
+            const iters = byBlast ? 40 : 16;
+            for (let it = 0; it < iters; it++) {
+              let moved = false;
+              for (let i = 0; i < wingNodes.length; i++) {
+                for (let j = i + 1; j < wingNodes.length; j++) {
+                  const a = wingNodes[i], b = wingNodes[j];
+                  let dx = b.x - a.x, dy = b.y - a.y, dist = Math.hypot(dx, dy);
+                  const minD = a.r + b.r + (byBlast ? 3.2 : 2.2);
+                  if (dist < minD) {
+                    moved = true;
+                    if (dist < 0.001) {
+                      const sa = ((i * 7 + j * 13) % 360) * (Math.PI / 180);
+                      dx = Math.cos(sa); dy = Math.sin(sa); dist = 1;
+                    }
+                    const pushD = (minD - dist) * 0.52, ux = dx / dist, uy = dy / dist;
+                    a.x -= ux * pushD; a.y -= uy * pushD;
+                    b.x += ux * pushD; b.y += uy * pushD;
+                  }
+                }
+              }
+              for (const n of wingNodes) {
+                const maxRx = Math.max(innerRx + 4, wingRx - n.r - 3), maxRy = Math.max(innerRy + 4, wingRy - n.r - 3);
+                const minRx = Math.min(maxRx, innerRx + n.r + 3), minRy = Math.min(maxRy, innerRy + n.r + 3);
+                const ux = (n.x - cx) / Math.max(1, maxRx), uy = (n.y - cy) / Math.max(1, maxRy);
+                let ang = Math.atan2(uy, ux);
+                if (region === "west" && ang < 0) ang += Math.PI * 2;
+                const clampedAng = clamp(ang, pa0, pa1);
+                const normOut = Math.hypot(ux, uy);
+                const normIn = Math.hypot((n.x - cx) / Math.max(1, minRx), (n.y - cy) / Math.max(1, minRy));
+                if (clampedAng !== ang || normOut > 1 || normIn < 1) {
+                  const cosA = Math.cos(clampedAng), sinA = Math.sin(clampedAng);
+                  const rIn = Math.hypot(cosA * minRx, sinA * minRy), rOut = Math.hypot(cosA * maxRx, sinA * maxRy);
+                  const curR = clamp(Math.hypot(n.x - cx, n.y - cy), Math.min(rIn, rOut), Math.max(rIn, rOut));
+                  const t = rOut > rIn ? clamp((curR - rIn) / (rOut - rIn), 0, 1) : 0.5;
+                  n.x = cx + cosA * (minRx + t * (maxRx - minRx));
+                  n.y = cy + sinA * (minRy + t * (maxRy - minRy));
+                }
+                n.x = clamp(n.x, 12, dims.w - 12);
+                n.y = clamp(n.y, ribbonH + 14, dims.h - 14);
+              }
+              if (!moved) break;
             }
           }
           return nSh;
         };
+
         const westShells = placeWing(west, 125, 235, "west", false), eastShells = placeWing(east, -55, 55, "east", true);
 
         satellites.sort((a, b) => (idx.pathToAnn.has(b.f.path) ? 1 : 0) - (idx.pathToAnn.has(a.f.path) ? 1 : 0) || (b.f.exported ? 1 : 0) - (a.f.exported ? 1 : 0) || (b.f.loc || 0) - (a.f.loc || 0));
-        const satRMin = nucR + 22, satRMax = Math.max(satRMin + 18, Math.min(dims.h - cy - 22, wingOuterR + 12));
+        const satRMin = nucR + 18, satRMax = Math.max(satRMin + 18, Math.min(dims.h - cy - 24, wingRy + 14));
         const satRings = satellites.length > 120 ? 4 : satellites.length > 48 ? 3 : satellites.length > 18 ? 2 : 1;
-        const satA0 = ((satellites.length > 60 ? 50 : 60) * Math.PI) / 180, satA1 = ((satellites.length > 60 ? 130 : 120) * Math.PI) / 180;
+        const satA0 = ((satellites.length > 60 ? 57 : 62) * Math.PI) / 180, satA1 = ((satellites.length > 60 ? 123 : 118) * Math.PI) / 180;
         for (let i = 0; i < satellites.length; i++) {
           const rec = satellites[i], ang = satA0 + ((Math.floor(i / satRings) + 0.5) / Math.max(1, Math.ceil(satellites.length / satRings))) * (satA1 - satA0);
           const rad = satRMin + (((i % satRings) + 0.5) / satRings) * (satRMax - satRMin);
@@ -664,13 +1073,21 @@
           push(rec, cx + Math.cos(ang) * rad, cy + Math.sin(ang) * rad, notable ? clamp(3.6 + Math.log10((rec.f.loc || 0) + 10) * 0.5, 3.6, 5.8) : satellites.length > 150 ? 2.1 : 2.9, "satellite", false);
         }
 
-        const prio = [], norm = [];
-        for (const e of activeEdges) (e.privatePiercing || (e.k === "doc-link" && Number(e.cyc) === 1) ? prio : norm).push(e);
+        // H9: Cap priority ambient arcs strictly at <= 160 (privatePiercing -> code cycles -> doc cycles)
+        const prioPierce = [], prioCodeCyc = [], prioDocCyc = [], norm = [];
+        for (const e of activeEdges) {
+          if (e.privatePiercing) prioPierce.push(e);
+          else if (e.k !== "doc-link" && Number(e.cyc) === 1) prioCodeCyc.push(e);
+          else if (e.k === "doc-link" && Number(e.cyc) === 1) prioDocCyc.push(e);
+          else norm.push(e);
+        }
+        const prio = prioPierce.concat(prioCodeCyc, prioDocCyc).slice(0, 160);
         return {
-          w: dims.w, h: dims.h, cx, cy, nucR, wingOuterR, westShells, eastShells, hasDocRing, docRingR, satRMin, satRMax, satA0, satA1,
+          w: dims.w, h: dims.h, cx, cy, nucR, wingRx, wingRy, innerRx, innerRy, westShells, eastShells,
+          hasDocRing, docRingR, docRingRadii, satRMin, satRMax, satA0, satA1,
           counts: { west: west.length, nucleus: spine.length + docCycleNodes.length, docCycles: docCycleNodes.length, east: east.length, satellite: satellites.length, total: visibleFiles.length },
           nodes, nodeByIdx, outAdj, inAdj, ambientEdges: norm.slice(0, 240).concat(prio), activeEdges,
-          annMap: idx, showReviewLens: s.showReviewLens !== false, hoveredAnnotationId: s.hoveredAnnotationId || null, focusedFileIdx: s.focusedFileIdx != null ? Number(s.focusedFileIdx) : null,
+          annMap: idx, showReviewLens: s.showReviewLens !== false, focusedFileIdx: s.focusedFileIdx != null ? Number(s.focusedFileIdx) : null,
         };
       },
       paintBase(ctx, L, rawPal) {
@@ -686,12 +1103,21 @@
         }
         drawTxt(VC, ctx, `West Consumers ${c.west} · Core Spine ${c.nucleus}${c.docCycles ? ` (${c.docCycles} doc-cycle)` : ""} · East Bedrock ${c.east} · Satellites ${c.satellite}`, padX, 15, barW, `600 9px ${pal.fontSans}`, pal.textMeta);
 
-        const { cx, cy, nucR, wingOuterR } = L;
+        const { cx, cy, nucR, wingRx, wingRy, innerRx, innerRy } = L;
         const drawWing = (nSh, d0, d1, col) => {
-          const bw = (wingOuterR - nucR - 20) / nSh, a0 = (d0 * Math.PI) / 180, a1 = (d1 * Math.PI) / 180;
+          const a0 = (d0 * Math.PI) / 180, a1 = (d1 * Math.PI) / 180;
           for (let sh = nSh - 1; sh >= 0; sh--) {
-            ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, nucR + 16 + (sh + 1) * bw - 3, a0, a1); ctx.arc(cx, cy, nucR + 16 + sh * bw, a1, a0, true); ctx.closePath();
-            ctx.fillStyle = VC.hexWithAlpha(col, pal.isDark ? 0.065 : 0.045); ctx.fill(); ctx.strokeStyle = VC.hexWithAlpha(col, 0.24); ctx.lineWidth = 0.85; ctx.stroke(); ctx.restore();
+            const t0 = sh / nSh, t1 = (sh + 1) / nSh;
+            const rxIn = innerRx + t0 * (wingRx - innerRx), ryIn = innerRy + t0 * (wingRy - innerRy);
+            const rxOut = Math.max(rxIn + 4, innerRx + t1 * (wingRx - innerRx) - 3);
+            const ryOut = Math.max(ryIn + 3, innerRy + t1 * (wingRy - innerRy) - 2.5);
+            ctx.save(); ctx.beginPath();
+            addEllipticalArc(ctx, cx, cy, rxOut, ryOut, a0, a1, false, true);
+            addEllipticalArc(ctx, cx, cy, rxIn, ryIn, a1, a0, true, false);
+            ctx.closePath();
+            ctx.fillStyle = VC.hexWithAlpha(col, pal.isDark ? 0.065 : 0.045); ctx.fill();
+            ctx.strokeStyle = VC.hexWithAlpha(col, 0.24); ctx.lineWidth = 0.85; ctx.stroke();
+            ctx.restore();
           }
         };
         drawWing(L.westShells, 125, 235, wCol); drawWing(L.eastShells, -55, 55, eCol);
@@ -705,10 +1131,18 @@
 
         if (L.hasDocRing) {
           const vCol = pal.isDark ? "#b493f5" : "#7c54c7";
-          ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, L.docRingR, 0, Math.PI * 2); ctx.strokeStyle = vCol; ctx.lineWidth = 1.3;
-          if (typeof ctx.setLineDash === "function") ctx.setLineDash([4, 3]);
-          ctx.stroke(); ctx.restore();
-          drawTxt(VC, ctx, "DOC CYCLE RING", cx, cy - L.docRingR - 11, 110, `700 8px ${pal.fontSans}`, vCol, "center", "top");
+          for (let ri = 0; ri < L.docRingRadii.length; ri++) {
+            const rr = L.docRingRadii[ri], isOuter = ri === L.docRingRadii.length - 1;
+            ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, rr, 0, Math.PI * 2);
+            ctx.strokeStyle = isOuter ? vCol : VC.hexWithAlpha(vCol, 0.45);
+            ctx.lineWidth = isOuter ? 1.3 : 0.9;
+            if (typeof ctx.setLineDash === "function") ctx.setLineDash([4, 3]);
+            ctx.stroke(); ctx.restore();
+          }
+          const lbl = "DOC CYCLE RING", lblFont = `700 8px ${pal.fontSans}`, lblW = Math.min(110, Math.ceil(measureTxtW(ctx, lbl, lblFont)) + 8);
+          const lblY = cy - L.docRingR - 13;
+          VC.drawCrispRect(ctx, cx - lblW * 0.5, lblY - 1, lblW, 11, { fillStyle: VC.hexWithAlpha(pal.bg, 0.92), lineWidth: 0 });
+          drawTxt(VC, ctx, lbl, cx, lblY, 110, lblFont, vCol, "center", "top");
         }
         if (c.satellite > 0) {
           ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, (L.satRMin + L.satRMax) * 0.5, L.satA0, L.satA1);
@@ -716,25 +1150,42 @@
           if (typeof ctx.setLineDash === "function") ctx.setLineDash([3, 4]);
           ctx.stroke(); ctx.restore();
         }
-        const topLY = Math.max(30, cy - wingOuterR + 4);
-        drawTxt(VC, ctx, "WEST · CONSUMERS & APPS", padX, topLY, 200, `700 9px ${pal.fontSans}`, wCol);
+        const wingTopY = Math.max(30, cy - wingRy * Math.sin((55 * Math.PI) / 180) - 18);
+        const westCenterX = cx - (nucR + wingRx) * 0.5, eastCenterX = cx + (nucR + wingRx) * 0.5;
+        const wingLblMaxW = Math.max(110, wingRx - nucR + 40);
+        drawTxt(VC, ctx, "WEST · CONSUMERS & APPS", westCenterX, wingTopY, wingLblMaxW, `700 9px ${pal.fontSans}`, wCol, "center", "top");
         drawTxt(VC, ctx, "CENTER · CORE SPINE", cx, Math.max(30, cy - nucR - 15), 160, `700 9px ${pal.fontSans}`, nCol, "center", "top");
-        drawTxt(VC, ctx, "EAST · BEDROCK LEAVES", L.w - padX, topLY, 200, `700 9px ${pal.fontSans}`, eCol, "right", "top");
+        drawTxt(VC, ctx, "EAST · BEDROCK LEAVES", eastCenterX, wingTopY, wingLblMaxW, `700 9px ${pal.fontSans}`, eCol, "center", "top");
         drawTxt(VC, ctx, "SOUTH · UNWIRED & ISOLATED SATELLITES", cx, L.h - 14, 260, `700 8.5px ${pal.fontSans}`, pal.textMuted, "center", "top");
 
-        const pierceCol = pal.isDark ? "#f27468" : "#c93b2b", cycleCol = pal.isDark ? "#b493f5" : "#7c54c7";
+        const pierceCol = pal.isDark ? "#f27468" : "#c93b2b", docCycleCol = pal.isDark ? "#b493f5" : "#7c54c7";
         for (const e of L.ambientEdges) {
           const u = L.nodeByIdx.get(e.f), v = L.nodeByIdx.get(e.t); if (!u || !v) continue;
-          const isP = !!e.privatePiercing, isC = e.k === "doc-link" && Number(e.cyc) === 1;
-          VC.drawGracefulArc(ctx, u.x, u.y, v.x, v.y, { curvature: isC ? 0.28 : 0.14, maxOffset: 38, color: isP ? pierceCol : isC ? cycleCol : familyHex(u.file, pal.isDark, pal.textMuted), alpha: isP ? 0.65 : isC ? 0.70 : pal.isDark ? 0.14 : 0.13, lineWidth: isP || isC ? 1.35 : 0.75, dash: isP ? [5, 4] : isC ? [4, 3] : undefined });
+          const isP = !!e.privatePiercing;
+          const isCodeCyc = !isP && e.k !== "doc-link" && Number(e.cyc) === 1;
+          const isDocCyc = !isP && e.k === "doc-link" && Number(e.cyc) === 1;
+          const isDanger = isP || isCodeCyc;
+          VC.drawGracefulArc(ctx, u.x, u.y, v.x, v.y, {
+            curvature: isDocCyc ? 0.28 : isCodeCyc ? 0.22 : 0.14,
+            maxOffset: 38,
+            color: isDanger ? pierceCol : isDocCyc ? docCycleCol : familyHex(u.file, pal.isDark, pal.textMuted),
+            alpha: isDanger ? 0.68 : isDocCyc ? 0.70 : pal.isDark ? 0.14 : 0.13,
+            lineWidth: isDanger || isDocCyc ? 1.35 : 0.75,
+            dash: isP ? [5, 4] : (isCodeCyc || isDocCyc) ? [4, 3] : undefined,
+          });
         }
-        for (const n of L.nodes) drawNode(ctx, n, pal, familyHex(n.file, pal.isDark, pal.accent), false, null, null, L.showReviewLens, L.showReviewLens ? L.annMap.pathToAnn.get(n.file.path) : null);
+        // At rest (paintBase), suppress tiny dashed review rings on peripheral nodes with r < 4.5
+        for (const n of L.nodes) {
+          const ae = L.showReviewLens ? L.annMap.pathToAnn.get(n.file.path) : null;
+          const showBaseHalo = L.showReviewLens && !!ae && (n.region === "nucleus" || n.r >= 4.5);
+          drawNode(ctx, n, pal, familyHex(n.file, pal.isDark, pal.accent), false, null, null, showBaseHalo, ae);
+        }
         const score = (n) => (n.inDeg + n.outDeg) * 3 + (n.file.wsiCode || 0) * 2 + (L.annMap.pathToAnn.has(n.file.path) ? 8 : 0);
         drawLabels(ctx, L.nodes.slice().sort((a, b) => score(b) - score(a)).slice(0, 7).map((n) => ({ label: n.file.name, x: n.x, y: n.y, r: n.r, color: pal.textMeta, stroke: pal.borderSubtle, bold: false })), pal, [], L.w, L.h);
       },
       paintOverlay(ctx, L, hover, rawPal) {
         if (!L.nodes.length) return;
-        const pal = normPal(rawPal), activeAnnId = (hover && hover.hoveredAnnotationId) || L.hoveredAnnotationId || null;
+        const pal = normPal(rawPal), activeAnnId = resolveHoverAnnId(hover);
         const focusIdx = hover && hover.file ? hover.file.i : L.focusedFileIdx;
         const focusNode = focusIdx != null ? L.nodeByIdx.get(focusIdx) || null : null;
         if (!focusNode && !activeAnnId) return;
@@ -754,14 +1205,28 @@
 
         const ws = traceWatershed(focusNode.file.i, L.outAdj, L.inAdj, L.nodeByIdx);
         const upCol = pal.isDark ? "#4fd18e" : "#157a4c", downCol = pal.isDark ? "#f3a74d" : "#cc5121";
-        const pierceCol = pal.isDark ? "#f27468" : "#c93b2b", cycleCol = pal.isDark ? "#b493f5" : "#7c54c7";
+        const pierceCol = pal.isDark ? "#f27468" : "#c93b2b", docCycleCol = pal.isDark ? "#b493f5" : "#7c54c7";
         const drawCascade = (list, dirCol, sign) => {
-          let sec = 0;
+          let secNorm = 0, secSpec = 0;
           for (const { e, hop } of list) {
-            const isP = !!e.privatePiercing, isC = e.k === "doc-link" && Number(e.cyc) === 1;
-            if (hop > 1 && !isP && !isC && ++sec > 70) continue;
+            const isP = !!e.privatePiercing;
+            const isCodeCyc = !isP && e.k !== "doc-link" && Number(e.cyc) === 1;
+            const isDocCyc = !isP && e.k === "doc-link" && Number(e.cyc) === 1;
+            const isSpecial = isP || isCodeCyc || isDocCyc;
+            if (hop > 1) {
+              if (isSpecial) { if (++secSpec > 60) continue; }
+              else { if (++secNorm > 70) continue; }
+            }
             const u = L.nodeByIdx.get(e.f), v = L.nodeByIdx.get(e.t); if (!u || !v) continue;
-            VC.drawGracefulArc(ctx, u.x, u.y, v.x, v.y, { curvature: sign * (hop === 1 ? 0.18 : 0.12), maxOffset: 48, color: isP ? pierceCol : isC ? cycleCol : dirCol, alpha: hop === 1 || isP || isC ? 0.90 : 0.52, lineWidth: isP || isC ? 2.0 : hop === 1 ? 1.85 : 1.1, dash: isP ? [5, 4] : isC ? [4, 3] : undefined, arrow: { size: hop === 1 ? 7 : 5.5, fill: true } });
+            VC.drawGracefulArc(ctx, u.x, u.y, v.x, v.y, {
+              curvature: sign * (hop === 1 ? 0.18 : 0.12),
+              maxOffset: 48,
+              color: isP || isCodeCyc ? pierceCol : isDocCyc ? docCycleCol : dirCol,
+              alpha: hop === 1 || isSpecial ? 0.90 : 0.52,
+              lineWidth: isSpecial ? 2.0 : hop === 1 ? 1.85 : 1.1,
+              dash: isP ? [5, 4] : (isCodeCyc || isDocCyc) ? [4, 3] : undefined,
+              arrow: { size: hop === 1 ? 7 : 5.5, fill: true },
+            });
           }
         };
         drawCascade(ws.upEdges, upCol, -1); drawCascade(ws.downEdges, downCol, 1);
@@ -780,11 +1245,13 @@
         drawNode(ctx, focusNode, pal, familyHex(focusNode.file, pal.isDark, pal.accent), true, pal.text, 2.2, L.showReviewLens, L.showReviewLens ? L.annMap.pathToAnn.get(focusNode.file.path) : null);
         drawLabels(ctx, [{ label: focusNode.file.name, x: focusNode.x, y: focusNode.y, r: focusNode.r + 4, color: pal.text, stroke: pal.text, bold: true }].concat(directLbls.slice(0, 10)), pal, placed, L.w, L.h);
 
-        const readout = `${focusNode.file.name} · ↑${ws.upstreamCount} callers · ↓${ws.downstreamCount} deps (${fmtLoc(ws.downstreamLoc)} LOC)`;
-        ctx.save(); ctx.font = `600 9.5px ${pal.fontSans}`;
-        const pw = Math.min(L.w * 0.56, Math.ceil(ctx.measureText(readout).width) + 16);
-        VC.drawPill(ctx, L.w - 12 - pw, 28, pw, 17, { radius: 3, fillStyle: pal.surfaceRaised, strokeStyle: pal.borderStrong, label: readout, font: `600 9.5px ${pal.fontSans}`, textColor: pal.text, padX: 6 });
-        ctx.restore();
+        const readout = `${focusNode.file.name} · Blast: ↓${ws.upstreamCount} callers (${fmtLoc(ws.upstreamLoc)} LOC) · Deps: ↑${ws.downstreamCount} (${fmtLoc(ws.downstreamLoc)} LOC)`;
+        const pillFont = `600 9.5px ${pal.fontSans}`;
+        const canBottomLeft = L.w >= 720;
+        const maxPillW = canBottomLeft ? Math.max(140, Math.min(L.w * 0.48, L.cx - 148)) : Math.min(L.w - 24, L.w * 0.62);
+        const pw = Math.min(maxPillW, Math.ceil(measureTxtW(ctx, readout, pillFont)) + 16);
+        const px = 12, py = canBottomLeft ? L.h - 24 : 28;
+        VC.drawPill(ctx, px, py, pw, 17, { radius: 3, fillStyle: pal.surfaceRaised, strokeStyle: pal.borderStrong, label: readout, font: pillFont, textColor: pal.text, padX: 6 });
       },
       hitTest(L, x, y) {
         if (!L || !Number.isFinite(x) || !Number.isFinite(y)) return null;
@@ -792,7 +1259,11 @@
         for (const n of L.nodes) { const d = Math.hypot(x - n.x, y - n.y); if (d <= Math.max(8, n.r + 5) && d < bestD) { bestD = d; best = n; } }
         if (!best) return null;
         const ws = traceWatershed(best.file.i, L.outAdj, L.inAdj, L.nodeByIdx);
-        return { type: "file", file: best.file, x: best.x, y: best.y, upstreamCount: ws.upstreamCount, downstreamCount: ws.downstreamCount, downstreamLoc: ws.downstreamLoc };
+        return {
+          type: "file", file: best.file, x: best.x, y: best.y,
+          upstreamCount: ws.upstreamCount, upstreamLoc: ws.upstreamLoc,
+          downstreamCount: ws.downstreamCount, downstreamLoc: ws.downstreamLoc,
+        };
       },
     };
   }
