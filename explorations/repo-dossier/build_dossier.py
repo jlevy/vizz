@@ -11,27 +11,29 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
+
+from vizz.atomic_write import write_text_atomic
+from vizz.build_atlas import (
+    WEB_DIR,
+    build_embedded_font_css,
+    discover_fonts_dir,
+    escape_json_script,
+    load_atlas_css,
+)
 
 # Allow running directly as `python explorations/repo-dossier/build_dossier.py ...`
 _HERE = Path(__file__).resolve().parent
-if str(_HERE) not in sys.path:
-    sys.path.insert(0, str(_HERE))
-
-from extract_dossier import extract_dossier  # noqa: E402
-
-from vizz._assets import web_dir  # noqa: E402
-from vizz.atomic_write import write_text_atomic  # noqa: E402
-from vizz.build_atlas import build_embedded_font_css, discover_fonts_dir  # noqa: E402
-
-WEB_KIT_CSS_LAYERS: tuple[str, ...] = (
-    "styles/tokens.css",
-    "styles/layout.css",
-    "styles/components.css",
-)
+try:
+    from extract_dossier import extract_dossier
+except ImportError:
+    if str(_HERE) not in sys.path:
+        sys.path.insert(0, str(_HERE))
+    from extract_dossier import extract_dossier
 
 WEB_KIT_SCRIPTS: tuple[str, ...] = (
     "vizdoc.js",
@@ -44,20 +46,14 @@ WEB_KIT_SCRIPTS: tuple[str, ...] = (
 )
 
 
-def _escape_script_json(payload: dict[str, Any]) -> str:
-    """Serialize JSON safely for inline ``<script>`` embedding (preventing ``</script>`` breaks)."""
-    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    return raw.replace("</", "<\\/").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
-
-
 def _safe_inline_script(source: str) -> str:
     """Guard literal closing script tags inside inlined JS source files."""
-    return source.replace("</script>", "<\\/script>").replace("</SCRIPT>", "<\\/SCRIPT>")
+    return re.sub(r"</(script)", r"<\/\1", source, flags=re.IGNORECASE)
 
 
 def _safe_inline_style(source: str) -> str:
     """Guard literal closing style tags inside inlined CSS files."""
-    return source.replace("</style>", "<\\/style>").replace("</STYLE>", "<\\/STYLE>")
+    return re.sub(r"</(style)", r"<\/\1", source, flags=re.IGNORECASE)
 
 
 def render_dossier_html(
@@ -66,14 +62,12 @@ def render_dossier_html(
     fonts_dir: Path | None = None,
 ) -> str:
     """Assemble the standalone offline One-Page Repository Orientation Dossier HTML."""
-    assets = web_dir()
     css_parts: list[str] = []
     resolved_fonts = discover_fonts_dir(fonts_dir)
     embedded_fonts = build_embedded_font_css(resolved_fonts)
     if embedded_fonts:
         css_parts.append("/* === embedded metabrowser/kpress webfonts === */\n" + embedded_fonts)
-    for rel in WEB_KIT_CSS_LAYERS:
-        css_parts.append(f"/* === {rel} === */\n" + (assets / rel).read_text(encoding="utf-8"))
+    css_parts.append("/* === @vizz/web-kit layered CSS === */\n" + load_atlas_css(WEB_DIR))
     css_parts.append(
         "/* === dossier.css === */\n" + (_HERE / "dossier.css").read_text(encoding="utf-8")
     )
@@ -81,7 +75,7 @@ def render_dossier_html(
 
     js_parts: list[str] = []
     for rel in WEB_KIT_SCRIPTS:
-        js_parts.append(f"/* === {rel} === */\n" + (assets / rel).read_text(encoding="utf-8"))
+        js_parts.append(f"/* === {rel} === */\n" + (WEB_DIR / rel).read_text(encoding="utf-8"))
     for local_js in (
         "dossier_plates_arch.js",
         "dossier_plates_code.js",
@@ -93,13 +87,16 @@ def render_dossier_html(
         )
     combined_js = _safe_inline_script("\n\n;\n".join(js_parts))
 
-    repo_info = dossier.get("repo") or {}
+    repo_raw = dossier.get("repo")
+    repo_info: dict[str, Any] = (
+        cast("dict[str, Any]", repo_raw) if isinstance(repo_raw, dict) else {}
+    )
     repo_label = str(repo_info.get("fullName") or repo_info.get("name") or "Repository")
     head_sha = str(repo_info.get("headSha") or "")
     title_suffix = f" ({head_sha})" if head_sha else ""
     page_title = html.escape(f"{repo_label}{title_suffix} · Repository Orientation Dossier")
 
-    json_blob = _escape_script_json(dossier)
+    json_blob = escape_json_script(json.dumps(dossier, ensure_ascii=False, separators=(",", ":")))
 
     return f"""<!DOCTYPE html>
 <html lang="en" data-theme="light">
@@ -209,7 +206,10 @@ def build_dossier_html(
 ) -> dict[str, Any]:
     """Extract (or load) a ``vizz.dossier/1`` payload and emit standalone HTML."""
     if dossier_json_path is not None:
-        dossier = json.loads(dossier_json_path.read_text(encoding="utf-8"))
+        loaded: Any = json.loads(dossier_json_path.read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict):
+            raise TypeError(f"Expected JSON object in {dossier_json_path}")
+        dossier: dict[str, Any] = cast("dict[str, Any]", loaded)
     else:
         dossier = extract_dossier(
             repo_root,
@@ -276,7 +276,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         fonts_dir=resolved_fonts,
     )
     size_kib = args.out.resolve().stat().st_size / 1024.0
-    kpis = dossier.get("kpis") or {}
+    kpis_raw = dossier.get("kpis")
+    kpis: dict[str, Any] = cast("dict[str, Any]", kpis_raw) if isinstance(kpis_raw, dict) else {}
     font_note = "embedded KPress fonts" if resolved_fonts else "system font fallback"
     print(
         f"Dossier built: {args.out} ({size_kib:.1f} KiB, {font_note}, "

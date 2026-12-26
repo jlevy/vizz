@@ -336,8 +336,21 @@
     const tickStride = Math.max(1, Math.ceil(N / Math.max(4, Math.floor(rw / 86))));
     ctx.font = `600 9.5px ${fontMono}`;
     ctx.fillStyle = textMuted;
-    ctx.textAlign = "center";
     ctx.textBaseline = "top";
+    const tickY = ry + rh + prBandH + 6;
+    const hasFinalTick = N > 1 && Boolean(labels[N - 1]);
+    const finalLabel = hasFinalTick ? String(labels[N - 1]) : "";
+    const finalW = hasFinalTick ? ctx.measureText(finalLabel).width : 0;
+    const finalLeftX = hasFinalTick ? xs[N - 1] - finalW : Infinity;
+    let lastLabelRightX = -Infinity;
+    let drewFinalTick = false;
+
+    const tickBounds = (tx, w, align) => {
+      if (align === "left") return { left: tx, right: tx + w };
+      if (align === "right") return { left: tx - w, right: tx };
+      return { left: tx - w * 0.5, right: tx + w * 0.5 };
+    };
+
     for (let t = 0; t < N; t += tickStride) {
       const tx = xs[t];
       ctx.beginPath();
@@ -345,13 +358,25 @@
       ctx.lineTo(tx, ry + rh + (hasPrBars ? prBandH : 0));
       ctx.stroke();
       if (labels[t]) {
-        ctx.fillText(labels[t], tx, ry + rh + prBandH + 6);
+        const lbl = String(labels[t]);
+        const isLast = N > 1 && t === N - 1;
+        const align = isLast ? "right" : (N > 1 && t === 0 ? "left" : "center");
+        const w = ctx.measureText(lbl).width;
+        const bounds = tickBounds(tx, w, align);
+        const collidesPrev = bounds.left < lastLabelRightX + 10;
+        const collidesFinal = !isLast && t > 0 && hasFinalTick && bounds.right > finalLeftX - 12;
+        if (!collidesPrev && !collidesFinal) {
+          ctx.textAlign = align;
+          ctx.fillText(lbl, tx, tickY);
+          lastLabelRightX = bounds.right;
+          if (isLast) drewFinalTick = true;
+        }
       }
     }
-    // Always label last point if well separated
-    if ((N - 1) % tickStride >= Math.ceil(tickStride * 0.45) && labels[N - 1]) {
+    // Always label last point cleanly when separated from previously drawn ticks
+    if (hasFinalTick && !drewFinalTick && finalLeftX >= lastLabelRightX + 10) {
       ctx.textAlign = "right";
-      ctx.fillText(labels[N - 1], xs[N - 1], ry + rh + prBandH + 6);
+      ctx.fillText(finalLabel, xs[N - 1], tickY);
     }
 
     // 2. Smooth ThemeRiver Streams!
