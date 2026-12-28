@@ -317,6 +317,11 @@ function makeSyntheticDossier({ withOverlay = true, injectXss = false } = {}) {
       monoliths: [{ path: "typescript/src/viz.js", physicalLoc: 1410 }],
       summaryCounts: { unwiredExports: 1, privatePiercings: 1, monoliths: 1 },
     },
+    annotations: [
+      { id: "ann-sidekick", scope: "seam", targets: ["plugins/host/sidekick.py", "python/src/core/serve.py"], packages: ["host-plugin", "python"], lineRange: [2, 3], posture: "boundary-friction", provenance: withOverlay ? "curated" : "measured", title: `Private piercing ${xssStr}`.trim(), observation: "sidekick.py calls private `serve._private_open`.", whyItMatters: "Extract a small public safe_fs seam.", evidence: "AST: _private_open" },
+      { id: "ann-unwired", scope: "file", targets: ["typescript/src/plate_registry.js"], packages: ["typescript"], lineRange: [1, 20], posture: "possible-accidental", provenance: withOverlay ? "curated" : "heuristic", title: "Unwired registry", observation: "0 shipping runtime callers.", whyItMatters: "Speculative surface area.", evidence: "0 shipping callers" },
+      { id: "ann-essential", scope: "file", targets: ["typescript/src/viz.js"], packages: ["typescript"], lineRange: [1, 30], posture: "essential-core", provenance: "curated", title: "Essential rendering engine", observation: "Hard domain rendering complexity.", whyItMatters: "Size reflects genuine domain constraints.", evidence: "1,410 LOC · bedrock leaf" },
+    ],
     diagnostics: [
       { id: "private-piercing-1", severity: "high", category: "boundary-integrity", title: `Private import ${xssStr}`.trim(), detail: "sidekick.py pierces serve._private_open", files: ["plugins/host/sidekick.py"], provenance: "measured" },
       { id: "unwired-plate_registry", severity: "warn", category: "overengineering", title: "Unwired export: plate_registry.js", detail: "0 runtime callers", files: ["typescript/src/plate_registry.js"], provenance: "heuristic" },
@@ -354,16 +359,16 @@ function makeSyntheticDossier({ withOverlay = true, injectXss = false } = {}) {
 
 // ── 1. dossier_plates.js Contract Tests ───────────────────────────────────
 
-test("dossier_plates: registerDossierPlates validates arguments and registers all 3 plates", () => {
+test("dossier_plates: registerDossierPlates validates arguments and registers all 4 Layer-3 plates", () => {
   assert.throws(() => DossierPlates.registerDossierPlates(null), TypeError);
   const reg = PlateRegistry.createPlateRegistry();
   const registered = DossierPlates.registerDossierPlates(reg, { VizCanvas, VizDoc });
-  assert.equal(registered.length, 3);
+  assert.equal(registered.length, 4);
   assert.deepEqual(
     registered.map((p) => p.id),
-    ["arch_blueprint", "anatomy_treemap", "dep_explorer"]
+    ["arch_blueprint", "complexity_terrain", "mnemonic_wall", "bowtie_loom"]
   );
-  for (const id of ["arch_blueprint", "anatomy_treemap", "dep_explorer"]) {
+  for (const id of ["arch_blueprint", "complexity_terrain", "mnemonic_wall", "bowtie_loom"]) {
     const def = reg.get(id);
     assert.ok(def, `missing plate ${id}`);
     assert.equal(typeof def.computeLayout, "function");
@@ -373,86 +378,100 @@ test("dossier_plates: registerDossierPlates validates arguments and registers al
   }
 });
 
-test("dossier_plates: resolveFileColor returns valid hex colors across all 6 lenses in Light & Dark modes", () => {
+test("dossier_plates: resolveFileColor returns valid hex colors across all axes in Light & Dark modes", () => {
   const dossier = makeSyntheticDossier({ withOverlay: true });
-  const lenses = ["family", "complexity", "maturity", "role", "coupling", "recency"];
-  for (const lens of lenses) {
+  const axes = ["family", "role", "coupling", "recency", "maturity"];
+  for (const axis of axes) {
     for (const isDark of [false, true]) {
       for (const f of dossier.files) {
-        const col = DossierPlates.resolveFileColor(f, lens, isDark, dossier);
-        assert.match(col, /^#[0-9a-fA-F]{6}$/, `bad color ${col} for lens=${lens} isDark=${isDark}`);
+        const col = DossierPlates.resolveFileColor(f, axis, isDark, dossier);
+        assert.match(col, /^#[0-9a-fA-F]{6}$/, `bad color ${col} for axis=${axis} isDark=${isDark}`);
       }
     }
   }
 });
 
-test("dossier_plates: all 3 plates layout, paintBase, paintOverlay, and hitTest cleanly (with overlay & overlay: null)", () => {
+test("dossier_plates: all 4 plates layout, paintBase, paintOverlay, and hitTest cleanly (with overlay & overlay: null)", () => {
   const reg = PlateRegistry.createPlateRegistry();
   DossierPlates.registerDossierPlates(reg, { VizCanvas, VizDoc });
-  const dims = { w: 920, h: 520, dpr: 2 };
+  const dims = { w: 960, h: 520, dpr: 2 };
   const palettes = [AtlasShell.DEFAULT_PALETTES.light, AtlasShell.DEFAULT_PALETTES.dark];
 
   for (const withOverlay of [true, false]) {
     const dossier = makeSyntheticDossier({ withOverlay });
 
-    // Plate 1: arch_blueprint
+    // Plate 1: arch_blueprint (proportional enclosures + Review Lens pins)
     const archRenderer = PlateRegistry.createPlateRenderer(reg.get("arch_blueprint"), { surfaceFactory: createMockSurface });
     for (const pal of palettes) {
       const ctx = createMockCtx();
-      const res = archRenderer.render(ctx, dossier, { selectedPackageId: "python" }, dims, pal, null);
+      const res = archRenderer.render(ctx, dossier, { selectedPackageId: "python", showReviewLens: true }, dims, pal, null);
       assert.ok(res && res.layout.cards.length >= dossier.packages.length);
       assert.equal(ctx.getSaveDepth(), 0);
       assert.ok(ctx.ops.length > 0);
       const c0 = res.layout.cards[0];
       const pkgHit = archRenderer.hitTest(c0.x + c0.w * 0.5, c0.y + c0.h * 0.5);
-      assert.equal(pkgHit.type, "package");
-      assert.equal(pkgHit.pkg.id, c0.pkg.id);
+      assert.ok(pkgHit && (pkgHit.type === "package" || pkgHit.type === "annotation"));
       const ctxOv = createMockCtx();
-      archRenderer.render(ctxOv, dossier, { selectedPackageId: "python" }, dims, pal, pkgHit);
+      archRenderer.render(ctxOv, dossier, { selectedPackageId: "python", showReviewLens: true }, dims, pal, pkgHit);
       assert.equal(ctxOv.getSaveDepth(), 0);
-      if (res.layout.seams.length) {
-        const s0 = res.layout.seams[0];
-        const seamHit = archRenderer.hitTest(s0.midX, s0.labelY);
-        assert.ok(seamHit && (seamHit.type === "seam" || seamHit.type === "package"));
-        const ctxSeam = createMockCtx();
-        archRenderer.render(ctxSeam, dossier, {}, dims, pal, { type: "seam", seam: s0.seam, x: s0.midX, y: s0.labelY });
-        assert.equal(ctxSeam.getSaveDepth(), 0);
-      }
+      // Review Lens Off renders cleanly too
+      const ctxNoLens = createMockCtx();
+      archRenderer.render(ctxNoLens, dossier, { showReviewLens: false }, dims, pal, null);
+      assert.equal(ctxNoLens.getSaveDepth(), 0);
     }
 
-    // Plate 2: anatomy_treemap (including harness/fixture toggle & contentCache)
-    const anatRenderer = PlateRegistry.createPlateRenderer(reg.get("anatomy_treemap"), { surfaceFactory: createMockSurface });
+    // Plate 2: complexity_terrain (KDE Marching-Squares + uneven spatial annotation halos)
+    const terRenderer = PlateRegistry.createPlateRenderer(reg.get("complexity_terrain"), { surfaceFactory: createMockSurface });
+    for (const pal of palettes) {
+      const ctx = createMockCtx();
+      const res = terRenderer.render(ctx, dossier, { showReviewLens: true, includeAllRoles: false }, dims, pal, null);
+      assert.ok(res && res.layout.pts.length >= 4);
+      assert.equal(ctx.getSaveDepth(), 0);
+      const pt0 = res.layout.pts[0];
+      const ptHit = terRenderer.hitTest(pt0.x, pt0.y);
+      assert.equal(ptHit.type, "file");
+      assert.equal(ptHit.file.i, pt0.f.i);
+      const ctxOv = createMockCtx();
+      terRenderer.render(ctxOv, dossier, { showReviewLens: true, hoveredAnnotationId: "ann-unwired" }, dims, pal, ptHit);
+      assert.equal(ctxOv.getSaveDepth(), 0);
+    }
+
+    // Plate 3: mnemonic_wall (Object-Mnemonic Contact Sheet + Vector Zoom + harness/fixture toggles)
+    const wallRenderer = PlateRegistry.createPlateRenderer(reg.get("mnemonic_wall"), { surfaceFactory: createMockSurface });
     const cacheMap = new Map([["typescript/src/viz.js", "export function renderPlate() { return 1; }\n"]]);
     const budget = VizDoc.createSurfaceBudget();
-    const resNoHarness = anatRenderer.render(createMockCtx(), { dossier, contentCache: cacheMap, vizDocBudget: budget }, { lens: "complexity", includeHarness: false, includeFixtures: false }, dims, palettes[0], null);
-    assert.ok(resNoHarness.layout.tiles.every((t) => t.file.role !== "generated-harness" && t.file.role !== "fixture"));
-    const ctxAnat = createMockCtx();
-    const resAll = anatRenderer.render(ctxAnat, { dossier, contentCache: cacheMap, vizDocBudget: budget }, { lens: "family", includeHarness: true, includeFixtures: true }, dims, palettes[1], null);
-    assert.equal(resAll.layout.tiles.length, dossier.files.length);
-    assert.equal(ctxAnat.getSaveDepth(), 0);
-    const t0 = resAll.layout.tiles[0];
-    const tileHit = anatRenderer.hitTest(t0.x + t0.w * 0.5, t0.y + t0.h * 0.5);
-    assert.equal(tileHit.type, "file");
-    assert.equal(tileHit.file.i, t0.file.i);
-    const ctxTileOv = createMockCtx();
-    anatRenderer.render(ctxTileOv, { dossier, contentCache: cacheMap, vizDocBudget: budget }, { lens: "family", includeHarness: true, includeFixtures: true }, dims, palettes[0], tileHit);
-    assert.equal(ctxTileOv.getSaveDepth(), 0);
+    const resNoHarness = wallRenderer.render(createMockCtx(), { dossier, contentCache: cacheMap, vizDocBudget: budget }, { colorAxis: "family", lodMode: "retina", viewZoom: 1, includeHarness: false, includeFixtures: false, showReviewLens: true }, dims, palettes[0], null);
+    assert.ok(resNoHarness.layout.cards.every((c) => c.file.role !== "generated-harness" && c.file.role !== "fixture"));
+    const ctxWall = createMockCtx();
+    const resAll = wallRenderer.render(ctxWall, { dossier, contentCache: cacheMap, vizDocBudget: budget }, { colorAxis: "role", lodMode: "ultra", viewZoom: 1.5, panX: -20, panY: -10, includeHarness: true, includeFixtures: true, showReviewLens: true }, dims, palettes[1], null);
+    assert.equal(resAll.layout.cards.length + resAll.layout.microTiles.length, dossier.files.length);
+    assert.equal(ctxWall.getSaveDepth(), 0);
+    const card0 = resNoHarness.layout.cards[0];
+    wallRenderer.render(createMockCtx(), { dossier, contentCache: cacheMap, vizDocBudget: budget }, { colorAxis: "family", viewZoom: 1, panX: 0, panY: 0, includeHarness: false, includeFixtures: false }, dims, palettes[0], null);
+    const cardHit = wallRenderer.hitTest(card0.x + card0.w * 0.5, card0.y + card0.h * 0.5);
+    assert.equal(cardHit.type, "file");
+    const ctxWallOv = createMockCtx();
+    wallRenderer.render(ctxWallOv, { dossier, contentCache: cacheMap, vizDocBudget: budget }, { colorAxis: "family", viewZoom: 1, includeHarness: false, includeFixtures: false }, dims, palettes[0], cardHit);
+    assert.equal(ctxWallOv.getSaveDepth(), 0);
 
-    // Plate 3: dep_explorer (code-only vs doc-link toggle + ego focus)
-    const depRenderer = PlateRegistry.createPlateRenderer(reg.get("dep_explorer"), { surfaceFactory: createMockSurface });
-    const resCodeOnly = depRenderer.render(createMockCtx(), dossier, { layers: { "static-import": true, "cjs-facade": true, "browser-global": true, "build-seam": true, "doc-link": false } }, dims, palettes[0], null);
-    assert.equal(resCodeOnly.layout.edges.some((x) => x.e.k === "doc-link"), false);
-    const ctxDeps = createMockCtx();
-    const resWithDocs = depRenderer.render(ctxDeps, dossier, { layers: { "static-import": true, "cjs-facade": true, "browser-global": true, "build-seam": true, "doc-link": true }, focusedFileIdx: 1 }, dims, palettes[1], null);
-    assert.equal(resWithDocs.layout.edges.some((x) => x.e.k === "doc-link"), true);
-    assert.equal(ctxDeps.getSaveDepth(), 0);
-    const n0 = resWithDocs.layout.nodes[0];
-    const nodeHit = depRenderer.hitTest(n0.x + n0.w * 0.5, n0.y + n0.h * 0.5);
-    assert.equal(nodeHit.type, "file");
-    assert.equal(nodeHit.file.i, n0.file.i);
-    const ctxDepOv = createMockCtx();
-    depRenderer.render(ctxDepOv, dossier, { layers: { "static-import": true, "doc-link": true } }, dims, palettes[0], nodeHit);
-    assert.equal(ctxDepOv.getSaveDepth(), 0);
+    // Plate 4: bowtie_loom (Bow-Tie Gravity Well + Doc-Link Cycle Bloom + Multi-Hop Watersheds)
+    const bowRenderer = PlateRegistry.createPlateRenderer(reg.get("bowtie_loom"), { surfaceFactory: createMockSurface });
+    const resCodeOnly = bowRenderer.render(createMockCtx(), dossier, { layers: { "static-import": true, "cjs-facade": true, "browser-global": true, "build-seam": true, "doc-link": false }, showReviewLens: true }, dims, palettes[0], null);
+    assert.equal(resCodeOnly.layout.activeEdges.some((e) => e.k === "doc-link"), false);
+    assert.equal(resCodeOnly.layout.hasDocRing, false);
+    const ctxBow = createMockCtx();
+    const resWithDocs = bowRenderer.render(ctxBow, dossier, { layers: { "static-import": true, "cjs-facade": true, "browser-global": true, "build-seam": true, "doc-link": true }, focusedFileIdx: 1, showReviewLens: true }, dims, palettes[1], null);
+    assert.equal(resWithDocs.layout.activeEdges.some((e) => e.k === "doc-link"), true);
+    assert.equal(resWithDocs.layout.hasDocRing, true);
+    assert.equal(ctxBow.getSaveDepth(), 0);
+    const bn0 = resWithDocs.layout.nodes[0];
+    const bowHit = bowRenderer.hitTest(bn0.x, bn0.y);
+    assert.equal(bowHit.type, "file");
+    assert.equal(typeof bowHit.upstreamCount, "number");
+    assert.equal(typeof bowHit.downstreamCount, "number");
+    const ctxBowOv = createMockCtx();
+    bowRenderer.render(ctxBowOv, dossier, { layers: { "static-import": true, "doc-link": true } }, dims, palettes[0], bowHit);
+    assert.equal(ctxBowOv.getSaveDepth(), 0);
   }
 });
 
