@@ -95,6 +95,7 @@ function createMockElement(tag, id, doc) {
     scrollTop: 0,
     style: {},
     children,
+    parentNode: null,
     classList: {
       add(...cs) { cs.forEach((c) => classes.add(c)); },
       remove(...cs) { cs.forEach((c) => classes.delete(c)); },
@@ -125,7 +126,12 @@ function createMockElement(tag, id, doc) {
     set textContent(v) { text = String(v == null ? "" : v); },
     setAttribute(k, v) { attrs.set(k, String(v)); },
     getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
-    appendChild(child) { children.push(child); return child; },
+    appendChild(child) { child.parentNode = el; children.push(child); return child; },
+    contains(node) {
+      if (node === el) return true;
+      for (const c of children) if (c && typeof c.contains === "function" && c.contains(node)) return true;
+      return false;
+    },
     addEventListener(ev, fn) {
       if (!listeners.has(ev)) listeners.set(ev, []);
       listeners.get(ev).push(fn);
@@ -152,8 +158,13 @@ function createMockElement(tag, id, doc) {
 
 function createFakeDom() {
   const docListeners = new Map();
+  const winListeners = new Map();
+  const countMap = (m) => Array.from(m.values()).reduce((a, arr) => a + arr.length, 0);
   const doc = {
     _byId: new Map(),
+    _docListeners: docListeners,
+    _winListeners: winListeners,
+    _countGlobalListeners: () => countMap(docListeners) + countMap(winListeners),
     documentElement: null,
     getElementById(id) { return doc._byId.get(id) || null; },
     createElement(tag) { return createMockElement(tag, "", doc); },
@@ -177,16 +188,26 @@ function createFakeDom() {
     ["div", "ht-actions"], ["button", "ht-zoom-btn"], ["button", "ht-unpin-btn"],
     ["div", "cmdk-bg"], ["input", "cmdk-input"], ["div", "cmdk-stats"], ["div", "cmdk-results"],
     ["div", "reader-bg"], ["div", "reader-card"], ["div", "reader-head"], ["div", "reader-body"],
-    ["span", "reader-ribbon-meta"], ["div", "reader-ribbon-host"], ["div", "reader-main"], ["aside", "reader-side"],
+    ["div", "reader-minimap-bar"], ["span", "reader-ribbon-meta"], ["div", "reader-ribbon-host"],
+    ["div", "reader-main"], ["aside", "reader-side"],
   ];
   for (const [tag, id] of ids) doc._byId.set(id, createMockElement(tag, id, doc));
+  const minimapBar = doc.getElementById("reader-minimap-bar");
+  minimapBar.classList.add("reader-minimap-bar");
+  minimapBar.appendChild(doc.getElementById("reader-ribbon-meta"));
 
   const win = {
     innerWidth: 1440,
     innerHeight: 900,
     devicePixelRatio: 1,
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(ev, fn) {
+      if (!winListeners.has(ev)) winListeners.set(ev, []);
+      winListeners.get(ev).push(fn);
+    },
+    removeEventListener(ev, fn) {
+      const l = winListeners.get(ev);
+      if (l) winListeners.set(ev, l.filter((f) => f !== fn));
+    },
     getComputedStyle() { return { getPropertyValue: () => "" }; },
   };
   return { doc, win };
@@ -211,16 +232,16 @@ function makeSyntheticDossier({ withOverlay = true, injectXss = false } = {}) {
   const baseTs = 1766600000;
 
   const files = [
-    { i: 0, path: "python/src/core/engine.py", name: "engine.py", dir: "python/src/core", packageId: "python", group: "python", zone: "core", role: "authored-source", category: "code", family: "python", colorLight: "#0285d5", colorDark: "#5caef3", loc: 120, physicalLoc: 140, bytes: 3200, symbolCount: 2, symbols: [{ n: "run_engine", k: "function", l: 3, e: true }, { n: "EngineConfig", k: "class", l: 1, e: true }], inCode: 1, outCode: 0, inAll: 1, outAll: 0, wsiCode: 2, wsoCode: 0, layerCode: 0, shellCode: "bedrock", cycCode: 0, tangleIndex: 0, bornTs: baseTs, modTs: baseTs + 3600, commits: 6, exported: true, isMonolith: false, maturity: "alpha-verified", complexityBalance: "essential", lead: "Core engine leaf." },
-    { i: 1, path: "python/src/core/serve.py", name: "serve.py", dir: "python/src/core", packageId: "python", group: "python", zone: "core", role: "authored-source", category: "code", family: "python", colorLight: "#0285d5", colorDark: "#5caef3", loc: 420, physicalLoc: 480, bytes: 12800, symbolCount: 2, symbols: [{ n: "_private_open", k: "function", l: 2, e: false }, { n: "start_server", k: "function", l: 4, e: true }], inCode: 1, outCode: 1, inAll: 1, outAll: 1, wsiCode: 1, wsoCode: 1, layerCode: 1, shellCode: "core", cycCode: 0, tangleIndex: 12, bornTs: baseTs, modTs: baseTs + 7200, commits: 9, exported: true, isMonolith: false, maturity: "alpha-verified", complexityBalance: "essential", lead: "Loopback HTTP server." },
-    { i: 2, path: "typescript/src/viz.js", name: "viz.js", dir: "typescript/src", packageId: "typescript", group: "typescript", zone: "web", role: "authored-source", category: "code", family: "javascript", colorLight: "#b87408", colorDark: "#f0b443", loc: 1250, physicalLoc: 1410, bytes: 42000, symbolCount: 1, symbols: [{ n: "renderPlate", k: "function", l: 2, e: true }], inCode: 1, outCode: 0, inAll: 1, outAll: 0, wsiCode: 1, wsoCode: 0, layerCode: 0, shellCode: "bedrock", cycCode: 0, tangleIndex: 0, bornTs: baseTs, modTs: baseTs + 10800, commits: 12, exported: true, isMonolith: true, maturity: "alpha-verified", complexityBalance: "essential", lead: "Canvas renderer." },
-    { i: 3, path: "typescript/src/plate_registry.js", name: "plate_registry.js", dir: "typescript/src", packageId: "typescript", group: "typescript", zone: "web", role: "authored-source", category: "code", family: "javascript", colorLight: "#b87408", colorDark: "#f0b443", loc: 916, physicalLoc: 1062, bytes: 36000, symbolCount: 1, symbols: [{ n: "createPlateRegistry", k: "function", l: 1, e: true }], inCode: 0, outCode: 0, inAll: 0, outAll: 0, wsiCode: 0, wsoCode: 0, layerCode: 0, shellCode: "satellite", cycCode: 0, tangleIndex: 0, bornTs: baseTs, modTs: baseTs + 12000, commits: 3, exported: true, isMonolith: false, maturity: "alpha-verified", complexityBalance: "accidental", lead: "Unwired registry." },
-    { i: 4, path: "typescript/src/app.js", name: "app.js", dir: "typescript/src", packageId: "typescript", group: "typescript", zone: "web", role: "authored-source", category: "code", family: "javascript", colorLight: "#b87408", colorDark: "#f0b443", loc: 640, physicalLoc: 720, bytes: 21000, symbolCount: 1, symbols: [{ n: "bootApp", k: "function", l: 2, e: false }], inCode: 0, outCode: 1, inAll: 0, outAll: 1, wsiCode: 0, wsoCode: 1, layerCode: 1, shellCode: "app", cycCode: 0, tangleIndex: 0, bornTs: baseTs, modTs: baseTs + 14400, commits: 5, exported: false, isMonolith: false, maturity: "alpha-verified", complexityBalance: "mixed", lead: "Browser shell." },
-    { i: 5, path: "plugins/host/sidekick.py", name: "sidekick.py", dir: "plugins/host", packageId: "host-plugin", group: "plugins", zone: "plugin", role: "authored-source", category: "code", family: "python", colorLight: "#0285d5", colorDark: "#5caef3", loc: 210, physicalLoc: 240, bytes: 6400, symbolCount: 1, symbols: [{ n: "hook", k: "function", l: 2, e: true }], inCode: 0, outCode: 1, inAll: 0, outAll: 1, wsiCode: 0, wsoCode: 2, layerCode: 2, shellCode: "app", cycCode: 0, tangleIndex: 0, bornTs: baseTs, modTs: baseTs + 15000, commits: 4, exported: false, isMonolith: false, maturity: "contract-only", complexityBalance: "accidental", lead: "Host sidekick." },
-    { i: 6, path: "README.md", name: "README.md", dir: "", packageId: "docs", group: "docs", zone: "docs", role: "doc", category: "doc", family: "markdown", colorLight: "#0070b6", colorDark: "#2c98eb", loc: 48, physicalLoc: 58, bytes: 1800, symbolCount: 0, symbols: [], inCode: 0, outCode: 0, inAll: 1, outAll: 1, wsiCode: 0, wsoCode: 0, layerCode: 0, shellCode: "doc", cycCode: 0, tangleIndex: 0, bornTs: baseTs, modTs: baseTs + 16000, commits: 7, exported: false, isMonolith: false, maturity: "drifting", complexityBalance: "mixed", lead: "Top-level README." },
-    { i: 7, path: "docs/guide.md", name: "guide.md", dir: "docs", packageId: "docs", group: "docs", zone: "docs", role: "doc", category: "doc", family: "markdown", colorLight: "#0070b6", colorDark: "#2c98eb", loc: 36, physicalLoc: 44, bytes: 1200, symbolCount: 0, symbols: [], inCode: 0, outCode: 0, inAll: 1, outAll: 1, wsiCode: 0, wsoCode: 0, layerCode: 0, shellCode: "doc", cycCode: 0, tangleIndex: 0, bornTs: baseTs, modTs: baseTs + 16200, commits: 3, exported: false, isMonolith: false, maturity: "alpha-verified", complexityBalance: "essential", lead: "Architecture guide." },
-    { i: 8, path: ".claude/hooks/harness.sh", name: "harness.sh", dir: ".claude/hooks", packageId: "other", group: "other", zone: "harness", role: "generated-harness", category: "code", family: "shell", colorLight: "#6d767e", colorDark: "#a4acb7", loc: 180, physicalLoc: 200, bytes: 4100, symbolCount: 0, symbols: [], inCode: 0, outCode: 0, inAll: 0, outAll: 0, wsiCode: 0, wsoCode: 0, layerCode: 0, shellCode: "satellite", cycCode: 0, tangleIndex: 0, bornTs: baseTs, modTs: baseTs + 1000, commits: 1, exported: false, isMonolith: false, maturity: "sandbox", complexityBalance: "unclassified", lead: "Generated hook." },
-    { i: 9, path: "python/tests/fixtures/sample.rs", name: "sample.rs", dir: "python/tests/fixtures", packageId: "python", group: "python", zone: "test", role: "fixture", category: "code", family: "rust", colorLight: "#00999c", colorDark: "#00c6ca", loc: 138, physicalLoc: 172, bytes: 3900, symbolCount: 1, symbols: [{ n: "sample", k: "fn", l: 1, e: true }], inCode: 0, outCode: 0, inAll: 0, outAll: 0, wsiCode: 0, wsoCode: 0, layerCode: 0, shellCode: "satellite", cycCode: 0, tangleIndex: 0, bornTs: baseTs, modTs: baseTs + 1200, commits: 1, exported: false, isMonolith: false, maturity: "sandbox", complexityBalance: "unclassified", lead: "Rust fixture." },
+    { i: 0, path: "python/src/core/engine.py", name: "engine.py", dir: "python/src/core", packageId: "python", group: "python", zone: "core", role: "authored-source", category: "code", family: "python", colorLight: "#0285d5", colorDark: "#5caef3", loc: 120, physicalLoc: 140, bytes: 3200, symbolCount: 2, symbols: [{ n: "run_engine", k: "function", l: 3, e: 12 }, { n: "EngineConfig", k: "class", l: 1, e: 2 }], inCode: 1, outCode: 0, inAll: 1, outAll: 0, wsiCode: 2, wsoCode: 0, layerCode: 0, shellCode: "bedrock", cycCode: 0, tangleIndex: 0, bornTs: baseTs, modTs: baseTs + 3600, commits: 6, exported: true, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "Core engine leaf." },
+    { i: 1, path: "python/src/core/serve.py", name: "serve.py", dir: "python/src/core", packageId: "python", group: "python", zone: "core", role: "authored-source", category: "code", family: "python", colorLight: "#0285d5", colorDark: "#5caef3", loc: 420, physicalLoc: 480, bytes: 12800, symbolCount: 2, symbols: [{ n: "_private_open", k: "function", l: 2, e: 3 }, { n: "start_server", k: "function", l: 4, e: 6 }], inCode: 1, outCode: 1, inAll: 1, outAll: 1, wsiCode: 1, wsoCode: 1, layerCode: 1, shellCode: "core", cycCode: 0, tangleIndex: 12, bornTs: baseTs, modTs: baseTs + 7200, commits: 9, exported: true, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "Loopback HTTP server." },
+    { i: 2, path: "typescript/src/viz.js", name: "viz.js", dir: "typescript/src", packageId: "typescript", group: "typescript", zone: "web", role: "authored-source", category: "code", family: "javascript", colorLight: "#b87408", colorDark: "#f0b443", loc: 1250, physicalLoc: 1410, bytes: 42000, symbolCount: 1, symbols: [{ n: "renderPlate", k: "function", l: 2, e: 5 }], inCode: 1, outCode: 0, inAll: 1, outAll: 0, wsiCode: 1, wsoCode: 0, layerCode: 0, shellCode: "bedrock", cycCode: 0, tangleIndex: 0, bornTs: baseTs, modTs: baseTs + 10800, commits: 12, exported: true, isWrapper: false, isMonolith: true, schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "Canvas renderer." },
+    { i: 3, path: "typescript/src/plate_registry.js", name: "plate_registry.js", dir: "typescript/src", packageId: "typescript", group: "typescript", zone: "web", role: "authored-source", category: "code", family: "javascript", colorLight: "#b87408", colorDark: "#f0b443", loc: 916, physicalLoc: 1062, bytes: 36000, symbolCount: 1, symbols: [{ n: "createPlateRegistry", k: "function", l: 1, e: 1 }], inCode: 0, outCode: 0, inAll: 0, outAll: 0, wsiCode: 0, wsoCode: 0, layerCode: 0, shellCode: "satellite", cycCode: 0, tangleIndex: 0, bornTs: baseTs, modTs: baseTs + 12000, commits: 3, exported: true, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "Unwired registry." },
+    { i: 4, path: "typescript/src/app.js", name: "app.js", dir: "typescript/src", packageId: "typescript", group: "typescript", zone: "web", role: "authored-source", category: "code", family: "javascript", colorLight: "#b87408", colorDark: "#f0b443", loc: 640, physicalLoc: 720, bytes: 21000, symbolCount: 1, symbols: [{ n: "bootApp", k: "function", l: 2, e: 2 }], inCode: 0, outCode: 1, inAll: 0, outAll: 1, wsiCode: 0, wsoCode: 1, layerCode: 1, shellCode: "app", cycCode: 0, tangleIndex: 0, bornTs: baseTs, modTs: baseTs + 14400, commits: 5, exported: false, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "Browser shell." },
+    { i: 5, path: "plugins/host/sidekick.py", name: "sidekick.py", dir: "plugins/host", packageId: "host-plugin", group: "plugins", zone: "plugin", role: "authored-source", category: "code", family: "python", colorLight: "#0285d5", colorDark: "#5caef3", loc: 210, physicalLoc: 240, bytes: 6400, symbolCount: 1, symbols: [{ n: "hook", k: "function", l: 2, e: 3 }], inCode: 0, outCode: 1, inAll: 0, outAll: 1, wsiCode: 0, wsoCode: 2, layerCode: 2, shellCode: "app", cycCode: 0, tangleIndex: 0, bornTs: baseTs, modTs: baseTs + 15000, commits: 4, exported: false, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "contract-only", complexityBalance: null, lead: "Host sidekick." },
+    { i: 6, path: "README.md", name: "README.md", dir: "", packageId: "docs", group: "docs", zone: "docs", role: "doc", category: "doc", family: "markdown", colorLight: "#0070b6", colorDark: "#2c98eb", loc: 48, physicalLoc: 58, bytes: 1800, symbolCount: 0, symbols: [], inCode: 0, outCode: 0, inAll: 1, outAll: 1, wsiCode: 0, wsoCode: 0, layerCode: 0, shellCode: "doc", cycCode: 0, tangleIndex: 0, bornTs: baseTs, modTs: baseTs + 16000, commits: 7, exported: false, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "drifting", complexityBalance: null, lead: "Top-level README." },
+    { i: 7, path: "docs/guide.md", name: "guide.md", dir: "docs", packageId: "docs", group: "docs", zone: "docs", role: "doc", category: "doc", family: "markdown", colorLight: "#0070b6", colorDark: "#2c98eb", loc: 36, physicalLoc: 44, bytes: 1200, symbolCount: 0, symbols: [], inCode: 0, outCode: 0, inAll: 1, outAll: 1, wsiCode: 0, wsoCode: 0, layerCode: 0, shellCode: "doc", cycCode: 0, tangleIndex: 0, bornTs: baseTs, modTs: baseTs + 16200, commits: 3, exported: false, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "Architecture guide." },
+    { i: 8, path: ".claude/hooks/harness.sh", name: "harness.sh", dir: ".claude/hooks", packageId: "other", group: "other", zone: "harness", role: "generated-harness", category: "code", family: "shell", colorLight: "#6d767e", colorDark: "#a4acb7", loc: 180, physicalLoc: 200, bytes: 4100, symbolCount: 0, symbols: [], inCode: 0, outCode: 0, inAll: 0, outAll: 0, wsiCode: 0, wsoCode: 0, layerCode: 0, shellCode: "satellite", cycCode: 0, tangleIndex: 0, bornTs: baseTs, modTs: baseTs + 1000, commits: 1, exported: false, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "sandbox", complexityBalance: null, lead: "Generated hook." },
+    { i: 9, path: "python/tests/fixtures/sample.rs", name: "sample.rs", dir: "python/tests/fixtures", packageId: "python", group: "python", zone: "test", role: "fixture", category: "code", family: "rust", colorLight: "#00999c", colorDark: "#00c6ca", loc: 138, physicalLoc: 172, bytes: 3900, symbolCount: 1, symbols: [{ n: "sample", k: "fn", l: 1, e: 1 }], inCode: 0, outCode: 0, inAll: 0, outAll: 0, wsiCode: 0, wsoCode: 0, layerCode: 0, shellCode: "satellite", cycCode: 0, tangleIndex: 0, bornTs: baseTs, modTs: baseTs + 1200, commits: 1, exported: false, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "sandbox", complexityBalance: null, lead: "Rust fixture." },
   ];
 
   const xssStr = injectXss ? `<img src=x onerror="alert(1)"><script>boom()</script>` : "";
@@ -270,22 +291,27 @@ function makeSyntheticDossier({ withOverlay = true, injectXss = false } = {}) {
         { name: "Bob Reviewer", commits: 9, sharePct: 17.6 },
       ],
       milestones: [
-        { sha: "111aaaa", ts: baseTs, date: "2026-12-24", title: "Initial import", kind: "init" },
-        { sha: "222bbbb", ts: baseTs + 12000, date: "2026-12-25", title: "Merge PR #4", kind: "pr-merge" },
+        { sha: "111aaaa", ts: baseTs, date: "2026-12-24", title: "Initial import", kind: "init", bucketIdx: 0 },
+        { sha: "222bbbb", ts: baseTs + 12000, date: "2026-12-25", title: "Merge pull request #4 from org/feat/polish", kind: "pr-merge", bucketIdx: 2 },
       ],
       river: {
         labels: ["H1", "H2", "H3", "H4"],
+        bucketCommits: [11, 18, 13, 9],
         series: [
-          { id: "python", name: "python", colorLight: "#0285d5", colorDark: "#5caef3", values: [6, 12, 8, 5] },
-          { id: "typescript", name: "typescript", colorLight: "#b87408", colorDark: "#f0b443", values: [3, 9, 5, 3] },
+          { id: "python", name: "python", colorLight: "#0285d5", colorDark: "#5caef3", values: [240, 480, 620, 750] },
+          { id: "typescript", name: "typescript", colorLight: "#b87408", colorDark: "#f0b443", values: [600, 1400, 2100, 2806] },
+        ],
+        deltaSeries: [
+          { id: "python", name: "python", colorLight: "#0285d5", colorDark: "#5caef3", values: [240, 310, 190, 160] },
+          { id: "typescript", name: "typescript", colorLight: "#b87408", colorDark: "#f0b443", values: [600, 920, 780, 740] },
         ],
       },
     },
     packages: [
-      { id: "python", name: "demo-py", dir: "python", ecosystem: "python", version: "0.1.0", private: false, license: "AGPL-3.0-or-later", deliveryModes: ["CLI", "Python library"], entrypoints: ["python/src/core/engine.py"], dependencies: ["fdu>=0.8.0"], devDependencies: ["pytest"], supplyChain: { lockfile: "uv.lock", coolOff: "14 days", ignoreScripts: true }, sourceFiles: 2, sourceLoc: 540, testFiles: 4, testLoc: 260, exportedFiles: ["python/src/core/engine.py", "python/src/core/serve.py"], unexportedFiles: [], wrapperFiles: 0, runtimeFiles: 2, ceremonyRatio: 0, maturity: "alpha-verified", complexityBalance: "essential", summary: `Core Python engine ${xssStr}`.trim(), gaps: [], provenance: withOverlay ? "curated" : "measured" },
-      { id: "typescript", name: "@demo/web-kit", dir: "typescript", ecosystem: "node", version: "0.1.0", private: true, license: "AGPL-3.0-or-later", deliveryModes: ["Browser bundle", "JS workspace"], entrypoints: ["typescript/src/viz.js"], dependencies: [], devDependencies: ["typescript"], supplyChain: { lockfile: "pnpm-lock.yaml", coolOff: "14 days", ignoreScripts: true }, sourceFiles: 3, sourceLoc: 2806, testFiles: 3, testLoc: 900, exportedFiles: ["typescript/src/viz.js", "typescript/src/plate_registry.js"], unexportedFiles: ["typescript/src/app.js"], wrapperFiles: 6, runtimeFiles: 2, ceremonyRatio: 3.0, maturity: "alpha-verified", complexityBalance: "mixed", summary: "Zero-dep Canvas2D kit.", gaps: ["Unwired PlateRegistry"], provenance: withOverlay ? "curated" : "measured" },
-      { id: "host-plugin", name: "host-plugin", dir: "plugins/host", ecosystem: "plugin", version: "0.1.0", private: true, license: "AGPL-3.0-or-later", deliveryModes: ["Host plugin"], entrypoints: ["plugins/host/sidekick.py"], dependencies: [], devDependencies: [], supplyChain: { lockfile: null, coolOff: null, ignoreScripts: false }, sourceFiles: 1, sourceLoc: 210, testFiles: 1, testLoc: 120, exportedFiles: [], unexportedFiles: ["plugins/host/sidekick.py"], wrapperFiles: 0, runtimeFiles: 1, ceremonyRatio: 0, maturity: "contract-only", complexityBalance: "accidental", summary: "Host plugin sidekick.", gaps: ["No live host CI"], provenance: withOverlay ? "curated" : "heuristic" },
-      { id: "docs", name: "docs", dir: "docs", ecosystem: "docs", version: null, private: false, license: "AGPL-3.0-or-later", deliveryModes: ["Docs"], entrypoints: ["README.md"], dependencies: [], devDependencies: [], supplyChain: { lockfile: null, coolOff: null, ignoreScripts: false }, sourceFiles: 2, sourceLoc: 84, testFiles: 0, testLoc: 0, exportedFiles: [], unexportedFiles: [], wrapperFiles: 0, runtimeFiles: 0, ceremonyRatio: 0, maturity: "drifting", complexityBalance: "mixed", summary: "Project documentation.", gaps: ["Stale README claim"], provenance: "heuristic" },
+      { id: "python", name: "demo-py", dir: "python", ecosystem: "python", version: "0.1.0", private: false, license: "AGPL-3.0-or-later", deliveryModes: ["CLI", "Python library"], entrypoints: ["python/src/core/engine.py"], dependencies: ["fdu>=0.8.0"], devDependencies: ["pytest"], supplyChain: { lockfile: "uv.lock", coolOff: "14 days", ignoreScripts: true }, sourceFiles: 2, sourceLoc: 540, testFiles: 4, testLoc: 260, docFiles: 0, docLoc: 0, exportedFiles: ["python/src/core/engine.py", "python/src/core/serve.py"], unexportedFiles: [], wrapperFiles: 0, runtimeFiles: 2, ceremonyRatio: 0, maturity: "alpha-verified", complexityBalance: null, summary: `Core Python engine ${xssStr}`.trim(), gaps: [], provenance: withOverlay ? "curated" : "measured" },
+      { id: "typescript", name: "@demo/web-kit", dir: "typescript", ecosystem: "node", version: "0.1.0", private: true, license: "AGPL-3.0-or-later", deliveryModes: ["Browser bundle", "JS workspace"], entrypoints: ["typescript/src/viz.js"], dependencies: [], devDependencies: ["typescript"], supplyChain: { lockfile: "pnpm-lock.yaml", coolOff: "14 days", ignoreScripts: true }, sourceFiles: 3, sourceLoc: 2806, testFiles: 3, testLoc: 900, docFiles: 0, docLoc: 0, exportedFiles: ["typescript/src/viz.js", "typescript/src/plate_registry.js"], unexportedFiles: ["typescript/src/app.js"], wrapperFiles: 6, runtimeFiles: 2, ceremonyRatio: 3.0, maturity: "alpha-verified", complexityBalance: null, summary: "Zero-dep Canvas2D kit.", gaps: ["Unwired PlateRegistry"], provenance: withOverlay ? "curated" : "measured" },
+      { id: "host-plugin", name: "host-plugin", dir: "plugins/host", ecosystem: "plugin", version: "0.1.0", private: true, license: "AGPL-3.0-or-later", deliveryModes: ["Host plugin"], entrypoints: ["plugins/host/sidekick.py"], dependencies: [], devDependencies: [], supplyChain: { lockfile: null, coolOff: null, ignoreScripts: false }, sourceFiles: 1, sourceLoc: 210, testFiles: 1, testLoc: 120, docFiles: 0, docLoc: 0, exportedFiles: [], unexportedFiles: ["plugins/host/sidekick.py"], wrapperFiles: 0, runtimeFiles: 1, ceremonyRatio: 0, maturity: "contract-only", complexityBalance: null, summary: "Host plugin sidekick.", gaps: ["No live host CI"], provenance: withOverlay ? "curated" : "heuristic" },
+      { id: "docs", name: "Documentation", dir: "docs", ecosystem: "docs", version: null, private: false, license: "AGPL-3.0-or-later", deliveryModes: ["Docs"], entrypoints: ["README.md"], dependencies: [], devDependencies: [], supplyChain: { lockfile: null, coolOff: null, ignoreScripts: false }, sourceFiles: 0, sourceLoc: 0, testFiles: 0, testLoc: 0, docFiles: 2, docLoc: 84, exportedFiles: [], unexportedFiles: [], wrapperFiles: 0, runtimeFiles: 0, ceremonyRatio: 0, maturity: "drifting", complexityBalance: null, summary: "Project documentation.", gaps: ["Stale README claim"], provenance: "heuristic" },
     ],
     seams: [
       { id: "s1", from: "python", to: "typescript", kind: "build-seam", classification: "clean-piercing", label: "Hatchling bundle", detail: "Bundles ../typescript/src", files: ["python/src/core/serve.py"] },
@@ -329,27 +355,19 @@ function makeSyntheticDossier({ withOverlay = true, injectXss = false } = {}) {
     ],
     overlay: withOverlay
       ? {
-          schema: "vizz.dossier.overlay/1",
+          schema: "vizz.dossier.overlay/2",
           commit: "abc1234",
           reviewedAt: "2026-12-25",
           commitsBehind: 0,
           purpose: { summary: `Curated summary ${xssStr}`.trim(), audience: "Engineers", quickStart: "make demo", nonGoals: ["IDE"] },
           highlights: ["Pure DAG with 0 code cycles.", "Private piercing isolated in sidekick.py."],
           componentMaturity: [
-            { id: "python", path: "python", rating: "alpha-verified", complexityBalance: "essential", summary: "Solid engine.", evidence: "Pytest green", gaps: [] },
-            { id: "host-plugin", path: "plugins/host", rating: "contract-only", complexityBalance: "accidental", summary: "Mock tested only.", evidence: "Node contract tests", gaps: ["No live host test"] },
-          ],
-          complexityAssessments: [
-            { path: "typescript/src/viz.js", verdict: "essential", rationale: "Inherent Canvas2D rendering complexity." },
-            { path: "typescript/src/plate_registry.js", verdict: "accidental", rationale: "0 live callers." },
-            { path: "python/src/core/serve.py", verdict: "clean-piercing", rationale: "Intentional single-source seam." },
+            { id: "python", path: "python", rating: "alpha-verified", summary: "Solid engine.", evidence: "Pytest green", gaps: [] },
+            { id: "host-plugin", path: "plugins/host", rating: "contract-only", summary: "Mock tested only.", evidence: "Node contract tests", gaps: ["No live host test"] },
           ],
           readingPath: [
             { path: "README.md", why: "Top-level map" },
             { path: "python/src/core/engine.py", why: "Core leaf" },
-          ],
-          caveats: [
-            { severity: "high", claim: "sidekick.py accesses private serve._private_open", file: "plugins/host/sidekick.py", line: 3 },
           ],
         }
       : null,
@@ -654,13 +672,276 @@ test("dossier_app: end-to-end mount populates all bands safely (overlay & overla
       // Level-3 Reader renders Markdown with PT Serif .md-reader and doc outline
       await app.openReader("docs/guide.md", 3);
       assert.ok(doc.getElementById("reader-main").innerHTML.includes('class="md-reader"'));
+      assert.ok(doc.getElementById("reader-head").innerHTML.includes("Headings"));
+      assert.ok(doc.getElementById("reader-head").innerHTML.includes("1/1"));
       assert.ok(doc.getElementById("reader-side").innerHTML.includes("Architecture"));
+
+      // Reader review banner renders on annotated files
+      await app.openReader("plugins/host/sidekick.py", 2);
+      assert.ok(doc.getElementById("reader-main").innerHTML.includes("reader-review-banner"));
+
+      // Reader minimap zoom controls mount cleanly
+      assert.ok(doc.getElementById("reader-minimap-bar").children.some((c) => c.className === "rail-zoom-group"));
+
+      // Band 1 reading-rail step CSS variable + Band 3 :lineStart only on targets[0]
+      if (withOverlay) {
+        assert.ok(doc.getElementById("band-overview").innerHTML.includes("--reading-steps:2"));
+      }
+      const marginaliaHtml = doc.getElementById("marginalia-list").innerHTML;
+      assert.ok(marginaliaHtml.includes("plugins/host/sidekick.py:2"));
+      assert.equal(marginaliaHtml.includes("python/src/core/serve.py:2"), false);
+
+      // Verify mounted PlateRegistry base memoization across Stage-2 external hover repaints (H3)
+      app.state.hoveredPackageId = "python";
+      app.state.hoveredAnnotationId = "ann-sidekick";
+      app.state.hoveredNoteY = 140;
+      app.repaintAllCanvases("hover", { skipDocThumbs: true });
+      app.state.hoveredPackageId = "typescript";
+      app.state.hoveredAnnotationId = "ann-unwired";
+      app.state.hoveredNoteY = 220;
+      app.repaintAllCanvases("hover", { skipDocThumbs: true });
+      const mountedStats = app.getPlateStats();
+      for (const pid of ["arch_blueprint", "complexity_terrain", "mnemonic_wall", "bowtie_loom"]) {
+        assert.ok(mountedStats[pid].baseHits >= 2, `mounted ${pid} expected baseHits >= 2, got ${mountedStats[pid].baseHits}`);
+      }
+
+      // Band 2 doc package chip displays docLoc instead of 0 LOC
+      assert.ok(doc.getElementById("band-architecture").innerHTML.includes("84 LOC"));
+
+      // Band 6 river metric toggle & inline drift badge (no dog-ear tick)
+      const band6Html = doc.getElementById("band-evolution").innerHTML;
+      assert.ok(band6Html.includes("river-metric-row"));
+      assert.ok(band6Html.includes("doc-drift-badge"));
+      assert.equal(band6Html.includes("doc-drift-tick"), false);
 
       app.closeReader();
       assert.equal(doc.getElementById("reader-bg").classList.contains("is-open"), false);
+
+      // Clean dispose tears down global listeners
+      assert.equal(typeof app.dispose, "function");
+      app.dispose();
+      assert.equal(doc._countGlobalListeners(), 0, "expected dispose() to remove all document/window listeners");
     } finally {
       if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
       if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
     }
+  }
+});
+
+// ── 4. Layer 4 Security, Memoization, Blast Radius, Bay Zoom & Polish Tests ─
+
+test("B1: safeColor strictly rejects CSS url(...) injection in both Node and standalone browser VM", () => {
+  assert.equal(DossierApp.safeColor("rgb(0,0,0) url(https://evil.com/x)"), "#64748b");
+  assert.equal(DossierApp.safeColor("rgb(0,0,0) url(javascript:alert(1))", "#0277bd"), "#0277bd");
+  assert.equal(DossierApp.safeColor("rgba(0,0,0,1) url(https://evil.com/leak)"), "#64748b");
+  assert.equal(DossierApp.safeColor("#0277bd"), "#0277bd");
+  assert.equal(DossierApp.safeColor("rgb(12, 34, 56)"), "rgb(12, 34, 56)");
+
+  // Standalone VM without VizCanvas uses strict hex-only fallback
+  const sandbox = { window: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "dossier_app.js"), "utf-8"), sandbox);
+  assert.equal(sandbox.window.VizzDossierApp.safeColor("rgb(0,0,0) url(https://evil.com/x)"), "#64748b");
+  assert.equal(sandbox.window.VizzDossierApp.safeColor("rgb(0,0,0) url(javascript:alert(1))", "#157a4c"), "#157a4c");
+  assert.equal(sandbox.window.VizzDossierApp.safeColor("#157a4c"), "#157a4c");
+});
+
+test("H3: all 4 plates achieve PlateRegistry stats.baseHits >= 2 across Stage-2 hover transitions", () => {
+  const reg = PlateRegistry.createPlateRegistry();
+  DossierPlates.registerDossierPlates(reg, { VizCanvas, VizDoc });
+  const dossier = makeSyntheticDossier({ withOverlay: true });
+  const dims = { w: 960, h: 520, dpr: 2 };
+  const pal = AtlasShell.DEFAULT_PALETTES.light;
+  const budget = VizDoc.createSurfaceBudget();
+  const cacheView = { get: () => null, get size() { return 0; } };
+
+  const cases = [
+    {
+      id: "arch_blueprint",
+      data: dossier,
+      state: { selectedPackageId: null, showReviewLens: true },
+      hovers: [null, { hoveredPackageId: "python" }, { hoveredAnnotationId: "ann-sidekick" }],
+    },
+    {
+      id: "complexity_terrain",
+      data: dossier,
+      state: { showReviewLens: true, includeAllRoles: false, selectedPackageId: null },
+      hovers: [null, { hoveredAnnotationId: "ann-unwired", noteY: 180 }, { hoveredAnnotationId: "ann-essential", noteY: 260 }],
+    },
+    {
+      id: "mnemonic_wall",
+      data: { dossier, contentCache: cacheView, vizDocBudget: budget },
+      state: { colorAxis: "family", lodMode: "retina", viewZoom: 1, panX: 0, panY: 0, focusedBayId: "", includeHarness: false, includeFixtures: false, packageFilter: "", showReviewLens: true },
+      hovers: [null, { hoveredAnnotationId: "ann-sidekick" }, { type: "bay", bayId: "python" }],
+    },
+    {
+      id: "bowtie_loom",
+      data: dossier,
+      state: { layers: { "static-import": true, "cjs-facade": true, "browser-global": true, "build-seam": true, "doc-link": false }, packageFilter: "", focusedFileIdx: null, showReviewLens: true },
+      hovers: [null, { type: "file", file: dossier.files[0] }, { hoveredAnnotationId: "ann-sidekick" }],
+    },
+  ];
+
+  for (const tc of cases) {
+    const renderer = PlateRegistry.createPlateRenderer(reg.get(tc.id), { surfaceFactory: createMockSurface });
+    for (const hov of tc.hovers) {
+      renderer.render(createMockCtx(), tc.data, tc.state, dims, pal, hov);
+    }
+    const stats = renderer.getStats();
+    assert.ok(stats.baseHits >= 2, `${tc.id} expected baseHits >= 2, got ${stats.baseHits}`);
+    assert.equal(stats.baseMisses, 1, `${tc.id} expected exactly 1 base paint across hover transitions`);
+    renderer.dispose();
+  }
+});
+
+test("H2: bowtie_loom hitTest on bedrock leaf reports upstreamLoc > 0 and downstreamLoc === 0", () => {
+  const reg = PlateRegistry.createPlateRegistry();
+  DossierPlates.registerDossierPlates(reg, { VizCanvas, VizDoc });
+  const dossier = makeSyntheticDossier({ withOverlay: true });
+  const dims = { w: 960, h: 520, dpr: 2 };
+  const pal = AtlasShell.DEFAULT_PALETTES.light;
+  const bowRenderer = PlateRegistry.createPlateRenderer(reg.get("bowtie_loom"), { surfaceFactory: createMockSurface });
+  const st = { layers: { "static-import": true, "cjs-facade": true, "browser-global": true, "build-seam": true, "doc-link": false }, showReviewLens: true };
+  const res = bowRenderer.render(createMockCtx(), dossier, st, dims, pal, null);
+  const bedrockNode = res.layout.nodes.find((n) => n.file.path === "python/src/core/engine.py");
+  assert.ok(bedrockNode, "expected engine.py bedrock node in bowtie_loom");
+  const hit = bowRenderer.hitTest(bedrockNode.x, bedrockNode.y);
+  assert.ok(hit && hit.type === "file" && hit.file.i === 0);
+  assert.equal(hit.upstreamCount, 2, "serve.py + sidekick.py transitively depend on engine.py");
+  assert.ok(hit.upstreamLoc > 0, `expected upstreamLoc > 0, got ${hit.upstreamLoc}`);
+  assert.equal(hit.upstreamLoc, 630);
+  assert.equal(hit.downstreamCount, 0);
+  assert.equal(hit.downstreamLoc, 0);
+  bowRenderer.dispose();
+});
+
+test("Band 4 Bay Zoom: mnemonic_wall bay header hit returns { type: 'bay' } and focusedBayId expands cleanly", () => {
+  const reg = PlateRegistry.createPlateRegistry();
+  DossierPlates.registerDossierPlates(reg, { VizCanvas, VizDoc });
+  const dossier = makeSyntheticDossier({ withOverlay: true });
+  const dims = { w: 960, h: 520, dpr: 2 };
+  const pal = AtlasShell.DEFAULT_PALETTES.light;
+  const budget = VizDoc.createSurfaceBudget();
+  const data = { dossier, contentCache: new Map(), vizDocBudget: budget };
+  const wallRenderer = PlateRegistry.createPlateRenderer(reg.get("mnemonic_wall"), { surfaceFactory: createMockSurface });
+  const baseState = { colorAxis: "family", lodMode: "retina", viewZoom: 1, panX: 0, panY: 0, focusedBayId: "", includeHarness: false, includeFixtures: false, showReviewLens: true };
+  const resAll = wallRenderer.render(createMockCtx(), data, baseState, dims, pal, null);
+  assert.ok(resAll.layout.bays.length >= 2);
+  const bay0 = resAll.layout.bays[0];
+  const bayHit = wallRenderer.hitTest(bay0.x + 12, bay0.y + 10, baseState);
+  assert.ok(bayHit && bayHit.type === "bay");
+  assert.equal(bayHit.bayId, bay0.id);
+  assert.equal(bayHit.fileCount, bay0.fileCount);
+
+  const focusedState = Object.assign({}, baseState, { focusedBayId: bayHit.bayId });
+  const resFocused = wallRenderer.render(createMockCtx(), data, focusedState, dims, pal, null);
+  assert.equal(resFocused.layout.isFocusedZoom, true);
+  assert.equal(resFocused.layout.bays.length, 1);
+  assert.equal(resFocused.layout.bays[0].id, bayHit.bayId);
+  assert.ok(resFocused.layout.bays[0].w > bay0.w, "focused bay should expand across full wall width");
+  wallRenderer.dispose();
+});
+
+test("P0 #2: renderMarkdownHtml merges 2-space wrapped continuation lines and nests 2-space sub-lists safely", () => {
+  const md = [
+    "- First item line one",
+    "  wrapped continuation with `inline` and <script>evil()</script>",
+    "  - Nested bullet alpha",
+    "    nested continuation <img src=x onerror=alert(1)>",
+    "  - Nested bullet beta",
+    "- Second item",
+    "  1. Ordered sub one",
+    "  2. Ordered sub two",
+  ].join("\n");
+
+  const html = DossierApp.renderMarkdownHtml(md);
+  assert.ok(html.includes("First item line one wrapped continuation with <code>inline</code>"));
+  assert.ok(html.includes('<li data-line="1">First item line one wrapped continuation with <code>inline</code> and &lt;script&gt;evil()&lt;/script&gt;<ul data-line="3">'));
+  assert.ok(html.includes('<li data-line="3">Nested bullet alpha nested continuation &lt;img src=x onerror=alert(1)&gt;</li>'));
+  assert.ok(html.includes('<li data-line="5">Nested bullet beta</li></ul></li>'));
+  assert.ok(html.includes('<li data-line="6">Second item<ol data-line="7"><li data-line="7">Ordered sub one</li><li data-line="8">Ordered sub two</li></ol></li>'));
+  assert.equal(html.includes("<script>"), false);
+  assert.equal(html.includes("<img "), false);
+});
+
+test("H6: initial Light-mode theme button shows '☾ Dark', toggles to '☀ Light', and mount() returns working dispose()", () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dossier = makeSyntheticDossier({ withOverlay: true });
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell,
+      vizCanvas: VizCanvas,
+      tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry,
+      vizDoc: VizDoc,
+      codeRiver: CodeRiver,
+      dossierPlates: DossierPlates,
+    });
+    const themeBtn = doc.getElementById("theme-toggle-btn");
+    assert.ok(themeBtn, "expected #theme-toggle-btn");
+    assert.equal(themeBtn.textContent, "☾ Dark");
+
+    themeBtn.dispatchEvent({ type: "click" });
+    assert.equal(themeBtn.textContent, "☀ Light");
+    themeBtn.dispatchEvent({ type: "click" });
+    assert.equal(themeBtn.textContent, "☾ Dark");
+
+    // Verify Band 4 setFocusedBay updates state & breadcrumb, and dispose() cleans up cleanly
+    app.setFocusedBay("typescript", "@demo/web-kit", 3);
+    assert.equal(app.state.focusedBayId, "typescript");
+    assert.ok(doc.getElementById("bay-breadcrumb").innerHTML.includes("All Bays"));
+    app.setFocusedBay("typescript", "@demo/web-kit", 3);
+    assert.equal(app.state.focusedBayId, null);
+
+    // Verify Band 5 violet doc-loop class when doc-link layer toggled on with 0 code cycles
+    const sccPill = doc.getElementById("scc-status-pill");
+    assert.ok(sccPill.classList.contains("is-clean"));
+    const fakeDocLayerBtn = doc.createElement("button");
+    fakeDocLayerBtn.setAttribute("data-edge-layer", "doc-link");
+    fakeDocLayerBtn.closest = (sel) => (sel === "[data-edge-layer]" ? fakeDocLayerBtn : null);
+    doc.getElementById("band-dependencies").dispatchEvent({ type: "click", target: fakeDocLayerBtn });
+    assert.equal(app.state.edgeLayers["doc-link"], true);
+    assert.ok(sccPill.classList.contains("is-doc-loop"), `expected is-doc-loop class, got "${sccPill.className}"`);
+
+    assert.ok(doc._countGlobalListeners() > 0);
+    app.dispose();
+    assert.equal(doc._countGlobalListeners(), 0);
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("H4: Band 6 docs contact strip caps initial thumbnails at 32 and renders .docs-show-all-btn", () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dossier = makeSyntheticDossier({ withOverlay: false });
+    for (let k = 0; k < 40; k++) {
+      const p = `docs/note-${String(k).padStart(2, "0")}.md`;
+      dossier.files.push({ i: 100 + k, path: p, name: `note-${k}.md`, dir: "docs", packageId: "docs", group: "docs", zone: "docs", role: "doc", category: "doc", family: "markdown", colorLight: "#0070b6", colorDark: "#2c98eb", loc: 30 + k, physicalLoc: 35 + k, bytes: 900, symbolCount: 0, symbols: [], inCode: 0, outCode: 0, inAll: 0, outAll: 0, wsiCode: 0, wsoCode: 0, layerCode: 0, shellCode: "doc", cycCode: 0, tangleIndex: 0, bornTs: 1766600000, modTs: 1766600000, commits: 1, exported: false, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: null, complexityBalance: null, lead: `Note ${k}` });
+      dossier.docsCatalog.push({ path: p, title: `Note ${k}`, loc: 30 + k, physicalLoc: 35 + k, words: 60, frontmatter: {}, headings: [], hasGuidelinesFooter: true, inLinks: 0, outLinks: 0, inLinkPaths: [], outLinkPaths: [], staleFindings: [] });
+    }
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+    const stripHtml = doc.getElementById("band-evolution").innerHTML;
+    const cardMatches = stripHtml.match(/class="doc-thumb-card/g) || [];
+    assert.equal(cardMatches.length, 32, `expected 32 capped doc cards, got ${cardMatches.length}`);
+    assert.ok(stripHtml.includes("docs-show-all-btn"));
+    assert.ok(stripHtml.includes("Show all 42 documents"));
+    app.dispose();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
   }
 });

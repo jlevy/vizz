@@ -48,7 +48,17 @@ except ImportError:
 SCHEMA_VERSION = "vizz.dossier/1"
 MAX_EMBED_BYTES = 512 * 1024
 MAX_LOCKFILE_EMBED_BYTES = 256 * 1024
+MAX_EMBED_TOTAL_BYTES = 10 * 1024 * 1024
 MAX_SYMBOLS_PER_FILE = 120
+_MANIFEST_NAMES = frozenset({"Cargo.toml", "pyproject.toml", "package.json", "plugin.toml"})
+_EMBED_ROLE_PRIORITY: dict[str, int] = {
+    "authored-source": 1,
+    "doc": 2,
+    "config-ci": 3,
+    "test": 3,
+    "fixture": 4,
+    "generated-harness": 4,
+}
 
 ROLE_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("authored-source", "Authored Source", "#0285d5", "#5caef3"),
@@ -130,10 +140,23 @@ BINARY_EXTS = frozenset(
         ".wasm",
     }
 )
+SECRET_DIRS = frozenset({".git", "secrets", ".ssh", ".aws"})
 SECRET_NAMES = frozenset(
-    {".env", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", ".npmrc", ".pypirc", ".netrc"}
+    {
+        ".env",
+        ".envrc",
+        ".htpasswd",
+        "id_rsa",
+        "id_ed25519",
+        "id_ecdsa",
+        "id_dsa",
+        ".npmrc",
+        ".pypirc",
+        ".netrc",
+    }
 )
-SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks")
+SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".kdbx", ".keystore", ".ppk")
+SAFE_ENV_EXAMPLES = frozenset({".env.example", ".env.sample", ".env.template"})
 JS_EXTS = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".tsx", ".jsx", ".d.ts", ".d.mts")
 JS_TO_TS = {
     ".js": (".ts", ".tsx", ".d.ts"),
@@ -174,12 +197,30 @@ _PLANNED_RE = re.compile(
 _PR_MERGE_RE = re.compile(r"^Merge pull request #(\d+)\b", re.IGNORECASE)
 
 
+def _as_dict(val: Any) -> dict[str, Any] | None:
+    return cast("dict[str, Any]", val) if isinstance(val, dict) else None
+
+
+def _as_list(val: Any) -> list[Any] | None:
+    return cast("list[Any]", val) if isinstance(val, list) else None
+
+
 def _is_secret_path(rel: str) -> bool:
     parts = [s.lower() for s in rel.replace("\\", "/").split("/") if s]
-    if not parts or any(s in {".git", "secrets"} for s in parts):
-        return bool(parts)
+    if not parts:
+        return False
+    if any(s in SECRET_DIRS for s in parts):
+        return True
     name = parts[-1]
-    return name in SECRET_NAMES or name.startswith(".env.") or name.endswith(SECRET_SUFFIXES)
+    if name in SAFE_ENV_EXAMPLES or name.endswith((".env.example", ".env.sample", ".env.template")):
+        return False
+    return (
+        name in SECRET_NAMES
+        or name.startswith(".env.")
+        or name.endswith(".env")
+        or name.endswith(SECRET_SUFFIXES)
+        or ("credentials" in name and name.endswith(".json"))
+    )
 
 
 def _read_text_safe(path: Path, max_bytes: int = 2_000_000) -> str | None:
@@ -262,11 +303,11 @@ def _extract_lead(text: str, rel: str) -> str:
 
 def _count_ci_jobs(repo_root: Path) -> int:
     wf_dir = repo_root / ".github" / "workflows"
-    if not wf_dir.is_dir():
+    if wf_dir.is_symlink() or not wf_dir.is_dir():
         return 0
     total = 0
     for wf in sorted(wf_dir.iterdir()):
-        if not wf.is_file() or wf.suffix.lower() not in {".yml", ".yaml"}:
+        if wf.is_symlink() or not wf.is_file() or wf.suffix.lower() not in {".yml", ".yaml"}:
             continue
         in_jobs, job_indent = False, None
         for raw_line in (_read_text_safe(wf, 512_000) or "").splitlines():
@@ -298,8 +339,8 @@ def _read_tbd_stats(repo_root: Path) -> tuple[int, int]:
             check=False,
         )
         if proc.returncode == 0 and proc.stdout.strip():
-            data = json.loads(proc.stdout)
-            if isinstance(data, dict):
+            data = _as_dict(json.loads(proc.stdout))
+            if data is not None:
                 return (int(data.get("active") or 0), int(data.get("closed") or 0))
     return (0, 0)
 
@@ -308,7 +349,7 @@ def _detect_license(repo_root: Path, manifest_lic: str | None) -> str:
     if manifest_lic:
         return manifest_lic
     for cand in ("LICENSE", "LICENSE.md", "LICENSE.txt", "LICENSE-MIT", "LICENSE-APACHE"):
-        if (p := repo_root / cand).is_file():
+        if (p := repo_root / cand).is_file() and not p.is_symlink():
             head = (_read_text_safe(p, 8192) or "").upper()
             for needle, spdx in (
                 ("GNU AFFERO GENERAL PUBLIC LICENSE", "AGPL-3.0-or-later"),
@@ -349,8 +390,7 @@ def _fetch_github_meta(repo_root: Path, full_name: str) -> dict[str, Any] | None
             check=False,
         )
         if proc.returncode == 0 and proc.stdout.strip():
-            data = json.loads(proc.stdout)
-            return cast("dict[str, Any]", data) if isinstance(data, dict) else None
+            return _as_dict(json.loads(proc.stdout))
     return None
 
 
@@ -393,14 +433,14 @@ def _dark_color(light_hex: str, idx: int) -> str:
 def _collect_git_data(
     repo_root: Path, taxonomy: profiles.ResolvedTaxonomy
 ) -> tuple[dict[str, Any], dict[str, tuple[int, int, int]], dict[str, Any]]:
-    empty = {
+    empty: dict[str, Any] = {
         "totalCommits": 0,
         "firstCommitTs": None,
         "lastCommitTs": None,
         "bucketUnit": "none",
         "authors": [],
         "milestones": [],
-        "river": {"labels": [], "series": []},
+        "river": {"labels": [], "series": [], "deltaSeries": [], "bucketCommits": []},
     }
     meta: dict[str, Any] = {
         "headSha": "",
@@ -445,12 +485,16 @@ def _collect_git_data(
     if not log_out:
         return (empty, {}, meta)
 
-    commits: list[tuple[str, int, str, list[str], str, dict[str, int]]] = []
+    commits: list[tuple[str, int, str, list[str], str, dict[str, int], dict[str, int]]] = []
     author_counts: Counter[str] = Counter()
     born: dict[str, int] = {}
     mod: dict[str, int] = {}
     f_cnt: Counter[str] = Counter()
-    pr_merges, cur_hdr, cur_deltas, expect_first = 0, None, defaultdict(int), False
+    pr_merges = 0
+    cur_hdr: tuple[str, int, str, list[str], str] | None = None
+    cur_deltas: defaultdict[str, int] = defaultdict(int)
+    cur_churn: defaultdict[str, int] = defaultdict(int)
+    expect_first = False
 
     tokens = log_out.split("\x00")
     i, n_tok = 0, len(tokens)
@@ -458,8 +502,9 @@ def _collect_git_data(
         tok = tokens[i]
         if tok == "" and i + 1 < n_tok and tokens[i + 1].startswith("COMMIT\x1f"):
             if cur_hdr is not None:
-                commits.append((*cur_hdr, dict(cur_deltas)))
-            cur_deltas, parts = defaultdict(int), tokens[i + 1].split("\x1f", 5)
+                commits.append((*cur_hdr, dict(cur_deltas), dict(cur_churn)))
+            cur_deltas, cur_churn = defaultdict(int), defaultdict(int)
+            parts = tokens[i + 1].split("\x1f", 5)
             if len(parts) == 6:
                 ts = int(parts[2]) if parts[2].isdigit() else 0
                 author, subject = parts[3] or "Unknown", parts[5].strip()
@@ -487,10 +532,12 @@ def _collect_git_data(
                         (int(del_s) if del_s.isdigit() else 0),
                     )
                     if add_n or del_n:
-                        cur_deltas[taxonomy.classify_path(rel)] += add_n - del_n
+                        grp = taxonomy.classify_path(rel)
+                        cur_deltas[grp] += add_n - del_n
+                        cur_churn[grp] += add_n + del_n
         i += 1
     if cur_hdr is not None:
-        commits.append((*cur_hdr, dict(cur_deltas)))
+        commits.append((*cur_hdr, dict(cur_deltas), dict(cur_churn)))
     if not (total := len(commits)):
         return (empty, {}, meta)
 
@@ -501,20 +548,6 @@ def _collect_git_data(
         {"name": n, "commits": c, "sharePct": round(100.0 * c / total, 1)}
         for n, c in author_counts.most_common()
     ]
-
-    milestones = [
-        {
-            "sha": sha,
-            "ts": ts,
-            "date": datetime.fromtimestamp(ts, tz=UTC).strftime("%Y-%m-%d"),
-            "title": subj[:120],
-            "kind": "init" if idx == 0 else ("pr-merge" if _PR_MERGE_RE.match(subj) else "merge"),
-        }
-        for idx, (sha, ts, _a, parents, subj, _d) in enumerate(commits)
-        if idx == 0 or _PR_MERGE_RE.match(subj) or (pr_merges == 0 and len(parents) >= 2)
-    ]
-    if len(milestones) > 24:
-        milestones = [milestones[0], *milestones[-23:]]
 
     def _time_buckets(unit: str, step: int = 0) -> tuple[list[str], list[list[int]]]:
         buckets: dict[str, list[int]] = {}
@@ -548,34 +581,77 @@ def _collect_git_data(
         else:
             target = min(14, max(8, total)) if total >= 8 else max(1, total)
             bsz = max(1, (total + target - 1) // target)
-            unit, labels, b_idxs = ("batch" if bsz > 1 else "commit"), [], []
+            unit = "batch" if bsz > 1 else "commit"
+            labels: list[str] = []
+            b_idxs: list[list[int]] = []
             for st in range(0, total, bsz):
                 en = min(total, st + bsz)
                 tm = datetime.fromtimestamp(commits[en - 1][1], tz=UTC).strftime("%H:%M")
                 labels.append(f"#{st + 1}-{en} · {tm}" if bsz > 1 else f"#{st + 1} · {tm}")
                 b_idxs.append(list(range(st, en)))
 
+    commit_to_bucket: dict[int, int] = {}
+    for bi, idxs in enumerate(b_idxs):
+        for ci in idxs:
+            commit_to_bucket[ci] = bi
+    bucket_commits = [len(idxs) for idxs in b_idxs]
+
+    milestones = [
+        {
+            "sha": sha,
+            "ts": ts,
+            "date": datetime.fromtimestamp(ts, tz=UTC).strftime("%Y-%m-%d"),
+            "title": subj[:120],
+            "kind": "init" if idx == 0 else ("pr-merge" if _PR_MERGE_RE.match(subj) else "merge"),
+            "bucketIdx": commit_to_bucket.get(idx, 0),
+        }
+        for idx, (sha, ts, _a, parents, subj, _d, _ch) in enumerate(commits)
+        if idx == 0 or _PR_MERGE_RE.match(subj) or (pr_merges == 0 and len(parents) >= 2)
+    ]
+    if len(milestones) > 24:
+        milestones = [milestones[0], *milestones[-23:]]
+
     running: Counter[str] = Counter()
     peak: Counter[str] = Counter()
     snaps: list[dict[str, int]] = []
+    churn_snaps: list[dict[str, int]] = []
     for idxs in b_idxs:
+        b_churn: Counter[str] = Counter()
         for ci in idxs:
             for grp, delta in commits[ci][5].items():
                 running[grp] = max(0, running[grp] + delta)
                 peak[grp] = max(peak[grp], running[grp])
+            for grp, churn in commits[ci][6].items():
+                b_churn[grp] += churn
         snaps.append(dict(running))
+        churn_snaps.append(dict(b_churn))
 
-    series = [
-        {
-            "id": gid,
-            "name": str((gm := taxonomy.groups.get(gid, {})).get("label", gid)),
-            "colorLight": (cl := str(gm.get("color", "#6d767e"))),
-            "colorDark": _dark_color(cl, si),
-            "values": [s.get(gid, 0) for s in snaps],
-        }
-        for si, (gid, pk) in enumerate(peak.most_common(8))
-        if pk > 0
-    ]
+    chosen_groups = [(gid, pk) for gid, pk in peak.most_common(8) if pk > 0]
+    series: list[dict[str, Any]] = []
+    delta_series: list[dict[str, Any]] = []
+    for si, (gid, _pk) in enumerate(chosen_groups):
+        gm = taxonomy.groups.get(gid, {})
+        name = str(gm.get("label", gid))
+        cl = str(gm.get("color", "#6d767e"))
+        cd = _dark_color(cl, si)
+        series.append(
+            {
+                "id": gid,
+                "name": name,
+                "colorLight": cl,
+                "colorDark": cd,
+                "values": [s.get(gid, 0) for s in snaps],
+            }
+        )
+        delta_series.append(
+            {
+                "id": gid,
+                "name": name,
+                "colorLight": cl,
+                "colorDark": cd,
+                "values": [cs.get(gid, 0) for cs in churn_snaps],
+            }
+        )
     return (
         {
             "totalCommits": total,
@@ -584,7 +660,12 @@ def _collect_git_data(
             "bucketUnit": unit,
             "authors": authors,
             "milestones": milestones,
-            "river": {"labels": labels, "series": series},
+            "river": {
+                "labels": labels,
+                "series": series,
+                "deltaSeries": delta_series,
+                "bucketCommits": bucket_commits,
+            },
         },
         {p: (born[p], mod[p], f_cnt[p]) for p in f_cnt},
         meta,
@@ -594,10 +675,10 @@ def _collect_git_data(
 def _collect_export_paths(obj: Any, pkg_dir: str) -> set[str]:
     if isinstance(obj, str) and obj.startswith(".") and "*" not in obj:
         return {posixpath.normpath(posixpath.join(pkg_dir, obj))}
-    if isinstance(obj, dict):
-        return {p for v in obj.values() for p in _collect_export_paths(v, pkg_dir)}
-    if isinstance(obj, list):
-        return {p for item in obj for p in _collect_export_paths(item, pkg_dir)}
+    if (d_obj := _as_dict(obj)) is not None:
+        return {p for v in d_obj.values() for p in _collect_export_paths(v, pkg_dir)}
+    if (l_obj := _as_list(obj)) is not None:
+        return {p for item in l_obj for p in _collect_export_paths(item, pkg_dir)}
     return set()
 
 
@@ -669,53 +750,48 @@ def _discover_packages(
                 doc = tomllib.loads(txt)
             except tomllib.TOMLDecodeError:
                 continue
-            if not isinstance(proj := doc.get("project"), dict):
+            if (proj := _as_dict(doc.get("project"))) is None:
                 continue
             lic_r = proj.get("license")
+            lic_d = _as_dict(lic_r)
             lic = (
                 lic_r
                 if isinstance(lic_r, str)
-                else (
-                    str(lic_r.get("text") or lic_r.get("file") or "")
-                    if isinstance(lic_r, dict)
-                    else None
-                )
+                else (str(lic_d.get("text") or lic_d.get("file") or "") if lic_d else None)
             )
-            scripts = proj.get("scripts") if isinstance(proj.get("scripts"), dict) else {}
+            scripts = _as_dict(proj.get("scripts")) or {}
             modes = [
                 "library",
                 *(["cli"] if scripts else []),
-                *(["wheel/sdist"] if isinstance(doc.get("build-system"), dict) else []),
+                *(["wheel/sdist"] if _as_dict(doc.get("build-system")) is not None else []),
             ]
             if any(
                 p.startswith(f"{pdir}/" if pdir else "") and p.endswith("/serve.py")
                 for p in all_paths
             ):
                 modes.append("local-server")
-            cool_off = None
+            cool_off: Any = None
             uv_rel = posixpath.join(pdir, "uv.toml") if pdir else "uv.toml"
             if uv_rel in all_paths:
                 with contextlib.suppress(tomllib.TOMLDecodeError):
                     cool_off = tomllib.loads(texts.get(uv_rel, "")).get("exclude-newer")
-            mat = (
-                (doc.get("tool") or {}).get("maturin")
-                if isinstance(doc.get("tool"), dict)
-                else None
-            )
-            if isinstance(mat, dict) and isinstance(mat.get("module-name"), str):
+            tool_tbl = _as_dict(doc.get("tool"))
+            mat = _as_dict(tool_tbl.get("maturin")) if tool_tbl is not None else None
+            if mat is not None and isinstance(mat.get("module-name"), str):
+                mod_name = str(mat["module-name"])
                 lib_rs = posixpath.join(pdir, "src", "lib.rs") if pdir else "src/lib.rs"
                 if lib_rs in all_paths:
-                    maturin_bridges[mat["module-name"]] = maturin_bridges[
-                        mat["module-name"].split(".")[-1]
-                    ] = lib_rs
+                    maturin_bridges[mod_name] = maturin_bridges[mod_name.split(".")[-1]] = lib_rs
                 modes.append("pyo3-extension")
+            dep_groups = _as_dict(doc.get("dependency-groups")) or {}
             dev_deps = [
                 str(x)
-                for g in (doc.get("dependency-groups") or {}).values()
-                if isinstance(g, list)
-                for x in g
+                for g in dep_groups.values()
+                if (g_list := _as_list(g)) is not None
+                for x in g_list
                 if isinstance(x, str)
             ]
+            raw_py_deps = _as_list(proj.get("dependencies")) or []
             parsed = _make_pkg(
                 str(proj.get("name") or posixpath.basename(pdir) or repo_root.name),
                 pdir,
@@ -724,9 +800,9 @@ def _discover_packages(
                 license=lic or None,
                 deliveryModes=modes,
                 entrypoints=[f"{k} -> {v}" for k, v in scripts.items()],
-                dependencies=[str(d) for d in proj.get("dependencies", []) if isinstance(d, str)],
+                dependencies=[str(d) for d in raw_py_deps if isinstance(d, str)],
                 devDependencies=dev_deps,
-                summary=proj.get("description"),
+                summary=proj["description"] if isinstance(proj.get("description"), str) else "",
                 supplyChain={
                     "lockfile": _find_lock(pdir, ("uv.lock",)),
                     "coolOff": cool_off if isinstance(cool_off, str) else None,
@@ -735,17 +811,17 @@ def _discover_packages(
             )
         elif base == "package.json":
             try:
-                doc = json.loads(txt)
+                raw_json = json.loads(txt)
             except ValueError:
                 continue
-            if not isinstance(doc, dict):
+            if (doc := _as_dict(raw_json)) is None:
                 continue
             exp_set = _collect_export_paths(doc.get("exports"), pdir)
             if not exp_set:
                 exp_set = {
-                    posixpath.normpath(posixpath.join(pdir, doc[k]))
+                    posixpath.normpath(posixpath.join(pdir, str(doc[k])))
                     for k in ("main", "module", "types")
-                    if isinstance(doc.get(k), str) and doc[k].startswith(".")
+                    if isinstance(doc.get(k), str) and str(doc[k]).startswith(".")
                 }
             exp_set &= all_paths
             exported_all.update(exp_set)
@@ -777,8 +853,11 @@ def _discover_packages(
                         if mins >= 1440 and mins % 1440 == 0
                         else f"{mins} min"
                     )
-                if m_ign := re.search(r"ignoreScripts\s*:\s*(true|false)", ws_t, re.I):
+                if m_ign := re.search(r"ignoreScripts\s*:\s*(true|false)", ws_t, re.IGNORECASE):
                     ign_scripts = m_ign.group(1).lower() == "true"
+            exports_dict = _as_dict(doc.get("exports"))
+            pkg_deps = _as_dict(doc.get("dependencies")) or {}
+            pkg_dev_deps = _as_dict(doc.get("devDependencies")) or {}
             parsed = _make_pkg(
                 str(doc.get("name") or posixpath.basename(pdir) or repo_root.name),
                 pdir,
@@ -787,11 +866,11 @@ def _discover_packages(
                 private=bool(doc.get("private", False)),
                 license=doc.get("license") if isinstance(doc.get("license"), str) else None,
                 deliveryModes=modes or ["js-package"],
-                entrypoints=list(doc["exports"])
-                if isinstance(doc.get("exports"), dict)
+                entrypoints=[str(k) for k in exports_dict]
+                if exports_dict is not None
                 else ([str(doc["main"])] if isinstance(doc.get("main"), str) else []),
-                dependencies=[f"{k}@{v}" for k, v in (doc.get("dependencies") or {}).items()],
-                devDependencies=[f"{k}@{v}" for k, v in (doc.get("devDependencies") or {}).items()],
+                dependencies=[f"{k}@{v}" for k, v in pkg_deps.items()],
+                devDependencies=[f"{k}@{v}" for k, v in pkg_dev_deps.items()],
                 supplyChain={
                     "lockfile": _find_lock(
                         pdir, ("pnpm-lock.yaml", "package-lock.json", "yarn.lock")
@@ -800,25 +879,27 @@ def _discover_packages(
                     "ignoreScripts": ign_scripts,
                 },
                 exportedSet=exp_set,
-                summary=doc.get("description"),
+                summary=doc["description"] if isinstance(doc.get("description"), str) else "",
             )
         elif base == "Cargo.toml":
             try:
                 doc = tomllib.loads(txt)
             except tomllib.TOMLDecodeError:
                 continue
-            if not isinstance(ptbl := doc.get("package"), dict):
+            if (ptbl := _as_dict(doc.get("package"))) is None:
                 continue
             lib_rs = posixpath.join(pdir, "src", "lib.rs") if pdir else "src/lib.rs"
             main_rs = posixpath.join(pdir, "src", "main.rs") if pdir else "src/main.rs"
             cool_off = None
             if "supply-chain-policy.json" in all_paths:
                 with contextlib.suppress(ValueError):
-                    if isinstance(
-                        sc := json.loads(texts.get("supply-chain-policy.json", "")), dict
-                    ) and sc.get("coolOffDays"):
+                    if (
+                        sc := _as_dict(json.loads(texts.get("supply-chain-policy.json", "")))
+                    ) is not None and sc.get("coolOffDays"):
                         cool_off = f"{sc['coolOffDays']} days"
             eps = [p for p in (lib_rs, main_rs) if p in all_paths]
+            cargo_deps = _as_dict(doc.get("dependencies")) or {}
+            cargo_dev_deps = _as_dict(doc.get("dev-dependencies")) or {}
             parsed = _make_pkg(
                 str(ptbl.get("name") or posixpath.basename(pdir) or repo_root.name),
                 pdir,
@@ -830,29 +911,30 @@ def _discover_packages(
                 + (["cli-binary"] if (main_rs in all_paths or doc.get("bin")) else [])
                 or ["rust-crate"],
                 entrypoints=eps,
-                dependencies=list((doc.get("dependencies") or {}).keys()),
-                devDependencies=list((doc.get("dev-dependencies") or {}).keys()),
+                dependencies=[str(k) for k in cargo_deps],
+                devDependencies=[str(k) for k in cargo_dev_deps],
                 supplyChain={
                     "lockfile": _find_lock(pdir, ("Cargo.lock",)),
                     "coolOff": cool_off,
                     "ignoreScripts": None,
                 },
                 exportedSet=eps,
-                summary=ptbl.get("description"),
+                summary=ptbl["description"] if isinstance(ptbl.get("description"), str) else "",
             )
         elif base == "plugin.toml":
             try:
                 doc = tomllib.loads(txt)
             except tomllib.TOMLDecodeError:
                 continue
-            if not isinstance(ptbl := doc.get("plugin"), dict):
+            if (ptbl := _as_dict(doc.get("plugin"))) is None:
                 continue
-            hooks = doc.get("data_hook") if isinstance(doc.get("data_hook"), list) else []
+            hooks = _as_list(doc.get("data_hook")) or []
             eps = ([str(ptbl["entry"])] if isinstance(ptbl.get("entry"), str) else []) + [
-                str(h["sidekick"])
+                str(hd["sidekick"])
                 for h in hooks
-                if isinstance(h, dict) and isinstance(h.get("sidekick"), str)
+                if (hd := _as_dict(h)) is not None and isinstance(hd.get("sidekick"), str)
             ]
+            raw_extra = _as_list(ptbl.get("extra_scripts")) or []
             parsed = _make_pkg(
                 str(ptbl.get("name") or ptbl.get("id") or posixpath.basename(pdir)),
                 pdir,
@@ -861,8 +943,8 @@ def _discover_packages(
                 private=True,
                 deliveryModes=["host-plugin", *(["python-sidekick"] if hooks else [])],
                 entrypoints=eps,
-                dependencies=[str(x) for x in ptbl.get("extra_scripts", []) if isinstance(x, str)],
-                summary=ptbl.get("description"),
+                dependencies=[str(x) for x in raw_extra if isinstance(x, str)],
+                summary=ptbl["description"] if isinstance(ptbl.get("description"), str) else "",
             )
 
         if parsed is not None:
@@ -929,6 +1011,7 @@ def _discover_packages(
         pfiles = [r for r in records if file_to_pkg.get(r.rel_path) == pid]
         sfiles = [r for r in pfiles if roles[r.rel_path] == "authored-source"]
         tfiles = [r for r in pfiles if roles[r.rel_path] == "test"]
+        dfiles = [r for r in pfiles if roles[r.rel_path] == "doc"]
         exp_set: set[str] = m["exportedSet"]
         unexp = sorted(
             r.rel_path
@@ -986,6 +1069,8 @@ def _discover_packages(
                 "sourceLoc": sum(metrics[r.rel_path].line_counts()[0] for r in sfiles),
                 "testFiles": len(tfiles),
                 "testLoc": sum(metrics[r.rel_path].line_counts()[0] for r in tfiles),
+                "docFiles": len(dfiles),
+                "docLoc": sum(metrics[r.rel_path].line_counts()[0] for r in dfiles),
                 "exportedFiles": sorted(exp_set),
                 "unexportedFiles": unexp,
                 "wrapperFiles": w_cnt,
@@ -1050,26 +1135,78 @@ def _resolve_all_edges(
             continue
         with contextlib.suppress(tomllib.TOMLDecodeError):
             cdoc = tomllib.loads(txt)
-            if isinstance(ptbl := cdoc.get("package"), dict) and isinstance(ptbl.get("name"), str):
+            if (ptbl := _as_dict(cdoc.get("package"))) is not None and isinstance(
+                ptbl.get("name"), str
+            ):
                 cdir = posixpath.dirname(rel)
-                rust_crates[ptbl["name"].replace("-", "_")] = (
+                rust_crates[str(ptbl["name"]).replace("-", "_")] = (
                     posixpath.join(cdir, "src") if cdir else "src"
                 )
             for sec in ("dependencies", "dev-dependencies", "build-dependencies"):
-                for val in (
-                    (cdoc.get(sec) or {}).values() if isinstance(cdoc.get(sec), dict) else ()
-                ):
-                    if isinstance(val, dict) and isinstance(val.get("path"), str):
+                sec_tbl = _as_dict(cdoc.get(sec)) or {}
+                for val in sec_tbl.values():
+                    if (vd := _as_dict(val)) is not None and isinstance(vd.get("path"), str):
                         dep = posixpath.normpath(
-                            posixpath.join(posixpath.dirname(rel), str(val["path"]), "Cargo.toml")
+                            posixpath.join(posixpath.dirname(rel), str(vd["path"]), "Cargo.toml")
                         )
                         if dep in path_to_idx:
                             _add_code(path_to_idx[rel], path_to_idx[dep], "static-import")
+
+    # Scan Rust `mod child;` declarations up front so `_resolve_rust` knows which
+    # files are already owned via `mod` by a crate root (`lib.rs`) or parent (`mod.rs`).
+    rust_mod_parents: dict[int, set[int]] = defaultdict(set)
+    for rel, txt in texts.items():
+        if not rel.endswith(".rs"):
+            continue
+        src_i, cur_dir, stem = (
+            path_to_idx[rel],
+            posixpath.dirname(rel),
+            posixpath.splitext(posixpath.basename(rel))[0],
+        )
+        for m in _RUST_MOD_RE.finditer(txt):
+            mn = m.group(1)
+            cands = [posixpath.join(cur_dir, f"{mn}.rs"), posixpath.join(cur_dir, mn, "mod.rs")]
+            if stem not in {"lib", "main", "mod"}:
+                cands += [
+                    posixpath.join(cur_dir, stem, f"{mn}.rs"),
+                    posixpath.join(cur_dir, stem, mn, "mod.rs"),
+                ]
+            if (
+                ti := next(
+                    (
+                        path_to_idx[cn]
+                        for c in cands
+                        if (cn := posixpath.normpath(c)) in path_to_idx
+                    ),
+                    None,
+                )
+            ) is not None:
+                _add_code(src_i, ti, "static-import")
+                rust_mod_parents[ti].add(src_i)
+
+    rust_anc_cache: dict[int, frozenset[int]] = {}
+
+    def _rust_mod_ancestors(fi: int) -> frozenset[int]:
+        if fi in rust_anc_cache:
+            return rust_anc_cache[fi]
+        vis: set[int] = set()
+        stack = list(rust_mod_parents.get(fi, ()))
+        while stack:
+            cur = stack.pop()
+            if cur not in vis:
+                vis.add(cur)
+                stack.extend(rust_mod_parents.get(cur, ()))
+        res = frozenset(vis)
+        rust_anc_cache[fi] = res
+        return res
 
     def _resolve_rust(crate_src: str, segs: list[str], cur_rel: str) -> int | None:
         if not crate_src or not segs:
             return None
         cur_dir, base_dir, rest = posixpath.dirname(cur_rel), crate_src, list(segs)
+        is_internal = rest[0] in {"crate", "self", "super"}
+        src_i = path_to_idx.get(cur_rel)
+        ancestors: frozenset[int] = _rust_mod_ancestors(src_i) if src_i is not None else frozenset()
         if rest[0] == "self":
             base_dir, rest = cur_dir, rest[1:]
         elif rest[0] == "super":
@@ -1090,12 +1227,21 @@ def _resolve_all_edges(
                 posixpath.join(base_dir, sub, "mod.rs"),
             ):
                 if (cn := posixpath.normpath(c)) in path_to_idx:
-                    return path_to_idx[cn]
+                    ti = path_to_idx[cn]
+                    # Do not add back-edges from a submodule to an ancestor that already
+                    # owns it via `mod child;` (avoids synthetic parent/child 2-cycles).
+                    if is_internal and ti in ancestors:
+                        return None
+                    return ti
+        # Do not fall back unresolved `use crate::{Item};` references to `lib.rs` / `main.rs`
+        # when the caller is already inside that crate root or owned via `mod`.
+        if is_internal and cur_rel.startswith(crate_src + "/"):
+            return None
         return next(
             (
-                path_to_idx[r]
+                ti
                 for r in (posixpath.join(crate_src, "lib.rs"), posixpath.join(crate_src, "main.rs"))
-                if r in path_to_idx and r != cur_rel
+                if r in path_to_idx and r != cur_rel and (ti := path_to_idx[r]) not in ancestors
             ),
             None,
         )
@@ -1187,34 +1333,6 @@ def _resolve_all_edges(
             if tgt_i is not None:
                 _add_doc(src_i, tgt_i) if is_doc else _add_code(src_i, tgt_i, "static-import")
 
-    for rel, txt in texts.items():
-        if not rel.endswith(".rs"):
-            continue
-        src_i, cur_dir, stem = (
-            path_to_idx[rel],
-            posixpath.dirname(rel),
-            posixpath.splitext(posixpath.basename(rel))[0],
-        )
-        for m in _RUST_MOD_RE.finditer(txt):
-            mn = m.group(1)
-            cands = [posixpath.join(cur_dir, f"{mn}.rs"), posixpath.join(cur_dir, mn, "mod.rs")]
-            if stem not in {"lib", "main", "mod"}:
-                cands += [
-                    posixpath.join(cur_dir, stem, f"{mn}.rs"),
-                    posixpath.join(cur_dir, stem, mn, "mod.rs"),
-                ]
-            if (
-                ti := next(
-                    (
-                        path_to_idx[cn]
-                        for c in cands
-                        if (cn := posixpath.normpath(c)) in path_to_idx
-                    ),
-                    None,
-                )
-            ) is not None:
-                _add_code(src_i, ti, "static-import")
-
     # 2. CJS facade + 3. Browser-global UMD (skipping co-producers of same global namespace)
     js_stripped: dict[str, str] = {}
     global_producers: dict[str, set[int]] = defaultdict(set)
@@ -1283,29 +1401,22 @@ def _resolve_all_edges(
         elif base == "plugin.toml":
             with contextlib.suppress(tomllib.TOMLDecodeError):
                 pdoc = tomllib.loads(txt)
-                ptbl = pdoc.get("plugin") if isinstance(pdoc.get("plugin"), dict) else {}
+                ptbl = _as_dict(pdoc.get("plugin")) or {}
                 pdir = posixpath.dirname(rel)
                 for key in ("entry", "styles"):
                     if (
-                        isinstance(ptbl.get(key), str)
-                        and (lr := posixpath.normpath(posixpath.join(pdir, ptbl[key])))
-                        in path_to_idx
+                        isinstance(val := ptbl.get(key), str)
+                        and (lr := posixpath.normpath(posixpath.join(pdir, val))) in path_to_idx
                     ):
                         _add_code(src_i, path_to_idx[lr], "build-seam")
-                for h in (
-                    pdoc.get("data_hook", []) if isinstance(pdoc.get("data_hook"), list) else []
-                ):
-                    if isinstance(h, dict) and isinstance(h.get("sidekick"), str):
+                for h in _as_list(pdoc.get("data_hook")) or []:
+                    if (hd := _as_dict(h)) is not None and isinstance(hd.get("sidekick"), str):
                         sk = posixpath.normpath(
-                            posixpath.join(pdir, f"{str(h['sidekick']).split(':', 1)[0]}.py")
+                            posixpath.join(pdir, f"{str(hd['sidekick']).split(':', 1)[0]}.py")
                         )
                         if sk in path_to_idx:
                             _add_code(src_i, path_to_idx[sk], "build-seam")
-                for scr in (
-                    ptbl.get("extra_scripts", [])
-                    if isinstance(ptbl.get("extra_scripts"), list)
-                    else []
-                ):
+                for scr in _as_list(ptbl.get("extra_scripts")) or []:
                     if isinstance(scr, str) and (ti := _resolve_web(scr)) is not None:
                         _add_code(src_i, ti, "build-seam")
 
@@ -1369,7 +1480,7 @@ def _resolve_all_edges(
                 ):
                     continue
                 mod_priv = any(_is_priv(s) for s in node.module.split("."))
-                priv_syms = []
+                priv_syms: list[str] = []
                 for a in node.names:
                     if (
                         si := _resolve_py(f"{node.module}.{a.name}")
@@ -1471,12 +1582,14 @@ def _build_docs_catalog(
         for m in _CLI_SUBCMD_RE.finditer(txt)
     }
 
-    catalog = []
+    catalog: list[dict[str, Any]] = []
     for rec in records:
         if roles[rel := rec.rel_path] != "doc":
             continue
         txt, met = texts.get(rel, ""), metrics[rel]
-        lines, fm, body_start = txt.splitlines(), {}, 0
+        lines = txt.splitlines()
+        fm: dict[str, str] = {}
+        body_start = 0
         if lines and lines[0].strip() == "---":
             for li in range(1, min(len(lines), 40)):
                 if lines[li].strip() == "---":
@@ -1488,7 +1601,10 @@ def _build_docs_catalog(
                     }
                     body_start = li + 1
                     break
-        headings, stale, seen_stale, in_fence = [], [], set(), False
+        headings: list[dict[str, Any]] = []
+        stale: list[dict[str, Any]] = []
+        seen_stale: set[tuple[int, str]] = set()
+        in_fence = False
         for li in range(body_start, len(lines)):
             s = lines[li].strip()
             if s.startswith(("```", "~~~")):
@@ -1513,11 +1629,14 @@ def _build_docs_catalog(
                 if ev and (li + 1, low) not in seen_stale:
                     seen_stale.add((li + 1, low))
                     stale.append({"line": li + 1, "phrase": pm.group(0).strip(), "evidence": ev})
+        raw_title = fm.get("title") or (
+            str(headings[0]["text"]) if headings else posixpath.basename(rel)
+        )
+        clean_title = re.sub(r"`([^`]*)`", r"\1", raw_title).strip()
         catalog.append(
             {
                 "path": rel,
-                "title": fm.get("title")
-                or (headings[0]["text"] if headings else posixpath.basename(rel)),
+                "title": clean_title,
                 "loc": met.line_counts()[0],
                 "physicalLoc": met.physical_lines,
                 "words": len(txt.split()),
@@ -1680,16 +1799,14 @@ def _extract_schema_keys(text: str, rel_path: str) -> list[str]:
     keys: list[str] = []
     if ext == ".json":
         try:
-            obj = json.loads(text)
-            if isinstance(obj, dict):
+            if (obj := _as_dict(json.loads(text))) is not None:
                 keys = [str(k) for k in list(obj.keys())[:8]]
         except ValueError:
             pass
     elif ext == ".toml":
         try:
-            obj = tomllib.loads(text)
-            if isinstance(obj, dict):
-                keys = [str(k) for k in list(obj.keys())[:8]]
+            toml_obj = tomllib.loads(text)
+            keys = [str(k) for k in list(toml_obj.keys())[:8]]
         except tomllib.TOMLDecodeError:
             pass
     elif ext in {".yml", ".yaml"}:
@@ -1719,10 +1836,10 @@ def _apply_overlay(
 ) -> dict[str, Any] | None:
     if overlay_path is None:
         return None
-    raw = json.loads(overlay_path.read_text(encoding="utf-8"))
-    if not isinstance(raw, dict):
+    raw = _as_dict(json.loads(overlay_path.read_text(encoding="utf-8")))
+    if raw is None:
         raise TypeError(f"Overlay must be a JSON object: {overlay_path}")
-    overlay = dict(raw)
+    overlay: dict[str, Any] = dict(raw)
     ov_c, behind = str(overlay.get("commit") or ""), None
     if ov_c and head_sha:
         behind = (
@@ -1741,8 +1858,8 @@ def _apply_overlay(
     overlay["commitsBehind"] = behind
 
     pkg_by_id = {str(p["id"]): p for p in packages}
-    for comp in overlay.get("componentMaturity", []):
-        if not isinstance(comp, dict):
+    for raw_comp in _as_list(overlay.get("componentMaturity")) or []:
+        if (comp := _as_dict(raw_comp)) is None:
             continue
         cpath = str(comp.get("path") or comp.get("dir") or "").strip("/")
         rating = comp.get("rating") or comp.get("maturity")
@@ -1759,8 +1876,8 @@ def _apply_overlay(
                 tp["summary"] = comp["summary"]
             if isinstance(comp.get("evidence"), str) and comp["evidence"]:
                 tp["evidence"] = comp["evidence"]
-            if isinstance(comp.get("gaps"), list):
-                tp["gaps"] = list(dict.fromkeys([*tp["gaps"], *(str(g) for g in comp["gaps"])]))
+            if (comp_gaps := _as_list(comp.get("gaps"))) is not None:
+                tp["gaps"] = list(dict.fromkeys([*tp["gaps"], *(str(g) for g in comp_gaps)]))
 
     # Keep `files[]` strictly pure structural telemetry: do NOT stamp blunt
     # directory-wide complexityBalance verdicts across random files. Nuanced
@@ -1811,43 +1928,65 @@ def _build_annotations(
                 found.append(pid)
         return found
 
-    # 1. Private-helper piercings (grouped by fromPath -> toPackage)
+    def _disambig_id(prefix: str, rel_path: str, base_counts: Counter[str]) -> str:
+        base = posixpath.basename(rel_path)
+        if base_counts[base] <= 1:
+            return f"{prefix}-{base}"
+        slug = re.sub(r"[^A-Za-z0-9._-]+", "-", rel_path).strip("-")
+        return f"{prefix}-{slug}"
+
+    # 1. Private-helper piercings (grouped by fromPackage -> toPackage without overwrite)
     pierce_groups: dict[tuple[str, str], list[Mapping[str, Any]]] = defaultdict(list)
     for pp in audit.get("privatePiercings", []):
-        pierce_groups[(str(pp["fromPath"]), str(pp["toPackage"]))].append(pp)
-    for (from_path, to_pkg), items in sorted(pierce_groups.items()):
-        from_pkg = str(items[0].get("fromPackage") or "repo")
+        from_pkg = str(pp.get("fromPackage") or "repo")
+        to_pkg = str(pp.get("toPackage") or "")
+        pierce_groups[(from_pkg, to_pkg)].append(pp)
+    for (from_pkg, to_pkg), items in sorted(pierce_groups.items()):
         aid = f"h-pierce-{from_pkg}-{to_pkg}"
-        targets = [from_path]
+        from_paths: list[str] = []
+        targets: list[str] = []
         syms_desc: list[str] = []
         lines: list[int] = []
         for it in items:
+            fp = it.get("fromPath")
+            if isinstance(fp, str) and fp:
+                if fp not in from_paths:
+                    from_paths.append(fp)
+                if fp not in targets:
+                    targets.append(fp)
             tp = it.get("toPath")
             if isinstance(tp, str) and tp and tp not in targets:
                 targets.append(tp)
             if isinstance(it.get("line"), int):
                 lines.append(int(it["line"]))
             s = ", ".join(it.get("symbols") or []) or str(it.get("module") or "")
-            syms_desc.append(f"{it.get('module')} ({s})" if s != it.get("module") else s)
+            desc = f"{it.get('module')} ({s})" if s != it.get("module") else s
+            if desc not in syms_desc:
+                syms_desc.append(desc)
+        callers_str = ", ".join(from_paths[:3]) + (
+            f" (+{len(from_paths) - 3} more)" if len(from_paths) > 3 else ""
+        )
         heuristics[aid] = {
             "id": aid,
             "scope": "seam",
             "targets": targets,
             "packages": _pkgs_for(targets, (from_pkg, to_pkg)),
-            "lineRange": [min(lines), max(lines)] if lines else None,
+            "lineRange": [min(lines), max(lines)] if lines and len(from_paths) == 1 else None,
             "posture": "boundary-friction",
             "provenance": "measured",
             "title": f"Private cross-package access: {from_pkg} → {to_pkg}",
-            "observation": f"{from_path} reaches across package boundaries into private internals of `{to_pkg}`.",
+            "observation": f"{callers_str} reaches across package boundaries into private internals of `{to_pkg}`.",
             "whyItMatters": "Internal refactors inside the target package can silently break callers; a small public seam avoids the coupling.",
             "evidence": "; ".join(syms_desc),
         }
 
     # 2. Unwired exported modules (0 shipping runtime callers)
-    for uw in audit.get("unwiredExports", []):
+    unwired_items = list(audit.get("unwiredExports", []))
+    unwired_base_counts = Counter(posixpath.basename(str(uw["path"])) for uw in unwired_items)
+    for uw in unwired_items:
         up = str(uw["path"])
         base = posixpath.basename(up)
-        aid = f"h-unwired-{base}"
+        aid = _disambig_id("h-unwired", up, unwired_base_counts)
         exp_c = int(uw.get("explorationCallers", 0))
         exp_note = f", {exp_c} exploration" if exp_c > 0 else ""
         heuristics[aid] = {
@@ -1907,10 +2046,12 @@ def _build_annotations(
             }
 
     # 5. High-tangle hubs (neutral observational note unless curated overrides)
-    for th in audit.get("tangleHotspots", [])[:4]:
+    tangle_items = list(audit.get("tangleHotspots", []))[:4]
+    tangle_base_counts = Counter(posixpath.basename(str(th["path"])) for th in tangle_items)
+    for th in tangle_items:
         tp = str(th["path"])
         base = posixpath.basename(tp)
-        aid = f"h-tangle-{base}"
+        aid = _disambig_id("h-tangle", tp, tangle_base_counts)
         heuristics[aid] = {
             "id": aid,
             "scope": "file",
@@ -1934,7 +2075,10 @@ def _build_annotations(
             "scope": "cluster",
             "targets": [str(d["path"]) for d in stale_docs],
             "packages": _pkgs_for([str(d["path"]) for d in stale_docs], ("docs",)),
-            "lineRange": [int(stale_docs[0]["staleFindings"][0]["line"]), int(stale_docs[0]["staleFindings"][0]["line"])],
+            "lineRange": [
+                int(stale_docs[0]["staleFindings"][0]["line"]),
+                int(stale_docs[0]["staleFindings"][0]["line"]),
+            ],
             "posture": "verification-gap",
             "provenance": "heuristic",
             "title": f"Documentation status drift across {len(stale_docs)} doc(s)",
@@ -1946,8 +2090,25 @@ def _build_annotations(
             ),
         }
 
-    # 7. Pure code DAG vs isolated doc-link loop
-    if int(kpis.get("codeCycles", 0)) == 0 and int(kpis.get("docLinkCycles", 0)) > 0:
+    # 7. Circular code dependency SCCs vs pure code DAG with isolated doc-link loop
+    code_cycle_count = int(kpis.get("codeCycles", 0))
+    if code_cycle_count > 0:
+        cyc_paths = [str(f["path"]) for f in files if int(f.get("cycCode", 0)) > 0]
+        cyc_targets = cyc_paths[:15]
+        heuristics["h-code-cycles"] = {
+            "id": "h-code-cycles",
+            "scope": "cluster",
+            "targets": cyc_targets,
+            "packages": _pkgs_for(cyc_targets),
+            "lineRange": None,
+            "posture": "boundary-friction",
+            "provenance": "measured",
+            "title": f"{code_cycle_count} circular code dependency SCC(s) across {len(cyc_paths)} file(s)",
+            "observation": f"{len(cyc_paths)} source file(s) participate in {code_cycle_count} strongly connected cycle(s) in the code import graph.",
+            "whyItMatters": "Circular code dependencies blur layering boundaries, complicate isolated testing, and increase change blast radius.",
+            "evidence": f"{code_cycle_count} code SCC(s) · {len(cyc_paths)} cyclic file(s)",
+        }
+    elif int(kpis.get("docLinkCycles", 0)) > 0:
         loop_docs = [str(d["path"]) for d in docs if int(d.get("inLinks", 0)) > 0][:6]
         aid = "h-doc-loop"
         heuristics[aid] = {
@@ -1967,34 +2128,40 @@ def _build_annotations(
     # Merge curated Tier 3 spatial annotations (if overlay provides them)
     curated_out: list[dict[str, Any]] = []
     replaced_ids: set[str] = set()
-    if overlay and isinstance(overlay.get("annotations"), list):
-        for raw_ann in overlay["annotations"]:
-            if not isinstance(raw_ann, dict) or not raw_ann.get("id"):
+    raw_overlay_anns = _as_list(overlay.get("annotations")) if overlay is not None else None
+    if raw_overlay_anns is not None:
+        for raw_item in raw_overlay_anns:
+            if (raw_ann := _as_dict(raw_item)) is None or not raw_ann.get("id"):
                 continue
-            for rep in raw_ann.get("replaces") or []:
+            for rep in _as_list(raw_ann.get("replaces")) or []:
                 if isinstance(rep, str):
                     replaced_ids.add(rep)
-            targets: list[str] = []
-            for tp in raw_ann.get("targets") or []:
+            targets = []
+            for tp in _as_list(raw_ann.get("targets")) or []:
                 if isinstance(tp, str) and tp in file_by_path and tp not in targets:
                     targets.append(tp)
-            for pat in raw_ann.get("targetGlobs") or []:
+            for pat in _as_list(raw_ann.get("targetGlobs")) or []:
                 if isinstance(pat, str):
                     for ap in all_paths:
                         if fnmatch.fnmatch(ap, pat) and ap not in targets:
                             targets.append(ap)
-            lr = raw_ann.get("lineRange")
+            lr = _as_list(raw_ann.get("lineRange"))
             line_range = (
                 [int(lr[0]), int(lr[1])]
-                if isinstance(lr, list) and len(lr) == 2 and all(isinstance(x, int) for x in lr)
+                if lr is not None and len(lr) == 2 and all(isinstance(x, int) for x in lr)
                 else None
             )
+            fallback_pkgs = [
+                str(p) for p in (_as_list(raw_ann.get("packages")) or []) if isinstance(p, str)
+            ]
             curated_out.append(
                 {
                     "id": str(raw_ann["id"]),
-                    "scope": str(raw_ann.get("scope") or ("cluster" if len(targets) > 1 else "file")),
+                    "scope": str(
+                        raw_ann.get("scope") or ("cluster" if len(targets) > 1 else "file")
+                    ),
                     "targets": targets,
-                    "packages": _pkgs_for(targets, raw_ann.get("packages") or ()),
+                    "packages": _pkgs_for(targets, fallback_pkgs),
                     "lineRange": line_range,
                     "posture": str(raw_ann.get("posture") or "structural-note"),
                     "provenance": str(raw_ann.get("provenance") or "curated"),
@@ -2005,9 +2172,7 @@ def _build_annotations(
                 }
             )
 
-    remaining_heuristics = [
-        ann for aid, ann in heuristics.items() if aid not in replaced_ids
-    ]
+    remaining_heuristics = [ann for aid, ann in heuristics.items() if aid not in replaced_ids]
     combined = [*curated_out, *remaining_heuristics]
     combined.sort(
         key=lambda a: (
@@ -2033,7 +2198,7 @@ def _build_complexity_audit(
         )
         for f in files
     }
-    ceremony = []
+    ceremony: list[dict[str, Any]] = []
     for pkg in packages:
         if (wc := int(pkg["wrapperFiles"])) <= 0:
             continue
@@ -2067,7 +2232,7 @@ def _build_complexity_audit(
     callers: dict[int, set[int]] = defaultdict(set)
     for e in code_edges:
         callers[int(e["t"])].add(int(e["f"]))
-    unwired = []
+    unwired: list[dict[str, Any]] = []
     for f in files:
         fi, fp = int(f["i"]), str(f["path"])
         low = fp.lower()
@@ -2343,10 +2508,28 @@ def _build_diagnostics(
 
 
 def _build_contents_gz_b64(
-    records: Sequence[fdu_graph.NativeFileRecord], texts: Mapping[str, str]
+    records: Sequence[fdu_graph.NativeFileRecord],
+    texts: Mapping[str, str],
+    roles: Mapping[str, str] | None = None,
 ) -> str:
+    role_map = roles or {}
+
+    def _embed_sort_key(rec: fdu_graph.NativeFileRecord) -> tuple[int, int, int, str]:
+        rel = rec.rel_path
+        base = posixpath.basename(rel)
+        role = role_map.get(rel, "authored-source")
+        if ("/" not in rel and base not in LOCKFILE_NAMES) or (
+            base in _MANIFEST_NAMES and role not in {"fixture", "generated-harness", "test"}
+        ):
+            prio = 0
+        else:
+            prio = _EMBED_ROLE_PRIORITY.get(role, 4)
+        return (prio, rel.count("/"), rec.bytes, rel)
+
+    ordered = sorted(records, key=_embed_sort_key)
     payload: dict[str, str] = {}
-    for rec in records:
+    used_bytes = 2  # JSON object braces "{}"
+    for rec in ordered:
         rel, base = rec.rel_path, posixpath.basename(rec.rel_path)
         limit = MAX_LOCKFILE_EMBED_BYTES if base in LOCKFILE_NAMES else MAX_EMBED_BYTES
         if (
@@ -2358,7 +2541,16 @@ def _build_contents_gz_b64(
         if (
             txt := texts.get(rel) if rel in texts else _read_text_safe(rec.path, max_bytes=limit)
         ) is not None:
+            entry_bytes = (
+                len(json.dumps(rel, ensure_ascii=False).encode("utf-8"))
+                + 1
+                + len(json.dumps(txt, ensure_ascii=False).encode("utf-8"))
+                + (1 if payload else 0)
+            )
+            if used_bytes + entry_bytes > MAX_EMBED_TOTAL_BYTES:
+                continue
             payload[rel] = txt
+            used_bytes += entry_bytes
     raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     return base64.b64encode(gzip.compress(raw, compresslevel=6, mtime=0)).decode("ascii")
 
@@ -2399,7 +2591,8 @@ def extract_dossier(
     path_to_idx = {rel: i for i, rel in enumerate(rel_paths)}
     taxonomy = profiles.resolve_taxonomy(rel_paths)
 
-    texts, roles = {}, {}
+    texts: dict[str, str] = {}
+    roles: dict[str, str] = {}
     for rec in records:
         txt = ""
         if (
@@ -2655,16 +2848,18 @@ def extract_dossier(
         ):
             if isinstance(gh.get(gk), str) and gh[gk]:
                 repo_meta[rk] = gh[gk]
-        if isinstance(gh.get("defaultBranchRef"), dict) and isinstance(
-            gh["defaultBranchRef"].get("name"), str
+        if (default_br := _as_dict(gh.get("defaultBranchRef"))) is not None and isinstance(
+            default_br.get("name"), str
         ):
-            repo_meta["defaultBranch"] = gh["defaultBranchRef"]["name"]
+            repo_meta["defaultBranch"] = default_br["name"]
+        issues_tbl = _as_dict(gh.get("issues")) or {}
+        prs_tbl = _as_dict(gh.get("pullRequests")) or {}
         repo_meta["social"] = {
             "available": True,
             "stars": int(gh.get("stargazerCount") or 0),
             "forks": int(gh.get("forkCount") or 0),
-            "openIssues": int((gh.get("issues") or {}).get("totalCount") or 0),
-            "openPrs": int((gh.get("pullRequests") or {}).get("totalCount") or 0),
+            "openIssues": int(issues_tbl.get("totalCount") or 0),
+            "openPrs": int(prs_tbl.get("totalCount") or 0),
             "releases": int(git_meta["tagCount"]),
         }
 
@@ -2700,7 +2895,7 @@ def extract_dossier(
         "annotations": annotations,
         "diagnostics": diagnostics,
         "overlay": overlay,
-        "fileContentsGzB64": _build_contents_gz_b64(records, texts),
+        "fileContentsGzB64": _build_contents_gz_b64(records, texts, roles),
     }
 
 

@@ -11,10 +11,6 @@
     light: Object.freeze({ "essential-core": "#157a4c", "clean-piercing": "#007e8c", "possible-accidental": "#c45d14", "boundary-friction": "#c93b2b", "transitional-overlap": "#6b57c7", "verification-gap": "#a66d08", "structural-note": "#4e647a" }),
     dark: Object.freeze({ "essential-core": "#4fd18e", "clean-piercing": "#2ec9d6", "possible-accidental": "#f3a74d", "boundary-friction": "#f27468", "transitional-overlap": "#b493f5", "verification-gap": "#e6b84c", "structural-note": "#8fa8c2" }),
   });
-  const COMPLEXITY_COLORS = Object.freeze({
-    light: Object.freeze({ essential: "#1a8754", "clean-piercing": "#008491", mixed: "#b87408", transitional: "#6c5ce7", accidental: "#c93b2b", unclassified: "#6d767e" }),
-    dark: Object.freeze({ essential: "#4fd18e", "clean-piercing": "#2ec9d6", mixed: "#f0b443", transitional: "#a89bff", accidental: "#f27468", unclassified: "#9aa3ae" }),
-  });
   const MATURITY_COLORS = (Arch && Arch.MATURITY_COLORS) || Object.freeze({
     light: Object.freeze({ "alpha-verified": "#0277bd", production: "#157a4c", beta: "#00898f", "contract-only": "#c46d12", prototype: "#7c54c7", sandbox: "#5e7180", drifting: "#c93b2b", unwired: "#a83a6d", unknown: "#77808a" }),
     dark: Object.freeze({ "alpha-verified": "#5caef3", production: "#4cd48d", beta: "#2ecad0", "contract-only": "#f3a74d", prototype: "#b493f5", sandbox: "#95a8b8", drifting: "#f27468", unwired: "#ec7db0", unknown: "#9ea8b3" }),
@@ -50,7 +46,6 @@
     const idx = getIdx(dossier), pkg = file.packageId ? idx.pkgById.get(file.packageId) : null;
     if (key === "role") { const ri = idx.roleById.get(file.role); return ri ? fam(ri) : ROLE_COLORS[mode][file.role] || fb; }
     if (key === "maturity") return MATURITY_COLORS[mode][file.maturity || (pkg && pkg.maturity) || "unknown"] || MATURITY_COLORS[mode].unknown;
-    if (key === "complexity") return COMPLEXITY_COLORS[mode][file.complexityBalance || (pkg && pkg.complexityBalance) || "unclassified"] || COMPLEXITY_COLORS[mode].unclassified;
     if (key === "coupling") {
       const r = COUPLING_RAMPS[mode], t = Number(file.tangleIndex) || 0, deg = (Number(file.inCode) || 0) + (Number(file.outCode) || 0);
       return t >= 16 ? r[4] : t >= 9 ? r[3] : t >= 3 || deg >= 8 ? r[2] : deg > 0 ? r[1] : r[0];
@@ -80,7 +75,7 @@
     ].map((p) => registry.register(p, { replace: true }));
   }
 
-  const VizzDossierPlates = Object.freeze({ POSTURE_COLORS, COMPLEXITY_COLORS, MATURITY_COLORS, SEAM_COLORS, resolveFileColor, registerDossierPlates });
+  const VizzDossierPlates = Object.freeze({ POSTURE_COLORS, MATURITY_COLORS, SEAM_COLORS, resolveFileColor, registerDossierPlates });
   if (typeof module !== "undefined" && module.exports) module.exports = VizzDossierPlates;
   if (typeof window !== "undefined") window.VizzDossierPlates = VizzDossierPlates;
 })();

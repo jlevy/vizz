@@ -270,7 +270,7 @@
     },
     {
       "path": "docs/design-principles.md",
-      "why": "Most-linked doc (6 incoming): seven visual, OKLCH, and calm-hover invariants."
+      "why": "Most-linked architectural guide: seven visual, OKLCH, and calm-hover invariants."
     },
     {
       "path": "docs/architecture.md",
