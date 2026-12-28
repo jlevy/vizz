@@ -17,7 +17,7 @@ UV ?= uv
 NODE ?= node
 PNPM ?= pnpm
 
-.PHONY: help install install-locked fmt lint lint-check test check build verify-package demo clean \
+.PHONY: help install install-locked fmt lint lint-check test check build verify-package demo dossier clean \
 	python-install python-install-locked python-fmt python-fmt-check python-lint \
 	python-typecheck python-lint-check python-test python-check python-build python-verify-package \
 	ts-install ts-lock-check ts-typecheck ts-check ts-test
@@ -31,6 +31,7 @@ help:
 	@echo "make build          Build offline locked Python sdist and wheel into dist/"
 	@echo "make verify-package Build and verify sdist hygiene, wheel contents, and isolated CLI smoke test"
 	@echo "make demo           Build standalone dist/vizz-atlas.html demo for this repository"
+	@echo "make dossier        Build standalone dist/vizz-dossier.html orientation dossier for this repository"
 	@echo "make clean          Remove generated dist/, fixtures/, and caches"
 
 install: python-install ts-install
@@ -53,6 +54,9 @@ verify-package: python-verify-package
 
 demo:
 	$(UV) run --project $(PYTHON_DIR) --locked vizz atlas . --out $(DIST_DIR)/vizz-atlas.html
+
+dossier:
+	$(UV) run --project $(PYTHON_DIR) --locked python explorations/repo-dossier/build_dossier.py . --overlay explorations/repo-dossier/vizz_overlay.json --out $(DIST_DIR)/vizz-dossier.html
 
 # ---- Python targets (simple-modern-uv) ----
 

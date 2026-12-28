@@ -19,6 +19,8 @@
   const RE_FN = /^(function|fn|def|macro|constructor)$/i;
   const RE_METHOD = /^(method|impl_method|member_function)$/i;
   const RE_LICENSE = /^(?:LICENSE|COPYING)(?:[._-].*)?$/i;
+  const RE_MINIFIED_CHUNK = /(?:^|\/)chunk-[A-Za-z0-9_-]{6,}\./i;
+  const RE_MINIFIED_EXT = /\.min\.(?:m?js|css)$/i;
 
   const _dossierIdx = new WeakMap(), _objIds = new WeakMap(), _dlCache = new WeakMap(), _worldLayoutCache = new WeakMap();
   let _nextObjId = 1, _thumbSurface = null;
@@ -233,27 +235,27 @@
   function drawReviewBadge(VC, ctx, x, y, w, annEntry, pal, offsetRight, enlarged) {
     if (!annEntry) return;
     const pCol = postureHex(annEntry.ann.posture, pal.isDark), rx = x + w - Math.max(2, offsetRight);
-    const r = enlarged ? 6.4 : 5.1, cx = rx - r - 3, cy = y + r + 3;
+    const r = enlarged ? 6.8 : (annEntry.num >= 10 ? 5.8 : 5.1), cx = rx - r - 2.5, cy = y + r + 2.8;
     ctx.save();
     ctx.fillStyle = pCol;
     ctx.beginPath(); ctx.moveTo(rx - 5, y + 1); ctx.lineTo(rx - 1, y + 1); ctx.lineTo(rx - 1, y + 5); ctx.closePath(); ctx.fill();
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = pal.surface; ctx.lineWidth = enlarged ? 1.5 : 1; ctx.stroke();
     ctx.fillStyle = VC.pickReadableInk(pCol, "#11161c", "#ffffff");
-    ctx.font = `700 ${enlarged ? 7.5 : 6.5}px ${pal.fontSans}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.font = `700 ${enlarged ? 7.5 : (annEntry.num >= 10 ? 6.2 : 6.5)}px ${pal.fontSans}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
     ctx.fillText(String(annEntry.num), cx, cy + 0.3);
     ctx.restore();
   }
 
   function drawDocReviewBadge(VC, ctx, cx, cy, annEntry, pal, enlarged) {
     if (!annEntry) return;
-    const pCol = postureHex(annEntry.ann.posture, pal.isDark), r = enlarged ? 6.4 : 5.1;
+    const pCol = postureHex(annEntry.ann.posture, pal.isDark), r = enlarged ? 6.8 : (annEntry.num >= 10 ? 5.8 : 5.1);
     ctx.save();
     ctx.fillStyle = pCol;
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = pal.paper; ctx.lineWidth = enlarged ? 1.5 : 1.1; ctx.stroke();
     ctx.fillStyle = VC.pickReadableInk(pCol, "#11161c", "#ffffff");
-    ctx.font = `700 ${enlarged ? 7.5 : 6.5}px ${pal.fontSans}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.font = `700 ${enlarged ? 7.5 : (annEntry.num >= 10 ? 6.2 : 6.5)}px ${pal.fontSans}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
     ctx.fillText(String(annEntry.num), cx, cy + 0.3);
     ctx.restore();
   }
@@ -268,6 +270,12 @@
   // ── Plate 3 (Band 4): Whole-Repo Object-Mnemonic Contact Sheet & Symbol-DNA Wall ──
 
   const mnemonicKind = (f) => (f.role === "doc" || f.category === "doc" ? "doc" : (f.role === "config-ci" || f.category === "data" || (Array.isArray(f.schemaKeys) && f.schemaKeys.length > 0 && f.category !== "code")) ? "schema" : "code");
+  const isMinifiedBundle = (f) =>
+    !!f && (
+      ((Number(f.loc) || 0) <= 3 && (Number(f.bytes) || 0) >= 4000) ||
+      RE_MINIFIED_CHUNK.test(String(f.path || f.name || "")) ||
+      RE_MINIFIED_EXT.test(String(f.name || ""))
+    );
   const prominence = (f, p2a) =>
     Math.log2((Number(f.loc) || 0) + 2) * 4.2 +
     Math.log2((Number(f.symbolCount) || (Array.isArray(f.symbols) ? f.symbols.length : 0)) + 1) * 3.8 +
@@ -277,7 +285,8 @@
     (Array.isArray(f.schemaKeys) && f.schemaKeys.length ? 7 : 0) +
     (p2a.has(f.path) ? 26 : 0) +
     (f.isMonolith ? 10 : 0) -
-    (RE_LICENSE.test(String(f.name || "")) ? 40 : 0);
+    (RE_LICENSE.test(String(f.name || "")) ? 40 : 0) -
+    (isMinifiedBundle(f) ? 80 : 0);
 
   function smallBayCardCap(f) {
     const loc = Math.max(0, Number(f && f.loc) || 0);
@@ -365,9 +374,10 @@
       const f = card.file, { x, y, w, h, kind } = card;
       const col = resolveAxisColor(f, L.colorAxis, pal.isDark, L.data.dossier);
       const annEntry = L.showReviewLens ? L.annMap.pathToAnn.get(f.path) || null : null;
-      const badgeW = annEntry ? 18 : 0;
+      const badgeW = annEntry ? (annEntry.num >= 10 ? 20 : 18) : 0;
       const locFont = `500 7.5px ${pal.fontMono}`, locStr = fmtLoc(f.loc);
-      const measuredLocW = measureTxtW(ctx, locStr, locFont);
+      const measuredLocW = Math.ceil(measureTxtW(ctx, locStr, locFont));
+      const locReserve = measuredLocW + 8;
 
       if (kind === "doc") {
         const fold = Math.min(9, w * 0.2, h * 0.22), footH = h >= 44 ? 14 : 11, docMeta = L.docByPath.get(f.path) || null;
@@ -386,26 +396,26 @@
           }
         }
         ctx.fillStyle = pal.isDark ? "rgba(15,21,30,0.75)" : "rgba(244,240,231,0.92)"; ctx.fillRect(x + 1, y + h - footH, w - 2, footH - 1);
-        const showLoc = w >= (annEntry ? 96 : 80) && (w - 10 - badgeW - (measuredLocW + 6)) >= 22;
-        const locW = showLoc ? (measuredLocW + 6) : 0;
-        drawTxt(VC, ctx, f.name, x + 4, y + h - footH * 0.5, Math.max(8, w - 10 - locW - badgeW), `600 8px ${pal.fontSans}`, pal.text, "left", "middle");
-        if (showLoc) drawTxt(VC, ctx, locStr, x + w - 4 - badgeW, y + h - footH * 0.5, Math.ceil(measuredLocW) + 2, locFont, pal.textMuted, "right", "middle");
-        if (annEntry) drawDocReviewBadge(VC, ctx, x + w - 9, y + h - 9, annEntry, pal, false);
+        const showLoc = w >= (annEntry ? 98 : 82) && (w - 12 - badgeW - locReserve) >= 22;
+        const locW = showLoc ? locReserve : 0;
+        drawTxt(VC, ctx, f.name, x + 4, y + h - footH * 0.5, Math.max(8, w - 12 - locW - badgeW), `600 8px ${pal.fontSans}`, pal.text, "left", "middle");
+        if (showLoc) drawTxt(VC, ctx, locStr, x + w - 4 - badgeW, y + h - footH * 0.5, measuredLocW + 4, locFont, pal.textMuted, "right", "middle");
+        if (annEntry) drawDocReviewBadge(VC, ctx, x + w - (annEntry.num >= 10 ? 10 : 9), y + h - 9, annEntry, pal, false);
         return;
       }
 
       if (kind === "schema") {
         const hdrH = Math.min(18, Math.max(13, h * 0.25)), isToml = String(f.name || "").endsWith(".toml");
-        const showLoc = w >= (annEntry ? 92 : 76) && (w - 10 - badgeW - (measuredLocW + 6)) >= 22;
-        const locW = showLoc ? (measuredLocW + 6) : 0;
+        const showLoc = w >= (annEntry ? 94 : 78) && (w - 12 - badgeW - locReserve) >= 22;
+        const locW = showLoc ? locReserve : 0;
         VC.drawCrispRect(ctx, x, y, w, h, { fillStyle: pal.surfaceRaised, strokeStyle: pal.border, lineWidth: 1 });
         VC.drawCrispRect(ctx, x + 1, y + 1, Math.max(0, w - 2), hdrH, { fillStyle: VC.hexWithAlpha(col, pal.isDark ? 0.18 : 0.09), lineWidth: 0 });
         VC.drawCrispRect(ctx, x, y, w, 2, { fillStyle: col, lineWidth: 0 });
         ctx.save(); ctx.strokeStyle = VC.hexWithAlpha(col, 0.55); ctx.lineWidth = 0.85;
         if (typeof ctx.setLineDash === "function") ctx.setLineDash([3, 2]);
         ctx.beginPath(); ctx.moveTo(x + 2, y + hdrH + 1); ctx.lineTo(x + w - 2, y + hdrH + 1); ctx.stroke(); ctx.restore();
-        drawTxt(VC, ctx, f.name, x + 5, y + hdrH * 0.5 + 1, Math.max(8, w - 10 - locW - badgeW), `700 8.5px ${pal.fontSans}`, pal.text, "left", "middle");
-        if (showLoc) drawTxt(VC, ctx, locStr, x + w - 4 - badgeW, y + hdrH * 0.5 + 1, Math.ceil(measuredLocW) + 2, locFont, pal.textMuted, "right", "middle");
+        drawTxt(VC, ctx, f.name, x + 5, y + hdrH * 0.5 + 1, Math.max(8, w - 12 - locW - badgeW), `700 8.5px ${pal.fontSans}`, pal.text, "left", "middle");
+        if (showLoc) drawTxt(VC, ctx, locStr, x + w - 4 - badgeW, y + hdrH * 0.5 + 1, measuredLocW + 4, locFont, pal.textMuted, "right", "middle");
         const keys = Array.isArray(f.schemaKeys) ? f.schemaKeys : [], by0 = y + hdrH + 4, bh = h - hdrH - 7, rowH = bh >= 48 ? 10 : 8.5, maxR = Math.max(1, Math.floor(bh / rowH));
         if (keys.length) {
           for (let ki = 0; ki < Math.min(keys.length, maxR); ki++) {
@@ -425,12 +435,12 @@
       }
 
       const hdrH = Math.min(16, Math.max(12, h * 0.24));
-      const showLoc = w >= (annEntry ? 86 : 72) && (w - 10 - badgeW - (measuredLocW + 6)) >= 22;
-      const locW = showLoc ? (measuredLocW + 6) : 0;
+      const showLoc = w >= (annEntry ? 88 : 74) && (w - 12 - badgeW - locReserve) >= 22;
+      const locW = showLoc ? locReserve : 0;
       VC.drawCrispRect(ctx, x, y, w, h, { fillStyle: pal.surfaceRaised, strokeStyle: pal.border, lineWidth: 1 });
       VC.drawCrispRect(ctx, x, y, 2.5, h, { fillStyle: col, lineWidth: 0 });
-      drawTxt(VC, ctx, f.name, x + 6, y + hdrH * 0.5 + 0.5, Math.max(8, w - 10 - locW - badgeW), `600 8.5px ${pal.fontSans}`, pal.text, "left", "middle");
-      if (showLoc) drawTxt(VC, ctx, locStr, x + w - 4 - badgeW, y + hdrH * 0.5 + 0.5, Math.ceil(measuredLocW) + 2, locFont, pal.textMuted, "right", "middle");
+      drawTxt(VC, ctx, f.name, x + 6, y + hdrH * 0.5 + 0.5, Math.max(8, w - 12 - locW - badgeW), `600 8.5px ${pal.fontSans}`, pal.text, "left", "middle");
+      if (showLoc) drawTxt(VC, ctx, locStr, x + w - 4 - badgeW, y + hdrH * 0.5 + 0.5, measuredLocW + 4, locFont, pal.textMuted, "right", "middle");
       ctx.fillStyle = pal.borderSubtle; ctx.fillRect(x + 3, y + hdrH, Math.max(0, w - 4), 0.75);
       drawDnaRailAndOutline(ctx, f, x + 4.5, y + hdrH + 3, Math.max(10, w - 7), Math.max(6, h - hdrH - 6), pal, col, (w >= 96 && h >= 76) || L.viewZoom >= 1.3 || L.isFocusedZoom, L);
       if (annEntry) drawReviewBadge(VC, ctx, x, y, w, annEntry, pal, 1, false);

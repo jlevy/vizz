@@ -50,6 +50,7 @@ MAX_EMBED_BYTES = 512 * 1024
 MAX_LOCKFILE_EMBED_BYTES = 256 * 1024
 MAX_EMBED_TOTAL_BYTES = 10 * 1024 * 1024
 MAX_SYMBOLS_PER_FILE = 120
+MAX_PRIORITY_DOCS = 40
 _MANIFEST_NAMES = frozenset({"Cargo.toml", "pyproject.toml", "package.json", "plugin.toml"})
 _EMBED_ROLE_PRIORITY: dict[str, int] = {
     "authored-source": 1,
@@ -101,7 +102,32 @@ CONFIG_NAMES = LOCKFILE_NAMES | frozenset(
 )
 DATA_ARTIFACT_EXTS = frozenset({".json", ".jsonl", ".ndjson", ".csv", ".tsv", ".svg"})
 DATA_ARTIFACT_DIRS = frozenset({"docs", "doc", "evidence", "results", "reports"})
-DOC_EXTS = frozenset({".md", ".markdown", ".rst", ".txt", ".adoc"})
+PROSE_DOC_EXTS = frozenset({".md", ".markdown", ".mdx", ".rst", ".adoc", ".org"})
+DOC_EXTS = PROSE_DOC_EXTS | frozenset({".txt"})
+_DATA_TEXT_DUMP_SUFFIXES = (
+    ".json.txt",
+    ".log.txt",
+    ".csv.txt",
+    ".tsv.txt",
+    ".jsonl.txt",
+    ".ndjson.txt",
+)
+_MINIFIED_BUNDLE_SUFFIXES = (
+    ".min.js",
+    ".min.mjs",
+    ".min.cjs",
+    ".min.css",
+    ".bundle.js",
+    ".bundle.mjs",
+    ".bundle.cjs",
+    ".bundle.css",
+)
+_LOCKFILE_DATA_EXTS = (
+    DOC_EXTS
+    | DATA_ARTIFACT_EXTS
+    | frozenset({".yaml", ".yml", ".toml", ".lock", ".xml", ".ini", ".cfg", ".conf"})
+)
+_LICENSE_DOC_OR_PLAIN_EXTS = DOC_EXTS | frozenset({""})
 BINARY_EXTS = frozenset(
     {
         ".png",
@@ -195,6 +221,28 @@ _PLANNED_RE = re.compile(
     re.IGNORECASE,
 )
 _PR_MERGE_RE = re.compile(r"^Merge pull request #(\d+)\b", re.IGNORECASE)
+_HASHED_CHUNK_RE = re.compile(
+    r"(?:^|/)chunk-[A-Za-z0-9_-]{6,}\.(?:m?js|cjs|css)$",
+    re.IGNORECASE,
+)
+_LICENSE_FILE_RE = re.compile(
+    r"^(?:(?:license|copying|notice)(?:$|[._-])|(?:third[-_]party|epl-|gpl-))",
+    re.IGNORECASE,
+)
+_MD_HTML_TAG_LINE_RE = re.compile(r"^<(?:!|/?[A-Za-z][A-Za-z0-9-]*(?:\s|>|/|$))")
+_MD_HTML_BLOCK_OPEN_RE = re.compile(
+    r"^<(p|div|picture|figure|table|center|details|header|nav)\b",
+    re.IGNORECASE,
+)
+_MD_BADGE_OR_IMG_RE = re.compile(
+    r"\[!\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])\](?:\([^)]*\)|\[[^\]]*\])"
+    r"|!\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])"
+)
+_MD_INLINE_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)\s]+(?:\s+\"[^\"]*\")?\)")
+_MD_REF_LINK_RE = re.compile(r"\[([^\]]+)\]\[[^\]]*\]")
+_MD_HR_RE = re.compile(r"^(?:[-*_]\s*){3,}$")
+_MD_SETEXT_RE = re.compile(r"^(?:={3,}|-{3,})$")
+_MD_REF_DEF_RE = re.compile(r"^\[[^\]]+\]:\s+\S+")
 
 
 def _as_dict(val: Any) -> dict[str, Any] | None:
@@ -238,17 +286,37 @@ def _read_text_safe(path: Path, max_bytes: int = 2_000_000) -> str | None:
         return None
 
 
+def _is_license_boilerplate(rel: str) -> bool:
+    parts = [p.lower() for p in rel.replace("\\", "/").split("/") if p]
+    if not parts:
+        return False
+    base = parts[-1]
+    ext = posixpath.splitext(base)[1]
+    if ext not in _LICENSE_DOC_OR_PLAIN_EXTS:
+        return False
+    if any(p == "licenses" for p in parts[:-1]):
+        return True
+    return bool(_LICENSE_FILE_RE.match(base) or ".license." in base or base.endswith(".license"))
+
+
 def _classify_role(rel: str, head_text: str) -> str:
     parts = rel.split("/")
     dirs_low, name, low = [p.lower() for p in parts[:-1]], parts[-1], parts[-1].lower()
     ext = posixpath.splitext(low)[1]
-    if any(p in HARNESS_DIRS for p in dirs_low) or any(
-        ln.strip().upper().startswith(("<!-- DO NOT EDIT", "# DO NOT EDIT"))
-        for ln in head_text.splitlines()[:4]
+    if (
+        any(p in HARNESS_DIRS for p in dirs_low)
+        or any(
+            ln.strip().upper().startswith(("<!-- DO NOT EDIT", "# DO NOT EDIT"))
+            for ln in head_text.splitlines()[:4]
+        )
+        or _HASHED_CHUNK_RE.search(rel) is not None
+        or low.endswith(_MINIFIED_BUNDLE_SUFFIXES)
     ):
         return "generated-harness"
-    if any(p in FIXTURE_DIRS for p in dirs_low) or (
-        ext in DATA_ARTIFACT_EXTS and any(p in DATA_ARTIFACT_DIRS for p in dirs_low)
+    if (
+        any(p in FIXTURE_DIRS for p in dirs_low)
+        or (ext in DATA_ARTIFACT_EXTS and any(p in DATA_ARTIFACT_DIRS for p in dirs_low))
+        or low.endswith(_DATA_TEXT_DUMP_SUFFIXES)
     ):
         return "fixture"
     if (
@@ -263,27 +331,141 @@ def _classify_role(rel: str, head_text: str) -> str:
         (parts and parts[0] == ".github")
         or name in CONFIG_NAMES
         or (low.startswith("tsconfig") and ext == ".json")
+        or ("-lock." in low and ext in _LOCKFILE_DATA_EXTS)
+        or _is_license_boilerplate(rel)
     ):
         return "config-ci"
     return "doc" if ext in DOC_EXTS else "authored-source"
 
 
+def _clean_md_inline(text: str) -> str:
+    cleaned = _MD_BADGE_OR_IMG_RE.sub("", text)
+    cleaned = _MD_INLINE_LINK_RE.sub(r"\1", cleaned)
+    cleaned = _MD_REF_LINK_RE.sub(r"\1", cleaned)
+    cleaned = re.sub(r"<[^>]+>", "", cleaned)
+    cleaned = re.sub(r"`([^`]*)`", r"\1", cleaned)
+    cleaned = re.sub(r"\*\*([^*]+)\*\*", r"\1", cleaned)
+    cleaned = re.sub(r"(?<!\w)\*([^*]+)\*(?!\w)", r"\1", cleaned)
+    return " ".join(cleaned.split())
+
+
 def _extract_lead(text: str, rel: str) -> str:
     if not text:
         return ""
-    ext, lines = posixpath.splitext(rel.lower())[1], text.splitlines()[:40]
-    if ext == ".md":
-        in_fm = bool(lines and lines[0].strip() == "---")
-        for idx, line in enumerate(lines):
+    ext = posixpath.splitext(rel.lower())[1]
+    if ext in {".md", ".markdown", ".mdx"}:
+        md_lines = text.splitlines()[:80]
+        in_fm = bool(md_lines and md_lines[0].strip() == "---")
+        in_fence = False
+        in_html_comment = False
+        in_html_tag = False
+        in_html_block: str | None = None
+        first_heading = ""
+        para_lines: list[str] = []
+
+        def _is_badge_only(line_s: str) -> bool:
+            stripped = _MD_BADGE_OR_IMG_RE.sub("", line_s)
+            stripped = re.sub(r"<[^>]+>", "", stripped)
+            return not re.sub(r"[\s|·•/\\,;:()-]+", "", stripped)
+
+        for idx, line in enumerate(md_lines):
             s = line.strip()
             if in_fm:
-                in_fm = not (idx > 0 and s == "---")
+                if idx > 0 and s in {"---", "..."}:
+                    in_fm = False
+                continue
+            if in_html_comment:
+                if "-->" in s:
+                    in_html_comment = False
+                continue
+            if in_html_tag:
+                if ">" in s:
+                    in_html_tag = False
+                continue
+            if in_html_block is not None:
+                if f"</{in_html_block}" in s.lower() or (in_html_block == "p" and not s):
+                    in_html_block = None
+                continue
+            if s.startswith(("```", "~~~")):
+                if para_lines:
+                    break
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            if not s:
+                if para_lines:
+                    break
+                continue
+            if s.startswith("<!--"):
+                if para_lines:
+                    break
+                if "-->" not in s:
+                    in_html_comment = True
                 continue
             if s.startswith("#"):
-                return s.lstrip("#").strip()[:140]
-            if s and not s.startswith("<!--"):
-                return s[:140]
-        return ""
+                if para_lines:
+                    break
+                if not first_heading:
+                    first_heading = _clean_md_inline(s.lstrip("#").rstrip("#").strip())
+                continue
+            if (
+                not para_lines
+                and idx + 1 < len(md_lines)
+                and _MD_SETEXT_RE.match(md_lines[idx + 1].strip())
+            ):
+                if not first_heading:
+                    first_heading = _clean_md_inline(s)
+                continue
+            if _MD_HR_RE.match(s) or _MD_SETEXT_RE.match(s) or _MD_REF_DEF_RE.match(s):
+                if para_lines:
+                    break
+                continue
+            if _MD_HTML_TAG_LINE_RE.match(s):
+                if para_lines:
+                    break
+                if not first_heading and (
+                    hm := re.match(r"^<h[1-6]\b[^>]*>(.*?)</h[1-6]>$", s, re.IGNORECASE)
+                ):
+                    first_heading = _clean_md_inline(hm.group(1))
+                if ">" not in s:
+                    in_html_tag = True
+                elif (bm := _MD_HTML_BLOCK_OPEN_RE.match(s)) is not None:
+                    tag = bm.group(1).lower()
+                    close_tok = f"</{tag}"
+                    if close_tok not in s.lower() and any(
+                        close_tok in nxt.lower() for nxt in md_lines[idx + 1 :]
+                    ):
+                        in_html_block = tag
+                continue
+            if s.startswith(">"):
+                inner = s.lstrip(">").strip()
+                if not inner or re.match(r"^\[![A-Za-z]+\]", inner):
+                    if para_lines:
+                        break
+                    continue
+                s = inner
+            if _is_badge_only(s) or (s.startswith("|") and s.endswith("|")):
+                if para_lines:
+                    break
+                continue
+            para_lines.append(s)
+            joined_so_far = " ".join(para_lines)
+            if len(joined_so_far) >= 200 or re.search(r"[.!?](?:\s|$)", joined_so_far):
+                break
+
+        if para_lines:
+            cleaned = _clean_md_inline(" ".join(para_lines))
+            if m_sent := re.match(r"^(.+?[.!?])(?:\s|$)", cleaned):
+                first_sent = m_sent.group(1).strip()
+                if len(first_sent) >= 18:
+                    cleaned = first_sent
+            if cleaned:
+                if len(cleaned) > 200:
+                    cleaned = cleaned[:199].rsplit(" ", 1)[0].rstrip(" ,;:-") + "…"
+                return cleaned
+        return first_heading[:140]
+    lines = text.splitlines()[:40]
     if ext in {".py", ".pyi"}:
         with contextlib.suppress(SyntaxError):
             if doc := ast.get_docstring(ast.parse(text)):
@@ -1586,6 +1768,8 @@ def _build_docs_catalog(
     for rec in records:
         if roles[rel := rec.rel_path] != "doc":
             continue
+        if posixpath.splitext(rel.lower())[1] not in PROSE_DOC_EXTS or _is_license_boilerplate(rel):
+            continue
         txt, met = texts.get(rel, ""), metrics[rel]
         lines = txt.splitlines()
         fm: dict[str, str] = {}
@@ -2507,24 +2691,52 @@ def _build_diagnostics(
     )
 
 
+def _read_text_prefix_safe(path: Path, max_bytes: int) -> str | None:
+    try:
+        with path.open("rb") as fh:
+            raw = fh.read(max_bytes)
+    except OSError:
+        return None
+    if b"\x00" in raw:
+        return None
+    prefix = raw.decode("utf-8", errors="ignore")
+    if "\n" in prefix:
+        prefix = prefix.rsplit("\n", 1)[0]
+    return prefix + "\n\n<!-- Truncated for offline dossier archive -->\n"
+
+
 def _build_contents_gz_b64(
     records: Sequence[fdu_graph.NativeFileRecord],
     texts: Mapping[str, str],
     roles: Mapping[str, str] | None = None,
+    docs_catalog: Sequence[Mapping[str, Any]] | None = None,
 ) -> str:
     role_map = roles or {}
+    top_doc_rank: dict[str, int] = {}
+    if docs_catalog:
+        ranked_docs = sorted(
+            docs_catalog,
+            key=lambda d: (
+                -(int(d.get("inLinks") or 0) * 40 + int(d.get("loc") or 0)),
+                str(d.get("path") or ""),
+            ),
+        )
+        for rank, doc in enumerate(ranked_docs[:MAX_PRIORITY_DOCS]):
+            if isinstance(doc_path := doc.get("path"), str) and doc_path:
+                top_doc_rank[doc_path] = rank
 
-    def _embed_sort_key(rec: fdu_graph.NativeFileRecord) -> tuple[int, int, int, str]:
+    def _embed_sort_key(rec: fdu_graph.NativeFileRecord) -> tuple[int, int, int, int, str]:
         rel = rec.rel_path
         base = posixpath.basename(rel)
         role = role_map.get(rel, "authored-source")
         if ("/" not in rel and base not in LOCKFILE_NAMES) or (
             base in _MANIFEST_NAMES and role not in {"fixture", "generated-harness", "test"}
         ):
-            prio = 0
-        else:
-            prio = _EMBED_ROLE_PRIORITY.get(role, 4)
-        return (prio, rel.count("/"), rec.bytes, rel)
+            return (0, 0, rel.count("/"), rec.bytes, rel)
+        if rel in top_doc_rank:
+            return (0, 1 + top_doc_rank[rel], rel.count("/"), rec.bytes, rel)
+        prio = _EMBED_ROLE_PRIORITY.get(role, 4)
+        return (prio, 0, rel.count("/"), rec.bytes, rel)
 
     ordered = sorted(records, key=_embed_sort_key)
     payload: dict[str, str] = {}
@@ -2532,15 +2744,23 @@ def _build_contents_gz_b64(
     for rec in ordered:
         rel, base = rec.rel_path, posixpath.basename(rec.rel_path)
         limit = MAX_LOCKFILE_EMBED_BYTES if base in LOCKFILE_NAMES else MAX_EMBED_BYTES
-        if (
-            posixpath.splitext(base.lower())[1] in BINARY_EXTS
-            or _is_secret_path(rel)
-            or rec.bytes > limit
-        ):
+        if posixpath.splitext(base.lower())[1] in BINARY_EXTS or _is_secret_path(rel):
             continue
-        if (
-            txt := texts.get(rel) if rel in texts else _read_text_safe(rec.path, max_bytes=limit)
-        ) is not None:
+        is_priority_doc = rel in top_doc_rank
+        if rec.bytes > limit and not is_priority_doc:
+            continue
+        if rec.bytes > limit:
+            prefix_cap = max(1024, limit - 96)
+            if (raw_txt := texts.get(rel)) is not None:
+                prefix = raw_txt.encode("utf-8")[:prefix_cap].decode("utf-8", errors="ignore")
+                if "\n" in prefix:
+                    prefix = prefix.rsplit("\n", 1)[0]
+                txt: str | None = prefix + "\n\n<!-- Truncated for offline dossier archive -->\n"
+            else:
+                txt = _read_text_prefix_safe(rec.path, max_bytes=prefix_cap)
+        else:
+            txt = texts.get(rel) if rel in texts else _read_text_safe(rec.path, max_bytes=limit)
+        if txt is not None:
             entry_bytes = (
                 len(json.dumps(rel, ensure_ascii=False).encode("utf-8"))
                 + 1
@@ -2895,7 +3115,7 @@ def extract_dossier(
         "annotations": annotations,
         "diagnostics": diagnostics,
         "overlay": overlay,
-        "fileContentsGzB64": _build_contents_gz_b64(records, texts, roles),
+        "fileContentsGzB64": _build_contents_gz_b64(records, texts, roles, docs_catalog),
     }
 
 
