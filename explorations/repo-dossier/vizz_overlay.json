@@ -1,9 +1,9 @@
 {
-  "schema": "vizz.dossier.overlay/1",
+  "schema": "vizz.dossier.overlay/2",
   "commit": "ee14756",
   "reviewedAt": "2026-12-25",
   "purpose": {
-    "summary": "Multi-scale Retina document rendering (VizDoc) and zero-dependency offline/live repository and Lean 4 visualization atlases, decoupled from fdu's Rust core and reusable inside metabrowser.",
+    "summary": "Multi-scale Retina document rendering (VizDoc) and zero-dependency offline or loopback repository and Lean 4 visualization atlases, decoupled from fdu's Rust core and reusable inside metabrowser.",
     "audience": "Engineers, reviewers, and researchers orienting on large polyglot repositories or Lean 4 formalization trees.",
     "quickStart": "Run `make demo` to emit `dist/vizz-atlas.html`, or `vizz serve .` for a loopback viewer with on-demand `/api/file` loading.",
     "nonGoals": [
@@ -14,37 +14,34 @@
     ]
   },
   "highlights": [
-    "Code dependency graph is a pure DAG (0 code cycles); prior atlas runs reported a 4-file cyclic nucleus only because mutual Markdown navigation links were mixed into code SCCs.",
-    "16.3k fdu LOC (18.8k physical lines) of browser-global plate renderers, ESM facades, plugin entrypoints, and Hatchling build hooks are invisible to static import scans alone.",
-    "Unpublished AGPL-3.0-or-later alpha (v0.1.0, 0 tags, 1 author across 54 commits in 4.8h) with strong supply-chain hygiene (14-day cool-off, SHA-pinned CI actions, committed lockfiles).",
-    "333 CI-executed tests (196 pytest + 137 Node contract tests) verify core logic and wheel hygiene, but CI lacks Windows, headless-browser visual checks, and live metabrowser host boot tests.",
-    "Complexity splits sharply: `vizdoc.js` and `serve.py` carry hard essential complexity, while `PlateRegistry` (2,670 LOC, 0 live callers), the 24-file JS/TS quad ceremony, and `sidekick.py`'s private `serve._*` imports are actionable accidental debt."
+    "Code dependency graph is a pure DAG (0 code cycles); mutual Markdown navigation links form a harmless 4-doc prose loop isolated from code topology.",
+    "16.3k fdu LOC of browser-global plate renderers, ESM facades, plugin entrypoints, and Hatchling build hooks sit outside static import scans.",
+    "Unpublished AGPL-3.0-or-later alpha (v0.1.0, 0 tags, 1 author across 54 commits) with 14-day dependency cool-off and SHA-pinned CI actions.",
+    "333 CI tests (196 pytest + 137 Node) verify core logic and wheel hygiene, but CI lacks Windows, visual browser tests, and live metabrowser host boot checks."
   ],
   "componentMaturity": [
     {
       "id": "python",
       "path": "python",
       "rating": "alpha-verified",
-      "complexityBalance": "mixed",
-      "summary": "Core fdu>=0.8.0 extraction, graph analysis, HTTP serving, and standalone HTML assembly. Strong security and test posture diluted by legacy spike fallbacks and embedded synthetic Lean fixtures.",
+      "summary": "Core fdu>=0.8.0 extraction, graph analysis, hardened loopback HTTP server, and standalone HTML assembler.",
       "evidence": "196 pytest tests (0.53x test/source LOC), strict basedpyright, ruff, and isolated wheel CLI smoke via verify_package.py.",
       "gaps": [
         "No Windows CI leg; POSIX dir_fd/O_NOFOLLOW fallback path untested on Windows.",
-        "extract_fdu_graph.py retains 603 LOC of legacy regex spike scanners alongside mandatory fdu>=0.8.0.",
-        "atlas_data.py embeds 996 physical LOC of synthetic Lean 4 fixture generation."
+        "extract_fdu_graph.py retains 603 LOC of legacy regex spike scanners alongside fdu>=0.8.0.",
+        "atlas_data.py embeds 996 physical LOC of synthetic Lean 4 fixtures inside runtime code."
       ]
     },
     {
       "id": "typescript",
       "path": "typescript",
       "rating": "alpha-verified",
-      "complexityBalance": "mixed",
-      "summary": "Zero-runtime-dependency ES2020 rendering kit (@vizz/web-kit) co-located in src/ with 8 unexported browser-global application scripts.",
-      "evidence": "137 Node contract tests (0.89x against exported lib LOC, 0.36x against full src/) and strict tsc --noEmit (skipLibCheck: false).",
+      "summary": "Zero-dependency ES2020 rendering kit (@vizz/web-kit) co-located in src/ with 8 unexported browser-global application scripts.",
+      "evidence": "137 Node contract tests (0.89x against exported lib LOC, 0.36x against full src/) and strict tsc --noEmit.",
       "gaps": [
         "Private unpublished workspace (`\"private\": true`).",
         "Zero headless-browser visual pixel tests across Chromium/WebKit.",
-        "PlateRegistry (916 fdu LOC, 21 tests) has 0 live application call sites.",
+        "PlateRegistry (2,670 LOC across JS/types/tests) has 0 shipping application call sites.",
         "24 hand-maintained .mjs/.d.ts/.d.mts wrapper files surround 8 exported .js modules."
       ]
     },
@@ -52,13 +49,11 @@
       "id": "metabrowser-atlas",
       "path": "plugins/metabrowser-atlas",
       "rating": "contract-only",
-      "complexityBalance": "accidental",
       "summary": "Metabrowser repository atlas host plugin and Python [[data_hook]] sidekick verified strictly against synthetic mock shims.",
       "evidence": "19 Node contract tests (1,768 LOC) and Python sidekick tests (620 LOC) pass in CI.",
       "gaps": [
         "Zero CI or manual boot verification inside a live metabrowser host process.",
-        "sidekick.py pierces vizz._assets and 5 private serve._* internals instead of a public safe_fs seam.",
-        "Requires manual copying of 6 extra_scripts from typescript/src/ at plugin install time.",
+        "sidekick.py pierces vizz._assets and 5 private serve._* helpers instead of a public safe_fs seam.",
         "index.js (2,242 physical LOC) duplicates substantial atlas_app.js wiring."
       ]
     },
@@ -66,7 +61,6 @@
       "id": "metabrowser-vizdoc",
       "path": "plugins/metabrowser-vizdoc",
       "rating": "prototype",
-      "complexityBalance": "essential",
       "summary": "Thin JavaScript-only metabrowser L3 TileRibbon adapter for VizDoc (224 fdu LOC).",
       "evidence": "Passes node --check syntax validation in CI.",
       "gaps": [
@@ -78,17 +72,15 @@
       "id": "devtools",
       "path": "devtools",
       "rating": "alpha-verified",
-      "complexityBalance": "essential",
       "summary": "Self-contained sdist hygiene and isolated wheel CLI smoke verifier.",
-      "evidence": "Executed in CI `package` job; blocks forbidden repo artifacts and validates all 16 Python modules and 19 bundled web assets.",
+      "evidence": "Executed in CI `package` job; blocks forbidden artifacts and checks all 16 Python modules and 19 bundled web assets.",
       "gaps": []
     },
     {
       "id": "explorations",
       "path": "explorations",
       "rating": "sandbox",
-      "complexityBalance": "essential",
-      "summary": "Low-friction experimental sandbox for pre-graduation visual prototypes.",
+      "summary": "Experimental sandbox for pre-graduation visual prototypes, excluded from sdist and wheel builds.",
       "evidence": "Excluded from sdist and wheel artifacts.",
       "gaps": []
     },
@@ -96,199 +88,193 @@
       "id": "docs",
       "path": "docs",
       "rating": "drifting",
-      "complexityBalance": "mixed",
-      "summary": "Clear architectural invariants (design-principles.md, vizdoc-architecture.md) with fast post-PR drift in top-level status copy.",
+      "summary": "Strong architectural invariants (design-principles.md, vizdoc-architecture.md) with post-PR status drift in top-level prose.",
       "evidence": "14 of 15 human Markdown files conform to common-doc-guidelines.md footer.",
       "gaps": [
         "README.md, AGENTS.md, and docs/architecture.md still label shipped `vizz serve` and `plugins/metabrowser-atlas/` as planned.",
-        "docs/architecture.md still cites `49+ tests` instead of 137 Node tests."
+        "docs/architecture.md cites `49+ tests` instead of 137 Node tests."
       ]
     }
   ],
-  "complexityAssessments": [
+  "annotations": [
     {
-      "path": "typescript/src/vizdoc.js",
-      "verdict": "essential",
-      "rationale": "Inherently hard domain: five-scale vizdoc-ir/1 layout, physical-pixel LodPolicy, bounded GPU SurfaceBudget, virtualized 512px TileRibbon, and Chromium/WebKit content-visibility sync. Large (3,791 physical LOC), not overengineered."
+      "id": "ann-sidekick-piercing",
+      "replaces": ["h-pierce-metabrowser-atlas-python"],
+      "scope": "seam",
+      "targets": [
+        "plugins/metabrowser-atlas/sidekick.py",
+        "python/src/vizz/serve.py",
+        "python/src/vizz/_assets.py"
+      ],
+      "lineRange": [44, 65],
+      "posture": "boundary-friction",
+      "provenance": "curated",
+      "title": "Plugin pierces 5 private serve._* helpers",
+      "observation": "`sidekick.py` imports `vizz._assets` and five private `serve._*` internals directly to reuse path validation and POSIX safe opens.",
+      "whyItMatters": "Internal refactors inside `serve.py` can silently break the plugin; extracting a ~120-LOC public `vizz.safe_fs` boundary solves both cleanliness and reuse.",
+      "evidence": "AST: `vizz._assets` + `_HttpError`, `_SUPPORTS_POSIX_DIR_FD`, `_collect_atlas_allowed_and_synthetic`, `_open_repo_file_posix`, `_validate_and_split_rel_path`"
     },
     {
-      "path": "typescript/src/viz_canvas.js",
-      "verdict": "essential",
-      "rationale": "Shared OKLCH color math, WCAG contrast clamping, Retina Canvas2D primitives, and XSS-safe TooltipSpec rendering."
+      "id": "ann-atlas-data-fixtures",
+      "replaces": ["h-tangle-atlas_data.py"],
+      "scope": "file",
+      "targets": ["python/src/vizz/atlas_data.py"],
+      "lineRange": [426, 1422],
+      "posture": "possible-accidental",
+      "provenance": "curated",
+      "title": "49% synthetic Lean fixtures inside runtime hub",
+      "observation": "`atlas_data.py` is the highest-mass Python hub (`in=8`, `out=4`, `fi×fo=32`), but 996 of its 2,017 physical lines generate synthetic Lean 4 demo data alongside vestigial `fdu_crates` keys.",
+      "whyItMatters": "Readers auditing production extraction have to wade through nearly a thousand lines of synthetic demo scaffolding; splitting fixtures into `vizz.fixtures` clarifies the real pipeline.",
+      "evidence": "2,017 physical LOC · 996 LOC synthetic Lean generator (49.4%) · fi×fo = 32"
     },
     {
-      "path": "typescript/src/code_river.js",
-      "verdict": "essential",
-      "rationale": "Self-contained streamgraph layout engine with four stack modes, milestone deconfliction, and hit-testing."
+      "id": "ann-plate-registry-unwired",
+      "replaces": ["h-unwired-plate_registry.js"],
+      "scope": "file",
+      "targets": ["typescript/src/plate_registry.js"],
+      "lineRange": [1, 80],
+      "posture": "possible-accidental",
+      "provenance": "curated",
+      "title": "Speculative registry ahead of shipping callers",
+      "observation": "`plate_registry.js` carries 2,670 physical LOC across JS, ESM facades, TypeScript declarations, and 21 tests, yet 0 shipping atlas plates call it (only `explorations/repo-dossier` exercises it).",
+      "whyItMatters": "It is clean architecture on paper, but until `atlas_views_a..d.js` migrate onto it, it adds surface area without reducing duplication in the shipping app.",
+      "evidence": "916 fdu LOC runtime · 2,670 LOC total footprint · 0 shipping callers"
     },
     {
-      "path": "typescript/src/tooltip_dock.js",
-      "verdict": "essential",
-      "rationale": "Calm 2-slot tooltip docking with velocity-gated safe-triangle pointer corridor."
+      "id": "ann-quad-ceremony",
+      "replaces": ["h-ceremony-typescript"],
+      "scope": "cluster",
+      "targetGlobs": [
+        "typescript/src/*.mjs",
+        "typescript/src/*.d.ts",
+        "typescript/src/*.d.mts"
+      ],
+      "posture": "possible-accidental",
+      "provenance": "curated",
+      "title": "3:1 hand-maintained wrapper quad in @vizz/web-kit",
+      "observation": "24 thin `.mjs`, `.d.ts`, and `.d.mts` facade files surround 8 exported `.js` modules so browser globals, CJS, and NodeNext ESM all work with zero runtime deps.",
+      "whyItMatters": "The zero-build goal is real, but maintaining 24 mirrored wrapper files by hand adds friction on every API edit; a small dev-only generator script would remove the boilerplate.",
+      "evidence": "24 wrapper files (1,218 LOC) around 8 exported runtime modules (3.0× ratio)"
     },
     {
-      "path": "typescript/src/canvas_motion.js",
-      "verdict": "essential",
-      "rationale": "Compact reduced-motion-respecting Canvas2D transition helper."
+      "id": "ann-unexported-views",
+      "replaces": ["h-mixed-src-typescript"],
+      "scope": "cluster",
+      "targets": [
+        "typescript/src/atlas_views_a.js",
+        "typescript/src/atlas_views_b.js",
+        "typescript/src/atlas_views_c.js",
+        "typescript/src/atlas_views_d.js",
+        "typescript/src/atlas_app.js",
+        "typescript/src/mathlib4_views_a.js",
+        "typescript/src/mathlib4_views_b.js",
+        "typescript/src/mathlib4_app.js"
+      ],
+      "posture": "boundary-friction",
+      "provenance": "curated",
+      "title": "11.7k LOC of unexported app globals inside library src/",
+      "observation": "Eight browser-global view and app scripts (`window.AtlasViews`) share `typescript/src/` with `@vizz/web-kit`'s 8 exported library modules without appearing in `package.json#exports`.",
+      "whyItMatters": "Someone reading `typescript/src/` cannot tell at a glance where the reusable kit ends and the opinionated 13-plate atlas application begins.",
+      "evidence": "8 unexported files · 11,680+ LOC co-located in `typescript/src/`"
     },
     {
-      "path": "typescript/src/atlas_shell.js",
-      "verdict": "essential",
-      "rationale": "Reusable shell state for theme sync, gzip/live content loading, dock pinning, and playback."
+      "id": "ann-vizdoc-essential",
+      "scope": "file",
+      "targets": ["typescript/src/vizdoc.js"],
+      "lineRange": [1, 120],
+      "posture": "essential-core",
+      "provenance": "curated",
+      "title": "Essential heavyweight: 5-scale Retina layout engine",
+      "observation": "At 3,791 physical lines, `vizdoc.js` is the single largest authored file—yet its mass reflects genuinely hard domain invariants rather than bloat.",
+      "whyItMatters": "Physical-pixel LOD ramps, bounded GPU `SurfaceBudget`, virtualized 512px `TileRibbon`, and Chromium/WebKit `content-visibility` alignment all live cleanly in one zero-dep module.",
+      "evidence": "3,791 physical LOC · 0 outgoing deps · bedrock leaf across atlas & plugins"
     },
     {
-      "path": "python/src/vizz/serve.py",
-      "verdict": "essential",
-      "rationale": "Security-critical local HTTP server: TOCTOU-free dir_fd + O_NOFOLLOW opens, fail-closed .gitignore and secret filtering, loopback enforcement, and bounded concurrency. High tangle index (fi*fo=35) is justified as top-level orchestrator except for 5 private helpers pierced by sidekick.py."
+      "id": "ann-serve-orchestrator",
+      "replaces": ["h-tangle-serve.py"],
+      "scope": "file",
+      "targets": ["python/src/vizz/serve.py"],
+      "lineRange": [1, 120],
+      "posture": "essential-core",
+      "provenance": "curated",
+      "title": "Justified orchestrator spine: security-hardened server",
+      "observation": "`serve.py` shows the highest Python tangle score (`fi×fo = 35`), which is earned: it coordinates TOCTOU-free `dir_fd` + `O_NOFOLLOW` opens, fail-closed `.gitignore`/secret filtering, and bounded loopback HTTP serving.",
+      "whyItMatters": "High coupling at a security boundary is essential complexity—only `sidekick.py`'s private helper imports into it need a cleaner seam.",
+      "evidence": "in=5 · out=7 · fi×fo = 35 · dir_fd + O_NOFOLLOW + fail-closed filtering"
     },
     {
-      "path": "python/src/vizz/fdu_graph.py",
-      "verdict": "essential",
-      "rationale": "Focused native fdu>=0.8.0 adapter handling pairwise-disjoint prepare_graph batching, symlink safety, and streaming JSONL ingestion."
+      "id": "ann-hatch-clean-piercing",
+      "scope": "seam",
+      "targets": [
+        "python/hatch_build.py",
+        "python/src/vizz/_assets.py"
+      ],
+      "lineRange": [1, 90],
+      "posture": "clean-piercing",
+      "provenance": "curated",
+      "title": "Clean intentional piercing: single-source JS/CSS bridge",
+      "observation": "`hatch_build.py` reaches out of `python/` into `../typescript/src` at wheel build time (rejecting symlinks), paired with `_assets.py` (26 LOC, `in=9`, `out=0`) at runtime.",
+      "whyItMatters": "This abstraction piercing is strictly better than committing duplicate JS/CSS copies into `python/`—an example of pragmatic cross-package coupling to keep.",
+      "evidence": "1 copy of JS/CSS in Git · symlink rejection · wheel verified by `verify_package.py`"
     },
     {
-      "path": "python/src/vizz/git_history.py",
-      "verdict": "essential",
-      "rationale": "Compact (209 LOC) hardened git environment sanitization and NUL-delimited log parser."
+      "id": "ann-transitional-legacy",
+      "scope": "cluster",
+      "targets": [
+        "python/src/vizz/extract_fdu_graph.py",
+        "python/src/vizz/build_atlas.py"
+      ],
+      "posture": "transitional-overlap",
+      "provenance": "curated",
+      "title": "Pre-extraction spike fallbacks & upstream copy",
+      "observation": "`extract_fdu_graph.py` retains 603 LOC of legacy regex/AST fallback scanners beside mandatory `fdu>=0.8.0` (`fdu_graph.py`), while `build_atlas.py` keeps upstream `fdu Full Repo` template labels.",
+      "whyItMatters": "Residual fallback paths complicate debugging and make the repo look tied to `fdu` internals when it already works standalone.",
+      "evidence": "603 LOC legacy scanners in `extract_fdu_graph.py` · 3-tab `fdu` copy in `build_atlas.py`"
     },
     {
-      "path": "python/src/vizz/graph_analysis.py",
-      "verdict": "essential",
-      "rationale": "Iterative Tarjan SCC, condensation DAG layering, bowtie classification, and transitive watersheds with zero external deps."
+      "id": "ann-plugin-mock-gap",
+      "scope": "package",
+      "targets": [
+        "plugins/metabrowser-atlas/index.js",
+        "plugins/metabrowser-vizdoc/index.js"
+      ],
+      "packages": ["metabrowser-atlas", "metabrowser-vizdoc"],
+      "posture": "verification-gap",
+      "provenance": "curated",
+      "title": "Plugin tests run on synthetic shims, 0 live host boots",
+      "observation": "`metabrowser-atlas` has 2,388 LOC of passing mock tests (and `index.js` duplicates `atlas_app.js` shell wiring), while `metabrowser-vizdoc` has only `node --check`.",
+      "whyItMatters": "Mock green lights prove contract shape, not that a real `metabrowser` host loads and renders the plugin without manifest or script-order mismatches.",
+      "evidence": "19 Node mock tests + 620 LOC Python hook tests · 0 live metabrowser host CI runs"
     },
     {
-      "path": "python/src/vizz/profiles.py",
-      "verdict": "essential",
-      "rationale": "Clean pluggable RepoProfile registry separating taxonomy detection from hardcoded repository layouts."
-    },
-    {
-      "path": "python/src/vizz/atomic_write.py",
-      "verdict": "essential",
-      "rationale": "Clean bedrock leaf (out=0) providing durable fsync-and-rename file writes."
-    },
-    {
-      "path": "python/src/vizz/cli.py",
-      "verdict": "essential",
-      "rationale": "Thin subcommand router delegating directly to engine modules."
-    },
-    {
-      "path": "devtools/verify_package.py",
-      "verdict": "essential",
-      "rationale": "High-leverage packaging gate verifying sdist hygiene and isolated wheel CLI smoke."
-    },
-    {
-      "path": "python/hatch_build.py",
-      "verdict": "clean-piercing",
-      "rationale": "Intentionally reaches across python/ into ../typescript/src at build time (rejecting symlinks) to keep one single-source copy of JS/CSS assets in Git. Replacing this piercing with duplicated files would worsen the repo."
-    },
-    {
-      "path": "python/src/vizz/_assets.py",
-      "verdict": "clean-piercing",
-      "rationale": "26-LOC bedrock leaf (in=9, out=0) resolving packaged wheel assets first with a clean editable-checkout fallback to ../typescript/src."
-    },
-    {
-      "path": "typescript/src/plate_registry.js",
-      "verdict": "accidental",
-      "rationale": "Speculative abstraction carrying 2,670 physical LOC across JS/ESM/d.ts/tests ahead of 0 live application callers. Earns its footprint only once real plates or dossier bands migrate onto it."
-    },
-    {
-      "pathGlob": "typescript/src/*.mjs",
-      "verdict": "accidental",
-      "rationale": "Hand-maintained createRequire ESM facades contributing to the 24-of-32 quad ceremony tax; consider a thin dev-only emitter."
-    },
-    {
-      "pathGlob": "typescript/src/*.d.ts",
-      "verdict": "accidental",
-      "rationale": "Hand-mirrored TypeScript declarations driving the 3:1 wrapper-to-exported-runtime file ratio in @vizz/web-kit."
-    },
-    {
-      "pathGlob": "typescript/src/*.d.mts",
-      "verdict": "accidental",
-      "rationale": "Mirrored NodeNext ESM declaration shims duplicating .d.ts surfaces across all 8 exported modules."
-    },
-    {
-      "path": "typescript/src/atlas_views_a.js",
-      "verdict": "accidental",
-      "rationale": "Unexported browser-global view monolith co-located inside @vizz/web-kit's package src/ directory."
-    },
-    {
-      "path": "typescript/src/atlas_views_b.js",
-      "verdict": "accidental",
-      "rationale": "Unexported browser-global view monolith co-located inside @vizz/web-kit's package src/ directory."
-    },
-    {
-      "path": "typescript/src/atlas_views_c.js",
-      "verdict": "accidental",
-      "rationale": "2,734-fdu-LOC unexported browser-global monolith co-located inside @vizz/web-kit's package src/ directory."
-    },
-    {
-      "path": "typescript/src/atlas_views_d.js",
-      "verdict": "accidental",
-      "rationale": "2,308-fdu-LOC unexported browser-global monolith co-located inside @vizz/web-kit's package src/ directory."
-    },
-    {
-      "path": "typescript/src/atlas_app.js",
-      "verdict": "mixed",
-      "rationale": "Working 13-plate browser shell, but unexported inside typescript/src/ and tightly bound to window.AtlasViews globals."
-    },
-    {
-      "path": "typescript/src/mathlib4_app.js",
-      "verdict": "mixed",
-      "rationale": "Working Mathlib4 browser shell, but unexported inside typescript/src/ and duplicating shell wiring."
-    },
-    {
-      "path": "typescript/src/mathlib4_views_a.js",
-      "verdict": "mixed",
-      "rationale": "Lean 4 view plates bundled as unexported browser globals inside @vizz/web-kit's src/."
-    },
-    {
-      "path": "typescript/src/mathlib4_views_b.js",
-      "verdict": "mixed",
-      "rationale": "Lean 4 view plates bundled as unexported browser globals inside @vizz/web-kit's src/."
-    },
-    {
-      "path": "python/src/vizz/atlas_data.py",
-      "verdict": "accidental",
-      "rationale": "Entangled god module (in=8, out=4, fi*fo=32, 2,017 physical LOC) mixing generic profile classification with vestigial fdu_crates keys and 996 physical LOC (49.4%) of synthetic Lean 4 fixture generation."
-    },
-    {
-      "path": "python/src/vizz/extract_fdu_graph.py",
-      "verdict": "transitional",
-      "rationale": "Retains 603 LOC of legacy pure-Python regex/AST spike scanners and hardcoded fdu._native resolution alongside mandatory fdu>=0.8.0 and fdu_graph.py."
-    },
-    {
-      "path": "python/src/vizz/build_atlas.py",
-      "verdict": "transitional",
-      "rationale": "Working offline HTML assembler carrying hardcoded upstream 'fdu Full Repo' hero copy and vestigial 3-tab switcher assumptions."
-    },
-    {
-      "path": "plugins/metabrowser-atlas/sidekick.py",
-      "verdict": "accidental",
-      "rationale": "Reaches into private vizz._assets and 5 private serve._* helpers (_HttpError, _SUPPORTS_POSIX_DIR_FD, _collect_atlas_allowed_and_synthetic, _open_repo_file_posix, _validate_and_split_rel_path); extract a small public vizz.safe_fs seam."
-    },
-    {
-      "path": "plugins/metabrowser-atlas/index.js",
-      "verdict": "accidental",
-      "rationale": "2,242-physical-LOC host plugin duplicating atlas_app.js wiring and verified only via synthetic mock shims with 0 live-host boot runs."
-    },
-    {
-      "path": "plugins/metabrowser-vizdoc/index.js",
-      "verdict": "essential",
-      "rationale": "Minimal 180-LOC host adapter wiring VizDoc L3 TileRibbon cleanly."
+      "id": "ann-doc-drift",
+      "replaces": ["h-doc-drift"],
+      "scope": "cluster",
+      "targets": [
+        "README.md",
+        "AGENTS.md",
+        "docs/architecture.md"
+      ],
+      "posture": "verification-gap",
+      "provenance": "curated",
+      "title": "Top-level prose lags shipped Phase 3 work",
+      "observation": "`README.md`, `AGENTS.md`, and `docs/architecture.md` still mark shipped `vizz serve` and `plugins/metabrowser-atlas/` as planned, and cite `49+` instead of 137 Node tests.",
+      "whyItMatters": "Fast sprint merges outran status prose; a reader skimming `README.md` underestimates what already runs today.",
+      "evidence": "3 top-level docs · stale `planned` markers + `49+ tests` count"
     }
   ],
   "readingPath": [
     {
       "path": "README.md",
-      "why": "Fast top-level map and quick start (note: `vizz serve` and `metabrowser-atlas` are already shipped despite 'planned' wording)."
+      "why": "Fast top-level map and quick start (note: `vizz serve` and `metabrowser-atlas` already ship despite 'planned' wording)."
     },
     {
       "path": "docs/design-principles.md",
-      "why": "Most-linked doc (6 incoming): seven non-negotiable visual, OKLCH, and calm-hover invariants."
+      "why": "Most-linked doc (6 incoming): seven visual, OKLCH, and calm-hover invariants."
     },
     {
       "path": "docs/architecture.md",
-      "why": "Cross-language layout and single-source asset boundary between python/, typescript/, and plugins/."
+      "why": "Cross-language layout and single-source asset boundary across python/, typescript/, and plugins/."
     },
     {
       "path": "docs/architecture/vizdoc-architecture.md",
@@ -305,38 +291,6 @@
     {
       "path": "SUPPLY-CHAIN-SECURITY.md",
       "why": "14-day release cool-off, checksummed CI pinning, and lockfile verification rules."
-    }
-  ],
-  "caveats": [
-    {
-      "severity": "warn",
-      "claim": "PlateRegistry (2,670 physical LOC across JS/types/tests) has 0 live application call sites.",
-      "file": "typescript/src/plate_registry.js",
-      "line": 1
-    },
-    {
-      "severity": "high",
-      "claim": "metabrowser-atlas sidekick.py imports vizz._assets and accesses 5 private serve._* helpers.",
-      "file": "plugins/metabrowser-atlas/sidekick.py",
-      "line": 44
-    },
-    {
-      "severity": "warn",
-      "claim": "metabrowser-atlas has 2,388 LOC of synthetic mock tests but 0 live metabrowser host boot checks in CI.",
-      "file": "plugins/metabrowser-atlas/index.js",
-      "line": 1
-    },
-    {
-      "severity": "warn",
-      "claim": "atlas_data.py embeds 996 physical LOC of synthetic Lean 4 fixture generation inside production runtime code.",
-      "file": "python/src/vizz/atlas_data.py",
-      "line": 426
-    },
-    {
-      "severity": "info",
-      "claim": "AGPL-3.0-or-later license carries strong network copyleft obligations for modified hosted deployments.",
-      "file": "LICENSE",
-      "line": 1
     }
   ]
 }
