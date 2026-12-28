@@ -80,6 +80,10 @@ def render_dossier_html(
         "dossier_plates_arch.js",
         "dossier_plates_code.js",
         "dossier_plate_treemap.js",
+        "dossier_plates_lenses_a1.js",
+        "dossier_plates_lenses_a2.js",
+        "dossier_plates_lenses_b.js",
+        "dossier_plates_lenses_c.js",
         "dossier_plates.js",
         "dossier_app.js",
     ):
@@ -139,9 +143,12 @@ def render_dossier_html(
         <div class="ht-title" id="ht-title"></div>
         <div class="ht-path" id="ht-path"></div>
       </div>
-      <div class="ht-pin-row">
-        <span class="ht-pin-badge">Pinned</span>
-        <button type="button" class="ht-unpin-btn" id="ht-unpin-btn" aria-label="Close pinned preview">&times;</button>
+      <div style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0">
+        <button type="button" class="ht-unpin-btn ht-pin-btn" id="ht-pin-btn" aria-label="Pin preview card" title="Pin preview (or Shift+Click mark)">Pin</button>
+        <div class="ht-pin-row">
+          <span class="ht-pin-badge">Pinned</span>
+          <button type="button" class="ht-unpin-btn" id="ht-unpin-btn" aria-label="Close pinned preview">&times;</button>
+        </div>
       </div>
     </div>
     <div class="ht-meta" id="ht-meta"></div>
@@ -163,17 +170,28 @@ def render_dossier_html(
   </div>
 </div>
 
+<!-- Full-Screen Plate Focus Modal (z-index 190, beneath TooltipDock 220 & Reader 260) -->
+<div class="plate-modal" id="plate-modal" role="dialog" aria-modal="true" aria-hidden="true"></div>
+
 <!-- Level 3: Continuous Full-Height VizDoc Document & Code Reader -->
 <div class="reader-bg" id="reader-bg" role="dialog" aria-modal="true" aria-label="Full file reader">
   <div class="reader-card" id="reader-card">
     <div class="reader-head" id="reader-head"></div>
+    <div class="lod-drawer" id="lod-drawer" hidden></div>
     <div class="reader-body is-ribbon" id="reader-body">
       <aside class="reader-minimap-col" aria-label="Synchronized VizDoc minimap">
-        <div class="reader-minimap-bar">
-          <span class="rail-mode-btn is-active" style="border:1px solid var(--border-strong)">VizDoc L3 Ribbon</span>
+        <div class="reader-minimap-bar" id="reader-minimap-bar">
+          <div class="reader-rail-toggle" id="reader-rail-toggle" role="group" aria-label="Minimap mode">
+            <button type="button" class="seg-btn is-active" data-reader-rail="ribbon" aria-pressed="true">TileRibbon</button>
+            <button type="button" class="seg-btn" data-reader-rail="fit" aria-pressed="false">FitStrip</button>
+          </div>
           <span class="rail-zpct" id="reader-ribbon-meta"></span>
         </div>
         <div class="reader-ribbon-host" id="reader-ribbon-host"></div>
+        <div class="reader-minimap-wrap" id="reader-fitstrip-host" hidden>
+          <canvas id="reader-fitstrip-canvas"></canvas>
+          <div class="reader-minimap-vp" id="reader-fitstrip-vp"></div>
+        </div>
       </aside>
       <div class="reader-main" id="reader-main"></div>
       <aside class="reader-side" id="reader-side" aria-label="Outline and dependencies"></aside>

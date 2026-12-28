@@ -1,20 +1,29 @@
-// Dossier Canvas2D Plates Facade — unites VizzDossierPlateTreemap (Band 1),
-// VizzDossierPlatesArch (Bands 2-3), and VizzDossierPlatesCode (Bands 4-5)
-// into one UMD entrypoint (`window.VizzDossierPlates`).
+// Dossier Canvas2D Plates Facade — unites Band 1 Treemap, Band 2-3 Arch/Terrain,
+// Band 4-5 Contact Sheet/Loom, and all 4 Layer-3 Alternate Lens Modules (A1, A2, B, C)
+// into one UMD/CJS entrypoint (`window.VizzDossierPlates` / `module.exports`).
 (function () {
   "use strict";
 
   const hasReq = typeof require === "function" && typeof module !== "undefined" && !!module.exports;
-  const Arch = (hasReq && require("./dossier_plates_arch.js")) || (typeof window !== "undefined" && window.VizzDossierPlatesArch) || null;
-  const Code = (hasReq && require("./dossier_plates_code.js")) || (typeof window !== "undefined" && window.VizzDossierPlatesCode) || null;
-  let Treemap = (typeof window !== "undefined" && window.VizzDossierPlateTreemap) || null;
-  if (!Treemap && hasReq) {
-    try {
-      Treemap = require("./dossier_plate_treemap.js");
-    } catch (_err) {
-      Treemap = null;
+  function loadOptional(relPath, globalName) {
+    let mod = (typeof window !== "undefined" && window[globalName]) || null;
+    if (!mod && hasReq) {
+      try {
+        mod = require(relPath);
+      } catch (_err) {
+        mod = null;
+      }
     }
+    return mod;
   }
+
+  const Arch = loadOptional("./dossier_plates_arch.js", "VizzDossierPlatesArch");
+  const Code = loadOptional("./dossier_plates_code.js", "VizzDossierPlatesCode");
+  const Treemap = loadOptional("./dossier_plate_treemap.js", "VizzDossierPlateTreemap");
+  const LensesA1 = loadOptional("./dossier_plates_lenses_a1.js", "VizzDossierPlatesLensesA1");
+  const LensesA2 = loadOptional("./dossier_plates_lenses_a2.js", "VizzDossierPlatesLensesA2");
+  const LensesB = loadOptional("./dossier_plates_lenses_b.js", "VizzDossierPlatesLensesB");
+  const LensesC = loadOptional("./dossier_plates_lenses_c.js", "VizzDossierPlatesLensesC");
 
   const POSTURE_COLORS = (Arch && Arch.POSTURE_COLORS) || Object.freeze({
     light: Object.freeze({ "essential-core": "#157a4c", "clean-piercing": "#007e8c", "possible-accidental": "#c45d14", "boundary-friction": "#c93b2b", "transitional-overlap": "#6b57c7", "verification-gap": "#a66d08", "structural-note": "#4e647a" }),
@@ -49,9 +58,11 @@
   }
 
   function resolveFileColor(file, axis, isDark, dossier) {
-    const mode = isDark ? "dark" : "light", fb = isDark ? "#9aa3ae" : "#6d767e", key = axis || "family";
+    if (Code && typeof Code.resolveFileColor === "function") return Code.resolveFileColor(file, axis, isDark, dossier);
+    if (Arch && typeof Arch.resolveFileColor === "function") return Arch.resolveFileColor(file, axis, isDark, dossier);
+    const mode = isDark ? "dark" : "light", fb = isDark ? "#9aa3ae" : "#6d767e", key = axis || "filetype";
     const fam = (x) => (x && (isDark ? x.colorDark || x.colorLight : x.colorLight || x.colorDark)) || fb;
-    if (!file || key === "family") return fam(file);
+    if (!file || key === "family" || key === "filetype") return fam(file);
     const idx = getIdx(dossier), pkg = file.packageId ? idx.pkgById.get(file.packageId) : null;
     if (key === "role") { const ri = idx.roleById.get(file.role); return ri ? fam(ri) : ROLE_COLORS[mode][file.role] || fb; }
     if (key === "maturity") return MATURITY_COLORS[mode][file.maturity || (pkg && pkg.maturity) || "unknown"] || MATURITY_COLORS[mode].unknown;
@@ -59,7 +70,7 @@
       const r = COUPLING_RAMPS[mode], t = Number(file.tangleIndex) || 0, deg = (Number(file.inCode) || 0) + (Number(file.outCode) || 0);
       return t >= 16 ? r[4] : t >= 9 ? r[3] : t >= 3 || deg >= 8 ? r[2] : deg > 0 ? r[1] : r[0];
     }
-    if (key === "recency") {
+    if (key === "recency" || key === "age") {
       const r = RECENCY_RAMPS[mode], ts = file.modTs;
       if (!Number.isFinite(ts) || ts <= 0 || idx.maxTs <= idx.minTs) return Number.isFinite(ts) && ts > 0 ? r[3] : r[0];
       return r[Math.min(r.length - 1, Math.floor(Math.max(0, Math.min(1, (ts - idx.minTs) / (idx.maxTs - idx.minTs))) * (r.length - 0.001)))];
@@ -73,18 +84,34 @@
     const VC = d.VizCanvas || (typeof window !== "undefined" ? window.VizCanvas : null);
     const VD = d.VizDoc || (typeof window !== "undefined" ? window.VizDoc : null);
     if (!VC) throw new Error("registerDossierPlates requires VizCanvas dependency");
+
     const archMod = d.Arch || Arch || (typeof window !== "undefined" ? window.VizzDossierPlatesArch : null);
     const codeMod = d.Code || Code || (typeof window !== "undefined" ? window.VizzDossierPlatesCode : null);
     const treemapMod = d.Treemap !== undefined
       ? d.Treemap
       : (Treemap || (typeof window !== "undefined" ? window.VizzDossierPlateTreemap : null));
+    const a1Mod = d.LensesA1 !== undefined
+      ? d.LensesA1
+      : (LensesA1 || (typeof window !== "undefined" ? window.VizzDossierPlatesLensesA1 : null));
+    const a2Mod = d.LensesA2 !== undefined
+      ? d.LensesA2
+      : (LensesA2 || (typeof window !== "undefined" ? window.VizzDossierPlatesLensesA2 : null));
+    const bMod = d.LensesB !== undefined
+      ? d.LensesB
+      : (LensesB || (typeof window !== "undefined" ? window.VizzDossierPlatesLensesB : null));
+    const cMod = d.LensesC !== undefined
+      ? d.LensesC
+      : (LensesC || (typeof window !== "undefined" ? window.VizzDossierPlatesLensesC : null));
+
     if (!archMod || !codeMod) throw new Error("registerDossierPlates requires VizzDossierPlatesArch and VizzDossierPlatesCode");
+
     const plates = [
       archMod.makeArchBlueprintPlate(VC),
       archMod.makeComplexityTerrainPlate(VC),
       codeMod.makeMnemonicWallPlate(VC, VD),
       codeMod.makeBowTieLoomPlate(VC),
     ];
+
     if (
       treemapMod &&
       typeof treemapMod.makeCompactTreemapPlate === "function" &&
@@ -95,7 +122,32 @@
         treemapMod.makeFullTreemapPlate(VC)
       );
     }
+
+    if (a1Mod) {
+      if (typeof a1Mod.makeCouplingMatrixPlate === "function") plates.push(a1Mod.makeCouplingMatrixPlate(VC));
+      if (typeof a1Mod.makePcbBackplanePlate === "function") plates.push(a1Mod.makePcbBackplanePlate(VC));
+    }
+    if (a2Mod) {
+      if (typeof a2Mod.makeGeologicalTectonicsPlate === "function") plates.push(a2Mod.makeGeologicalTectonicsPlate(VC));
+      if (typeof a2Mod.makeSubsystemXrayMultiplesPlate === "function") plates.push(a2Mod.makeSubsystemXrayMultiplesPlate(VC));
+    }
+    if (bMod) {
+      if (typeof bMod.makeKaryotypeGenomePlate === "function") plates.push(bMod.makeKaryotypeGenomePlate(VC));
+      if (typeof bMod.makeItolRadialTreePlate === "function") plates.push(bMod.makeItolRadialTreePlate(VC));
+    }
+    if (cMod) {
+      if (typeof cMod.makeWatershedBasinPlate === "function") plates.push(cMod.makeWatershedBasinPlate(VC));
+      if (typeof cMod.makeRadialHivePlotPlate === "function") plates.push(cMod.makeRadialHivePlotPlate(VC));
+      if (typeof cMod.makeSubsystemMiniRiversPlate === "function") plates.push(cMod.makeSubsystemMiniRiversPlate(VC));
+    }
+
     return plates.map((p) => registry.register(p, { replace: true }));
+  }
+
+  function getVizDocTelemetry(registryOverride) {
+    const codeMod = Code || (typeof window !== "undefined" ? window.VizzDossierPlatesCode : null);
+    if (codeMod && typeof codeMod.getVizDocTelemetry === "function") return codeMod.getVizDocTelemetry(registryOverride);
+    return null;
   }
 
   const VizzDossierPlates = Object.freeze({
@@ -104,6 +156,7 @@
     SEAM_COLORS,
     resolveFileColor,
     registerDossierPlates,
+    getVizDocTelemetry,
     squarify: Treemap ? Treemap.squarify : null,
     findDirNode: Treemap ? Treemap.findDirNode : null,
     makeCompactTreemapPlate: Treemap ? Treemap.makeCompactTreemapPlate : null,

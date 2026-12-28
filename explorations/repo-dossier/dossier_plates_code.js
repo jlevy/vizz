@@ -12,8 +12,20 @@
     light: Object.freeze({ "authored-source": "#0285d5", test: "#9055ce", doc: "#0070b6", "config-ci": "#cc5121", fixture: "#00999c", "generated-harness": "#6d767e" }),
     dark: Object.freeze({ "authored-source": "#5caef3", test: "#b386ec", doc: "#2c98eb", "config-ci": "#ed845f", fixture: "#00c6ca", "generated-harness": "#a4acb7" }),
   });
+  const MATURITY_COLORS = Object.freeze({
+    light: Object.freeze({ "alpha-verified": "#0277bd", production: "#157a4c", beta: "#00898f", "contract-only": "#c46d12", prototype: "#7c54c7", sandbox: "#5e7180", drifting: "#c93b2b", unwired: "#a83a6d", unknown: "#77808a" }),
+    dark: Object.freeze({ "alpha-verified": "#5caef3", production: "#4cd48d", beta: "#2ecad0", "contract-only": "#f3a74d", prototype: "#b493f5", sandbox: "#95a8b8", drifting: "#f27468", unwired: "#ec7db0", unknown: "#9ea8b3" }),
+  });
+  const SUBSYSTEM_COLORS = Object.freeze({
+    light: Object.freeze(["#0079c3", "#098b47", "#b45700", "#7562c2", "#008686", "#ba4c42", "#6e7e00", "#a4509a", "#0081a0", "#996a00", "#00896d", "#506ec9"]),
+    dark: Object.freeze(["#5ab2fa", "#61c380", "#ed9055", "#aa9bfa", "#00c3c3", "#f4877a", "#a3b64a", "#dc89d1", "#0fbde7", "#d99f36", "#2ac6a1", "#87a7ff"]),
+  });
   const COUPLING_RAMPS = Object.freeze({ light: ["#7b848e", "#008491", "#b87408", "#cc5121", "#c93b2b"], dark: ["#8f99a4", "#2ec9d6", "#f0b443", "#ed845f", "#f27468"] });
-  const RECENCY_RAMPS = Object.freeze({ light: ["#8a94a0", "#7d8790", "#8e8474", "#ab7d3c", "#c67614", "#cc5121"], dark: ["#6b7684", "#7e8a98", "#998f7c", "#c4984e", "#e39f38", "#f38042"] });
+  // Exact 6-tier MetaBrowser OKLCH file-age ramp (oklchToHex gamut-clamped)
+  const AGE_COLORS = Object.freeze({
+    light: Object.freeze({ live: "#da8f0b", hour: "#bea400", day: "#9a8f00", week: "#7d7800", month: "#676635", older: "#5e5e56", undated: "#6b7280" }),
+    dark: Object.freeze({ live: "#fab558", hour: "#f3db6a", day: "#ded573", week: "#c6c481", month: "#adae8f", older: "#9e9e9a", undated: "#a4acb7" }),
+  });
   const SYM_DNA = Object.freeze({ light: { type: "#7c54c7", fn: "#0277bd", method: "#008491", other: "#7b848e" }, dark: { type: "#b493f5", fn: "#5caef3", method: "#2ec9d6", other: "#95a1ae" } });
   const RE_TYPE = /^(class|struct|interface|trait|enum|type|type_alias|union|protocol)$/i;
   const RE_FN = /^(function|fn|def|macro|constructor)$/i;
@@ -23,7 +35,7 @@
   const RE_MINIFIED_EXT = /\.min\.(?:m?js|css)$/i;
 
   const _dossierIdx = new WeakMap(), _objIds = new WeakMap(), _dlCache = new WeakMap(), _worldLayoutCache = new WeakMap();
-  let _nextObjId = 1, _thumbSurface = null;
+  let _nextObjId = 1, _thumbSurface = null, _sharedVizRegistry = null, _lastVizRegistry = null, _lastVizBudget = null;
 
   const fin = (v, fb) => (typeof v === "number" && Number.isFinite(v) ? v : fb);
   const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -31,6 +43,100 @@
   const postureHex = (p, d) => POSTURE_COLORS[d ? "dark" : "light"][p] || POSTURE_COLORS[d ? "dark" : "light"]["structural-note"];
   const symKindColor = (k, d) => { const p = SYM_DNA[d ? "dark" : "light"], s = String(k || ""); return RE_TYPE.test(s) ? p.type : RE_FN.test(s) ? p.fn : RE_METHOD.test(s) ? p.method : p.other; };
   const fmtLoc = (n) => { const v = Number(n) || 0; return v >= 10000 ? `${(v / 1000).toFixed(0)}k` : v >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(Math.round(v)); };
+
+  function normCutoff(ts) {
+    if (ts == null || ts === "") return null;
+    const n = Number(ts);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return n > 1e12 ? n / 1000 : n;
+  }
+
+  function isPostCutoff(file, cutoffTs) {
+    if (cutoffTs == null || !file) return false;
+    const born = Number.isFinite(file.bornTs) && file.bornTs > 0
+      ? file.bornTs
+      : (Number.isFinite(file.modTs) && file.modTs > 0 ? file.modTs : 0);
+    return born > 0 && born > cutoffTs;
+  }
+
+  function strHash(str) {
+    const s = String(str || "");
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+
+  function canUseCardAtlas(VZ) {
+    if (!VZ || typeof VZ.createRegistry !== "function") return false;
+    if (typeof createImageBitmap === "function") return true;
+    if (typeof OffscreenCanvas === "function") {
+      try {
+        const oc = new OffscreenCanvas(8, 8);
+        const c2 = oc.getContext && oc.getContext("2d");
+        if (c2 && typeof c2.drawImage === "function" && typeof c2.setTransform === "function") return true;
+      } catch (_err) {
+        // Headless fallback
+      }
+    }
+    if (typeof document !== "undefined" && typeof HTMLCanvasElement !== "undefined" && typeof document.createElement === "function") {
+      try {
+        const cv = document.createElement("canvas");
+        if (cv instanceof HTMLCanvasElement && cv.getContext && cv.getContext("2d")) return true;
+      } catch (_err) {
+        // Headless fallback
+      }
+    }
+    return false;
+  }
+
+  function resolveVizRegistry(data, VZ) {
+    if (data && data.vizDocBudget) _lastVizBudget = data.vizDocBudget;
+    if (data && data.vizDocRegistry && typeof data.vizDocRegistry.getAtlas === "function") {
+      _lastVizRegistry = data.vizDocRegistry;
+      return canUseCardAtlas(VZ) ? data.vizDocRegistry : null;
+    }
+    if (!canUseCardAtlas(VZ)) return null;
+    if (!_sharedVizRegistry) {
+      try {
+        _sharedVizRegistry = VZ.createRegistry();
+      } catch (_err) {
+        _sharedVizRegistry = null;
+      }
+    }
+    if (_sharedVizRegistry) _lastVizRegistry = _sharedVizRegistry;
+    return _sharedVizRegistry;
+  }
+
+  function getVizDocTelemetry(registryOverride) {
+    const reg = (registryOverride && typeof registryOverride.getTelemetry === "function" ? registryOverride : null)
+      || (_lastVizRegistry && typeof _lastVizRegistry.getTelemetry === "function" ? _lastVizRegistry : null)
+      || (_sharedVizRegistry && typeof _sharedVizRegistry.getTelemetry === "function" ? _sharedVizRegistry : null);
+    if (reg) {
+      try {
+        return reg.getTelemetry();
+      } catch (_err) {
+        // Fall through to safe snapshot
+      }
+    }
+    const bStats = _lastVizBudget && typeof _lastVizBudget.stats === "function"
+      ? _lastVizBudget.stats()
+      : {
+          atlasBytes: 0, tileBytes: 0, fitBytes: 0, totalBytes: 0,
+          atlasCount: 0, tileCount: 0, fitCount: 0, evictions: 0,
+          caps: { atlas: 64 * 1024 * 1024, tile: 24 * 1024 * 1024, fit: 8 * 1024 * 1024 },
+        };
+    return {
+      displayListHits: 0, displayListMisses: 0, displayListCount: 0, lastParseMs: 0,
+      fitRasterMs: 0, fitHits: 0, fitMisses: 0,
+      tileRasterMs: 0, tileHits: 0, tileMisses: 0,
+      atlasRasterMs: 0, atlasHits: 0, atlasMisses: 0,
+      atlas: { pages: 0, slots: 0, pending: 0 },
+      budget: bStats,
+    };
+  }
 
   function objId(obj) {
     if (!obj || typeof obj !== "object") return 0;
@@ -60,16 +166,21 @@
   function getDossierIdx(dossier) {
     if (!dossier || typeof dossier !== "object") {
       return {
-        pkgById: new Map(), roleById: new Map(), docByPath: new Map(),
+        pkgById: new Map(), pkgColorIdx: new Map(), roleById: new Map(), docByPath: new Map(),
         pathToAnn: new Map(), pathToAnnIds: new Map(), annById: new Map(),
         codeOutByIdx: new Map(), codeInByIdx: new Map(), docOutByIdx: new Map(), docInByIdx: new Map(),
-        minTs: 0, maxTs: 0,
+        piercingIdx: new Set(), codeCycleIdx: new Set(), unwiredPaths: new Set(),
+        minTs: 0, maxTs: 0, nowTs: 0,
       };
     }
     let idx = _dossierIdx.get(dossier);
     if (idx) return idx;
-    const pkgById = new Map(), roleById = new Map(), docByPath = new Map();
-    for (const p of Array.isArray(dossier.packages) ? dossier.packages : []) if (p && p.id) pkgById.set(p.id, p);
+    const pkgById = new Map(), pkgColorIdx = new Map(), roleById = new Map(), docByPath = new Map();
+    const pkgs = Array.isArray(dossier.packages) ? dossier.packages : [];
+    for (let i = 0; i < pkgs.length; i++) {
+      const p = pkgs[i];
+      if (p && p.id) { pkgById.set(p.id, p); pkgColorIdx.set(p.id, i); }
+    }
     for (const r of Array.isArray(dossier.roles) ? dossier.roles : []) if (r && r.id) roleById.set(r.id, r);
     for (const d of Array.isArray(dossier.docsCatalog) ? dossier.docsCatalog : []) if (d && d.path) docByPath.set(d.path, d);
     const pathToAnn = new Map(), pathToAnnIds = new Map(), annById = new Map();
@@ -87,38 +198,82 @@
         ids.add(ann.id);
       }
     }
+    const piercingIdx = new Set(), codeCycleIdx = new Set(), unwiredPaths = new Set();
+    const eo = dossier.edges || {};
+    for (const e of Array.isArray(eo.code) ? eo.code : []) {
+      if (!e) continue;
+      if (e.privatePiercing) { piercingIdx.add(e.f); piercingIdx.add(e.t); }
+      if (Number(e.cyc) === 1) { codeCycleIdx.add(e.f); codeCycleIdx.add(e.t); }
+    }
+    for (const u of (dossier.complexityAudit && Array.isArray(dossier.complexityAudit.unwiredExports)) ? dossier.complexityAudit.unwiredExports : []) {
+      if (u && u.path) unwiredPaths.add(u.path);
+    }
     let minTs = Infinity, maxTs = -Infinity;
     for (const f of Array.isArray(dossier.files) ? dossier.files : []) {
       if (f && Number.isFinite(f.modTs) && f.modTs > 0) { if (f.modTs < minTs) minTs = f.modTs; if (f.modTs > maxTs) maxTs = f.modTs; }
     }
     if (!Number.isFinite(minTs)) { minTs = 0; maxTs = 0; }
-    const eo = dossier.edges || {};
+    const nowTs = dossier.recency && Number.isFinite(dossier.recency.nowTs) && dossier.recency.nowTs > 0 ? dossier.recency.nowTs : maxTs;
     const codeAdj = buildDedupAdj(eo.code), docAdj = buildDedupAdj(eo.doc);
     _dossierIdx.set(dossier, (idx = {
-      pkgById, roleById, docByPath, pathToAnn, pathToAnnIds, annById,
+      pkgById, pkgColorIdx, roleById, docByPath, pathToAnn, pathToAnnIds, annById,
       codeOutByIdx: codeAdj.outMap, codeInByIdx: codeAdj.inMap,
       docOutByIdx: docAdj.outMap, docInByIdx: docAdj.inMap,
-      minTs, maxTs,
+      piercingIdx, codeCycleIdx, unwiredPaths,
+      minTs, maxTs, nowTs,
     }));
     return idx;
   }
 
-  function resolveAxisColor(file, axis, isDark, dossier) {
-    const mode = isDark ? "dark" : "light", fb = isDark ? "#9aa3ae" : "#6d767e", key = axis || "family";
-    if (!file || key === "family") return familyHex(file, isDark, fb);
+  function resolveFileColor(file, axis, isDark, dossier) {
+    const mode = isDark ? "dark" : "light", fb = isDark ? "#9aa3ae" : "#6d767e";
+    const key = String(axis || "filetype").toLowerCase();
+    if (!file || key === "filetype" || key === "family") return familyHex(file, isDark, fb);
     const idx = getDossierIdx(dossier);
-    if (key === "role") { const ri = idx.roleById.get(file.role); return ri ? familyHex(ri, isDark, fb) : ROLE_COLORS[mode][file.role] || fb; }
+    if (key === "role") {
+      const ri = idx.roleById.get(file.role);
+      return ri ? familyHex(ri, isDark, fb) : ROLE_COLORS[mode][file.role] || fb;
+    }
+    if (key === "subsystem") {
+      const sid = file.packageId || file.group || "root";
+      const palArr = SUBSYSTEM_COLORS[mode];
+      const ci = idx.pkgColorIdx.has(sid) ? idx.pkgColorIdx.get(sid) : strHash(sid);
+      return palArr[ci % palArr.length];
+    }
     if (key === "coupling") {
       const r = COUPLING_RAMPS[mode], t = Number(file.tangleIndex) || 0, deg = (Number(file.inCode) || 0) + (Number(file.outCode) || 0);
       return t >= 16 ? r[4] : t >= 9 ? r[3] : t >= 3 || deg >= 8 ? r[2] : deg > 0 ? r[1] : r[0];
     }
-    if (key === "recency") {
-      const r = RECENCY_RAMPS[mode], ts = file.modTs;
-      if (!Number.isFinite(ts) || ts <= 0 || idx.maxTs <= idx.minTs) return Number.isFinite(ts) && ts > 0 ? r[3] : r[0];
-      return r[Math.min(r.length - 1, Math.floor(clamp((ts - idx.minTs) / (idx.maxTs - idx.minTs), 0, 1) * (r.length - 0.001)))];
+    if (key === "recency" || key === "age") {
+      const tiers = AGE_COLORS[mode], ts = file.modTs;
+      if (!Number.isFinite(ts) || ts <= 0) return tiers.undated;
+      const ageSec = Math.max(0, (idx.nowTs || ts) - ts);
+      if (ageSec <= 90) return tiers.live;
+      if (ageSec < 3600) return tiers.hour;
+      if (ageSec < 86400) return tiers.day;
+      if (ageSec < 86400 * 7) return tiers.week;
+      if (ageSec < 86400 * 30) return tiers.month;
+      return tiers.older;
+    }
+    if (key === "status") {
+      if (idx.piercingIdx.has(file.i) || Number(file.cycCode) === 1 || idx.codeCycleIdx.has(file.i)) {
+        return POSTURE_COLORS[mode]["boundary-friction"];
+      }
+      const annEntry = file.path ? idx.pathToAnn.get(file.path) : null;
+      if (annEntry && annEntry.ann && annEntry.ann.posture) return postureHex(annEntry.ann.posture, isDark);
+      if (file.isMonolith) return POSTURE_COLORS[mode]["possible-accidental"];
+      if (file.maturity === "drifting") return POSTURE_COLORS[mode]["boundary-friction"];
+      if (file.maturity === "unwired" || (file.path && idx.unwiredPaths.has(file.path))) return POSTURE_COLORS[mode]["verification-gap"];
+      if (file.exported || file.maturity === "production" || file.maturity === "alpha-verified") return POSTURE_COLORS[mode]["essential-core"];
+      return POSTURE_COLORS[mode]["structural-note"];
+    }
+    if (key === "maturity") {
+      const pkg = file.packageId ? idx.pkgById.get(file.packageId) : null;
+      return MATURITY_COLORS[mode][file.maturity || (pkg && pkg.maturity) || "unknown"] || MATURITY_COLORS[mode].unknown;
     }
     return familyHex(file, isDark, fb);
   }
+  const resolveAxisColor = resolveFileColor;
 
   function normPal(pal) {
     const p = pal && typeof pal === "object" ? pal : {}, d = !!p.isDark;
@@ -177,15 +332,18 @@
     }
   }
 
+  function ensureThumbSurface(w, h) {
+    if (!_thumbSurface) {
+      if (typeof OffscreenCanvas === "function") _thumbSurface = new OffscreenCanvas(Math.max(60, Math.ceil(w)), Math.max(120, Math.ceil(h)));
+      else if (typeof document !== "undefined" && typeof document.createElement === "function") _thumbSurface = document.createElement("canvas");
+    }
+    return _thumbSurface;
+  }
+
   function renderVizDocBody(ctx, file, kind, box, data, pal, VD, col, lodMode, viewZoom, docMeta) {
     const { x, y, w, h } = box;
     if (w < 24 || h < 18 || !VD || typeof VD.buildDisplayList !== "function" || typeof VD.renderFitStrip !== "function" || typeof ctx.drawImage !== "function") return false;
     try {
-      if (!_thumbSurface) {
-        if (typeof OffscreenCanvas === "function") _thumbSurface = new OffscreenCanvas(Math.max(60, Math.ceil(w)), Math.max(120, Math.ceil(h)));
-        else if (typeof document !== "undefined" && typeof document.createElement === "function") _thumbSurface = document.createElement("canvas");
-      }
-      if (!_thumbSurface) return false;
       const cc = data && data.contentCache;
       const raw = cc ? (typeof cc.get === "function" ? cc.get(file.path) : cc[file.path]) : null;
       let text = typeof raw === "string" && raw.length > 0 ? raw : "";
@@ -202,33 +360,79 @@
         }
       }
       const stamp = `${raw ? "r" : "s"}:${text.length}`;
-      let entry = _dlCache.get(file);
-      if (!entry || entry.stamp !== stamp) {
-        const ext = String(file.name || "").split(".").pop() || "";
-        entry = { stamp, dl: VD.buildDisplayList({ id: file.path || file.name || String(file.i || 0), name: file.name || "", path: file.path || "", ft: ext, kind: kind === "doc" ? "doc" : kind === "schema" ? "data" : "code", loc: Math.max(1, Number(file.loc) || 1), lead: file.lead || "" }, text) };
-        _dlCache.set(file, entry);
+      const ext = String(file.name || "").split(".").pop() || "";
+      const docDesc = {
+        id: file.path || file.name || String(file.i || 0),
+        name: file.name || "",
+        path: file.path || "",
+        ft: ext,
+        kind: kind === "doc" ? "doc" : kind === "schema" ? "data" : "code",
+        loc: Math.max(1, Number(file.loc) || 1),
+        lead: file.lead || "",
+      };
+      const reg = resolveVizRegistry(data, VD);
+      let dl = null;
+      if (reg && typeof reg.getDisplayList === "function") {
+        dl = reg.getDisplayList(docDesc, text);
+      } else {
+        let entry = _dlCache.get(file);
+        if (!entry || entry.stamp !== stamp) {
+          entry = { stamp, dl: VD.buildDisplayList(docDesc, text) };
+          _dlCache.set(file, entry);
+        }
+        dl = entry.dl;
       }
       const baseDpr = typeof window !== "undefined" && Number.isFinite(window.devicePixelRatio) ? clamp(window.devicePixelRatio, 1, 2) : 1;
       const effDpr = clamp(baseDpr * Math.max(1, viewZoom), 1, 3);
-      const stripW = Math.max(64, Math.min(220, Math.round(w * 1.15)));
-      const stripH = Math.max(120, Math.min(340, Math.round((stripW * h) / Math.max(24, w)) + 42));
-      const lod = typeof VD.createLodPolicy === "function" ? VD.createLodPolicy(lodMode || "retina", effDpr) : null;
-      const geom = VD.renderFitStrip(_thumbSurface, entry.dl, pal, lod, {
-        width: stripW, height: stripH, dpr: effDpr, budget: (data && data.vizDocBudget) || null,
-        accentColor: col, isMinimap: true, symCount: file.symbolCount || (file.symbols ? file.symbols.length : 0), couplingDeg: (file.inCode || 0) + (file.outCode || 0),
-      });
-      if (!geom || !_thumbSurface.width || !_thumbSurface.height) return false;
-      const sxCss = kind === "doc" ? 9 : 19, syCss = fin(geom.contentTop, kind === "doc" ? 22 : 24);
-      const sx = Math.round(sxCss * effDpr), sy = Math.round(syCss * effDpr);
-      const sw = Math.min(_thumbSurface.width - sx, Math.round(Math.max(24, stripW - sxCss - 9) * effDpr));
-      const sh = Math.min(_thumbSurface.height - sy, Math.round(Math.max(24, fin(geom.contentBottom, stripH - 20) - syCss) * effDpr));
-      if (sw <= 2 || sh <= 2) return false;
-      ctx.save();
-      try {
-        ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip(); ctx.globalAlpha = pal.isDark ? 0.92 : 0.96;
-        ctx.drawImage(_thumbSurface, sx, sy, sw, sh, x, y, w, h);
-      } finally { ctx.restore(); }
-      return true;
+      const budget = (reg && reg.budget) || (data && data.vizDocBudget) || null;
+      const drawStripInto = (targetCtx, tx, ty, tw, th) => {
+        const surf = ensureThumbSurface(tw, th);
+        if (!surf) return false;
+        const stripW = Math.max(64, Math.min(220, Math.round(tw * 1.15)));
+        const stripH = Math.max(120, Math.min(340, Math.round((stripW * th) / Math.max(24, tw)) + 42));
+        const lod = typeof VD.createLodPolicy === "function" ? VD.createLodPolicy(lodMode || "retina", effDpr) : null;
+        const geom = VD.renderFitStrip(surf, dl, pal, lod, {
+          width: stripW, height: stripH, dpr: effDpr, budget,
+          accentColor: col, isMinimap: true,
+          symCount: file.symbolCount || (file.symbols ? file.symbols.length : 0),
+          couplingDeg: (file.inCode || 0) + (file.outCode || 0),
+        });
+        if (!geom || !surf.width || !surf.height) return false;
+        const sxCss = kind === "doc" ? 9 : 19, syCss = fin(geom.contentTop, kind === "doc" ? 22 : 24);
+        const sx = Math.round(sxCss * effDpr), sy = Math.round(syCss * effDpr);
+        const sw = Math.min(surf.width - sx, Math.round(Math.max(24, stripW - sxCss - 9) * effDpr));
+        const sh = Math.min(surf.height - sy, Math.round(Math.max(24, fin(geom.contentBottom, stripH - 20) - syCss) * effDpr));
+        if (sw <= 2 || sh <= 2) return false;
+        targetCtx.save();
+        try {
+          targetCtx.beginPath(); targetCtx.rect(tx, ty, tw, th); targetCtx.clip();
+          targetCtx.globalAlpha = pal.isDark ? 0.92 : 0.96;
+          targetCtx.drawImage(surf, sx, sy, sw, sh, tx, ty, tw, th);
+        } finally { targetCtx.restore(); }
+        return true;
+      };
+
+      // Use bounded shared VizDoc L1 CardAtlas when running on a real offscreen/DOM canvas
+      const atlas = reg && typeof reg.getAtlas === "function" ? reg.getAtlas() : null;
+      if (atlas && typeof atlas.drawCard === "function") {
+        const mipStep = typeof VD.selectMipStep === "function" ? VD.selectMipStep(viewZoom) : (viewZoom >= 2 ? 2 : 1);
+        const docKey = `${docDesc.id}:${kind}`;
+        const cacheKey = `${docKey}|${stamp}|${pal.isDark ? "d" : "l"}|${col}|${lodMode || "retina"}|m${mipStep}|${Math.round(w)}x${Math.round(h)}`;
+        ctx.save();
+        try {
+          ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
+          atlas.drawCard(
+            ctx, x, y, w, h,
+            docKey, mipStep, cacheKey, effDpr,
+            (sCtx, cw, ch) => { drawStripInto(sCtx, 0, 0, cw, ch); },
+            data && typeof data.onAtlasDirty === "function" ? data.onAtlasDirty : undefined
+          );
+        } finally { ctx.restore(); }
+        return true;
+      }
+
+      // Transparent fallback to single-surface helper in headless Node mock environments
+      return drawStripInto(ctx, x, y, w, h);
     } catch (_err) { return false; }
   }
 
@@ -636,12 +840,14 @@
     return {
       id: "mnemonic_wall", title: "Whole-Repo Object-Mnemonic Contact Sheet & Symbol-DNA Wall",
       category: "anatomy", maturity: "core", badge: "Band 4", surface: "dossier", order: 3,
+      getVizDocTelemetry,
       layoutKey(raw, st, dims) {
         const data = unwrap(raw), s = st || {}, cc = data.contentCache;
         const ccLen = cc ? (typeof cc.size === "number" ? cc.size : Object.keys(cc).length) : 0;
         const vz = clamp(fin(s.viewZoom, 1), 1, 3.5);
         const panPart = vz > 1.01 ? `${Math.round(fin(s.panX, 0))},${Math.round(fin(s.panY, 0))}` : "0,0";
-        return `mnem|${objId(data.dossier)}|${s.colorAxis || s.lens || "family"}|${s.lodMode || "retina"}|${vz.toFixed(2)}|${panPart}|${s.includeHarness ? 1 : 0}${s.includeFixtures ? 1 : 0}|${s.packageFilter || ""}|${s.focusedBayId || ""}|${s.showReviewLens === false ? 0 : 1}|${ccLen}|${dims.w}x${dims.h}`;
+        const cutoff = normCutoff(s.timeCutoffTs);
+        return `mnem|${objId(data.dossier)}|${s.colorAxis || s.lens || "family"}|${s.lodMode || "retina"}|${vz.toFixed(2)}|${panPart}|${s.includeHarness ? 1 : 0}${s.includeFixtures ? 1 : 0}|${s.packageFilter || ""}|${s.focusedBayId || ""}|${s.showReviewLens === false ? 0 : 1}|${cutoff ?? ""}|${ccLen}|${dims.w}x${dims.h}`;
       },
       computeLayout(raw, st, dims) {
         const data = unwrap(raw), dossier = data.dossier || {}, s = st || {}, idx = getDossierIdx(dossier);
@@ -649,6 +855,7 @@
         const viewZoom = clamp(fin(s.viewZoom, 1), 1, 3.5);
         const panX = viewZoom <= 1.01 ? 0 : fin(s.panX, 0), panY = viewZoom <= 1.01 ? 0 : fin(s.panY, 0);
         const showReviewLens = s.showReviewLens !== false, focusedBayId = s.focusedBayId ? String(s.focusedBayId) : null;
+        const timeCutoffTs = normCutoff(s.timeCutoffTs);
 
         const worldKey = `${colorAxis}|${lodMode}|${viewZoom.toFixed(2)}|${s.includeHarness ? 1 : 0}${s.includeFixtures ? 1 : 0}|${s.packageFilter || ""}|${focusedBayId || ""}|${showReviewLens ? 1 : 0}|${dims.w}x${dims.h}`;
         let byKey = typeof dossier === "object" && dossier ? _worldLayoutCache.get(dossier) : null;
@@ -661,10 +868,16 @@
             byKey.set(worldKey, world);
           }
         }
-        return Object.assign({}, world, { data, panX, panY });
+        return Object.assign({}, world, { data, panX, panY, timeCutoffTs });
       },
       paintBase(ctx, L, rawPal) {
         const pal = normPal(rawPal), mode = pal.isDark ? "dark" : "light";
+        const reg = resolveVizRegistry(L.data, VD);
+        const atlas = reg && typeof reg.getAtlas === "function" ? reg.getAtlas() : null;
+        if (atlas && typeof atlas.beginFrame === "function") {
+          const mipStep = VD && typeof VD.selectMipStep === "function" ? VD.selectMipStep(L.viewZoom || 1) : ((L.viewZoom || 1) >= 2 ? 2 : 1);
+          atlas.beginFrame(mipStep, "mnemonic_wall");
+        }
         VC.drawCrispRect(ctx, 0, 0, L.w, L.h, { fillStyle: pal.bg, lineWidth: 0 });
         if (!L.bays.length) return drawEmptyNotice(ctx, L.w, L.h, pal, "No repository files match the active filters.");
         ctx.save(); applyCamera(ctx, L);
@@ -713,17 +926,23 @@
               : `ALL ${b.fileCount} FILES SHOWN AS SPECIMENS`;
           drawTxt(VC, ctx, trayCopy, b.x + 6, b.trayY + 2.5, b.w - 12, `700 7px ${pal.fontMono}`, pal.textMuted);
         }
+        const cutoff = L.timeCutoffTs;
         for (const card of L.cards) {
           if (cull && (card.x + card.w < visX0 || card.x > visX1 || card.y + card.h < visY0 || card.y > visY1)) continue;
-          drawSpecimenCard(ctx, card, L, pal);
+          if (isPostCutoff(card.file, cutoff)) {
+            ctx.save(); ctx.globalAlpha = 0.22; drawSpecimenCard(ctx, card, L, pal); ctx.restore();
+          } else {
+            drawSpecimenCard(ctx, card, L, pal);
+          }
         }
         for (const t of L.microTiles) {
           if (cull && (t.x + t.w < visX0 || t.x > visX1 || t.hitY + t.hitH < visY0 || t.hitY > visY1)) continue;
-          ctx.fillStyle = resolveAxisColor(t.file, L.colorAxis, pal.isDark, L.data.dossier);
-          ctx.globalAlpha = pal.isDark ? 0.78 : 0.74;
+          const postCut = isPostCutoff(t.file, cutoff);
+          ctx.fillStyle = resolveFileColor(t.file, L.colorAxis, pal.isDark, L.data.dossier);
+          ctx.globalAlpha = postCut ? 0.16 : (pal.isDark ? 0.78 : 0.74);
           ctx.fillRect(t.x, t.y, Math.max(1, t.w - (t.w > 2.6 ? 0.5 : 0)), t.h);
           ctx.globalAlpha = 1;
-          if (L.showReviewLens && L.annMap.pathToAnn.has(t.file.path)) {
+          if (!postCut && L.showReviewLens && L.annMap.pathToAnn.has(t.file.path)) {
             ctx.fillStyle = postureHex(L.annMap.pathToAnn.get(t.file.path).ann.posture, pal.isDark);
             ctx.fillRect(t.x, t.hitY, Math.max(2, Math.min(4, t.w)), 2.5);
           }
@@ -855,8 +1074,18 @@
       };
     }
 
-    function drawNode(ctx, n, pal, col, isFocus, ringCol, ringW, showHalo, ae) {
+    function drawNode(ctx, n, pal, col, isFocus, ringCol, ringW, showHalo, ae, ghost) {
       const r = isFocus ? n.r + 3 : n.r;
+      if (ghost) {
+        ctx.save();
+        ctx.globalAlpha = pal.isDark ? 0.22 : 0.20;
+        if (typeof ctx.setLineDash === "function") ctx.setLineDash([2, 2]);
+        ctx.beginPath(); ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
+        ctx.strokeStyle = col; ctx.lineWidth = 1.0; ctx.stroke();
+        if (typeof ctx.setLineDash === "function") ctx.setLineDash([]);
+        ctx.restore();
+        return;
+      }
       if (isFocus) { ctx.beginPath(); ctx.arc(n.x, n.y, r + 5.5, 0, Math.PI * 2); ctx.fillStyle = VC.hexWithAlpha(col, pal.isDark ? 0.28 : 0.20); ctx.fill(); }
       if (showHalo && ae) {
         ctx.save(); ctx.beginPath(); ctx.arc(n.x, n.y, r + 3.4, 0, Math.PI * 2);
@@ -887,7 +1116,8 @@
       category: "dependencies", maturity: "core", badge: "Band 5", surface: "dossier", order: 4,
       layoutKey(raw, st, dims) {
         const d = unwrapD(raw), s = st || {}, L = normLayers(s);
-        return `bowtie|${objId(d)}|${Object.keys(L).sort().map((k) => `${k}:${L[k] ? 1 : 0}`).join(",")}|${s.packageFilter || ""}|${s.focusedFileIdx ?? ""}|${s.showReviewLens === false ? 0 : 1}|${dims.w}x${dims.h}`;
+        const cutoff = normCutoff(s.timeCutoffTs);
+        return `bowtie|${objId(d)}|${Object.keys(L).sort().map((k) => `${k}:${L[k] ? 1 : 0}`).join(",")}|${s.packageFilter || ""}|${s.focusedFileIdx ?? ""}|${s.showReviewLens === false ? 0 : 1}|${s.colorAxis || "filetype"}|${cutoff ?? ""}|${dims.w}x${dims.h}`;
       },
       computeLayout(raw, st, dims) {
         const d = unwrapD(raw), s = st || {}, L = normLayers(s), idx = getDossierIdx(d), pf = s.packageFilter || null;
@@ -1097,7 +1327,8 @@
           hasDocRing, docRingR, docRingRadii, satRMin, satRMax, satA0, satA1,
           counts: { west: west.length, nucleus: spine.length + docCycleNodes.length, docCycles: docCycleNodes.length, east: east.length, satellite: satellites.length, total: visibleFiles.length },
           nodes, nodeByIdx, outAdj, inAdj, ambientEdges: norm.slice(0, 240).concat(prio), activeEdges,
-          annMap: idx, showReviewLens: s.showReviewLens !== false, focusedFileIdx: s.focusedFileIdx != null ? Number(s.focusedFileIdx) : null,
+          annMap: idx, dossier: d, colorAxis: s.colorAxis || "filetype", timeCutoffTs: normCutoff(s.timeCutoffTs),
+          showReviewLens: s.showReviewLens !== false, focusedFileIdx: s.focusedFileIdx != null ? Number(s.focusedFileIdx) : null,
         };
       },
       paintBase(ctx, L, rawPal) {
@@ -1168,9 +1399,10 @@
         drawTxt(VC, ctx, "EAST · BEDROCK LEAVES", eastCenterX, wingTopY, wingLblMaxW, `700 9px ${pal.fontSans}`, eCol, "center", "top");
         drawTxt(VC, ctx, "SOUTH · UNWIRED & ISOLATED SATELLITES", cx, L.h - 14, 260, `700 8.5px ${pal.fontSans}`, pal.textMuted, "center", "top");
 
-        const pierceCol = pal.isDark ? "#f27468" : "#c93b2b", docCycleCol = pal.isDark ? "#b493f5" : "#7c54c7";
+        const pierceCol = pal.isDark ? "#f27468" : "#c93b2b", docCycleCol = pal.isDark ? "#b493f5" : "#7c54c7", cutoff = L.timeCutoffTs;
         for (const e of L.ambientEdges) {
           const u = L.nodeByIdx.get(e.f), v = L.nodeByIdx.get(e.t); if (!u || !v) continue;
+          const postEdge = isPostCutoff(u.file, cutoff) || isPostCutoff(v.file, cutoff);
           const isP = !!e.privatePiercing;
           const isCodeCyc = !isP && e.k !== "doc-link" && Number(e.cyc) === 1;
           const isDocCyc = !isP && e.k === "doc-link" && Number(e.cyc) === 1;
@@ -1178,17 +1410,18 @@
           VC.drawGracefulArc(ctx, u.x, u.y, v.x, v.y, {
             curvature: isDocCyc ? 0.28 : isCodeCyc ? 0.22 : 0.14,
             maxOffset: 38,
-            color: isDanger ? pierceCol : isDocCyc ? docCycleCol : familyHex(u.file, pal.isDark, pal.textMuted),
-            alpha: isDanger ? 0.68 : isDocCyc ? 0.70 : pal.isDark ? 0.14 : 0.13,
+            color: isDanger ? pierceCol : isDocCyc ? docCycleCol : resolveFileColor(u.file, L.colorAxis, pal.isDark, L.dossier),
+            alpha: postEdge ? 0.04 : (isDanger ? 0.68 : isDocCyc ? 0.70 : pal.isDark ? 0.14 : 0.13),
             lineWidth: isDanger || isDocCyc ? 1.35 : 0.75,
             dash: isP ? [5, 4] : (isCodeCyc || isDocCyc) ? [4, 3] : undefined,
           });
         }
         // At rest (paintBase), suppress tiny dashed review rings on peripheral nodes with r < 4.5
         for (const n of L.nodes) {
+          const postCut = isPostCutoff(n.file, cutoff);
           const ae = L.showReviewLens ? L.annMap.pathToAnn.get(n.file.path) : null;
-          const showBaseHalo = L.showReviewLens && !!ae && (n.region === "nucleus" || n.r >= 4.5);
-          drawNode(ctx, n, pal, familyHex(n.file, pal.isDark, pal.accent), false, null, null, showBaseHalo, ae);
+          const showBaseHalo = !postCut && L.showReviewLens && !!ae && (n.region === "nucleus" || n.r >= 4.5);
+          drawNode(ctx, n, pal, resolveFileColor(n.file, L.colorAxis, pal.isDark, L.dossier), false, null, null, showBaseHalo, ae, postCut);
         }
         const score = (n) => (n.inDeg + n.outDeg) * 3 + (n.file.wsiCode || 0) * 2 + (L.annMap.pathToAnn.has(n.file.path) ? 8 : 0);
         drawLabels(ctx, L.nodes.slice().sort((a, b) => score(b) - score(a)).slice(0, 7).map((n) => ({ label: n.file.name, x: n.x, y: n.y, r: n.r, color: pal.textMeta, stroke: pal.borderSubtle, bold: false })), pal, [], L.w, L.h);
@@ -1206,7 +1439,7 @@
           const ae = L.annMap.annById.get(activeAnnId), pCol = postureHex(ae.ann.posture, pal.isDark), annLbls = [];
           for (const n of L.nodes) {
             const ids = L.annMap.pathToAnnIds.get(n.file.path); if (!ids || !ids.has(activeAnnId)) continue;
-            drawNode(ctx, n, pal, familyHex(n.file, pal.isDark, pal.accent), true, pCol, 2, true, ae);
+            drawNode(ctx, n, pal, resolveFileColor(n.file, L.colorAxis, pal.isDark, L.dossier), true, pCol, 2, true, ae, false);
             annLbls.push({ label: n.file.name, x: n.x, y: n.y, r: n.r + 3, color: pal.text, stroke: pCol, bold: true });
           }
           drawLabels(ctx, annLbls.slice(0, 8), pal, placed, L.w, L.h);
@@ -1244,15 +1477,15 @@
         const directLbls = [];
         for (const [uid, hop] of ws.upstream.entries()) {
           const n = L.nodeByIdx.get(uid); if (!n) continue;
-          drawNode(ctx, n, pal, familyHex(n.file, pal.isDark, pal.accent), false, upCol, hop === 1 ? 1.6 : 1, L.showReviewLens, L.showReviewLens ? L.annMap.pathToAnn.get(n.file.path) : null);
+          drawNode(ctx, n, pal, resolveFileColor(n.file, L.colorAxis, pal.isDark, L.dossier), false, upCol, hop === 1 ? 1.6 : 1, L.showReviewLens, L.showReviewLens ? L.annMap.pathToAnn.get(n.file.path) : null, false);
           if (hop === 1) directLbls.push({ label: n.file.name, x: n.x, y: n.y, r: n.r + 1, color: pal.text, stroke: upCol, bold: false });
         }
         for (const [did, hop] of ws.downstream.entries()) {
           const n = L.nodeByIdx.get(did); if (!n) continue;
-          drawNode(ctx, n, pal, familyHex(n.file, pal.isDark, pal.accent), false, downCol, hop === 1 ? 1.6 : 1, L.showReviewLens, L.showReviewLens ? L.annMap.pathToAnn.get(n.file.path) : null);
+          drawNode(ctx, n, pal, resolveFileColor(n.file, L.colorAxis, pal.isDark, L.dossier), false, downCol, hop === 1 ? 1.6 : 1, L.showReviewLens, L.showReviewLens ? L.annMap.pathToAnn.get(n.file.path) : null, false);
           if (hop === 1 && !ws.upstream.has(did)) directLbls.push({ label: n.file.name, x: n.x, y: n.y, r: n.r + 1, color: pal.text, stroke: downCol, bold: false });
         }
-        drawNode(ctx, focusNode, pal, familyHex(focusNode.file, pal.isDark, pal.accent), true, pal.text, 2.2, L.showReviewLens, L.showReviewLens ? L.annMap.pathToAnn.get(focusNode.file.path) : null);
+        drawNode(ctx, focusNode, pal, resolveFileColor(focusNode.file, L.colorAxis, pal.isDark, L.dossier), true, pal.text, 2.2, L.showReviewLens, L.showReviewLens ? L.annMap.pathToAnn.get(focusNode.file.path) : null, false);
         drawLabels(ctx, [{ label: focusNode.file.name, x: focusNode.x, y: focusNode.y, r: focusNode.r + 4, color: pal.text, stroke: pal.text, bold: true }].concat(directLbls.slice(0, 10)), pal, placed, L.w, L.h);
 
         const readout = `${focusNode.file.name} · Blast: ↓${ws.upstreamCount} callers (${fmtLoc(ws.upstreamLoc)} LOC) · Deps: ↑${ws.downstreamCount} (${fmtLoc(ws.downstreamLoc)} LOC)`;
@@ -1278,7 +1511,7 @@
     };
   }
 
-  const VizzDossierPlatesCode = Object.freeze({ makeMnemonicWallPlate, makeBowTieLoomPlate });
+  const VizzDossierPlatesCode = Object.freeze({ makeMnemonicWallPlate, makeBowTieLoomPlate, resolveFileColor, getVizDocTelemetry });
   if (typeof module !== "undefined" && module.exports) module.exports = VizzDossierPlatesCode;
   if (typeof window !== "undefined") window.VizzDossierPlatesCode = VizzDossierPlatesCode;
 })();
