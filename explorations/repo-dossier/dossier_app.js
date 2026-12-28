@@ -1,5 +1,5 @@
 // One-Page Repository Orientation Dossier — Application Shell Runtime (Layer 3, Module D)
-// Zero-dependency ES2020 UMD (`window.VizzDossierApp` / `module.exports`) mounting all 6 editorial
+// Zero-dependency ES2020 UMD (`window.VizzDossierApp` / `module.exports`) mounting all 7 editorial
 // bands atop @vizz/web-kit (VizDoc, VizCanvas, TooltipDock, CanvasMotion, AtlasShell, CodeRiver,
 // PlateRegistry) and VizzDossierPlates.
 ((global) => {
@@ -87,6 +87,51 @@
     const v = Math.max(0, Number(n) || 0);
     return v >= 10000 ? `${(v / 1000).toFixed(0)}k` : v >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(Math.round(v));
   };
+  const fmtBytes = (n) => {
+    const v = Math.max(0, Number(n) || 0);
+    if (v < 1024) return `${Math.round(v)} B`;
+    if (v < 1024 * 1024) { const kb = v / 1024; return `${kb >= 100 ? Math.round(kb) : kb.toFixed(1)} KB`; }
+    if (v < 1024 * 1024 * 1024) { const mb = v / (1024 * 1024); return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1)} MB`; }
+    return `${(v / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+  };
+  const fmtCompactCount = (n) => {
+    const v = Math.max(0, Number(n) || 0);
+    if (v >= 1000000) return `${(v / 1000000).toFixed(1)}M`;
+    if (v >= 10000) return `${(v / 1000).toFixed(1)}k`;
+    if (v >= 1000) return `${(v / 1000).toFixed(1)}k`;
+    return String(Math.round(v));
+  };
+  const fmtRelativeAge = (ageSec) => {
+    if (ageSec == null || !Number.isFinite(Number(ageSec))) return "Undated";
+    const s = Math.max(0, Math.round(Number(ageSec)));
+    if (s <= 5) return "just now";
+    if (s <= 90) return `${s}s ago`;
+    if (s < 3600) return `${Math.max(1, Math.round(s / 60))}m ago`;
+    if (s < 86400) return `${Math.max(1, Math.round(s / 3600))}h ago`;
+    if (s < 86400 * 30) return `${Math.max(1, Math.round(s / 86400))}d ago`;
+    if (s < 86400 * 365) return `${Math.max(1, Math.round(s / (86400 * 30)))}mo ago`;
+    return `${(s / (86400 * 365)).toFixed(1)}y ago`;
+  };
+  const fmtPopMetric = (val, measure, compact) => {
+    const v = Math.max(0, Number(val) || 0);
+    if (measure === "bytes") return fmtBytes(v);
+    if (measure === "files") {
+      if (compact) return v >= 100000 ? fmtCompactCount(v) : fmtNum(v);
+      return `${v >= 100000 ? fmtCompactCount(v) : fmtNum(v)} file${pl(v)}`;
+    }
+    if (compact) return v >= 1000000 ? fmtCompactCount(v) : fmtNum(v);
+    return `${v >= 1000000 ? fmtCompactCount(v) : fmtNum(v)} LOC`;
+  };
+  const POP_MEASURES = [
+    { id: "bytes", label: "Bytes" },
+    { id: "files", label: "Files" },
+    { id: "loc", label: "LOC" },
+  ];
+  const BAND1_LENSES = [
+    { id: "summary", label: "Summary" },
+    { id: "treemap", label: "Full Treemap" },
+    { id: "age", label: "File Age & Recent" },
+  ];
   const pl = (n) => (Number(n) === 1 ? "" : "s");
   const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
   const displayLines = (f) => Number((f && (f.physicalLoc || f.loc)) || 0);
@@ -225,7 +270,10 @@
     return s.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeSpans[Number(idx)] || "");
   }
 
-  function renderMarkdownHtml(text) {
+  function renderMarkdownHtml(text, opts) {
+    const ro = opts && typeof opts === "object" ? opts : {};
+    const idPrefix = typeof ro.headingIdPrefix === "string" && ro.headingIdPrefix ? ro.headingIdPrefix : "";
+    const hideLineTags = !!ro.hideLineTags;
     const lines = String(text == null ? "" : text).replace(/\r\n?/g, "\n").split("\n"), out = [];
     let i = 0;
     if (lines[0] && lines[0].trim() === "---") {
@@ -295,7 +343,14 @@
         out.push(`<pre data-line="${ln}"><code>${esc(buf.join("\n"))}</code></pre>`); continue;
       }
       const hm = /^(#{1,6})\s+(.+?)\s*#*$/.exec(trim);
-      if (hm) { const lv = Math.min(4, hm[1].length); out.push(`<h${lv} data-line="${ln}">${formatInlineMd(hm[2])}<span class="md-ln-tag">L${ln}</span></h${lv}>`); i++; continue; }
+      if (hm) {
+        const lv = Math.min(4, hm[1].length);
+        const idAttr = idPrefix ? ` id="${esc(idPrefix)}${ln}"` : "";
+        const lnTag = hideLineTags ? "" : `<span class="md-ln-tag">L${ln}</span>`;
+        out.push(`<h${lv}${idAttr} data-line="${ln}">${formatInlineMd(hm[2])}${lnTag}</h${lv}>`);
+        i++;
+        continue;
+      }
       if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trim)) { out.push(`<hr data-line="${ln}">`); i++; continue; }
       if (trim.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
         const head = splitCells(line), rows = [];
@@ -314,7 +369,7 @@
       while (i < lines.length && lines[i].trim() && !/^(?:```|~~~|#{1,6}\s|>\s?|(?:[-*+]|\d+\.)\s|(?:-{3,}|\*{3,}|_{3,})$)/.test(lines[i].trim())) { if (lines[i].includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) break; plLines.push(lines[i++].trim()); }
       out.push(`<p data-line="${ln}">${formatInlineMd(plLines.join(" "))}</p>`);
     }
-    return `<div class="md-reader">${out.join("\n")}</div>`;
+    return ro.unwrap ? out.join("\n") : `<div class="md-reader">${out.join("\n")}</div>`;
   }
 
   function highlightCodeLine(line, family) {
@@ -387,8 +442,12 @@
 
     const searchIndex = buildSearchIndex(dossier);
     let contentWarmEpoch = 0;
+    const hasPopulation = !!(dossier.population && dossier.population.metrics && dossier.population.breakdown);
     const state = {
       showReviewLens: true, selectedPackageId: null, hoveredPackageId: null, hoveredAnnotationId: null, hoveredNoteY: null,
+      measure: hasPopulation ? "bytes" : "loc", showIgnored: true, band1Lens: "summary", treemapPath: "",
+      detailsOpen: false, expandedFamilies: new Set(), expandedMore: new Set(), hoveredFamilyId: null,
+      readmeExpanded: true,
       includeAllRoles: false, postureFilter: "all", colorAxis: "family", lodMode: "retina",
       viewZoom: 1, panX: 0, panY: 0, focusedBayId: null, focusedBayLabel: "", focusedBayCount: 0,
       includeHarness: false, includeFixtures: false,
@@ -439,16 +498,44 @@
     const hoverPanel = $("hover-panel"), htThumbCol = $("ht-thumb-col"), htThumbCanvas = $("ht-thumb-canvas"), htThumbCap = $("ht-thumb-cap");
     const htTitle = $("ht-title"), htPath = $("ht-path"), htMeta = $("ht-meta"), htActions = $("ht-actions"), htZoomBtn = $("ht-zoom-btn"), htUnpinBtn = $("ht-unpin-btn");
     let hoverFilePath = null, hoverFileLine = 1, lastThumbKey = null, readerOpen = false, snapTimer = null;
+    let popSectionEl = null;
+
+    function syncFamilyHoverDom() {
+      if (!popSectionEl || typeof popSectionEl.querySelectorAll !== "function") return;
+      const active = state.hoveredFamilyId;
+      popSectionEl.querySelectorAll(".pop-seg[data-family], .ft-legend-item[data-family], .ft-family-row[data-family]").forEach((el) => {
+        const fid = el.getAttribute("data-family");
+        const match = !!active && !!fid && fid !== "other" && fid !== "__other__" && fid === active;
+        el.classList.toggle("is-family-active", match);
+      });
+    }
+
+    function setHoveredFamily(familyId, optsHover) {
+      const ho = optsHover || {};
+      const next = familyId && familyId !== "other" && familyId !== "__other__" ? String(familyId) : null;
+      if (state.hoveredFamilyId === next) return;
+      state.hoveredFamilyId = next;
+      syncFamilyHoverDom();
+      if (state.band1Lens === "summary" && ho.skipPlate !== "treemap_compact") paintPlate("treemap_compact", "hover");
+      else if (state.band1Lens === "treemap" && ho.skipPlate !== "treemap_full") paintPlate("treemap_full", "hover");
+    }
 
     function clearExternalHoverHighlights() {
       const hadPkg = !!state.hoveredPackageId;
       const hadAnn = !!state.hoveredAnnotationId || state.hoveredNoteY != null;
-      if (!hadPkg && !hadAnn) return;
+      const hadFam = !!state.hoveredFamilyId;
+      if (!hadPkg && !hadAnn && !hadFam) return;
       state.hoveredPackageId = null;
       state.hoveredAnnotationId = null;
       state.hoveredNoteY = null;
+      state.hoveredFamilyId = null;
       if (hadPkg) { syncPkgChipStates(); paintPlate("arch_blueprint", "hover"); }
       if (hadAnn) { highlightMarginNote(null, false); paintPlate("complexity_terrain", "hover"); if (!hadPkg) paintPlate("arch_blueprint", "hover"); }
+      if (hadFam) {
+        syncFamilyHoverDom();
+        if (state.band1Lens === "summary") paintPlate("treemap_compact", "hover");
+        else if (state.band1Lens === "treemap") paintPlate("treemap_full", "hover");
+      }
     }
 
     const dockCtrl = Shell && Shell.createDockController && hoverPanel
@@ -495,10 +582,24 @@
       }
     }
 
-    const hitKey = (h) => (!h ? null : h.id != null ? String(h.id) : h.type === "bay" ? `bay:${h.bayId}` : h.type === "annotation" && h.annotation ? `ann:${h.annotation.id}` : h.type === "package" && h.pkg ? `pkg:${h.pkg.id}` : h.type === "seam" && h.seam ? `seam:${h.seam.id}` : h.type === "file" && h.file ? `file:${h.file.i}` : null);
+    const hitKey = (h) => (
+      !h ? null
+        : h.id != null ? String(h.id)
+        : h.type === "treemap-cell" ? `tm:${h.cellIndex != null ? h.cellIndex : h.path}:${h.isRest ? "r" : (h.isDir ? "d" : "f")}`
+        : h.type === "bay" ? `bay:${h.bayId}`
+        : h.type === "annotation" && h.annotation ? `ann:${h.annotation.id}`
+        : h.type === "package" && h.pkg ? `pkg:${h.pkg.id}`
+        : h.type === "seam" && h.seam ? `seam:${h.seam.id}`
+        : h.type === "file" && h.file ? `file:${h.file.i}`
+        : null
+    );
     const resolveHitPkgId = (h) => { const id = (h && h.pkg && h.pkg.id) || (h && (h.pkgId || h.packageId)); return id && pkgById.has(id) ? id : null; };
     const resolveHitFile = (h) => {
       if (!h || h.type === "bay") return null;
+      if (h.type === "treemap-cell") {
+        if (h.isDir || h.isRest) return null;
+        return h.file && h.file.path ? h.file : null;
+      }
       if (h.file && h.file.path) return h.file;
       if (h.type === "annotation" && h.annotation && Array.isArray(h.annotation.targets)) { for (const p of h.annotation.targets) if (filesByPath.has(p)) return filesByPath.get(p); }
       if (h.type === "seam" && h.seam && Array.isArray(h.seam.files)) { for (const p of h.seam.files) if (filesByPath.has(p)) return filesByPath.get(p); }
@@ -526,6 +627,51 @@
     function buildTooltipPayload(hit) {
       if (hit.tooltipSpec || hit.spec) return renderSpecWithFormattedNote(hit.tooltipSpec || hit.spec);
       if (hit.tip && typeof hit.tip === "object") return hit.tip;
+      if (hit.type === "treemap-cell" && (hit.isDir || hit.isRest || !hit.file)) {
+        const cellCol = safeColor(isDark() ? (hit.colorDark || hit.colorLight) : (hit.colorLight || hit.colorDark), getPal().accent);
+        if (hit.isRest) {
+          return renderSpecWithFormattedNote({
+            title: `Remaining items (${hit.name || "other"})`,
+            path: hit.parentPath || repo.name || "root",
+            badges: [{ label: "Conserved Tail", tone: "neutral" }],
+            kpis: [
+              { label: "Size", value: fmtBytes(hit.bytes) },
+              { label: "Files", value: fmtNum(hit.files) },
+              { label: "LOC", value: fmtNum(hit.loc) },
+            ],
+            note: "Smaller files and folders folded to keep cells legible without losing totals.",
+          });
+        }
+        if (hit.isDir) {
+          const badges = [{ label: "Folder", tone: "accent" }];
+          if (hit.family) badges.push({ label: hit.family, tone: "neutral", color: cellCol });
+          if (hit.gitignored) badges.push({ label: "Gitignored", tone: "warn" });
+          return renderSpecWithFormattedNote({
+            title: `${hit.name || "folder"}/`,
+            path: hit.path || repo.name || "root",
+            badges,
+            kpis: [
+              { label: "Size", value: fmtBytes(hit.bytes) },
+              { label: "Files", value: fmtNum(hit.files) },
+              { label: "LOC", value: fmtNum(hit.loc) },
+            ],
+            note: hit.path ? `Click to drill into ${hit.path}/ in Full Treemap.` : "Repository root directory.",
+          });
+        }
+        const ignBadges = [{ label: hit.family || "file", tone: "neutral", color: cellCol }];
+        if (hit.gitignored) ignBadges.push({ label: "Gitignored", tone: "warn" });
+        return renderSpecWithFormattedNote({
+          title: hit.name || hit.path || "File",
+          path: hit.path || "",
+          badges: ignBadges,
+          kpis: [
+            { label: "Size", value: fmtBytes(hit.bytes) },
+            { label: "Files", value: "1" },
+            { label: "LOC", value: fmtNum(hit.loc) },
+          ],
+          note: hit.gitignored ? "Excluded by .gitignore; counted in disk footprint without embedding file contents." : "",
+        });
+      }
       if (hit.type === "bay") {
         const isFocused = state.focusedBayId === hit.bayId;
         const cnt = Number(hit.fileCount) || 0;
@@ -580,9 +726,11 @@
       if (f.isMonolith) badges.push({ label: "Monolith", tone: "warn" });
       if (activeAnn && state.showReviewLens) { const pm = postureMeta(activeAnn.posture); badges.push({ label: `${activeNum ? `#${activeNum} ` : ""}${pm.label}`, tone: tipTone(pm.tone) }); }
       const linesVal = displayLines(doc || f);
-      const kpisList = doc
-        ? [{ label: "Lines", value: fmtNum(linesVal) }, { label: "Headings", value: (doc.headings || []).length }, { label: "In Links", value: doc.inLinks || 0 }, { label: "Out Links", value: doc.outLinks || 0 }]
-        : [{ label: "Lines", value: fmtNum(linesVal) }, { label: "Syms", value: fmtNum(f.symbolCount) }, { label: "In", value: f.inCode || 0 }, { label: "Out", value: f.outCode || 0 }];
+      const kpisList = hit.type === "treemap-cell"
+        ? [{ label: "Size", value: fmtBytes(hit.bytes != null ? hit.bytes : f.bytes) }, { label: "Lines", value: fmtNum(linesVal) }, { label: "Syms", value: fmtNum(f.symbolCount) }, { label: "In/Out", value: `${f.inCode || 0}/${f.outCode || 0}` }]
+        : doc
+          ? [{ label: "Lines", value: fmtNum(linesVal) }, { label: "Headings", value: (doc.headings || []).length }, { label: "In Links", value: doc.inLinks || 0 }, { label: "Out Links", value: doc.outLinks || 0 }]
+          : [{ label: "Lines", value: fmtNum(linesVal) }, { label: "Syms", value: fmtNum(f.symbolCount) }, { label: "In", value: f.inCode || 0 }, { label: "Out", value: f.outCode || 0 }];
       const rows = [];
       if (hit.upstreamCount != null || hit.downstreamCount != null) {
         const upCnt = Number(hit.upstreamCount) || 0, dnCnt = Number(hit.downstreamCount) || 0;
@@ -800,17 +948,27 @@
       else { readerMain.scrollTop = 0; syncRibbonWindow(); }
     }
 
+    function resolveRelativeMdPath(baseFilePath, rawHref) {
+      const rel = String(rawHref || "").split("#")[0].trim();
+      if (!rel) return null;
+      const base = baseFilePath && baseFilePath.includes("/") ? baseFilePath.slice(0, baseFilePath.lastIndexOf("/")) : "";
+      const joined = (base ? `${base}/${rel}` : rel).split("/").reduce((acc, s) => {
+        if (s && s !== ".") s === ".." ? acc.pop() : acc.push(s);
+        return acc;
+      }, []).join("/");
+      if (filesByPath.has(joined)) return joined;
+      if (filesByPath.has(rel)) return rel;
+      return null;
+    }
+
     if (readerMain) {
       addListener(readerMain, "scroll", syncRibbonWindow, { passive: true });
       addListener(readerMain, "click", (ev) => {
         const link = ev.target && ev.target.closest && ev.target.closest("a[data-md-link]");
         if (!link) return;
         ev.preventDefault();
-        const rel = link.getAttribute("data-md-link").split("#")[0];
-        if (!rel) return;
-        const base = readerFile && readerFile.path.includes("/") ? readerFile.path.slice(0, readerFile.path.lastIndexOf("/")) : "";
-        const joined = (base ? `${base}/${rel}` : rel).split("/").reduce((acc, s) => { if (s && s !== ".") s === ".." ? acc.pop() : acc.push(s); return acc; }, []).join("/");
-        if (filesByPath.has(joined)) openReader(joined, 1); else if (filesByPath.has(rel)) openReader(rel, 1);
+        const resolved = resolveRelativeMdPath(readerFile && readerFile.path, link.getAttribute("data-md-link"));
+        if (resolved) openReader(resolved, 1);
       });
     }
     if (readerBg) addListener(readerBg, "click", (ev) => { if (ev.target === readerBg) closeReader(); });
@@ -869,7 +1027,7 @@
     }
     if (deckEl) {
       const mark = String(repo.name || "D").trim().charAt(0).toUpperCase() || "D";
-      deckEl.innerHTML = `<div class="dossier-deck-inner"><div class="dossier-identity"><span class="dossier-mark" aria-hidden="true">${esc(mark)}</span><span class="dossier-repo-name">${esc(repo.fullName || repo.name || "Repository")}</span>${repo.headSha ? `<span class="dossier-sha-tag">${esc(repo.headSha)}</span>` : ""}</div><nav class="dossier-nav" aria-label="Dossier sections"><a class="dossier-nav-link is-active" href="#band-overview">Overview</a><a class="dossier-nav-link" href="#band-architecture">Boundaries</a><a class="dossier-nav-link" href="#band-complexity">Complexity</a><a class="dossier-nav-link" href="#band-anatomy">Contact Sheet</a><a class="dossier-nav-link" href="#band-dependencies">Gravity Well</a><a class="dossier-nav-link" href="#band-evolution">Evolution &amp; Docs</a></nav><div class="dossier-deck-actions"><button type="button" class="lens-toggle is-on" id="lens-toggle-btn" aria-pressed="true">Review Lens: On</button><button type="button" class="cmdk-trigger" id="cmdk-open-btn">Search <span class="kbd-hint">⌘K</span></button><button type="button" class="btn" id="theme-toggle-btn">☾ Dark</button></div></div>`;
+      deckEl.innerHTML = `<div class="dossier-deck-inner"><div class="dossier-identity"><span class="dossier-mark" aria-hidden="true">${esc(mark)}</span><span class="dossier-repo-name">${esc(repo.fullName || repo.name || "Repository")}</span>${repo.headSha ? `<span class="dossier-sha-tag">${esc(repo.headSha)}</span>` : ""}</div><nav class="dossier-nav" aria-label="Dossier sections"><a class="dossier-nav-link is-active" href="#band-overview">Overview</a><a class="dossier-nav-link" href="#band-architecture">Boundaries</a><a class="dossier-nav-link" href="#band-complexity">Complexity</a><a class="dossier-nav-link" href="#band-anatomy">Contact Sheet</a><a class="dossier-nav-link" href="#band-dependencies">Gravity Well</a><a class="dossier-nav-link" href="#band-evolution">Evolution</a><a class="dossier-nav-link" href="#band-docs">Docs &amp; README</a></nav><div class="dossier-deck-actions"><button type="button" class="lens-toggle is-on" id="lens-toggle-btn" aria-pressed="true">Review Lens: On</button><button type="button" class="cmdk-trigger" id="cmdk-open-btn">Search <span class="kbd-hint">⌘K</span></button><button type="button" class="btn" id="theme-toggle-btn">☾ Dark</button></div></div>`;
       lensToggleBtn = $("lens-toggle-btn");
       if (lensToggleBtn) addListener(lensToggleBtn, "click", () => setReviewLens(!state.showReviewLens));
       if ($("cmdk-open-btn")) addListener($("cmdk-open-btn"), "click", openCmdk);
@@ -886,8 +1044,73 @@
       });
     }
 
-    // ── Band 1: Editorial Masthead, Inline Hairline Telemetry & Reading Rail ─
+    // ── Shared PlateRegistry + CanvasMotion Stage Host (Stage-2 Hover Split) ─
+    const plateReg = PR && PR.createPlateRegistry ? PR.createPlateRegistry() : null;
+    if (plateReg && DP && typeof DP.registerDossierPlates === "function") DP.registerDossierPlates(plateReg, { VizCanvas: VC, VizDoc: VZ });
+    const mountedPlates = new Map();
+    function bindPlateCanvas(plateId, canvasEl, getData, getState, handlers) {
+      if (!canvasEl || !plateReg || !PR || !PR.createPlateRenderer) return null;
+      const def = plateReg.get(plateId);
+      if (!def) return null;
+      const renderer = PR.createPlateRenderer(def), renderStage = createStagePainter(canvasEl), h = handlers || {};
+      let hoverHit = null, lastPtr = { x: 0, y: 0 };
+      const resolveDefaultCursor = () => (typeof h.defaultCursor === "function" ? h.defaultCursor() : (h.defaultCursor || "default"));
+      const paint = (transition) => {
+        if (typeof h.isVisible === "function" && !h.isVisible()) return;
+        const rect = canvasEl.getBoundingClientRect();
+        const hasExtHover = state.hoveredPackageId != null || state.hoveredAnnotationId != null || state.hoveredNoteY != null || state.hoveredFamilyId != null;
+        const stageHover = (hoverHit || hasExtHover)
+          ? Object.assign({}, hoverHit || {}, {
+              hoveredPackageId: state.hoveredPackageId,
+              hoveredAnnotationId: state.hoveredAnnotationId,
+              noteY: state.hoveredNoteY,
+              hoveredFamilyId: state.hoveredFamilyId,
+            })
+          : null;
+        const fallbackH = Number(h.fallbackHeight) || 420;
+        renderStage(
+          Math.max(240, Math.round(rect.width || canvasEl.clientWidth || 800)),
+          Math.max(180, Math.round(rect.height || canvasEl.clientHeight || fallbackH)),
+          transition || "none",
+          (ctx, cw, ch, dpr) => renderer.render(ctx, getData(), getState(), { w: cw, h: ch, dpr }, getPal(), stageHover)
+        );
+      };
+      const applyPointer = (clientX, clientY) => {
+        const rect = canvasEl.getBoundingClientRect(), ptr = { x: clientX, y: clientY };
+        const hit = renderer.hitTest(clientX - rect.left, clientY - rect.top, getState()), changed = hitKey(hoverHit) !== hitKey(hit);
+        hoverHit = hit;
+        canvasEl.style.cursor = hit ? "pointer" : resolveDefaultCursor();
+        if (changed) { if (h.onHoverChange) h.onHoverChange(hit); paint("hover"); }
+        if (hit) showHover(hit, canvasEl, plateId, ptr, false); else if (dockCtrl) dockCtrl.scheduleHide(220);
+      };
+      addListener(canvasEl, "mousemove", (ev) => {
+        if (h.isDragging && h.isDragging()) return;
+        lastPtr = { x: ev.clientX, y: ev.clientY };
+        if (dockCtrl && dockCtrl.shouldFreeze(lastPtr, () => applyPointer(lastPtr.x, lastPtr.y))) return;
+        applyPointer(ev.clientX, ev.clientY);
+      });
+      addListener(canvasEl, "mouseleave", () => {
+        canvasEl.style.cursor = resolveDefaultCursor();
+        if (hoverHit) { hoverHit = null; if (h.onHoverChange) h.onHoverChange(null); paint("hover"); }
+        if (dockCtrl) dockCtrl.scheduleHide(160);
+      });
+      addListener(canvasEl, "click", (ev) => {
+        if (h.suppressClick && h.suppressClick()) return;
+        const rect = canvasEl.getBoundingClientRect(), hit = renderer.hitTest(ev.clientX - rect.left, ev.clientY - rect.top, getState());
+        if (!hit) return;
+        renderer.onClick(hit, getState());
+        if (h.onClick) h.onClick(hit, { x: ev.clientX, y: ev.clientY });
+      });
+      const entry = { plateId, paint, renderer };
+      mountedPlates.set(plateId, entry);
+      if (typeof renderer.dispose === "function") cleanups.push(() => renderer.dispose());
+      return entry;
+    }
+    const paintPlate = (id, tr) => { const p = mountedPlates.get(id); if (p) p.paint(tr || "none"); };
+
+    // ── Band 1: Editorial Masthead, MetaBrowser File Overview & Reading Rail ─
     const overviewEl = $("band-overview");
+    let setMeasure = () => {}, setShowIgnored = () => {}, setBand1Lens = () => {}, setTreemapPath = () => {}, setDetailsOpen = () => {};
     if (overviewEl) {
       const deliveryEntries = buildDeliveryEntries(packages);
       const deliveryHtml = deliveryEntries.map((row) => `<div><strong>${esc(row.label)}:</strong> ${esc(row.value)}</div>`).join("") || `<div><strong>Source:</strong> Standalone repository</div>`;
@@ -960,69 +1183,504 @@
       const readingHtml = readingSteps.length
         ? `<div><div class="strat-head" style="margin-bottom:6px"><span>Architectural Reading Spine · Hover any step for Retina VizDoc preview, click to read</span><span class="prov-tag is-curated"><span class="prov-dot"></span>Curated</span></div><div class="reading-rail" style="--reading-steps:${readingSteps.length}">${readingSteps.map((rp, i) => `<button type="button" class="reading-step" data-preview-path="${esc(rp.path)}" data-open-path="${esc(rp.path)}" data-preview-note="${esc(rp.why || "")}" title="${esc(rp.path)}"><span class="reading-step-num">${String(i + 1).padStart(2, "0")}</span><span class="reading-step-name">${esc(rp.path.split("/").pop())}</span><span class="reading-step-why">${fmtInline(rp.why)}</span></button>`).join("")}</div></div>`
         : "";
-      overviewEl.innerHTML = `<div class="masthead-top"><div class="masthead-main"><div class="band-head" style="align-items:center"><span class="band-kicker" id="h-overview">01 · Executive Orientation</span>${overlay ? `<span class="prov-tag is-curated"><span class="prov-dot"></span>Curated Overlay @ ${esc(overlay.commit || "HEAD")}${overlay.commitsBehind > 0 ? ` (${overlay.commitsBehind} behind)` : ""}</span>` : `<span class="prov-tag is-measured"><span class="prov-dot"></span>Measured + Heuristic Telemetry</span>`}</div><h1 class="masthead-title">${esc(repo.fullName || repo.name || "Repository Dossier")}</h1><p class="masthead-mission">${esc((overlay && overlay.purpose && overlay.purpose.summary) || repo.description || "Repository orientation telemetry extracted via fdu.")}</p>${quickStartHtml}<div class="masthead-meta-rule">${metaParts.join('<span class="meta-sep" aria-hidden="true">·</span>')}</div></div><aside class="masthead-aside-strip"><div class="aside-kicker">Delivery Modes</div>${deliveryHtml}<div class="aside-kicker" style="margin-top:4px">Signal Provenance</div><div><span class="prov-tag is-measured"><span class="prov-dot"></span>Measured</span> Deterministic fdu, Git &amp; CI</div><div><span class="prov-tag is-heuristic"><span class="prov-dot"></span>Heuristic</span> Automated seam &amp; debt audits</div><div><span class="prov-tag is-curated"><span class="prov-dot"></span>Curated</span> Commit-stamped review lens</div></aside></div><div class="telemetry-ribbon">${telemItems.map((t) => `<div class="telem-datum${t.cls ? ` ${t.cls}` : ""}" data-preview-summary="${esc(t.key)}"><span class="telem-lbl">${esc(t.lbl)}</span><span class="telem-val">${t.val}</span><span class="telem-sub">${esc(t.sub)}</span></div>`).join("")}</div><div class="stratigraphy-strip"><div class="strat-track"><div class="strat-head"><span>File Roles (100% of Repo)</span><span>${fmtNum(kpis.totalLoc)} LOC</span></div><div class="strat-bar">${roleTrack.bar}</div><div class="strat-legend">${roleTrack.leg}</div></div><div class="strat-track"><div class="strat-head"><span>Authored Languages (Harness &amp; Fixtures Excluded)</span><span>${fmtNum(kpis.authoredSourceLoc)} LOC</span></div><div class="strat-bar">${langTrack.bar}</div><div class="strat-legend">${langTrack.leg}</div></div></div>${readingHtml}`;
-    }
+      const popShellHtml = hasPopulation
+        ? (() => {
+            const ign = (dossier.population.metrics && dossier.population.metrics.ignored) || { files: 0, bytes: 0 };
+            const ignFiles = Math.max(0, Number(ign.files) || 0);
+            const ignBytes = Math.max(0, Number(ign.bytes) || 0);
+            const truncMark = dossier.population.metrics && dossier.population.metrics.truncated ? "+" : "";
+            const ignToggleHtml = ignFiles > 0
+              ? `<label class="pop-ignored-toggle" id="pop-ignored-label"><input type="checkbox" id="pop-ignored-check"${state.showIgnored ? " checked" : ""}><span>Show ignored</span><span class="pop-ignored-badge">+${fmtCompactCount(ignFiles)}${truncMark} ignored &middot; ${fmtBytes(ignBytes)}</span></label>`
+              : "";
+            return `<section class="pop-section" id="pop-section" aria-label="Repository File Overview and Disk Footprint"><div class="pop-toolbar"><div class="pop-toolbar-left"><div class="seg-group" role="group" aria-label="Population measure">${POP_MEASURES.map((m) => `<button type="button" class="seg-btn${state.measure === m.id ? " is-active" : ""}" data-pop-measure="${m.id}" aria-pressed="${state.measure === m.id}">${esc(m.label)}</button>`).join("")}</div>${ignToggleHtml}</div><div class="pop-toolbar-right"><div class="seg-group" role="tablist" aria-label="Overview lens">${BAND1_LENSES.map((l) => `<button type="button" class="seg-btn${state.band1Lens === l.id ? " is-active" : ""}" role="tab" data-band1-lens="${l.id}" aria-selected="${state.band1Lens === l.id}">${esc(l.label)}</button>`).join("")}</div></div></div><div class="pop-lens-pane" id="pop-pane-summary"><div class="pop-grid"><div class="pop-main"><div id="pop-totals-host"></div><div class="ft-details" id="pop-details-host"></div><div class="treemap-wrap"><div class="treemap-stage-compact" id="treemap-stage-compact"><canvas id="canvas-treemap-compact"></canvas></div></div></div><aside class="pop-legend-rail" id="pop-legend-rail" aria-label="File type legend"></aside></div></div><div class="pop-lens-pane" id="pop-pane-treemap" hidden><div class="treemap-wrap"><div class="treemap-crumb-bar" id="treemap-crumb-bar"></div><div class="treemap-stage-full" id="treemap-stage-full"><canvas id="canvas-treemap-full"></canvas></div></div><div id="treemap-full-legend" style="margin-top:10px"></div></div><div class="pop-lens-pane" id="pop-pane-age" hidden><div class="age-panel" id="pop-age-panel"></div></div></section>`;
+          })()
+        : "";
+      overviewEl.innerHTML = `<div class="masthead-top"><div class="masthead-main"><div class="band-head" style="align-items:center"><span class="band-kicker" id="h-overview">01 · Executive Orientation</span>${overlay ? `<span class="prov-tag is-curated"><span class="prov-dot"></span>Curated Overlay @ ${esc(overlay.commit || "HEAD")}${overlay.commitsBehind > 0 ? ` (${overlay.commitsBehind} behind)` : ""}</span>` : `<span class="prov-tag is-measured"><span class="prov-dot"></span>Measured + Heuristic Telemetry</span>`}</div><h1 class="masthead-title">${esc(repo.fullName || repo.name || "Repository Dossier")}</h1><p class="masthead-mission">${esc((overlay && overlay.purpose && overlay.purpose.summary) || repo.description || "Repository orientation telemetry extracted via fdu.")}</p>${quickStartHtml}<div class="masthead-meta-rule">${metaParts.join('<span class="meta-sep" aria-hidden="true">·</span>')}</div></div><aside class="masthead-aside-strip"><div class="aside-kicker">Delivery Modes</div>${deliveryHtml}<div class="aside-kicker" style="margin-top:4px">Signal Provenance</div><div><span class="prov-tag is-measured"><span class="prov-dot"></span>Measured</span> Deterministic fdu, Git &amp; CI</div><div><span class="prov-tag is-heuristic"><span class="prov-dot"></span>Heuristic</span> Automated seam &amp; debt audits</div><div><span class="prov-tag is-curated"><span class="prov-dot"></span>Curated</span> Commit-stamped review lens</div></aside></div><div class="telemetry-ribbon">${telemItems.map((t) => `<div class="telem-datum${t.cls ? ` ${t.cls}` : ""}" data-preview-summary="${esc(t.key)}"><span class="telem-lbl">${esc(t.lbl)}</span><span class="telem-val">${t.val}</span><span class="telem-sub">${esc(t.sub)}</span></div>`).join("")}</div>${popShellHtml}<div class="stratigraphy-strip"><div class="strat-track"><div class="strat-head"><span>File Roles (100% of Repo)</span><span>${fmtNum(kpis.totalLoc)} LOC</span></div><div class="strat-bar">${roleTrack.bar}</div><div class="strat-legend">${roleTrack.leg}</div></div><div class="strat-track"><div class="strat-head"><span>Authored Languages (Harness &amp; Fixtures Excluded)</span><span>${fmtNum(kpis.authoredSourceLoc)} LOC</span></div><div class="strat-bar">${langTrack.bar}</div><div class="strat-legend">${langTrack.leg}</div></div></div>${readingHtml}`;
 
-    // ── Shared PlateRegistry + CanvasMotion Stage Host (Stage-2 Hover Split) ─
-    const plateReg = PR && PR.createPlateRegistry ? PR.createPlateRegistry() : null;
-    if (plateReg && DP && typeof DP.registerDossierPlates === "function") DP.registerDossierPlates(plateReg, { VizCanvas: VC, VizDoc: VZ });
-    const mountedPlates = new Map();
-    function bindPlateCanvas(plateId, canvasEl, getData, getState, handlers) {
-      if (!canvasEl || !plateReg || !PR || !PR.createPlateRenderer) return null;
-      const def = plateReg.get(plateId);
-      if (!def) return null;
-      const renderer = PR.createPlateRenderer(def), renderStage = createStagePainter(canvasEl), h = handlers || {};
-      let hoverHit = null, lastPtr = { x: 0, y: 0 };
-      const resolveDefaultCursor = () => (typeof h.defaultCursor === "function" ? h.defaultCursor() : (h.defaultCursor || "default"));
-      const paint = (transition) => {
-        const rect = canvasEl.getBoundingClientRect();
-        const hasExtHover = state.hoveredPackageId != null || state.hoveredAnnotationId != null || state.hoveredNoteY != null;
-        const stageHover = (hoverHit || hasExtHover)
-          ? Object.assign({}, hoverHit || {}, {
-              hoveredPackageId: state.hoveredPackageId,
-              hoveredAnnotationId: state.hoveredAnnotationId,
-              noteY: state.hoveredNoteY,
-            })
-          : null;
-        renderStage(
-          Math.max(240, Math.round(rect.width || canvasEl.clientWidth || 800)),
-          Math.max(180, Math.round(rect.height || canvasEl.clientHeight || 420)),
-          transition || "none",
-          (ctx, cw, ch, dpr) => renderer.render(ctx, getData(), getState(), { w: cw, h: ch, dpr }, getPal(), stageHover)
+      if (hasPopulation) {
+        popSectionEl = $("pop-section");
+        const pop = dossier.population;
+        const popGroups = Array.isArray(pop.breakdown && pop.breakdown.groups) ? pop.breakdown.groups : [];
+        const popFamilyMap = new Map();
+        const topTrackedByFamily = new Map();
+        for (const f of files) {
+          if (!f || !f.family) continue;
+          const prev = topTrackedByFamily.get(f.family);
+          if (!prev || (Number(f.bytes) || 0) > (Number(prev.bytes) || 0)) topTrackedByFamily.set(f.family, f);
+        }
+        let totalPopFamilies = 0;
+        let totalPopExts = 0;
+        for (const grp of popGroups) {
+          for (const fam of Array.isArray(grp.families) ? grp.families : []) {
+            totalPopFamilies += 1;
+            totalPopExts += Array.isArray(fam.extensions) ? fam.extensions.length : 0;
+            popFamilyMap.set(fam.id, { group: grp, fam, topFile: topTrackedByFamily.get(fam.id) || null });
+          }
+        }
+        const remBucketInit = pop.breakdown && pop.breakdown.remainingTypes;
+        if (remBucketInit && Array.isArray(remBucketInit.extensions)) {
+          totalPopExts += remBucketInit.extensions.length + Number((remBucketInit.others && remBucketInit.others.omittedCount) || 0);
+        }
+
+        const totalsHost = $("pop-totals-host"), detailsHost = $("pop-details-host"), legendRailEl = $("pop-legend-rail");
+        const fullLegendEl = $("treemap-full-legend"), crumbBarEl = $("treemap-crumb-bar"), agePanelEl = $("pop-age-panel");
+        const paneSummary = $("pop-pane-summary"), paneTreemap = $("pop-pane-treemap"), paneAge = $("pop-pane-age");
+        const ignCheckEl = $("pop-ignored-check");
+
+        const activeScope = () => (state.showIgnored ? "total" : "tracked");
+        const getActiveLegendView = () => {
+          const leg = pop.legend && pop.legend[state.measure];
+          const view = leg && (leg[activeScope()] || leg.total || leg.tracked);
+          if (view) return view;
+          const sc = activeScope(), tot = Math.max(0, Number(pop.metrics[sc] && pop.metrics[sc][state.measure]) || 0);
+          return { total: tot, named: [], other: { value: tot, pct: tot > 0 ? 100 : 0 } };
+        };
+
+        const buildFamilyTooltip = (famId, scope) => {
+          const entry = popFamilyMap.get(famId);
+          if (!entry) return null;
+          const sc = scope || activeScope();
+          const mObj = (entry.fam.metrics && (entry.fam.metrics[sc] || entry.fam.metrics.total)) || { files: 0, bytes: 0, loc: 0 };
+          const scLbl = sc === "tracked" ? "Tracked" : sc === "ignored" ? "Ignored" : "Total";
+          const col = safeColor(isDark() ? (entry.fam.colorDark || entry.fam.colorLight) : (entry.fam.colorLight || entry.fam.colorDark));
+          const exts = (Array.isArray(entry.fam.extensions) ? entry.fam.extensions : [])
+            .filter((e) => e && e.metrics && e.metrics[sc] && (Number(e.metrics[sc].files) > 0 || Number(e.metrics[sc].bytes) > 0))
+            .slice()
+            .sort((a, b) => (Number(b.metrics[sc][state.measure]) || 0) - (Number(a.metrics[sc][state.measure]) || 0))
+            .slice(0, 4);
+          return {
+            spec: {
+              title: entry.fam.label || entry.fam.id,
+              path: `${entry.group.label || entry.group.id} · ${scLbl}`,
+              badges: [
+                { label: entry.group.label || entry.group.id, tone: "neutral", color: col },
+                { label: scLbl, tone: sc === "ignored" ? "warn" : "accent" },
+              ],
+              kpis: [
+                { label: "Files", value: fmtNum(mObj.files) },
+                { label: "Size", value: fmtBytes(mObj.bytes) },
+                { label: "LOC", value: fmtNum(mObj.loc) },
+              ],
+              rows: exts.map((ex) => ({
+                label: ex.ext,
+                value: fmtPopMetric(ex.metrics[sc][state.measure], state.measure, true),
+                detail: `${fmtNum(ex.metrics[sc].files)} file${pl(ex.metrics[sc].files)}`,
+              })),
+              note: "Linked across population bars, file-type legend, breakdown details, and treemap.",
+            },
+            file: sc === "ignored" ? null : entry.topFile,
+          };
+        };
+
+        const renderPopTotalsHtml = () => {
+          const pm = pop.metrics || {};
+          const m = state.measure, isSize = m === "bytes";
+          const ignFiles = Math.max(0, Number(pm.ignored && pm.ignored.files) || 0);
+          const showIgnRows = state.showIgnored && ignFiles > 0;
+          const legIds = new Set((getActiveLegendView().named || []).map((x) => x.id));
+          const buildTrack = (scope) => {
+            const rowTot = Math.max(0, Number(pm[scope] && pm[scope][m]) || 0);
+            if (rowTot <= 0) return '<div class="pop-bar-track"></div>';
+            const segs = [];
+            let namedSum = 0;
+            for (const grp of popGroups) {
+              for (const fam of Array.isArray(grp.families) ? grp.families : []) {
+                const v = Math.max(0, Number(fam.metrics && fam.metrics[scope] && fam.metrics[scope][m]) || 0);
+                if (v <= 0) continue;
+                const pct = (v / rowTot) * 100;
+                if (pct >= 0.4 || legIds.has(fam.id)) {
+                  namedSum += v;
+                  const cl = safeColor(fam.colorLight), cd = safeColor(fam.colorDark || fam.colorLight), cur = isDark() ? cd : cl;
+                  const act = state.hoveredFamilyId === fam.id ? " is-family-active" : "";
+                  segs.push(`<span class="pop-seg${act}" data-family="${esc(fam.id)}" data-pop-scope="${scope}" data-var-col-l="${cl}" data-var-col-d="${cd}" style="width:${pct.toFixed(2)}%;--item-color:${cur}"></span>`);
+                }
+              }
+            }
+            const rem = Math.max(0, rowTot - namedSum);
+            if (rem > 0) {
+              segs.push(`<span class="pop-seg is-other" data-family="other" style="width:${((rem / rowTot) * 100).toFixed(2)}%"></span>`);
+            }
+            return `<div class="pop-bar-track">${segs.join("")}</div>`;
+          };
+          const rowHtml = (scope, label, rowCls, forceLarge) => {
+            const v = Math.max(0, Number(pm[scope] && pm[scope][m]) || 0);
+            const largeCls = forceLarge || (isSize && v >= 100 * 1024 * 1024) ? " is-large" : "";
+            return `<tr${rowCls ? ` class="${rowCls}"` : ""}><th scope="row" class="pop-row-label">${esc(label)}</th><td class="pop-row-val${isSize ? " is-size" : ""}${largeCls}">${esc(fmtPopMetric(v, m, false))}</td><td>${buildTrack(scope)}</td></tr>`;
+          };
+          const rows = [rowHtml("tracked", "Tracked", "", !showIgnRows)];
+          if (showIgnRows) {
+            rows.push(rowHtml("ignored", "Ignored", "is-ignored", false));
+            rows.push(rowHtml("total", "Total", "is-total", true));
+          }
+          return `<table class="pop-totals-table"><colgroup><col class="pop-col-label"><col class="pop-col-val"><col class="pop-col-bar"></colgroup><tbody>${rows.join("")}</tbody></table>`;
+        };
+
+        const renderPopLegendHtml = (withTitle) => {
+          const view = getActiveLegendView();
+          const named = Array.isArray(view.named) ? view.named : [];
+          const items = named.map((it) => {
+            const cl = safeColor(it.colorLight), cd = safeColor(it.colorDark || it.colorLight), cur = isDark() ? cd : cl;
+            const act = state.hoveredFamilyId === it.id ? " is-family-active" : "";
+            return `<li><button type="button" class="ft-legend-item${act}" data-family="${esc(it.id)}" data-var-col-l="${cl}" data-var-col-d="${cd}" style="--item-color:${cur}"><span class="ft-dot"></span><span class="ft-legend-name">${esc(it.label || it.id)}</span><span class="ft-legend-pct">${Number(it.pct || 0).toFixed(1)}%</span></button></li>`;
+          });
+          if (view.other && Number(view.other.value) > 0) {
+            items.push(`<li><span class="ft-legend-item is-other" data-family="other"><span class="ft-dot"></span><span class="ft-legend-name">Other</span><span class="ft-legend-pct">${Number(view.other.pct || 0).toFixed(1)}%</span></span></li>`);
+          }
+          const titleHtml = withTitle ? `<div class="ft-legend-title">File Types (${esc(state.measure.toUpperCase())})</div>` : "";
+          return `${titleHtml}<ul class="ft-legend">${items.join("")}</ul>`;
+        };
+
+        const renderPopDetailsHtml = () => {
+          const sc = activeScope(), m = state.measure, isSize = m === "bytes";
+          const denom = Math.max(1, Number(pop.metrics && pop.metrics[sc] && pop.metrics[sc][m]) || 0);
+          const toggleHtml = `<button type="button" class="ft-details-toggle" id="ft-details-toggle" aria-expanded="${state.detailsOpen}"><span class="ft-chevron" aria-hidden="true">▸</span><span>Details</span><span class="ft-details-summary">${fmtNum(totalPopFamilies)} famil${totalPopFamilies === 1 ? "y" : "ies"} &middot; ${fmtNum(totalPopExts)} extension${pl(totalPopExts)}</span></button>`;
+          if (!state.detailsOpen) return `${toggleHtml}<div class="ft-details-body" hidden></div>`;
+
+          const rowParts = [];
+          const valCls = `ft-val-cell${isSize ? " is-size" : ""}`;
+          for (const grp of popGroups) {
+            const gv = Math.max(0, Number(grp.metrics && grp.metrics[sc] && grp.metrics[sc][m]) || 0);
+            if (gv <= 0) continue;
+            const gPct = (gv / denom) * 100;
+            rowParts.push(`<tr class="ft-group-row"><th scope="row" class="ft-label-cell">${esc(grp.label || grp.id)}</th><td class="${valCls}">${esc(fmtPopMetric(gv, m, true))}</td><td class="ft-bar-cell"></td><td class="ft-pct-cell">${gPct.toFixed(1)}%</td></tr>`);
+            const fams = (Array.isArray(grp.families) ? grp.families : [])
+              .map((fam) => ({ fam, val: Math.max(0, Number(fam.metrics && fam.metrics[sc] && fam.metrics[sc][m]) || 0) }))
+              .filter((x) => x.val > 0)
+              .sort((a, b) => b.val - a.val || String(a.fam.id).localeCompare(String(b.fam.id)));
+            const moreKey = `grp:${grp.id}`;
+            const showAll = state.expandedMore.has(moreKey);
+            const visible = showAll
+              ? fams
+              : fams.filter((x, idx) => idx === 0 || (idx < 10 && (x.val / denom) * 100 >= 1.0));
+            const hiddenFams = showAll ? [] : fams.slice(visible.length);
+            for (const { fam, val } of visible) {
+              const fPct = (val / denom) * 100;
+              const isExp = state.expandedFamilies.has(fam.id);
+              const act = state.hoveredFamilyId === fam.id ? " is-family-active" : "";
+              const cl = safeColor(fam.colorLight), cd = safeColor(fam.colorDark || fam.colorLight), cur = isDark() ? cd : cl;
+              rowParts.push(`<tr class="ft-family-row${isExp ? " is-expanded" : ""}${act}" data-family="${esc(fam.id)}" data-var-col-l="${cl}" data-var-col-d="${cd}" style="--item-color:${cur}" aria-expanded="${isExp}"><th scope="row" class="ft-label-cell"><button type="button" class="ft-family-btn" data-ft-family-toggle="${esc(fam.id)}" aria-expanded="${isExp}"><span class="ft-chevron" aria-hidden="true">▸</span><span class="ft-dot"></span><span class="ft-family-name">${esc(fam.label || fam.id)}</span></button></th><td class="${valCls}">${esc(fmtPopMetric(val, m, true))}</td><td class="ft-bar-cell"><div class="ft-share-bar"><span class="ft-share-fill" style="width:${clamp(fPct, 0, 100).toFixed(2)}%"></span></div></td><td class="ft-pct-cell">${fPct.toFixed(1)}%</td></tr>`);
+              if (isExp) {
+                const exts = (Array.isArray(fam.extensions) ? fam.extensions : [])
+                  .map((ex) => ({ ext: ex.ext, val: Math.max(0, Number(ex.metrics && ex.metrics[sc] && ex.metrics[sc][m]) || 0) }))
+                  .filter((x) => x.val > 0)
+                  .sort((a, b) => b.val - a.val || String(a.ext).localeCompare(String(b.ext)));
+                const famMoreKey = `fam:${fam.id}`;
+                const showAllExt = state.expandedMore.has(famMoreKey) || exts.length <= 10;
+                const visExt = showAllExt ? exts : exts.slice(0, 10);
+                for (const ex of visExt) {
+                  const ePct = (ex.val / denom) * 100;
+                  rowParts.push(`<tr class="ft-ext-row"><td class="ft-label-cell">${esc(ex.ext)}</td><td class="${valCls}">${esc(fmtPopMetric(ex.val, m, true))}</td><td class="ft-bar-cell"><div class="ft-share-bar"><span class="ft-share-fill" data-var-col-l="${cl}" data-var-col-d="${cd}" style="width:${clamp(ePct, 0, 100).toFixed(2)}%;--item-color:${cur}"></span></div></td><td class="ft-pct-cell">${ePct.toFixed(1)}%</td></tr>`);
+                }
+                if (!showAllExt) {
+                  const remCnt = exts.length - visExt.length;
+                  const remSum = exts.slice(visExt.length).reduce((a, x) => a + x.val, 0);
+                  rowParts.push(`<tr class="ft-more-row"><td colspan="4"><button type="button" class="ft-more-btn" data-ft-more="${esc(famMoreKey)}">+${remCnt} more (${esc(fmtPopMetric(remSum, m, true))})</button></td></tr>`);
+                }
+              }
+            }
+            if (hiddenFams.length) {
+              const hiddenSum = hiddenFams.reduce((a, x) => a + x.val, 0);
+              rowParts.push(`<tr class="ft-more-row"><td colspan="4"><button type="button" class="ft-more-btn" data-ft-more="${esc(moreKey)}">+${hiddenFams.length} more (${esc(fmtPopMetric(hiddenSum, m, true))})</button></td></tr>`);
+            }
+          }
+
+          const renderTailBucket = (bucketId, label, bucket, itemsKey, nameKey) => {
+            if (!bucket || !bucket.metrics || !bucket.metrics[sc]) return;
+            const bv = Math.max(0, Number(bucket.metrics[sc][m]) || 0);
+            if (bv <= 0) return;
+            const bPct = (bv / denom) * 100;
+            const isExp = state.expandedFamilies.has(bucketId);
+            rowParts.push(`<tr class="ft-family-row${isExp ? " is-expanded" : ""}" data-ft-bucket="${esc(bucketId)}" aria-expanded="${isExp}"><th scope="row" class="ft-label-cell"><button type="button" class="ft-family-btn" data-ft-family-toggle="${esc(bucketId)}" aria-expanded="${isExp}"><span class="ft-chevron" aria-hidden="true">▸</span><span class="ft-dot"></span><span class="ft-family-name">${esc(label)}</span></button></th><td class="${valCls}">${esc(fmtPopMetric(bv, m, true))}</td><td class="ft-bar-cell"><div class="ft-share-bar"><span class="ft-share-fill" style="width:${clamp(bPct, 0, 100).toFixed(2)}%"></span></div></td><td class="ft-pct-cell">${bPct.toFixed(1)}%</td></tr>`);
+            if (isExp) {
+              const rawItems = (Array.isArray(bucket[itemsKey]) ? bucket[itemsKey] : [])
+                .map((it) => ({ lbl: it[nameKey], val: Math.max(0, Number(it.metrics && it.metrics[sc] && it.metrics[sc][m]) || 0) }))
+                .filter((x) => x.val > 0)
+                .sort((a, b) => b.val - a.val || String(a.lbl).localeCompare(String(b.lbl)));
+              const moreKey = `tail:${bucketId}`;
+              const showAllTail = state.expandedMore.has(moreKey) || rawItems.length <= 10;
+              const visTail = showAllTail ? rawItems : rawItems.slice(0, 10);
+              for (const it of visTail) {
+                const iPct = (it.val / denom) * 100;
+                rowParts.push(`<tr class="ft-ext-row"><td class="ft-label-cell">${esc(it.lbl)}</td><td class="${valCls}">${esc(fmtPopMetric(it.val, m, true))}</td><td class="ft-bar-cell"><div class="ft-share-bar"><span class="ft-share-fill" style="width:${clamp(iPct, 0, 100).toFixed(2)}%"></span></div></td><td class="ft-pct-cell">${iPct.toFixed(1)}%</td></tr>`);
+              }
+              if (!showAllTail) {
+                const remCnt = rawItems.length - visTail.length;
+                const remSum = rawItems.slice(visTail.length).reduce((a, x) => a + x.val, 0);
+                rowParts.push(`<tr class="ft-more-row"><td colspan="4"><button type="button" class="ft-more-btn" data-ft-more="${esc(moreKey)}">+${remCnt} more (${esc(fmtPopMetric(remSum, m, true))})</button></td></tr>`);
+              }
+              if (bucket.others && bucket.others.metrics && bucket.others.metrics[sc]) {
+                const ov = Math.max(0, Number(bucket.others.metrics[sc][m]) || 0);
+                if (ov > 0) {
+                  const oPct = (ov / denom) * 100;
+                  rowParts.push(`<tr class="ft-ext-row"><td class="ft-label-cell">+${fmtNum(bucket.others.omittedCount || 0)} other</td><td class="${valCls}">${esc(fmtPopMetric(ov, m, true))}</td><td class="ft-bar-cell"><div class="ft-share-bar"><span class="ft-share-fill" style="width:${clamp(oPct, 0, 100).toFixed(2)}%"></span></div></td><td class="ft-pct-cell">${oPct.toFixed(1)}%</td></tr>`);
+                }
+              }
+            }
+          };
+          const noExtVal = Number(pop.breakdown.noExtension && pop.breakdown.noExtension.metrics && pop.breakdown.noExtension.metrics[sc] && pop.breakdown.noExtension.metrics[sc][m]) || 0;
+          const remTypVal = Number(pop.breakdown.remainingTypes && pop.breakdown.remainingTypes.metrics && pop.breakdown.remainingTypes.metrics[sc] && pop.breakdown.remainingTypes.metrics[sc][m]) || 0;
+          if (noExtVal > 0 || remTypVal > 0) {
+            const uncVal = noExtVal + remTypVal;
+            rowParts.push(`<tr class="ft-group-row"><th scope="row" class="ft-label-cell">Unclassified</th><td class="${valCls}">${esc(fmtPopMetric(uncVal, m, true))}</td><td class="ft-bar-cell"></td><td class="ft-pct-cell">${((uncVal / denom) * 100).toFixed(1)}%</td></tr>`);
+            renderTailBucket("__no_ext__", "No extension", pop.breakdown.noExtension, "filenames", "name");
+            renderTailBucket("__rem_types__", "Other types", pop.breakdown.remainingTypes, "extensions", "ext");
+          }
+
+          return `${toggleHtml}<div class="ft-details-body"><table class="ft-table"><tbody>${rowParts.join("") || '<tr><td colspan="4" style="color:var(--text-muted);padding:6px 0">No items under this measure.</td></tr>'}</tbody></table></div>`;
+        };
+
+        const resolveDirNode = (targetPath) => {
+          const tree = dossier.dirTree || null;
+          if (!tree) return null;
+          if (DP && typeof DP.findDirNode === "function") return DP.findDirNode(tree, targetPath);
+          return tree;
+        };
+
+        const renderTreemapCrumbBar = () => {
+          if (!crumbBarEl) return;
+          const node = resolveDirNode(state.treemapPath);
+          const resolvedPath = node && typeof node.path === "string" ? node.path.replace(/^\/+|\/+$/g, "") : "";
+          const rootName = (dossier.dirTree && dossier.dirTree.name) || repo.name || "repo";
+          const segs = resolvedPath ? resolvedPath.split("/") : [];
+          const atRoot = segs.length === 0;
+          const crumbs = [`<button type="button" class="treemap-crumb-btn${atRoot ? " is-current" : ""}" data-treemap-crumb=""${atRoot ? " disabled" : ""}>${esc(rootName)}</button>`];
+          let accum = "";
+          segs.forEach((seg, idx) => {
+            accum = accum ? `${accum}/${seg}` : seg;
+            const isLast = idx === segs.length - 1;
+            crumbs.push(`<span class="treemap-crumb-sep" aria-hidden="true">/</span><button type="button" class="treemap-crumb-btn${isLast ? " is-current" : ""}" data-treemap-crumb="${esc(accum)}"${isLast ? " disabled" : ""}>${esc(seg)}</button>`);
+          });
+          const nFiles = node ? (state.showIgnored ? Number(node.files || 0) : Number(node.trackedFiles != null ? node.trackedFiles : node.files || 0)) : 0;
+          const nBytes = node ? (state.showIgnored ? Number(node.bytes || 0) : Number(node.trackedBytes != null ? node.trackedBytes : node.bytes || 0)) : 0;
+          const nLoc = node ? (state.showIgnored ? Number(node.loc || 0) : Number(node.trackedLoc != null ? node.trackedLoc : node.loc || 0)) : 0;
+          crumbBarEl.innerHTML = `<div class="treemap-crumb-path"><button type="button" class="treemap-parent-btn" id="treemap-parent-btn"${atRoot ? " disabled" : ""}>&uarr; Parent</button>${crumbs.join("")}</div><div class="treemap-crumb-totals"><span>${fmtNum(nFiles)} file${pl(nFiles)}</span><span class="is-size">${fmtBytes(nBytes)}</span><span>${fmtNum(nLoc)} LOC</span></div>`;
+        };
+
+        const resolveRecencyData = () => {
+          if (dossier.recency && Array.isArray(dossier.recency.tiers)) return dossier.recency;
+          const nowTs = Math.floor(Date.now() / 1000);
+          const tiersDef = [
+            { id: "live", label: "Live (≤90s)", lim: 90 }, { id: "hour", label: "Last hour", lim: 3600 },
+            { id: "day", label: "Last 24h", lim: 86400 }, { id: "week", label: "Last 7d", lim: 604800 },
+            { id: "month", label: "Last 30d", lim: 2592000 }, { id: "older", label: "Older (>30d)", lim: null },
+            { id: "undated", label: "Undated", lim: null },
+          ];
+          const acc = Object.fromEntries(tiersDef.map((t) => [t.id, { tf: 0, tb: 0 }]));
+          const recList = [];
+          for (const f of files) {
+            const mt = Number.isFinite(f.modTs) && f.modTs > 0 ? f.modTs : null;
+            const age = mt != null ? Math.max(0, nowTs - mt) : null;
+            let tid = "undated";
+            if (age != null) {
+              tid = "older";
+              for (const td of tiersDef) { if (td.lim != null && age <= td.lim) { tid = td.id; break; } }
+              recList.push({ path: f.path, name: f.name, dir: f.dir || "", mtime: mt, ageSec: age, tier: tid, bytes: Number(f.bytes) || 0, loc: Number(f.loc) || 0 });
+            }
+            acc[tid].tf += 1; acc[tid].tb += Number(f.bytes) || 0;
+          }
+          recList.sort((a, b) => b.mtime - a.mtime || String(a.path).localeCompare(String(b.path)));
+          return {
+            nowTs,
+            tiers: tiersDef.map((t) => ({ id: t.id, label: t.label, trackedFiles: acc[t.id].tf, trackedBytes: acc[t.id].tb, totalFiles: acc[t.id].tf, totalBytes: acc[t.id].tb })),
+            recentFiles: recList.slice(0, 30),
+          };
+        };
+
+        const renderAgePanelHtml = () => {
+          const rec = resolveRecencyData();
+          const incIgn = state.showIgnored;
+          const tiers = (rec.tiers || []).filter((t) => t && (t.id !== "undated" || Number(incIgn ? t.totalFiles : t.trackedFiles) > 0));
+          const totFiles = tiers.reduce((a, t) => a + Math.max(0, Number(incIgn ? t.totalFiles : t.trackedFiles) || 0), 0);
+          const totBytes = tiers.reduce((a, t) => a + Math.max(0, Number(incIgn ? t.totalBytes : t.trackedBytes) || 0), 0);
+          const denom = Math.max(1, totFiles);
+          const barsHtml = tiers.map((t) => {
+            const cnt = Math.max(0, Number(incIgn ? t.totalFiles : t.trackedFiles) || 0);
+            const sz = Math.max(0, Number(incIgn ? t.totalBytes : t.trackedBytes) || 0);
+            const pct = (cnt / denom) * 100;
+            return `<div class="age-bar-row age-tier-${esc(t.id)}" data-age-tier="${esc(t.id)}"><span class="age-bar-label">${esc(t.label || t.id)}</span><span class="age-bar-count">${fmtNum(cnt)}</span><div class="age-bar-track"><span class="age-bar-fill" style="width:${clamp(pct, 0, 100).toFixed(2)}%"></span></div><span class="age-bar-pct">${pct.toFixed(1)}%</span><span class="age-bar-size">${fmtBytes(sz)}</span></div>`;
+          }).join("");
+          const recent = Array.isArray(rec.recentFiles) ? rec.recentFiles : [];
+          const recentHtml = recent.length
+            ? recent.map((rf) => `<button type="button" class="recent-file-row age-tier-${esc(rf.tier || "older")}" data-age-tier="${esc(rf.tier || "older")}" data-preview-path="${esc(rf.path)}" data-open-path="${esc(rf.path)}"><span class="recent-file-path"><span class="recent-file-name">${esc(rf.name || rf.path)}</span>${rf.dir ? `<span class="recent-file-dir">${esc(rf.dir)}/</span>` : ""}</span><span class="recent-file-age">${esc(fmtRelativeAge(rf.ageSec))}</span><span class="recent-file-size">${fmtBytes(rf.bytes)}</span></button>`).join("")
+            : '<div style="font-size:12px;color:var(--text-muted);padding:6px 0">No dated files recorded in snapshot.</div>';
+          return `<div class="age-panel-head"><h3 class="age-panel-title">File Age Freshness (6-Tier OKLCH)</h3><span class="age-panel-meta">${incIgn ? "Tracked + Ignored" : "Tracked Only"} &middot; ${fmtNum(totFiles)} file${pl(totFiles)} &middot; ${fmtBytes(totBytes)}</span></div><div class="age-bars">${barsHtml}</div><div class="recent-files-head"><span>Recently Modified Files</span><span>${fmtNum(recent.length)} shown</span></div><div class="recent-files-list">${recentHtml}</div>`;
+        };
+
+        const syncPopToolbar = () => {
+          if (popSectionEl && typeof popSectionEl.querySelectorAll === "function") {
+            popSectionEl.querySelectorAll("[data-pop-measure]").forEach((b) => {
+              const on = b.getAttribute("data-pop-measure") === state.measure;
+              b.classList.toggle("is-active", on);
+              b.setAttribute("aria-pressed", String(on));
+            });
+            popSectionEl.querySelectorAll("[data-band1-lens]").forEach((b) => {
+              const on = b.getAttribute("data-band1-lens") === state.band1Lens;
+              b.classList.toggle("is-active", on);
+              b.setAttribute("aria-selected", String(on));
+            });
+          }
+          if (ignCheckEl) ignCheckEl.checked = state.showIgnored;
+          if (paneSummary) paneSummary.hidden = state.band1Lens !== "summary";
+          if (paneTreemap) paneTreemap.hidden = state.band1Lens !== "treemap";
+          if (paneAge) paneAge.hidden = state.band1Lens !== "age";
+        };
+
+        const refreshPopViews = (transition) => {
+          syncPopToolbar();
+          if (totalsHost) totalsHost.innerHTML = renderPopTotalsHtml();
+          if (detailsHost) detailsHost.innerHTML = renderPopDetailsHtml();
+          if (legendRailEl) legendRailEl.innerHTML = renderPopLegendHtml(true);
+          if (fullLegendEl) fullLegendEl.innerHTML = renderPopLegendHtml(false);
+          renderTreemapCrumbBar();
+          if (agePanelEl) agePanelEl.innerHTML = renderAgePanelHtml();
+          syncFamilyHoverDom();
+          if (state.band1Lens === "summary") paintPlate("treemap_compact", transition || "layout");
+          else if (state.band1Lens === "treemap") paintPlate("treemap_full", transition || "layout");
+        };
+
+        setMeasure = (nextMeasure) => {
+          const m = nextMeasure === "files" || nextMeasure === "loc" ? nextMeasure : "bytes";
+          if (state.measure === m) return;
+          state.measure = m;
+          refreshPopViews("layout");
+        };
+        setShowIgnored = (nextShow) => {
+          const v = !!nextShow;
+          if (state.showIgnored === v) return;
+          state.showIgnored = v;
+          refreshPopViews("layout");
+        };
+        setBand1Lens = (nextLens) => {
+          const l = nextLens === "treemap" || nextLens === "age" ? nextLens : "summary";
+          if (state.band1Lens === l) return;
+          state.band1Lens = l;
+          setHoveredFamily(null);
+          syncPopToolbar();
+          if (l === "summary") paintPlate("treemap_compact", "layout");
+          else if (l === "treemap") { renderTreemapCrumbBar(); paintPlate("treemap_full", "layout"); }
+          else if (l === "age" && agePanelEl) agePanelEl.innerHTML = renderAgePanelHtml();
+        };
+        setTreemapPath = (nextPath) => {
+          const clean = String(nextPath || "").trim().replace(/^\/+|\/+$/g, "");
+          const node = resolveDirNode(clean);
+          const resolved = node && typeof node.path === "string" ? node.path.replace(/^\/+|\/+$/g, "") : "";
+          state.treemapPath = resolved;
+          renderTreemapCrumbBar();
+          if (state.band1Lens === "treemap") paintPlate("treemap_full", "layout");
+        };
+        setDetailsOpen = (nextOpen) => {
+          state.detailsOpen = !!nextOpen;
+          if (detailsHost) { detailsHost.innerHTML = renderPopDetailsHtml(); syncFamilyHoverDom(); }
+        };
+
+        if (popSectionEl) {
+          addListener(popSectionEl, "click", (ev) => {
+            if (!ev.target || typeof ev.target.closest !== "function") return;
+            const mBtn = ev.target.closest("[data-pop-measure]");
+            if (mBtn) return setMeasure(mBtn.getAttribute("data-pop-measure"));
+            const lBtn = ev.target.closest("[data-band1-lens]");
+            if (lBtn) return setBand1Lens(lBtn.getAttribute("data-band1-lens"));
+            if (ev.target.closest("#ft-details-toggle")) return setDetailsOpen(!state.detailsOpen);
+            const fBtn = ev.target.closest("[data-ft-family-toggle]") || ev.target.closest(".ft-family-row");
+            if (fBtn) {
+              const fid = fBtn.getAttribute("data-ft-family-toggle") || fBtn.getAttribute("data-ft-bucket") || fBtn.getAttribute("data-family");
+              if (fid) {
+                if (state.expandedFamilies.has(fid)) state.expandedFamilies.delete(fid);
+                else state.expandedFamilies.add(fid);
+                if (detailsHost) { detailsHost.innerHTML = renderPopDetailsHtml(); syncFamilyHoverDom(); }
+              }
+              return;
+            }
+            const moreBtn = ev.target.closest("[data-ft-more]");
+            if (moreBtn) {
+              const mk = moreBtn.getAttribute("data-ft-more");
+              if (mk) {
+                state.expandedMore.add(mk);
+                if (detailsHost) { detailsHost.innerHTML = renderPopDetailsHtml(); syncFamilyHoverDom(); }
+              }
+              return;
+            }
+            if (ev.target.closest("#treemap-parent-btn")) {
+              const cur = state.treemapPath || "";
+              const parent = cur.includes("/") ? cur.slice(0, cur.lastIndexOf("/")) : "";
+              return setTreemapPath(parent);
+            }
+            const cBtn = ev.target.closest("[data-treemap-crumb]");
+            if (cBtn && !cBtn.disabled) return setTreemapPath(cBtn.getAttribute("data-treemap-crumb") || "");
+          });
+          if (ignCheckEl) addListener(ignCheckEl, "change", () => setShowIgnored(!!ignCheckEl.checked));
+
+          let activeFamTrig = null;
+          addListener(popSectionEl, "mouseover", (ev) => {
+            if (!ev.target || typeof ev.target.closest !== "function") return;
+            const trig = ev.target.closest(".pop-seg[data-family], .ft-legend-item[data-family], .ft-family-row[data-family]");
+            if (!trig || trig === activeFamTrig) return;
+            const fid = trig.getAttribute("data-family");
+            if (!fid || fid === "other" || fid === "__other__") return;
+            activeFamTrig = trig;
+            setHoveredFamily(fid);
+            const tip = buildFamilyTooltip(fid, trig.getAttribute("data-pop-scope") || activeScope());
+            if (tip) {
+              const prefSide = trig.closest && trig.closest(".pop-legend-rail") ? "left" : null;
+              showHover({ id: `popfam:${fid}:${trig.getAttribute("data-pop-scope") || activeScope()}`, tooltipSpec: tip.spec, file: tip.file }, popSectionEl, "band-overview", { x: ev.clientX || 0, y: ev.clientY || 0 }, false, prefSide);
+            }
+          });
+          addListener(popSectionEl, "mouseout", (ev) => {
+            if (!activeFamTrig) return;
+            const rel = ev.relatedTarget;
+            if (rel && typeof activeFamTrig.contains === "function" && activeFamTrig.contains(rel)) return;
+            activeFamTrig = null;
+            if (rel && hoverPanel && typeof hoverPanel.contains === "function" && hoverPanel.contains(rel)) return;
+            if (rel && typeof rel.closest === "function" && rel.closest(".pop-seg[data-family], .ft-legend-item[data-family], .ft-family-row[data-family]")) return;
+            setHoveredFamily(null);
+            if (dockCtrl) dockCtrl.scheduleHide(180);
+          });
+        }
+
+        bindPlateCanvas(
+          "treemap_compact",
+          $("canvas-treemap-compact"),
+          () => dossier,
+          () => ({ measure: state.measure, showIgnored: state.showIgnored, treemapPath: "", selectedPackageId: state.selectedPackageId }),
+          {
+            fallbackHeight: 220,
+            isVisible: () => state.band1Lens === "summary",
+            onHoverChange: (hit) => setHoveredFamily(hit && !hit.isRest && hit.family ? hit.family : null, { skipPlate: "treemap_compact" }),
+            onClick: (hit) => {
+              if (!hit) return;
+              if (hit.isDir) { setTreemapPath(hit.path || ""); setBand1Lens("treemap"); return; }
+              if (hit.isRest && hit.parentPath != null) { setTreemapPath(hit.parentPath); setBand1Lens("treemap"); return; }
+              const f = resolveHitFile(hit);
+              if (f) openReader(f.path, 1);
+            },
+          }
         );
-      };
-      const applyPointer = (clientX, clientY) => {
-        const rect = canvasEl.getBoundingClientRect(), ptr = { x: clientX, y: clientY };
-        const hit = renderer.hitTest(clientX - rect.left, clientY - rect.top, getState()), changed = hitKey(hoverHit) !== hitKey(hit);
-        hoverHit = hit;
-        canvasEl.style.cursor = hit ? "pointer" : resolveDefaultCursor();
-        if (changed) { if (h.onHoverChange) h.onHoverChange(hit); paint("hover"); }
-        if (hit) showHover(hit, canvasEl, plateId, ptr, false); else if (dockCtrl) dockCtrl.scheduleHide(220);
-      };
-      addListener(canvasEl, "mousemove", (ev) => {
-        if (h.isDragging && h.isDragging()) return;
-        lastPtr = { x: ev.clientX, y: ev.clientY };
-        if (dockCtrl && dockCtrl.shouldFreeze(lastPtr, () => applyPointer(lastPtr.x, lastPtr.y))) return;
-        applyPointer(ev.clientX, ev.clientY);
-      });
-      addListener(canvasEl, "mouseleave", () => {
-        canvasEl.style.cursor = resolveDefaultCursor();
-        if (hoverHit) { hoverHit = null; if (h.onHoverChange) h.onHoverChange(null); paint("hover"); }
-        if (dockCtrl) dockCtrl.scheduleHide(160);
-      });
-      addListener(canvasEl, "click", (ev) => {
-        if (h.suppressClick && h.suppressClick()) return;
-        const rect = canvasEl.getBoundingClientRect(), hit = renderer.hitTest(ev.clientX - rect.left, ev.clientY - rect.top, getState());
-        if (!hit) return;
-        renderer.onClick(hit, getState());
-        if (h.onClick) h.onClick(hit, { x: ev.clientX, y: ev.clientY });
-      });
-      const entry = { plateId, paint, renderer };
-      mountedPlates.set(plateId, entry);
-      if (typeof renderer.dispose === "function") cleanups.push(() => renderer.dispose());
-      return entry;
+
+        bindPlateCanvas(
+          "treemap_full",
+          $("canvas-treemap-full"),
+          () => dossier,
+          () => ({ measure: state.measure, showIgnored: state.showIgnored, treemapPath: state.treemapPath, selectedPackageId: state.selectedPackageId }),
+          {
+            fallbackHeight: 460,
+            isVisible: () => state.band1Lens === "treemap",
+            onHoverChange: (hit) => setHoveredFamily(hit && !hit.isRest && hit.family ? hit.family : null, { skipPlate: "treemap_full" }),
+            onClick: (hit) => {
+              if (!hit) return;
+              if (hit.isDir) {
+                const target = String(hit.path || "").replace(/^\/+|\/+$/g, "");
+                if (target !== state.treemapPath) setTreemapPath(target);
+                return;
+              }
+              const f = resolveHitFile(hit);
+              if (f) openReader(f.path, 1);
+            },
+          }
+        );
+
+        refreshPopViews("none");
+      }
     }
-    const paintPlate = (id, tr) => { const p = mountedPlates.get(id); if (p) p.paint(tr || "none"); };
 
     // ── Band 2: System-Boundary Blueprint + Flush Package Hover-Strip ───────
     const archEl = $("band-architecture");
@@ -1242,10 +1900,10 @@
       });
     }
 
-    // ── Band 6: Evolution CodeRiver + Lazy Folded-Paper Docs Contact Strip ──
+    // ── Band 6: Evolution CodeRiver ─────────────────────────────────────────
     const evolutionEl = $("band-evolution");
-    let riverCanvas = null, riverPainter = null, riverReadout = null, lastRiverRes = null, lastRiverSeries = [], docsStripEl = null;
-    let docsExpanded = false, docThumbObserver = null, lastRiverPtr = { x: 0, y: 0 };
+    let riverCanvas = null, riverPainter = null, riverReadout = null, lastRiverRes = null, lastRiverSeries = [];
+    let lastRiverPtr = { x: 0, y: 0 };
 
     function activeRiverConfig() {
       const gh = dossier.gitHistory || {}, riv = gh.river || {};
@@ -1306,6 +1964,73 @@
         overlays: milestones.length ? { milestones } : null,
       }));
     }
+
+    if (evolutionEl) {
+      const gh = dossier.gitHistory || {};
+      const hasDelta = !!(gh.river && Array.isArray(gh.river.deltaSeries) && gh.river.deltaSeries.length > 0);
+      const metricRowHtml = `<div class="river-metric-row">${RIVER_METRICS.map((mt) => `<button type="button" class="dossier-pill${state.riverMetric === mt.id ? " is-active" : ""}${mt.id === "churn" && !hasDelta ? " is-off" : ""}" data-river-metric="${mt.id}"${mt.id === "churn" && !hasDelta ? " disabled" : ""}>${esc(mt.label)}</button>`).join("")}</div>`;
+      const commitsTotal = Number(gh.totalCommits) || 0;
+      const authorsTotal = Array.isArray(gh.authors) ? gh.authors.length : (Number(kpis.authors) || 0);
+      evolutionEl.innerHTML = `<div class="band-head"><div><div class="band-kicker">06 · Temporal Evolution &amp; Commit Cadence</div><h2 class="band-title" id="h-evolution">Commit Cadence &amp; Subsystem Evolution</h2><p class="band-sub">Subsystem activity streamgraph across git history, comparing cumulative net LOC against per-bucket commit churn with milestone markers.</p></div><div class="band-controls"><span class="prov-tag is-measured"><span class="prov-dot"></span>${fmtNum(commitsTotal)} commit${pl(commitsTotal)} · ${fmtNum(authorsTotal)} author${pl(authorsTotal)}</span></div></div><div class="dossier-plate"><div class="plate-toolbar"><div class="plate-toolbar-group"><div class="river-mode-row">${RIVER_MODES.map((m) => `<button type="button" class="dossier-pill${state.riverMode === m ? " is-active" : ""}" data-river-mode="${m}">${esc(m[0].toUpperCase() + m.slice(1))}</button>`).join("")}</div>${metricRowHtml}</div><span style="font-size:11.5px;color:var(--text-muted)">${fmtNum(commitsTotal)} commit${pl(commitsTotal)} · ${esc(gh.bucketUnit || "bucket")} buckets</span></div><div class="dossier-stage stage-river"><canvas id="canvas-river"></canvas></div><div class="river-hover-readout" id="river-hover-readout"></div></div>`;
+      riverCanvas = $("canvas-river"); riverReadout = $("river-hover-readout");
+      riverPainter = riverCanvas ? createStagePainter(riverCanvas) : null;
+      updateRiverReadout(null);
+      addListener(evolutionEl, "click", (ev) => {
+        const modeBtn = ev.target && ev.target.closest && ev.target.closest("[data-river-mode]");
+        if (modeBtn) {
+          state.riverMode = modeBtn.getAttribute("data-river-mode");
+          evolutionEl.querySelectorAll("[data-river-mode]").forEach((x) => x.classList.toggle("is-active", x === modeBtn));
+          return paintRiver("layout");
+        }
+        const metricBtn = ev.target && ev.target.closest && ev.target.closest("[data-river-metric]");
+        if (metricBtn && !metricBtn.disabled) {
+          state.riverMetric = metricBtn.getAttribute("data-river-metric");
+          evolutionEl.querySelectorAll("[data-river-metric]").forEach((x) => x.classList.toggle("is-active", x === metricBtn));
+          updateRiverReadout(null);
+          return paintRiver("layout");
+        }
+      });
+      if (riverCanvas) {
+        const applyRiverPointer = (clientX, clientY) => {
+          if (!lastRiverRes) return;
+          const rect = riverCanvas.getBoundingClientRect(), hit = lastRiverRes.hitTest(clientX - rect.left, clientY - rect.top), nb = hit ? hit.bucketIdx : null, ns = hit ? hit.seriesIdx : null;
+          riverCanvas.style.cursor = hit && hit.seriesIdx != null ? "pointer" : "default";
+          if (nb !== state.riverHoverBucket || ns !== state.riverHoverSeries) { state.riverHoverBucket = nb; state.riverHoverSeries = ns; updateRiverReadout(hit); paintRiver("hover"); }
+          if (hit) showHover(hit, riverCanvas, "code_river", { x: clientX, y: clientY }, false); else if (dockCtrl) dockCtrl.scheduleHide(180);
+        };
+        addListener(riverCanvas, "mousemove", (ev) => {
+          if (!lastRiverRes) return;
+          lastRiverPtr = { x: ev.clientX, y: ev.clientY };
+          if (dockCtrl && dockCtrl.shouldFreeze(lastRiverPtr, () => applyRiverPointer(lastRiverPtr.x, lastRiverPtr.y))) return;
+          applyRiverPointer(ev.clientX, ev.clientY);
+        });
+        addListener(riverCanvas, "click", (ev) => {
+          if (!lastRiverRes) return;
+          const rect = riverCanvas.getBoundingClientRect(), hit = lastRiverRes.hitTest(ev.clientX - rect.left, ev.clientY - rect.top);
+          if (hit && hit.seriesIdx != null && lastRiverSeries[hit.seriesIdx]) {
+            const sid = lastRiverSeries[hit.seriesIdx].id;
+            state.riverSoloId = state.riverSoloId === sid ? null : sid;
+            updateRiverReadout(hit);
+            paintRiver("layout");
+          } else if (state.riverSoloId != null) {
+            state.riverSoloId = null;
+            updateRiverReadout(hit);
+            paintRiver("layout");
+          }
+        });
+        addListener(riverCanvas, "mouseleave", () => {
+          riverCanvas.style.cursor = "default";
+          state.riverHoverBucket = null; state.riverHoverSeries = null; updateRiverReadout(null); paintRiver("hover");
+          if (dockCtrl) dockCtrl.scheduleHide(160);
+        });
+      }
+    }
+
+    // ── Band 7: Authoritative README, Folded-Paper Docs Strip & Collections ─
+    let disposed = false;
+    const docsBandEl = $("band-docs");
+    let docsStripEl = null, docsExpanded = false, docThumbObserver = null, readmeTocObserver = null, readmeRendered = false;
+    let renderReadmeBodyIfReady = () => {};
 
     function buildFallbackDocDisplayList(f, d) {
       const realLines = Math.max(1, displayLines(f) || displayLines(d));
@@ -1379,9 +2104,40 @@
       toObserve.forEach((cv) => docThumbObserver.observe(cv));
     }
     cleanups.push(() => { if (docThumbObserver) { docThumbObserver.disconnect(); docThumbObserver = null; } });
+    cleanups.push(() => { if (readmeTocObserver) { readmeTocObserver.disconnect(); readmeTocObserver = null; } });
 
-    if (evolutionEl) {
-      const gh = dossier.gitHistory || {}, footerOk = docsCatalog.filter((d) => d.hasGuidelinesFooter).length, staleCount = docsCatalog.reduce((a, d) => a + ((d.staleFindings && d.staleFindings.length) || 0), 0);
+    function renderCollectionsHtml(cols) {
+      if (!cols || typeof cols !== "object") return "";
+      const cards = [];
+      const ss = cols.softschema;
+      if (ss && Number(ss.count) > 0) {
+        const contracts = Array.isArray(ss.contracts) ? ss.contracts : [];
+        const listHtml = contracts.slice(0, 8).map((c) => {
+          const cFiles = Array.isArray(c.files) ? c.files : [];
+          const pills = cFiles.slice(0, 6).map((fp) => `<button type="button" class="file-link" data-preview-path="${esc(fp)}" data-open-path="${esc(fp)}" title="${esc(fp)}">${esc(String(fp).split("/").pop() || fp)}</button>`).join("")
+            + (cFiles.length > 6 ? `<span style="font-size:11px;color:var(--text-muted);align-self:center">+${cFiles.length - 6} more</span>` : "");
+          return `<li class="domain-list-item" style="flex-direction:column;gap:5px"><div style="display:flex;justify-content:space-between;gap:8px;width:100%"><strong style="color:var(--text)">${esc(c.id || "contract")}</strong><span>${fmtNum(c.count)} doc${pl(c.count)}</span></div>${pills ? `<div class="domain-chip-row">${pills}</div>` : ""}</li>`;
+        }).join("");
+        cards.push(`<article class="domain-card is-softschema"><div class="domain-card-head"><div><div class="domain-card-kicker">SoftSchema Collections</div><h3 class="domain-card-title">${fmtNum(ss.count)} Structured Document${pl(ss.count)}</h3></div><span class="prov-tag is-measured"><span class="prov-dot"></span>${fmtNum(contracts.length)} contract${pl(contracts.length)}</span></div><ul class="domain-list">${listHtml}</ul></article>`);
+      }
+      const lean = cols.lean;
+      if (lean && Number(lean.files) > 0) {
+        const sorries = Number(lean.sorries) || 0;
+        cards.push(`<article class="domain-card is-lean"><div class="domain-card-head"><div><div class="domain-card-kicker">Lean 4 Proof Telemetry</div><h3 class="domain-card-title">Formal Verification</h3></div><span class="sem-chip ${sorries > 0 ? "tone-warn" : "tone-ok"}">${sorries > 0 ? `${fmtNum(sorries)} sorr${sorries === 1 ? "y" : "ies"}` : "0 sorries"}</span></div><div class="domain-card-stats"><div class="domain-stat"><span class="domain-stat-val is-lean">${fmtNum(lean.files)}</span><span class="domain-stat-lbl">.lean Files</span></div><div class="domain-stat"><span class="domain-stat-val">${fmtNum(lean.loc)}</span><span class="domain-stat-lbl">LOC</span></div><div class="domain-stat"><span class="domain-stat-val">${fmtNum(lean.declarations)}</span><span class="domain-stat-lbl">Declarations</span></div><div class="domain-stat"><span class="domain-stat-val ${sorries > 0 ? "is-warn" : "is-ok"}">${fmtNum(sorries)}</span><span class="domain-stat-lbl">Sorries</span></div><div class="domain-stat"><span class="domain-stat-val">${fmtNum(lean.axioms)}</span><span class="domain-stat-lbl">Axioms</span></div></div></article>`);
+      }
+      const ag = cols.agents;
+      if (ag && Number(ag.files) > 0) {
+        const dirs = Array.isArray(ag.dirs) ? ag.dirs : [];
+        const rowsHtml = dirs.map((d) => `<li class="domain-list-item"><code>${esc(d.name)}/</code><span>${fmtNum(d.files)} file${pl(d.files)} &middot; <span style="color:var(--mb-size-ink)">${fmtBytes(d.bytes)}</span></span></li>`).join("");
+        cards.push(`<article class="domain-card"><div class="domain-card-head"><div><div class="domain-card-kicker">Agent &amp; Workflow Tooling</div><h3 class="domain-card-title">${fmtNum(ag.files)} Tooling File${pl(ag.files)}</h3></div><span style="font-size:12px;color:var(--mb-size-ink);font-weight:600">${fmtBytes(ag.bytes)}</span></div><p class="domain-card-sub">Detected assistant, skill, and issue-tracking directories.</p><ul class="domain-list">${rowsHtml}</ul></article>`);
+      }
+      if (!cards.length) return "";
+      return `<div class="domain-collections" id="domain-collections">${cards.join("")}</div>`;
+    }
+
+    if (docsBandEl) {
+      const footerOk = docsCatalog.filter((d) => d.hasGuidelinesFooter).length;
+      const staleCount = docsCatalog.reduce((a, d) => a + ((d.staleFindings && d.staleFindings.length) || 0), 0);
       const rankedDocs = docsCatalog.map((d) => ({ d, prom: (Number(d.inLinks) || 0) * 40 + displayLines(d) })).sort((a, b) => b.prom - a.prom || String(a.d.path).localeCompare(String(b.d.path)));
       const minP = rankedDocs.length ? rankedDocs[rankedDocs.length - 1].prom : 0, maxP = rankedDocs.length ? rankedDocs[0].prom : 1;
       const renderDocCardsHtml = () => {
@@ -1399,69 +2155,116 @@
         return cardsHtml + moreBtn;
       };
 
-      const hasDelta = !!(gh.river && Array.isArray(gh.river.deltaSeries) && gh.river.deltaSeries.length > 0);
-      const metricRowHtml = `<div class="river-metric-row">${RIVER_METRICS.map((mt) => `<button type="button" class="dossier-pill${state.riverMetric === mt.id ? " is-active" : ""}${mt.id === "churn" && !hasDelta ? " is-off" : ""}" data-river-metric="${mt.id}"${mt.id === "churn" && !hasDelta ? " disabled" : ""}>${esc(mt.label)}</button>`).join("")}</div>`;
-      const commitsTotal = Number(gh.totalCommits) || 0;
-      evolutionEl.innerHTML = `<div class="band-head"><div><div class="band-kicker">06 · Temporal Evolution &amp; Living Documentation</div><h2 class="band-title" id="h-evolution">Commit Cadence &amp; Visual Docs Contact Strip</h2><p class="band-sub">Subsystem activity streamgraph across git history, paired with folded-paper VizDoc thumbnails scaled by incoming link prominence and length.</p></div><div class="band-controls"><span class="prov-tag is-measured"><span class="prov-dot"></span>${fmtNum(commitsTotal)} commit${pl(commitsTotal)} · ${docsCatalog.length} doc${pl(docsCatalog.length)}</span></div></div><div class="dossier-plate"><div class="plate-toolbar"><div class="plate-toolbar-group"><div class="river-mode-row">${RIVER_MODES.map((m) => `<button type="button" class="dossier-pill${state.riverMode === m ? " is-active" : ""}" data-river-mode="${m}">${esc(m[0].toUpperCase() + m.slice(1))}</button>`).join("")}</div>${metricRowHtml}</div><span style="font-size:11.5px;color:var(--text-muted)">${fmtNum(commitsTotal)} commit${pl(commitsTotal)} · ${esc(gh.bucketUnit || "bucket")} buckets</span></div><div class="dossier-stage stage-river"><canvas id="canvas-river"></canvas></div><div class="river-hover-readout" id="river-hover-readout"></div></div><div class="docs-contact-head"><h3>Folded-Paper Documentation Contact Strip (${docsCatalog.length})</h3><div class="band-controls"><span class="prov-tag is-measured"><span class="prov-dot"></span>${footerOk}/${docsCatalog.length} guidelines footer</span><span class="sem-chip ${staleCount > 0 ? "tone-warn" : "tone-ok"}">${staleCount > 0 ? `${staleCount} stale finding${pl(staleCount)}` : "0 stale findings"}</span></div></div><div class="docs-contact-strip" id="docs-contact-strip">${renderDocCardsHtml()}</div>`;
-      riverCanvas = $("canvas-river"); riverReadout = $("river-hover-readout"); docsStripEl = $("docs-contact-strip");
-      riverPainter = riverCanvas ? createStagePainter(riverCanvas) : null;
-      updateRiverReadout(null);
-      addListener(evolutionEl, "click", (ev) => {
-        const modeBtn = ev.target && ev.target.closest && ev.target.closest("[data-river-mode]");
-        if (modeBtn) {
-          state.riverMode = modeBtn.getAttribute("data-river-mode");
-          evolutionEl.querySelectorAll("[data-river-mode]").forEach((x) => x.classList.toggle("is-active", x === modeBtn));
-          return paintRiver("layout");
+      const readme = dossier.readme && typeof dossier.readme === "object" && dossier.readme.path ? dossier.readme : null;
+      const readmeHeadings = readme && Array.isArray(readme.headings)
+        ? readme.headings.filter((h) => h && h.text && (Number(h.level) || 1) <= 3)
+        : [];
+      const readmeTocHtml = readmeHeadings.length
+        ? `<aside class="readme-toc-rail" id="readme-toc-rail" aria-label="README table of contents"><div class="readme-toc-title">On This Page</div><ol class="readme-toc-list">${readmeHeadings.map((h, idx) => {
+            const lv = clamp(Math.round(Number(h.level) || 1), 1, 3);
+            const ln = Math.max(1, Math.round(Number(h.line) || (idx + 1)));
+            const hid = `readme-h-${ln}`;
+            return `<li class="readme-toc-item level-${lv}"><a class="readme-toc-link${idx === 0 ? " is-active" : ""}" href="#${hid}" data-readme-target="${hid}" data-level="${lv}" title="${esc(h.text)}">${esc(h.text)}</a></li>`;
+          }).join("")}</ol></aside>`
+        : "";
+      const readmePanelHtml = readme
+        ? `<div class="readme-panel${state.readmeExpanded ? "" : " is-collapsed"}" id="readme-panel"><div class="readme-panel-head"><button type="button" class="readme-toggle" id="readme-toggle-btn" aria-expanded="${state.readmeExpanded}" aria-controls="readme-layout"><span class="readme-chevron" aria-hidden="true">▸</span><span>${esc(readme.name || readme.path)}</span></button><span class="readme-meta"><span>${fmtNum(readme.wordCount || 0)} word${pl(readme.wordCount || 0)}</span><span>&middot;</span><span>${fmtNum(readme.physicalLoc || 0)} line${pl(readme.physicalLoc || 0)}</span></span><div class="readme-actions"><button type="button" class="readme-action-btn" id="readme-open-reader-btn" data-open-path="${esc(readme.path)}">Open in Reader</button><button type="button" class="readme-action-btn" id="readme-print-btn">Print</button></div></div><div class="readme-layout" id="readme-layout"${state.readmeExpanded ? "" : " hidden"}><article class="readme-body" id="readme-body"><div style="font-family:var(--font-sans);font-size:12.5px;color:var(--text-muted)">Loading ${esc(readme.name || readme.path)}…</div></article>${readmeTocHtml}</div></div>`
+        : "";
+      const collectionsHtml = renderCollectionsHtml(dossier.collections);
+
+      docsBandEl.innerHTML = `<div class="band-head"><div><div class="band-kicker">07 · Authoritative README, Living Docs &amp; Domain Collections</div><h2 class="band-title" id="h-docs">Documentation, README &amp; Collections</h2><p class="band-sub">Rendered root README with sticky right-rail outline, folded-paper VizDoc documentation thumbnails, and conditional domain collection telemetry.</p></div><div class="band-controls"><span class="prov-tag is-measured"><span class="prov-dot"></span>${docsCatalog.length} doc${pl(docsCatalog.length)} · ${footerOk}/${docsCatalog.length} guidelines footer</span><span class="sem-chip ${staleCount > 0 ? "tone-warn" : "tone-ok"}">${staleCount > 0 ? `${staleCount} stale finding${pl(staleCount)}` : "0 stale findings"}</span></div></div>${readmePanelHtml}<div class="docs-contact-head"><h3>Folded-Paper Documentation Contact Strip (${docsCatalog.length})</h3><div class="band-controls"><span class="prov-tag is-measured"><span class="prov-dot"></span>${footerOk}/${docsCatalog.length} guidelines footer</span><span class="sem-chip ${staleCount > 0 ? "tone-warn" : "tone-ok"}">${staleCount > 0 ? `${staleCount} stale finding${pl(staleCount)}` : "0 stale findings"}</span></div></div><div class="docs-contact-strip" id="docs-contact-strip">${renderDocCardsHtml()}</div>${collectionsHtml}`;
+
+      docsStripEl = $("docs-contact-strip");
+      const readmePanelEl = $("readme-panel"), readmeToggleBtn = $("readme-toggle-btn");
+      const readmeLayoutEl = $("readme-layout"), readmeBodyEl = $("readme-body"), readmeTocEl = $("readme-toc-rail");
+
+      const setActiveReadmeToc = (hid) => {
+        if (!readmeTocEl || typeof readmeTocEl.querySelectorAll !== "function") return;
+        readmeTocEl.querySelectorAll(".readme-toc-link").forEach((a) => {
+          a.classList.toggle("is-active", a.getAttribute("data-readme-target") === hid);
+        });
+      };
+
+      const paintReadmeText = (txt) => {
+        if (!readmeBodyEl || disposed) return;
+        readmeRendered = true;
+        if (txt == null) {
+          readmeBodyEl.innerHTML = `<p style="font-family:var(--font-sans);font-size:13px;color:var(--text-muted)">Content not embedded for ${esc(readme.path)}. Use <strong>Open in Reader</strong> to inspect.</p>`;
+          return;
         }
-        const metricBtn = ev.target && ev.target.closest && ev.target.closest("[data-river-metric]");
-        if (metricBtn && !metricBtn.disabled) {
-          state.riverMetric = metricBtn.getAttribute("data-river-metric");
-          evolutionEl.querySelectorAll("[data-river-metric]").forEach((x) => x.classList.toggle("is-active", x === metricBtn));
-          updateRiverReadout(null);
-          return paintRiver("layout");
+        readmeBodyEl.innerHTML = renderMarkdownHtml(txt, { headingIdPrefix: "readme-h-", hideLineTags: true, unwrap: true });
+        if (typeof IntersectionObserver === "function" && readmeTocEl && typeof readmeBodyEl.querySelectorAll === "function") {
+          if (readmeTocObserver) { readmeTocObserver.disconnect(); readmeTocObserver = null; }
+          const hNodes = Array.from(readmeBodyEl.querySelectorAll("h1[id], h2[id], h3[id]"));
+          if (hNodes.length) {
+            readmeTocObserver = new IntersectionObserver((entries) => {
+              for (const en of entries) {
+                if (en.isIntersecting && en.target && en.target.id) {
+                  setActiveReadmeToc(en.target.id);
+                  break;
+                }
+              }
+            }, { rootMargin: "-14% 0px -74% 0px", threshold: [0, 0.5] });
+            hNodes.forEach((n) => readmeTocObserver.observe(n));
+          }
         }
-        if (ev.target && ev.target.closest && ev.target.closest("#docs-show-all-btn")) {
+      };
+
+      if (readme && readmeBodyEl) {
+        renderReadmeBodyIfReady = () => {
+          if (readmeRendered || !contentLoader) return;
+          const cached = contentLoader.getCached(readme.path);
+          if (cached != null) paintReadmeText(cached);
+        };
+        const cachedNow = contentLoader ? contentLoader.getCached(readme.path) : null;
+        if (cachedNow != null) {
+          paintReadmeText(cachedNow);
+        } else if (contentLoader && typeof contentLoader.getText === "function") {
+          contentLoader.getText(readme.path).then((txt) => {
+            if (!disposed && !readmeRendered) paintReadmeText(txt);
+          });
+        }
+      }
+
+      addListener(docsBandEl, "click", (ev) => {
+        if (!ev.target || typeof ev.target.closest !== "function") return;
+        if (ev.target.closest("#docs-show-all-btn")) {
           docsExpanded = true;
           if (docsStripEl) {
             docsStripEl.innerHTML = renderDocCardsHtml();
             observeOrPaintDocThumbs(false);
           }
+          return;
+        }
+        if (ev.target.closest("#readme-toggle-btn")) {
+          state.readmeExpanded = !state.readmeExpanded;
+          if (readmePanelEl) readmePanelEl.classList.toggle("is-collapsed", !state.readmeExpanded);
+          if (readmeToggleBtn) readmeToggleBtn.setAttribute("aria-expanded", String(state.readmeExpanded));
+          if (readmeLayoutEl) readmeLayoutEl.hidden = !state.readmeExpanded;
+          return;
+        }
+        if (ev.target.closest("#readme-print-btn")) {
+          if (typeof window !== "undefined" && typeof window.print === "function") window.print();
+          return;
+        }
+        const tocLink = ev.target.closest("a[data-readme-target]");
+        if (tocLink) {
+          ev.preventDefault();
+          const hid = tocLink.getAttribute("data-readme-target");
+          if (hid) {
+            setActiveReadmeToc(hid);
+            const tgt = $(hid) || (readmeBodyEl && typeof readmeBodyEl.querySelector === "function" && readmeBodyEl.querySelector(`#${hid}`));
+            if (tgt && typeof tgt.scrollIntoView === "function") tgt.scrollIntoView({ behavior: "smooth", block: "start" });
+          }
+          return;
+        }
+        const mdLink = ev.target.closest("#readme-body a[data-md-link]");
+        if (mdLink && readme) {
+          ev.preventDefault();
+          const resolved = resolveRelativeMdPath(readme.path, mdLink.getAttribute("data-md-link"));
+          if (resolved) openReader(resolved, 1);
         }
       });
-      if (riverCanvas) {
-        const applyRiverPointer = (clientX, clientY) => {
-          if (!lastRiverRes) return;
-          const rect = riverCanvas.getBoundingClientRect(), hit = lastRiverRes.hitTest(clientX - rect.left, clientY - rect.top), nb = hit ? hit.bucketIdx : null, ns = hit ? hit.seriesIdx : null;
-          riverCanvas.style.cursor = hit && hit.seriesIdx != null ? "pointer" : "default";
-          if (nb !== state.riverHoverBucket || ns !== state.riverHoverSeries) { state.riverHoverBucket = nb; state.riverHoverSeries = ns; updateRiverReadout(hit); paintRiver("hover"); }
-          if (hit) showHover(hit, riverCanvas, "code_river", { x: clientX, y: clientY }, false); else if (dockCtrl) dockCtrl.scheduleHide(180);
-        };
-        addListener(riverCanvas, "mousemove", (ev) => {
-          if (!lastRiverRes) return;
-          lastRiverPtr = { x: ev.clientX, y: ev.clientY };
-          if (dockCtrl && dockCtrl.shouldFreeze(lastRiverPtr, () => applyRiverPointer(lastRiverPtr.x, lastRiverPtr.y))) return;
-          applyRiverPointer(ev.clientX, ev.clientY);
-        });
-        addListener(riverCanvas, "click", (ev) => {
-          if (!lastRiverRes) return;
-          const rect = riverCanvas.getBoundingClientRect(), hit = lastRiverRes.hitTest(ev.clientX - rect.left, ev.clientY - rect.top);
-          if (hit && hit.seriesIdx != null && lastRiverSeries[hit.seriesIdx]) {
-            const sid = lastRiverSeries[hit.seriesIdx].id;
-            state.riverSoloId = state.riverSoloId === sid ? null : sid;
-            updateRiverReadout(hit);
-            paintRiver("layout");
-          } else if (state.riverSoloId != null) {
-            state.riverSoloId = null;
-            updateRiverReadout(hit);
-            paintRiver("layout");
-          }
-        });
-        addListener(riverCanvas, "mouseleave", () => {
-          riverCanvas.style.cursor = "default";
-          state.riverHoverBucket = null; state.riverHoverSeries = null; updateRiverReadout(null); paintRiver("hover");
-          if (dockCtrl) dockCtrl.scheduleHide(160);
-        });
-      }
     }
 
     // ── Unified Hover-First DOM Preview Delegator & Click-to-Read ───────────
@@ -1552,7 +2355,7 @@
 
     // ── Lightweight Band Scrollspy for Sticky Top Nav ───────────────────────
     if (typeof IntersectionObserver === "function" && deckEl) {
-      const bandIds = ["band-overview", "band-architecture", "band-complexity", "band-anatomy", "band-dependencies", "band-evolution"];
+      const bandIds = ["band-overview", "band-architecture", "band-complexity", "band-anatomy", "band-dependencies", "band-evolution", "band-docs"];
       const bandEls = bandIds.map((id) => $(id)).filter(Boolean);
       if (bandEls.length) {
         const navObserver = new IntersectionObserver((entries) => {
@@ -1569,11 +2372,10 @@
 
     if (footerEl) {
       const prof = dossier.profile || {};
-      footerEl.innerHTML = `<span>Schema <code>${esc(dossier.schema || "vizz.dossier/1")}</code> · Profile: <strong>${esc(prof.name || prof.id || "generic")}</strong> · Generated ${esc(dossier.generatedAt || "")}</span><span>Hover-first orientation powered by <code>@vizz/web-kit</code> · Press <span class="kbd-hint">⌘K</span> or <span class="kbd-hint">/</span> to jump to any symbol</span>`;
+      footerEl.innerHTML = `<span>Schema <code>${esc(dossier.schema || "vizz.dossier/2")}</code> · Profile: <strong>${esc(prof.name || prof.id || "generic")}</strong> · Generated ${esc(dossier.generatedAt || "")}</span><span>Hover-first orientation powered by <code>@vizz/web-kit</code> · Press <span class="kbd-hint">⌘K</span> or <span class="kbd-hint">/</span> to jump to any symbol</span>`;
     }
 
     // ── Background Content Warming + Global Repaint & Resize Lifecycle ──────
-    let disposed = false;
     if (contentLoader && typeof contentLoader.warmEmbedded === "function") {
       contentLoader.warmEmbedded().then((arch) => {
         if (disposed) return;
@@ -1581,6 +2383,7 @@
           contentWarmEpoch += 1;
           paintPlate("mnemonic_wall", "none");
           observeOrPaintDocThumbs(true);
+          renderReadmeBodyIfReady();
         }
       });
     }
@@ -1588,7 +2391,14 @@
     function repaintAllCanvases(transition, optsRepaint) {
       const ro = optsRepaint || {};
       const attr = isDark() ? "data-col-d" : "data-col-l";
-      if (pageEl) pageEl.querySelectorAll("[data-col-l]").forEach((el) => { el.style.background = el.getAttribute(attr); });
+      const varAttr = isDark() ? "data-var-col-d" : "data-var-col-l";
+      if (pageEl) {
+        pageEl.querySelectorAll("[data-col-l]").forEach((el) => { el.style.background = el.getAttribute(attr); });
+        pageEl.querySelectorAll("[data-var-col-l]").forEach((el) => {
+          const val = el.getAttribute(varAttr);
+          if (val && el.style && typeof el.style.setProperty === "function") el.style.setProperty("--item-color", val);
+        });
+      }
       mountedPlates.forEach((p) => p.paint(transition || "none"));
       paintRiver(transition || "none");
       if (!ro.skipDocThumbs) observeOrPaintDocThumbs(false);
@@ -1610,7 +2420,7 @@
     addListener(window, "resize", scheduleResizeRepaint);
     addListener(window, "scroll", () => {
       const pinned = !!(dockCtrl && dockCtrl.isPinned());
-      if (!pinned && ((dockCtrl && dockCtrl.isVisible()) || state.hoveredPackageId || state.hoveredAnnotationId)) {
+      if (!pinned && ((dockCtrl && dockCtrl.isVisible()) || state.hoveredPackageId || state.hoveredAnnotationId || state.hoveredFamilyId)) {
         snapHideHover();
       }
     }, { passive: true });
@@ -1650,10 +2460,18 @@
       return res;
     };
 
-    return { state, openReader, closeReader, openCmdk, closeCmdk, repaintAllCanvases, setSelectedPackage, setFocusedBay, setReviewLens, getPlateStats, dispose };
+    return {
+      state, openReader, closeReader, openCmdk, closeCmdk, repaintAllCanvases,
+      setSelectedPackage, setFocusedBay, setReviewLens,
+      setMeasure, setShowIgnored, setBand1Lens, setTreemapPath, setDetailsOpen, setHoveredFamily,
+      getPlateStats, dispose,
+    };
   }
 
-  const VizzDossierApp = { esc, safeColor, safeHref, buildSearchIndex, searchDossier, renderMarkdownHtml, renderSourceHtml, computeLiveSccSummary, mount };
+  const VizzDossierApp = {
+    esc, safeColor, safeHref, fmtBytes, fmtRelativeAge,
+    buildSearchIndex, searchDossier, renderMarkdownHtml, renderSourceHtml, computeLiveSccSummary, mount,
+  };
   if (typeof module !== "undefined" && module.exports) module.exports = VizzDossierApp;
   if (typeof window !== "undefined") window.VizzDossierApp = VizzDossierApp;
 })(typeof globalThis !== "undefined" ? globalThis : typeof window !== "undefined" ? window : this);

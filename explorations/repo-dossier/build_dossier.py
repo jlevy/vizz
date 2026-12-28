@@ -79,6 +79,7 @@ def render_dossier_html(
     for local_js in (
         "dossier_plates_arch.js",
         "dossier_plates_code.js",
+        "dossier_plate_treemap.js",
         "dossier_plates.js",
         "dossier_app.js",
     ):
@@ -118,6 +119,7 @@ def render_dossier_html(
   <section class="dossier-band" id="band-anatomy" aria-labelledby="h-anatomy"></section>
   <section class="dossier-band" id="band-dependencies" aria-labelledby="h-dependencies"></section>
   <section class="dossier-band" id="band-evolution" aria-labelledby="h-evolution"></section>
+  <section class="dossier-band band-docs" id="band-docs" aria-labelledby="h-docs"></section>
   <footer class="dossier-footer" id="dossier-footer"></footer>
 </main>
 
