@@ -139,8 +139,10 @@
 
   function normPal(pal) {
     const p = pal && typeof pal === "object" ? pal : {}, d = !!p.isDark;
+    const rawBg = typeof p.bg === "string" ? p.bg.trim() : "";
+    const solidBg = rawBg && rawBg !== "transparent" && rawBg !== "rgba(0, 0, 0, 0)" && rawBg !== "rgba(0,0,0,0)" ? rawBg : (d ? "#11161c" : "#f7f8fa");
     return {
-      isDark: d, bg: p.bg || (d ? "#11161c" : "#f7f8fa"), surface: p.surface || (d ? "#161c24" : "#ffffff"),
+      isDark: d, bg: solidBg, surface: p.surface || (d ? "#161c24" : "#ffffff"),
       surfaceRaised: p.surfaceRaised || (d ? "#1d2530" : "#ffffff"), trayBg: p.bandA || (d ? "#131922" : "#f1f4f8"),
       border: p.border || (d ? "#2d3846" : "#d8dee6"), borderStrong: p.borderStrong || (d ? "#425164" : "#b8c2ce"),
       borderSubtle: p.borderSubtle || (d ? "#232d39" : "#e7ecf2"), text: p.text || (d ? "#e6edf5" : "#1c2430"),
@@ -361,12 +363,20 @@
             } finally { ctx.restore(); }
           }
         }
+        L._stripFile = L.defaultFile; L._stripBlocks = L.defaultBlocks;
         drawMicroLocusStrip(ctx, L, L.defaultFile, L.defaultBlocks, null, pal);
       },
       paintOverlay(ctx, L, hover, rawPal) {
-        if (!L.tracks.length || !hover || !hover.file) return;
-        const pal = normPal(rawPal), hovFile = hover.file, hovSym = hover.type === "symbol" ? hover.symbol : null;
-        const hovBand = L.bandByIdx.get(hovFile.i) || null;
+        if (!L.tracks.length) return;
+        const hovFile = hover && hover.file ? hover.file : null;
+        const isValidHover = !!hovFile && (!hover.type || hover.type === "file" || hover.type === "symbol");
+        const hovBand = isValidHover ? (L.bandByIdx.get(hovFile.i) || null) : null;
+        if (!hovBand) {
+          L._stripFile = L.defaultFile;
+          L._stripBlocks = L.defaultBlocks;
+          return;
+        }
+        const pal = normPal(rawPal), hovSym = hover.type === "symbol" ? hover.symbol : null;
         const inCol = pal.isDark ? "#4fd18e" : "#157a4c", outCol = pal.isDark ? "#f3a74d" : "#c46d12", pierceCol = pal.isDark ? "#f27468" : "#c93b2b";
         if (hovBand) {
           const drawSynteny = (edges, isOut) => {
@@ -493,9 +503,10 @@
 
         const isWide = w >= 860, leftW = isWide ? clamp(Math.round(w * 0.175), 148, 182) : 0, rightW = isWide ? clamp(Math.round(w * 0.215), 184, 224) : 0;
         const leftBox = isWide ? { x: 10, y: 30, w: leftW, h: 174 } : null, rightBox = isWide ? { x: w - rightW - 10, y: 30, w: rightW, h: 192 } : null;
-        const cx = isWide ? (10 + leftW + (w - rightW - 10)) * 0.5 : w * 0.5, cy = 22 + (h - 28) * 0.5;
-        const availRx = isWide ? Math.min(cx - (10 + leftW) - 12, (w - rightW - 10) - cx - 12) : w * 0.5 - 14;
-        const outerR = Math.max(48, Math.min(availRx, (h - 34) * 0.5));
+        const topPad = 32, botPad = 30;
+        const cx = isWide ? (10 + leftW + (w - rightW - 10)) * 0.5 : w * 0.5, cy = topPad + (h - topPad - botPad) * 0.5;
+        const availRx = isWide ? Math.min(cx - (10 + leftW) - 16, (w - rightW - 10) - cx - 16) : w * 0.5 - 18;
+        const outerR = Math.max(40, Math.min(availRx, (h - topPad - botPad) * 0.5));
         const radii = {
           rRoot: outerR * 0.05, rZone: outerR * 0.21, rSub: outerR * 0.38, rLeaf: outerR * 0.51,
           r1In: outerR * 0.535, r1Out: outerR * 0.615, r2In: outerR * 0.630, r2Out: outerR * 0.745,
@@ -543,7 +554,12 @@
       },
       paintBase(ctx, L, rawPal) {
         const pal = normPal(rawPal), mode = pal.isDark ? "dark" : "light", R = L.radii;
-        VC.drawCrispRect(ctx, 0, 0, L.w, L.h, { fillStyle: pal.bg, lineWidth: 0 });
+        ctx.save();
+        try {
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = pal.bg;
+          ctx.fillRect(0, 0, L.w, L.h);
+        } finally { ctx.restore(); }
         if (!L.leaves.length) return drawEmptyNotice(ctx, L.w, L.h, pal, "No repository files match the active filters.");
         drawTxt(VC, ctx, `iTOL RADIAL TREE-OF-CODE · ${L.leaves.length} LEAVES · ${L.subsystems.length} SUBSYSTEMS · 5 TRAIT RINGS`, 10, 6, L.w - 20, `700 9px ${pal.fontSans}`, pal.textMuted);
 

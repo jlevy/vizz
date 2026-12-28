@@ -2687,3 +2687,409 @@ test("Layer 3 (Upgraded Reader & ⌘K): TileRibbon↔FitStrip toggle, 8-slider L
     if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
   }
 });
+
+// ── 8. Layer 4 (vz-4uoe): Visual QA & Senior Code Review Regression Suite ──
+
+test("Layer 4 (README Markdown & XSS): strips HTML comments outside fences, renders <h1..h4> & <kbd>, skips safe banners, and blocks XSS", () => {
+  const md = [
+    "<!-- Single line comment -->",
+    "<p align=\"center\">",
+    "  <a href=\"https://example.com\"><img src=\"docs/logo.png\" width=\"120\" alt=\"Logo\"></a>",
+    "</p>",
+    "<p align=\"center\"><img src=\"docs/banner.svg\" alt=\"Banner\"></p>",
+    "<h1 align=\"center\">Project Title</h1>",
+    "",
+    "Press <kbd>⌘K</kbd> or <kbd>A & B</kbd> to search, or keep `<kbd>literal</kbd>` and `<!-- inline -->`.",
+    "",
+    "```html",
+    "<!-- Comment inside fence MUST stay visible -->",
+    "<p align=\"center\"><img src=\"inside-fence.png\"></p>",
+    "```",
+    "",
+    "<script>alert(1)</script>",
+    "<img onerror=alert(1)>",
+    "<p align=\"center\"><img src=x onerror=alert(1)></p>",
+    "Link [evil](javascript:alert(1)) and <kbd><script>bad()</script></kbd>.",
+    "",
+    "<!-- This document follows common-doc-guidelines.md.",
+    "See github.com/jlevy/practical-prose and review guidelines before editing.",
+    "-->",
+  ].join("\n");
+
+  const html = DossierApp.renderMarkdownHtml(md, { headingIdPrefix: "readme-h-", hideLineTags: true });
+
+  // Comments stripped outside fences, preserved inside fenced code blocks
+  assert.equal(html.includes("Single line comment"), false);
+  assert.equal(html.includes("common-doc-guidelines.md"), false);
+  assert.ok(html.includes("&lt;!-- Comment inside fence MUST stay visible --&gt;"));
+  assert.ok(html.includes("<code>&lt;!-- inline --&gt;</code>"));
+
+  // Safe GitHub README <h1> becomes clean heading with exact preserved line-number TOC anchor (line 6!)
+  assert.ok(html.includes('<h1 id="readme-h-6" data-line="6">Project Title</h1>'), `unexpected heading HTML: ${html}`);
+
+  // Standalone safe logo/badge HTML lines skipped cleanly
+  assert.equal(html.includes("docs/logo.png"), false);
+  assert.equal(html.includes("docs/banner.svg"), false);
+  assert.ok(html.includes("inside-fence.png"), "fenced HTML example must remain intact");
+
+  // Inline <kbd> renders cleanly with escaped inner text; backticked <kbd> stays code
+  assert.ok(html.includes("<kbd>⌘K</kbd>"));
+  assert.ok(html.includes("<kbd>A &amp; B</kbd>"));
+  assert.ok(html.includes("<code>&lt;kbd&gt;literal&lt;/kbd&gt;</code>"));
+
+  // Strict XSS immunity: <script>, <img onerror>, and javascript: are NEVER rendered raw
+  assert.equal(html.includes("<script>"), false);
+  assert.equal(html.includes("<img "), false);
+  assert.equal(html.includes("javascript:"), false);
+  assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
+  assert.ok(html.includes("&lt;img onerror=alert(1)&gt;"));
+  assert.ok(html.includes("&lt;img src=x onerror=alert(1)&gt;"));
+});
+
+test("Layer 4 (Band 1 Full Treemap): clicking a subfolder or an ignored child cell inside a subfolder drills into state.treemapPath and enables ↑ Parent", () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dossier = makeSyntheticDossierV2({ withIgnored: true });
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+
+    app.setBand1Lens("treemap");
+    assert.equal(app.state.treemapPath, "");
+    assert.ok(doc.getElementById("treemap-crumb-bar").innerHTML.includes('id="treemap-parent-btn" disabled'));
+
+    // Compute real treemap_full layout at canvas dimensions (800x460) so we click real pixel coordinates
+    const reg = PlateRegistry.createPlateRegistry();
+    DossierPlates.registerDossierPlates(reg, { VizCanvas, VizDoc });
+    const fullDef = reg.get("treemap_full");
+    const layout = fullDef.computeLayout(dossier, { measure: "bytes", showIgnored: true, treemapPath: "" }, { w: 800, h: 460, dpr: 1 });
+
+    // 1. Click an ignored child cell inside `node_modules` (e.g. node_modules/bundle.js has file: null, parentPath: "node_modules")
+    const ignChild = layout.cells.find((c) => !c.isDir && !c.isRest && c.gitignored && c.parentPath === "node_modules");
+    assert.ok(ignChild, "expected ignored child file cell inside node_modules");
+    const canvas = doc.getElementById("canvas-treemap-full");
+    canvas.dispatchEvent({
+      type: "click",
+      clientX: ignChild.x + ignChild.w * 0.5,
+      clientY: ignChild.y + ignChild.h * 0.5,
+      shiftKey: false,
+    });
+    assert.equal(app.state.treemapPath, "node_modules", "clicking ignored child inside node_modules must drill into node_modules");
+    const crumbAfterIgn = doc.getElementById("treemap-crumb-bar").innerHTML;
+    assert.equal(crumbAfterIgn.includes('id="treemap-parent-btn" disabled'), false, "↑ Parent button must be enabled after drilling");
+    assert.ok(crumbAfterIgn.includes("node_modules"));
+
+    // Reset to root and test clicking a nested subfolder header/cell directly (python)
+    app.setTreemapPath("");
+    assert.equal(app.state.treemapPath, "");
+    const pyDirCell = layout.cells.find((c) => c.isDir && c.path === "python");
+    assert.ok(pyDirCell, "expected python directory cell");
+    const clickY = pyDirCell.headerH > 0 ? pyDirCell.y + Math.min(8, pyDirCell.headerH * 0.5) : pyDirCell.y + pyDirCell.h * 0.5;
+    canvas.dispatchEvent({
+      type: "click",
+      clientX: pyDirCell.x + Math.min(20, pyDirCell.w * 0.5),
+      clientY: clickY,
+      shiftKey: false,
+    });
+    assert.equal(app.state.treemapPath, "python", "clicking python directory cell must drill into python");
+    assert.equal(doc.getElementById("treemap-crumb-bar").innerHTML.includes('id="treemap-parent-btn" disabled'), false);
+
+    app.dispose();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("Layer 4 (Plate Focus Modal): repeated open/close destroys stage compositors cleanly, hides TooltipDock, and restores trigger focus", () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCaf = globalThis.cancelAnimationFrame;
+  globalThis.document = doc;
+  globalThis.window = win;
+  globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
+  globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
+
+  let createdComps = 0;
+  let destroyedComps = 0;
+  const liveComps = new Set();
+  const spyCanvasMotion = {
+    createStageCompositor(canvasEl) {
+      createdComps += 1;
+      const comp = {
+        canvasEl,
+        destroyed: false,
+        render(opts) {
+          const ctx = canvasEl.getContext("2d");
+          return opts && typeof opts.paint === "function" ? opts.paint(ctx) : null;
+        },
+        destroy() {
+          if (this.destroyed) return;
+          this.destroyed = true;
+          destroyedComps += 1;
+          liveComps.delete(this);
+        },
+      };
+      liveComps.add(comp);
+      return comp;
+    },
+  };
+
+  let dockHideCount = 0;
+  const spyAtlasShell = Object.assign({}, AtlasShell, {
+    createDockController(opts) {
+      const real = AtlasShell.createDockController(opts);
+      return Object.assign({}, real, {
+        hide() {
+          dockHideCount += 1;
+          return real.hide();
+        },
+      });
+    },
+  });
+
+  try {
+    const dossier = makeSyntheticDossierV3({ withOverlay: true });
+    let releaseThumbCalls = 0;
+    const wrappedPlates = Object.assign({}, DossierPlates, {
+      releaseThumbSurface() { releaseThumbCalls += 1; },
+    });
+
+    const app = DossierApp.mount(dossier, {
+      atlasShell: spyAtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver,
+      dossierPlates: wrappedPlates, canvasMotion: spyCanvasMotion,
+    });
+
+    const baseLiveCount = liveComps.size;
+    assert.ok(baseLiveCount > 0, "expected main-page stage compositors to be registered");
+
+    let triggerFocused = 0;
+    const fakeTrigger = doc.createElement("button");
+    fakeTrigger.focus = () => { triggerFocused += 1; };
+
+    // Open & close modal across 5 cycles (including Band 6 CodeRiver and Band 4 Contact Sheet)
+    for (const bandId of ["band2", "band4", "band6", "band3", "band5"]) {
+      const hidesBefore = dockHideCount;
+      app.openPlateModal(bandId, fakeTrigger);
+      assert.equal(liveComps.size, baseLiveCount + 1, `expected +1 modal compositor for ${bandId}`);
+      app.closePlateModal();
+      assert.equal(liveComps.size, baseLiveCount, `expected zero compositor growth after closing ${bandId} modal`);
+      assert.ok(dockHideCount > hidesBefore, `expected TooltipDock hide() on ${bandId} modal close`);
+    }
+    assert.equal(triggerFocused, 5, "expected keyboard focus restored to modal trigger on every close");
+    assert.equal(destroyedComps, 5, "expected each modal compositor's destroy() to be called on close");
+    assert.equal(createdComps, baseLiveCount + 5);
+
+    app.dispose();
+    assert.equal(liveComps.size, 0, "expected zero live compositors after dispose()");
+    assert.equal(releaseThumbCalls, 1, "expected releaseThumbSurface() called on dispose()");
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame; else globalThis.requestAnimationFrame = prevRaf;
+    if (prevCaf === undefined) delete globalThis.cancelAnimationFrame; else globalThis.cancelAnimationFrame = prevCaf;
+  }
+});
+
+test("Layer 4 (Band 6): switching from prkinds/depth to subsystem_mini_rivers resets riverMetric to cumulative with active button state", () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dossier = makeSyntheticDossierV3({ withGithubPulls: true });
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+
+    const band6 = doc.getElementById("band-evolution");
+    // Attach real mock metric buttons to band6.querySelectorAll so classList & aria-pressed sync is verified directly
+    const metricBtns = ["cumulative", "delta", "prkinds", "depth"].map((mid) => {
+      const btn = doc.createElement("button");
+      btn.setAttribute("data-river-metric", mid);
+      btn.setAttribute("aria-pressed", mid === "cumulative" ? "true" : "false");
+      if (mid === "cumulative") btn.classList.add("is-active");
+      return btn;
+    });
+    const origQsa = band6.querySelectorAll.bind(band6);
+    band6.querySelectorAll = (sel) => (sel === "[data-river-metric]" ? metricBtns : origQsa(sel));
+
+    // Switch CodeRiver metric to prkinds, then switch Band 6 lens to subsystem_mini_rivers
+    const fakePrKindsBtn = metricBtns[2];
+    fakePrKindsBtn.closest = (sel) => (sel === "[data-river-metric]" ? fakePrKindsBtn : null);
+    band6.dispatchEvent({ type: "click", target: fakePrKindsBtn });
+    assert.equal(app.state.riverMetric, "prkinds");
+
+    app.setBandLens("band6", "subsystem_mini_rivers");
+    assert.equal(app.state.band6Lens, "subsystem_mini_rivers");
+    assert.equal(app.state.riverMetric, "cumulative", "prkinds must reset to cumulative on subsystem_mini_rivers");
+    assert.equal(metricBtns[0].classList.contains("is-active"), true, "cumulative button must be active");
+    assert.equal(metricBtns[0].getAttribute("aria-pressed"), "true");
+    assert.equal(metricBtns[0].hidden, false);
+    assert.equal(metricBtns[2].classList.contains("is-active"), false, "prkinds button must no longer be active");
+    assert.equal(metricBtns[2].hidden, true);
+    assert.equal(metricBtns[3].hidden, true);
+
+    // Repeat with depth -> subsystem_mini_rivers
+    app.setBandLens("band6", "code_river");
+    const fakeDepthBtn = metricBtns[3];
+    fakeDepthBtn.closest = (sel) => (sel === "[data-river-metric]" ? fakeDepthBtn : null);
+    band6.dispatchEvent({ type: "click", target: fakeDepthBtn });
+    assert.equal(app.state.riverMetric, "depth");
+    app.setBandLens("band6", "subsystem_mini_rivers");
+    assert.equal(app.state.riverMetric, "cumulative");
+    assert.equal(metricBtns[0].classList.contains("is-active"), true);
+    assert.equal(metricBtns[3].classList.contains("is-active"), false);
+
+    app.dispose();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("Layer 4 (Band 6 jumpToCommit): handles commit SHA containing quotes/brackets without throwing DOMException", () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dossier = makeSyntheticDossierV3({ withGithubPulls: true });
+    const hostileSha = 'foo"bar]';
+    dossier.recentCommits[0].shortId = hostileSha;
+    dossier.recentCommits[0].id = hostileSha;
+
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+
+    const commitsList = doc.getElementById("commits-list");
+    // Rig querySelector to throw DOMException if unescaped CSS attribute selector is ever used
+    commitsList.querySelector = () => {
+      throw new Error("DOMException: Failed to execute 'querySelector' on 'Element': not a valid selector");
+    };
+    let scrolledTarget = false;
+    const mockCommitRow = doc.createElement("div");
+    mockCommitRow.setAttribute("data-commit-id", hostileSha);
+    mockCommitRow.scrollIntoView = () => { scrolledTarget = true; };
+    commitsList.querySelectorAll = (sel) => (sel === "[data-commit-id]" ? [mockCommitRow] : []);
+
+    // Trigger jumpToCommit via ⌘K search + Enter
+    app.openCmdk();
+    const cmdkInput = doc.getElementById("cmdk-input");
+    cmdkInput.value = hostileSha;
+    cmdkInput.dispatchEvent({ type: "input" });
+    assert.doesNotThrow(() => {
+      cmdkInput.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
+    });
+    assert.equal(scrolledTarget, true, "expected safe attribute lookup to find and scroll to matching commit row");
+    assert.ok(app.state.expandedCommitIds.has(hostileSha));
+
+    app.dispose();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("Layer 4 (Reader, Theme aria-label, VRAM & Large-File Jump): SURFACE BUDGET header, theme aria-label sync, FitStrip hides zoom, large-file proportional scroll, and PR stats wrapper", async () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dossier = makeSyntheticDossierV3({ withGithubPulls: true, withLargeFiles: true });
+    // Add a >256 KiB file to verify proportional scroll without .md-sec-target
+    const rawMap = JSON.parse(zlib.gunzipSync(Buffer.from(dossier.fileContentsGzB64, "base64")).toString("utf-8"));
+    rawMap["typescript/src/huge_bundle.js"] = "const x = 12345678901234567890;\n".repeat(10000);
+    dossier.files.push({
+      i: 99, path: "typescript/src/huge_bundle.js", name: "huge_bundle.js", dir: "typescript/src",
+      packageId: "typescript", group: "typescript", zone: "web", role: "authored-source", category: "code",
+      family: "javascript", colorLight: "#b87408", colorDark: "#f0b443", loc: 10000, physicalLoc: 10000,
+      bytes: rawMap["typescript/src/huge_bundle.js"].length, symbolCount: 0, symbols: [],
+      inCode: 0, outCode: 0, inAll: 0, outAll: 0, wsiCode: 0, wsoCode: 0, layerCode: 0, shellCode: "satellite",
+      cycCode: 0, tangleIndex: 0, bornTs: 1766600000, modTs: 1766600000, commits: 1, exported: false,
+      isWrapper: false, isMonolith: true, schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "Large file",
+    });
+    dossier.fileContentsGzB64 = zlib.gzipSync(Buffer.from(JSON.stringify(rawMap), "utf-8")).toString("base64");
+
+    // Set a large inLinks count on README doc to verify fmtNum formatting in Band 7 doc cards
+    dossier.docsCatalog[0].inLinks = 1250;
+
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+
+    // 1. Theme button aria-label stays synchronously aligned with button text on mount and every toggle
+    const themeBtn = doc.getElementById("theme-toggle-btn");
+    assert.equal(themeBtn.textContent, "☾ Dark");
+    assert.equal(themeBtn.getAttribute("aria-label"), "Switch to Dark theme");
+    themeBtn.dispatchEvent({ type: "click" });
+    assert.equal(themeBtn.textContent, "☀ Light");
+    assert.equal(themeBtn.getAttribute("aria-label"), "Switch to Light theme");
+    themeBtn.dispatchEvent({ type: "click" });
+    assert.equal(themeBtn.textContent, "☾ Dark");
+    assert.equal(themeBtn.getAttribute("aria-label"), "Switch to Dark theme");
+
+    // 2. Band 6 PR diff-stats wrapped in .pr-stats (unbreakable unit) & Band 7 doc card formats inLinks
+    assert.ok(doc.getElementById("pulls-list").innerHTML.includes('class="pr-stats"'));
+    assert.ok(doc.getElementById("band-docs").innerHTML.includes("1,250 in"));
+
+    // 2b. Unified VRAM budget (no double-count when sharing vizRegistry) & playback quantization
+    app.setTimePlayhead(0.28, { fromPlayback: true });
+    const quantizedFirst = app.state.timeCutoffTs;
+    app.setTimePlayhead(0.32, { fromPlayback: true });
+    assert.equal(app.state.timeCutoffTs, quantizedFirst, "nearby playback frames inside the same river bucket share quantized timeCutoffTs");
+    app.setTimePlayhead(1.0);
+
+    // 3. Reader LOD drawer says "Surface Budget" (not "SurfaceBudget"), and FitStrip hides ribbon zoom controls
+    await app.openReader("typescript/src/huge_bundle.js", 5000);
+    app.setLodDrawerOpen(true);
+    const drawerHtml = doc.getElementById("lod-drawer").innerHTML;
+    assert.ok(drawerHtml.includes("Surface Budget"), `expected 'Surface Budget' with space in LOD drawer, got: ${drawerHtml}`);
+    assert.equal(drawerHtml.includes("SurfaceBudget"), false);
+
+    // 4. Large >256 KiB file jumped proportionally without slapping .md-sec-target on <pre>
+    const mainEl = doc.getElementById("reader-main");
+    assert.ok(mainEl.innerHTML.includes("src-large-pre"));
+    assert.equal(mainEl.innerHTML.includes("md-sec-target"), false);
+    assert.ok(mainEl.scrollTop > 0, `expected proportional scrollTop > 0 for line 5000, got ${mainEl.scrollTop}`);
+
+    // 5. FitStrip hides rail-zoom-group; TileRibbon reveals it
+    const minimapBar = doc.getElementById("reader-minimap-bar");
+    const zoomGrp = minimapBar.children.find((ch) => ch.classList && ch.classList.contains("rail-zoom-group"));
+    assert.ok(zoomGrp, "expected .rail-zoom-group inside #reader-minimap-bar");
+    assert.equal(zoomGrp.hidden, false);
+    app.setReaderRailMode("fitstrip");
+    assert.equal(app.state.readerRailMode, "fit");
+    assert.equal(zoomGrp.hidden, true);
+    assert.equal(zoomGrp.style.display, "none");
+    app.setReaderRailMode("ribbon");
+    assert.equal(zoomGrp.hidden, false);
+    assert.equal(zoomGrp.style.display, "");
+
+    app.closeReader();
+    app.dispose();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});

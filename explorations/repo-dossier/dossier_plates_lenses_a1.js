@@ -199,7 +199,7 @@
 
         const padL = 12, padR = 12, padT = 24, padB = 14, showBars = dims.w >= 400, barGap = showBars ? 14 : 0;
         const rowHeadW = clamp(Math.round(dims.w * 0.21), 82, 160), colHeadH = clamp(Math.round(dims.h * 0.20), 48, 94);
-        const barW = showBars ? clamp(Math.round(dims.w * 0.18), 86, 150) : 0;
+        const barW = showBars ? clamp(Math.round(dims.w * 0.18) + 24, 110, 178) : 0;
         const availW = Math.max(n * 8, dims.w - padL - rowHeadW - barGap - barW - padR), availH = Math.max(n * 8, dims.h - padT - colHeadH - padB);
         const cellSize = Math.max(8, Math.floor(Math.min(availW, availH) / n)), gridW = cellSize * n, gridH = cellSize * n;
         const baseX = Math.max(padL, Math.floor((dims.w - (rowHeadW + gridW + barGap + barW)) * 0.5));
@@ -263,9 +263,22 @@
         }
 
         if (L.showBars && L.fanBars.length) {
-          drawTxt(VC, ctx, "FAN-OUT ↑", L.barX, L.gridY - 13, L.barW * 0.52, `700 8px ${pal.fontSans}`, outCol);
+          drawTxt(VC, ctx, "FAN-OUT ↑", L.barX, L.gridY - 13, L.barW * 0.55, `700 8px ${pal.fontSans}`, outCol);
           drawTxt(VC, ctx, "IN ↓", L.barX + L.barW, L.gridY - 13, L.barW * 0.45, `700 8px ${pal.fontSans}`, inCol, "right");
-          const numW = L.barW >= 110 ? 34 : 0, trackW = Math.max(16, L.barW - numW);
+          const numFont = `500 8px ${pal.fontMono}`;
+          let reqNumW = 58;
+          if (typeof ctx.measureText === "function") {
+            ctx.save();
+            try {
+              ctx.font = numFont;
+              for (const fb of L.fanBars) {
+                const mw = ctx.measureText(`${fb.node.fanOut}/${fb.node.fanIn}`).width;
+                if (Number.isFinite(mw) && mw + 8 > reqNumW) reqNumW = Math.ceil(mw + 8);
+              }
+            } finally { ctx.restore(); }
+          }
+          const numW = L.barW >= 110 ? Math.min(reqNumW, Math.max(58, Math.floor(L.barW * 0.55))) : 0;
+          const trackW = Math.max(16, L.barW - numW - (numW > 0 ? 4 : 0));
           for (const fb of L.fanBars) {
             const nd = fb.node, alpha = nd.postCutoff ? 0.34 : 1, bh = clamp(Math.floor((fb.h - 5) * 0.5), 2, 6);
             const y0 = fb.y + Math.max(1, Math.floor((fb.h - bh * 2 - 2) * 0.5));
@@ -279,7 +292,7 @@
             };
             drawBar(nd.fanOut, nd.activeFanOut, y0, outCol);
             drawBar(nd.fanIn, nd.activeFanIn, y0 + bh + 2, inCol);
-            if (numW > 0) drawTxt(VC, ctx, `${nd.fanOut}/${nd.fanIn}`, fb.x + fb.w, fb.y + fb.h * 0.5, numW - 2, `500 8px ${pal.fontMono}`, pal.textMeta, "right", "middle", alpha);
+            if (numW > 0) drawTxt(VC, ctx, `${nd.fanOut}/${nd.fanIn}`, fb.x + fb.w, fb.y + fb.h * 0.5, numW - 2, numFont, pal.textMeta, "right", "middle", alpha);
           }
         }
       },
@@ -355,7 +368,24 @@
       drawDot(ctx, die.x + 6, die.y + (die.bank === "top" ? 8 : 7), 1.8, borderCol || acc, alpha * 0.75);
       const tx = die.x + 11, tw = Math.max(12, die.w - 16);
       drawTxt(VC, ctx, shortPkg(pkg), tx, die.y + 4, tw, `700 ${die.w < 90 ? 9.5 : 10.5}px ${pal.fontSans}`, pal.text, "left", "top", alpha);
-      if (die.h >= 38) drawTxt(VC, ctx, isExt ? "external IC" : `${pkg.sourceFiles || die.files.length}f · ${fmtLoc((pkg.sourceLoc || 0) + (pkg.testLoc || 0))}`, tx, die.y + 16, tw, `500 8.5px ${pal.fontMono}`, pal.textMuted, "left", "top", alpha);
+      if (die.h >= 38) {
+        let subLbl = "external IC";
+        if (!isExt) {
+          const srcFiles = Number(pkg.sourceFiles) || 0, srcLoc = Number(pkg.sourceLoc) || 0, testLoc = Number(pkg.testLoc) || 0;
+          let docFiles = Number(pkg.docFiles) || 0, docLoc = Number(pkg.docLoc) || 0;
+          if (!docFiles || !docLoc) {
+            let df = 0, dl = 0;
+            for (const f of die.files || []) if (f && (f.role === "doc" || f.category === "doc")) { df++; dl += Number(f.loc) || 0; }
+            if (!docFiles) docFiles = df;
+            if (!docLoc) docLoc = dl;
+          }
+          const isDocsPkg = pkg.ecosystem === "docs" || (docLoc > srcLoc && (srcFiles === 0 || docFiles > srcFiles));
+          const displayFiles = isDocsPkg ? (docFiles || srcFiles || die.files.length) : (srcFiles || die.files.length);
+          const displayLoc = isDocsPkg ? (docLoc || srcLoc) : (srcLoc + testLoc);
+          subLbl = `${displayFiles}f · ${fmtLoc(displayLoc)}`;
+        }
+        drawTxt(VC, ctx, subLbl, tx, die.y + 16, tw, `500 8.5px ${pal.fontMono}`, pal.textMuted, "left", "top", alpha);
+      }
       for (const mc of die.microCells) {
         VC.drawCrispRect(ctx, mc.x, mc.y, mc.w, mc.h, { fillStyle: heatHex(mc.heat, pal.isDark), strokeStyle: VC.hexWithAlpha(pal.border, 0.55), lineWidth: 0.75, alpha: cut != null && mc.postCutoff ? 0.22 : alpha });
       }
@@ -553,11 +583,26 @@
         drawTxt(VC, ctx, "PCB BACKPLANE · SILICON IC DIES & MANHATTAN SIGNAL BUS CORRIDOR", 16, 7, Math.max(60, L.w - 32), `700 9px ${pal.fontSans}`, pal.textMuted);
         const br = L.busRect;
         VC.drawCrispRect(ctx, br.x, br.y + 4, br.w, br.h - 8, { fillStyle: pal.isDark ? "#0d131a" : "#eef2f6", strokeStyle: pal.borderSubtle, lineWidth: 1 });
-        drawTxt(VC, ctx, `SIGNAL BUS · ${L.traces.length} NET${L.traces.length === 1 ? "" : "S"}`, br.x + 6, br.y + 6, 150, `600 8px ${pal.fontMono}`, pal.textMuted, "left", "top", 0.78);
 
         for (const tr of L.traces) if (tr.seam.classification !== "private-piercing") drawTrace(ctx, tr, pal, false);
         for (const tr of L.traces) if (tr.seam.classification === "private-piercing") drawTrace(ctx, tr, pal, false);
         for (const die of L.dies) drawDie(ctx, die, pal, null, 1, L.cut);
+
+        // Paint SIGNAL BUS pill AFTER all bus traces/vias so wires never cut across the label
+        const busLbl = `SIGNAL BUS · ${L.traces.length} NET${L.traces.length === 1 ? "" : "S"}`;
+        const busFont = `700 8px ${pal.fontMono}`;
+        let busLblW = busLbl.length * 5.6;
+        if (typeof ctx.measureText === "function") {
+          ctx.save();
+          try {
+            ctx.font = busFont;
+            const mw = ctx.measureText(busLbl).width;
+            if (Number.isFinite(mw) && mw > 0) busLblW = mw;
+          } finally { ctx.restore(); }
+        }
+        const pillW = Math.min(Math.max(40, br.w - 16), Math.ceil(busLblW) + 12), pillH = 15;
+        VC.drawCrispRect(ctx, br.x + 6, br.y + 7, pillW, pillH, { fillStyle: pal.surfaceRaised, strokeStyle: pal.borderStrong, lineWidth: 1 });
+        drawTxt(VC, ctx, busLbl, br.x + 12, br.y + 7 + pillH * 0.5, pillW - 10, busFont, pal.textMeta, "left", "middle");
 
         if (L.w >= 540) {
           let lx = L.w - 16;

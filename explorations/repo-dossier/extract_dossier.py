@@ -25,6 +25,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 try:
     from vizz import (
@@ -656,22 +657,67 @@ def _detect_license(repo_root: Path, manifest_lic: str | None) -> str:
     return "Unknown"
 
 
+_REMOTE_HOST_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$")
+_REMOTE_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_SSH_SCP_REMOTE_RE = re.compile(r"^[^/\s@]+@([^:/\s@]+):(.+)$")
+
+
+def _validate_remote_parts(hostname: str | None, raw_path: str) -> tuple[str, str]:
+    host = (hostname or "").strip().lower()
+    if not host or ".." in host or not _REMOTE_HOST_RE.fullmatch(host):
+        return ("", "")
+    slug = raw_path.strip("/")
+    if slug.endswith(".git"):
+        slug = slug[:-4]
+    if not _REMOTE_SLUG_RE.fullmatch(slug):
+        return ("", "")
+    owner, repo = slug.split("/", 1)
+    if owner in {".", ".."} or repo in {".", ".."}:
+        return ("", "")
+    return (slug, f"https://{host}/{slug}")
+
+
 def _parse_remote_url(raw_url: str) -> tuple[str, str]:
+    """Parse HTTP(S)/SSH git remote into `(slug, clean_https_url)`, stripping credentials/paths."""
     url = raw_url.strip()
-    for pat in (r"^git@([^:]+):(.+?)(?:\.git)?$", r"^https?://([^/]+)/(.+?)(?:\.git)?$"):
-        if m := re.match(pat, url):
-            slug = m.group(2).strip("/")
-            return (slug, f"https://{m.group(1)}/{slug}")
-    return ("", url)
+    if not url:
+        return ("", "")
+    if "://" in url:
+        try:
+            parsed = urlsplit(url)
+            _ = parsed.port
+        except ValueError:
+            return ("", "")
+        if parsed.scheme.lower() not in {"http", "https", "ssh"}:
+            return ("", "")
+        return _validate_remote_parts(parsed.hostname, parsed.path)
+    if m := _SSH_SCP_REMOTE_RE.match(url):
+        return _validate_remote_parts(m.group(1), m.group(2))
+    return ("", "")
 
 
-def _fetch_github_meta(repo_root: Path, full_name: str) -> dict[str, Any] | None:
-    if not shutil.which("gh") or "/" not in full_name:
+def _is_github_target(full_name: str, remote_url: str) -> bool:
+    """Return True only when `full_name` is a valid slug hosted on `github.com`."""
+    if not _REMOTE_SLUG_RE.fullmatch(full_name):
+        return False
+    owner, repo = full_name.split("/", 1)
+    if owner in {".", ".."} or repo in {".", ".."}:
+        return False
+    parsed_slug, clean_url = _parse_remote_url(remote_url)
+    if not clean_url or parsed_slug != full_name:
+        return False
+    return (urlsplit(clean_url).hostname or "").lower() == "github.com"
+
+
+def _fetch_github_meta(
+    repo_root: Path, full_name: str, remote_url: str = ""
+) -> dict[str, Any] | None:
+    if not shutil.which("gh") or not _is_github_target(full_name, remote_url):
         return None
     fields = "stargazerCount,forkCount,issues,pullRequests,visibility,description,url,createdAt,pushedAt,defaultBranchRef"
     with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
         proc = subprocess.run(
-            ["gh", "repo", "view", full_name, "--json", fields],
+            ["gh", "repo", "view", "--json", fields, "--", full_name],
             cwd=repo_root,
             capture_output=True,
             text=True,
@@ -3198,7 +3244,7 @@ def _scan_ignored_files(
 ) -> tuple[list[tuple[str, int, int | None]], bool, int]:
     """Bounded, symlink-safe BFS walk capturing ignored/excluded files without reading content."""
     t0 = time.monotonic()
-    queue: deque[str] = deque([""])
+    queue: deque[tuple[str, str]] = deque([(os.fspath(repo_root), "")])
     ignored: list[tuple[str, int, int | None]] = []
     scanned = 0
     truncated = False
@@ -3207,13 +3253,19 @@ def _scan_ignored_files(
         if scanned >= max_entries or (time.monotonic() - t0) >= budget_sec:
             truncated = True
             break
-        rel_dir = queue.popleft()
-        abs_dir = repo_root / rel_dir if rel_dir else repo_root
+        abs_dir, rel_dir = queue.popleft()
+        remaining = max_entries - scanned
+        entries: list[os.DirEntry[str]] = []
         try:
             with os.scandir(abs_dir) as it:
-                entries = sorted(it, key=lambda e: e.name)
+                for entry in it:
+                    if len(entries) >= remaining or (time.monotonic() - t0) >= budget_sec:
+                        truncated = True
+                        break
+                    entries.append(entry)
         except OSError:
             continue
+        entries.sort(key=lambda e: e.name)
         for entry in entries:
             if scanned >= max_entries or (time.monotonic() - t0) >= budget_sec:
                 truncated = True
@@ -3230,7 +3282,7 @@ def _scan_ignored_files(
                 continue
             rel = f"{rel_dir}/{raw_name}" if rel_dir else raw_name
             if is_dir:
-                queue.append(rel)
+                queue.append((entry.path, rel))
             elif rel not in tracked_paths:
                 try:
                     if not entry.is_file(follow_symlinks=False):
@@ -3273,12 +3325,15 @@ def _classify_population_file(rel_path: str) -> tuple[str | None, str | None, st
     return (None, None, ext, basename)
 
 
-def _classify_tree_family(rel_path: str, ft_hint: str = "") -> str:
-    """Resolve MetaBrowser family ID for treemap/recency color coding."""
+def _classify_file_family(rel_path: str, ft_hint: str = "") -> str:
+    """Resolve MetaBrowser family ID consistently across population, files, and dirTree."""
     _, fam, _, _ = _classify_population_file(rel_path)
     if fam is not None:
         return fam
     return metabrowser_palette.classify_mb_family(rel_path, ft_hint)
+
+
+_classify_tree_family = _classify_file_family
 
 
 def _pop_acc_add(acc: list[int], is_tracked: bool, size: int, loc: int) -> None:
@@ -3769,14 +3824,9 @@ def _build_recency(
     now_ts: int,
 ) -> dict[str, Any]:
     """Build MetaBrowser 6-tier OKLCH file-age freshness buckets + top 30 recent files."""
-    max_mtime = now_ts
-    for mt in tracked_mtimes.values():
-        if mt is not None and mt > max_mtime:
-            max_mtime = mt
-    for _rel, _sz, mt in ignored_files:
-        if mt is not None and mt > max_mtime:
-            max_mtime = mt
-    ref_ts = max_mtime
+    # Anchor freshness to extraction time so future mtimes (e.g. bogus ignored artifacts)
+    # never skew real files into "older". `_recency_tier_for` clamps `age = max(0, ref_ts - mtime)`.
+    ref_ts = now_ts
 
     buckets: dict[str, list[int]] = {tid: [0, 0, 0, 0] for tid, _, _ in RECENCY_TIERS}
     recent_cands: list[dict[str, Any]] = []
@@ -3955,12 +4005,25 @@ def _map_pr_readiness(pr: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, 
     return (readiness, checks)
 
 
-def _attach_pr_stacks(pulls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _attach_pr_stacks(
+    pulls: list[dict[str, Any]],
+    *,
+    default_branch: str | None = None,
+) -> list[dict[str, Any]]:
     """Detect chained `baseRefName -> headRefName` stacks across open PRs."""
+    protected_heads: set[str] = {"main", "master"}
+    if default_branch and default_branch.strip():
+        protected_heads.add(default_branch.strip())
+
     by_head: dict[str, dict[str, Any]] = {}
     for pr in pulls:
         head = str(pr.get("headRefName") or "")
-        if head and head not in by_head:
+        base = str(pr.get("baseRefName") or "")
+        if not head or head == base or head in protected_heads:
+            continue
+        if bool(pr.get("isCrossRepository")):
+            continue
+        if head not in by_head:
             by_head[head] = pr
 
     children_of: dict[int, list[dict[str, Any]]] = defaultdict(list)
@@ -4014,7 +4077,12 @@ def _attach_pr_stacks(pulls: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return stacks
 
 
-def _parse_github_pulls_payload(raw_items: Sequence[Any]) -> dict[str, Any]:
+def _parse_github_pulls_payload(
+    raw_items: Sequence[Any],
+    *,
+    default_branch: str | None = None,
+    repo_owner: str | None = None,
+) -> dict[str, Any]:
     """Normalize raw `gh pr list --json ...` items with readiness and native stack metadata."""
     pulls: list[dict[str, Any]] = []
     for raw in raw_items:
@@ -4029,6 +4097,24 @@ def _parse_github_pulls_payload(raw_items: Sequence[Any]) -> dict[str, Any]:
             if author_obj is not None
             else (str(item.get("author")) if isinstance(item.get("author"), str) else "unknown")
         )
+        head_owner_obj = _as_dict(item.get("headRepositoryOwner"))
+        head_owner = (
+            str(head_owner_obj.get("login") or "")
+            if head_owner_obj is not None
+            else (
+                str(item.get("headRepositoryOwner"))
+                if isinstance(item.get("headRepositoryOwner"), str)
+                else ""
+            )
+        )
+        is_cross_repo = bool(item.get("isCrossRepository", False))
+        if (
+            not is_cross_repo
+            and repo_owner
+            and head_owner
+            and head_owner.lower() != repo_owner.lower()
+        ):
+            is_cross_repo = True
         raw_labels = _as_list(item.get("labels")) or []
         labels: list[str] = []
         for lb in raw_labels:
@@ -4051,6 +4137,8 @@ def _parse_github_pulls_payload(raw_items: Sequence[Any]) -> dict[str, Any]:
                 "changedFiles": int(item.get("changedFiles") or 0),
                 "headRefName": str(item.get("headRefName") or ""),
                 "baseRefName": str(item.get("baseRefName") or ""),
+                "isCrossRepository": is_cross_repo,
+                "headRepositoryOwner": head_owner,
                 "labels": labels,
                 "reviewDecision": str(item.get("reviewDecision") or ""),
                 "url": str(item.get("url") or ""),
@@ -4062,19 +4150,27 @@ def _parse_github_pulls_payload(raw_items: Sequence[Any]) -> dict[str, Any]:
                 "stackIndex": None,
             }
         )
-    stacks = _attach_pr_stacks(pulls)
+    stacks = _attach_pr_stacks(pulls, default_branch=default_branch)
     return {"available": True, "pulls": pulls, "stacks": stacks}
 
 
-def _fetch_github_pulls(repo_root: Path, full_name: str) -> dict[str, Any]:
+def _fetch_github_pulls(
+    repo_root: Path,
+    full_name: str,
+    remote_url: str = "",
+    *,
+    default_branch: str | None = None,
+) -> dict[str, Any]:
     """Query open GitHub PRs via `gh pr list` (fail-soft with short timeout)."""
     offline: dict[str, Any] = {"available": False, "pulls": [], "stacks": []}
-    if not shutil.which("gh") or "/" not in full_name:
+    if not shutil.which("gh") or not _is_github_target(full_name, remote_url):
         return offline
     fields = (
         "number,title,author,state,isDraft,createdAt,updatedAt,additions,deletions,"
-        "changedFiles,headRefName,baseRefName,labels,reviewDecision,statusCheckRollup,url"
+        "changedFiles,headRefName,baseRefName,isCrossRepository,headRepositoryOwner,"
+        "labels,reviewDecision,statusCheckRollup,url"
     )
+    repo_owner = full_name.split("/", 1)[0]
     with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
         proc = subprocess.run(
             [
@@ -4101,7 +4197,11 @@ def _fetch_github_pulls(repo_root: Path, full_name: str) -> dict[str, Any]:
         if proc.returncode == 0 and proc.stdout.strip():
             parsed = _as_list(json.loads(proc.stdout))
             if parsed is not None:
-                return _parse_github_pulls_payload(parsed)
+                return _parse_github_pulls_payload(
+                    parsed,
+                    default_branch=default_branch,
+                    repo_owner=repo_owner,
+                )
     return offline
 
 
@@ -4371,7 +4471,7 @@ def extract_dossier(
             roles[rel],
             taxonomy.classify_path(rel),
         )
-        fam = metabrowser_palette.classify_mb_family(rel, rec.file_type or "")
+        fam = _classify_file_family(rel, rec.file_type or "")
         fi = metabrowser_palette.MB_FAMILIES.get(fam, metabrowser_palette.MB_FAMILIES["other"])
         ents, in_c, out_c = (
             snapshot.entities_by_path.get(rel, ()),
@@ -4542,7 +4642,7 @@ def extract_dossier(
     }
     github_pulls: dict[str, Any] = {"available": False, "pulls": [], "stacks": []}
     if include_github:
-        if (gh := _fetch_github_meta(root, full_name)) is not None:
+        if (gh := _fetch_github_meta(root, full_name, remote_url=remote_url)) is not None:
             repo_meta["visibility"] = str(gh.get("visibility") or "unknown").lower()
             for gk, rk in (
                 ("description", "description"),
@@ -4566,7 +4666,12 @@ def extract_dossier(
                 "openPrs": int(prs_tbl.get("totalCount") or 0),
                 "releases": int(git_meta["tagCount"]),
             }
-        github_pulls = _fetch_github_pulls(root, full_name)
+        github_pulls = _fetch_github_pulls(
+            root,
+            full_name,
+            remote_url=remote_url,
+            default_branch=str(repo_meta["defaultBranch"]),
+        )
 
     now_dt = datetime.now(UTC)
     now_ts = int(now_dt.timestamp())

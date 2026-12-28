@@ -40,7 +40,11 @@
   const normCutoff = (ts) => { if (ts == null || ts === "") return null; const n = Number(ts); return !Number.isFinite(n) || n <= 0 ? null : n > 1e12 ? n / 1000 : n; };
   const isPostCutoff = (f, c) => { if (c == null || !f) return false; const b = Number.isFinite(f.bornTs) && f.bornTs > 0 ? f.bornTs : (Number.isFinite(f.modTs) && f.modTs > 0 ? f.modTs : 0); return b > 0 && b > c; };
   const normLayers = (st) => Object.assign({ "static-import": true, "cjs-facade": true, "browser-global": true, "build-seam": true, "doc-link": false }, (st && (st.layers || st.edgeLayers)) || {});
-  const resolveHoverAnnId = (h) => (!h || typeof h !== "object" ? null : h.type === "annotation" ? (h.id || h.annotationId || null) : (h.hoveredAnnotationId || h.annotationId || null));
+  const resolveHoverAnnId = (h) => (!h || typeof h !== "object"
+    ? null
+    : h.type === "annotation"
+      ? ((h.annotation && h.annotation.id) || h.id || h.annotationId || null)
+      : (h.hoveredAnnotationId || (h.annotation && h.annotation.id) || h.annotationId || null));
   const band5Key = (tag, raw, st, dims) => {
     const d = unwrapD(raw), s = st || {}, L = normLayers(s);
     return `${tag}|${objId(d)}|${Object.keys(L).sort().map((k) => `${k}:${L[k] ? 1 : 0}`).join(",")}|${s.packageFilter || ""}|${s.focusedFileIdx ?? ""}|${s.showReviewLens === false ? 0 : 1}|${s.colorAxis || "filetype"}|${normCutoff(s.timeCutoffTs) ?? ""}|${dims.w}x${dims.h}`;
@@ -277,7 +281,10 @@
 
         for (let bi = 0; bi < 4; bi++) {
           const arr = buckets[bi].sort((a, b) => String(a.f.packageId || a.f.group || "").localeCompare(String(b.f.packageId || b.f.group || "")) || b.wsi - a.wsi || (b.f.loc || 0) - (a.f.loc || 0));
-          const by = basinY + bi * bandH, maxWsi = Math.max(1, ...arr.map((r) => r.wsi)), rows = arr.length > 36 ? 3 : arr.length > 16 ? 2 : 1, perRow = Math.max(1, Math.ceil(arr.length / rows));
+          const by = basinY + bi * bandH;
+          let maxWsi = 1;
+          for (let i = 0; i < arr.length; i++) if (arr[i].wsi > maxWsi) maxWsi = arr[i].wsi;
+          const rows = arr.length > 36 ? 3 : arr.length > 16 ? 2 : 1, perRow = Math.max(1, Math.ceil(arr.length / rows));
           bands.push(Object.assign({}, BANDS[bi], { x: basinX, y: by, w: basinW, h: bandH, count: arr.length }));
           for (let i = 0; i < arr.length; i++) {
             const rec = arr[i], row = i % rows, col = Math.floor(i / rows);
@@ -446,7 +453,12 @@
         const d = unwrapD(raw), s = st || {}, idx = getDossierIdx(d), { visibleFiles, activeEdges, outAdj, inAdj } = buildActiveGraph(d, s);
         const ribbonH = 26, availH = Math.max(150, dims.h - ribbonH - 12), cx = dims.w * 0.5, cy = ribbonH + availH * 0.52;
         const innerR = clamp(Math.min(dims.w, availH) * 0.105, 24, 52), outerR = Math.max(innerR + 46, Math.min(Math.max(60, dims.w * 0.5 - 86), Math.max(60, availH * 0.5 - 32)) / Math.SQRT1_2);
-        const maxLoc = Math.max(100, ...visibleFiles.map((f) => Number(f.loc) || 0)), maxLogLoc = Math.log(maxLoc + 1);
+        let maxLoc = 100;
+        for (let i = 0; i < visibleFiles.length; i++) {
+          const v = Number(visibleFiles[i].loc) || 0;
+          if (v > maxLoc) maxLoc = v;
+        }
+        const maxLogLoc = Math.log(maxLoc + 1);
         const dScale = visibleFiles.length > 420 ? 0.68 : visibleFiles.length > 160 ? 0.84 : 1;
         const buckets = [[], [], [], []], axisInfo = [], nodes = [], nodeByIdx = new Map();
         for (const f of visibleFiles) buckets[classifyAxis(f)].push(f);
@@ -550,6 +562,7 @@
   // ── Plate 6.1 (Band 6): Tufte Subsystem Mini-River Multiples ──
 
   function makeSubsystemMiniRiversPlate(VC) {
+    const _temporalByDossier = new WeakMap();
     function tintOklch(hex, isDark, dL, cScale) {
       if (typeof VC.hexToOklch === "function" && typeof VC.oklchToHex === "function") {
         const ok = VC.hexToOklch(hex);
@@ -571,8 +584,11 @@
       category: "evolution", maturity: "core", badge: "Band 6", surface: "dossier", order: 6.1,
       layoutKey(raw, st, dims) {
         const d = unwrapD(raw), s = st || {};
-        const pt = s.timePlayheadT != null && Number.isFinite(Number(s.timePlayheadT)) ? clamp(Number(s.timePlayheadT), 0, 1).toFixed(3) : "";
-        return `mriv|${objId(d)}|${(s.riverMetric === "delta" || s.riverMetric === "churn") ? "delta" : "cum"}|${pt}|${s.colorAxis || "subsystem"}|${normCutoff(s.timeCutoffTs) ?? ""}|${s.riverSoloId || ""}|${dims.w}x${dims.h}`;
+        if (d && typeof d === "object") {
+          const playheadT = s.timePlayheadT != null && Number.isFinite(Number(s.timePlayheadT)) ? clamp(Number(s.timePlayheadT), 0, 1) : null;
+          _temporalByDossier.set(d, { playheadT, cutoffTs: normCutoff(s.timeCutoffTs) });
+        }
+        return `mriv|${objId(d)}|${(s.riverMetric === "delta" || s.riverMetric === "churn") ? "delta" : "cum"}|${s.colorAxis || "subsystem"}|${s.riverSoloId || ""}|${dims.w}x${dims.h}`;
       },
       computeLayout(raw, st, dims) {
         const d = unwrapD(raw), s = st || {}, dIdx = getDossierIdx(d), gh = d.gitHistory || {}, riv = gh.river || {};
@@ -583,8 +599,9 @@
         const maxCols = dims.w >= 860 ? 4 : dims.w >= 540 ? 3 : 2, cols = clamp(rawSeries.length >= 2 ? Math.min(maxCols, rawSeries.length) : 2, 2, 4);
         const rows = Math.max(1, Math.ceil(rawSeries.length / cols)), cardW = (availW - gap * (cols - 1)) / cols, cardH = clamp((availH - gap * (rows - 1)) / rows, 54, 164);
         const cutoffTs = normCutoff(s.timeCutoffTs), firstTs = fin(gh.firstCommitTs, 0), lastTs = fin(gh.lastCommitTs, 0);
-        const cutoffRatio = (cutoffTs != null && lastTs > firstTs) ? clamp((cutoffTs - firstTs) / (lastTs - firstTs), 0, 1) : null;
-        const playheadT = s.timePlayheadT != null && Number.isFinite(Number(s.timePlayheadT)) ? clamp(Number(s.timePlayheadT), 0, 1) : null;
+        const defaultCutoffRatio = (cutoffTs != null && lastTs > firstTs) ? clamp((cutoffTs - firstTs) / (lastTs - firstTs), 0, 1) : null;
+        const defaultPlayheadT = s.timePlayheadT != null && Number.isFinite(Number(s.timePlayheadT)) ? clamp(Number(s.timePlayheadT), 0, 1) : null;
+        if (d && typeof d === "object") _temporalByDossier.set(d, { playheadT: defaultPlayheadT, cutoffTs });
         const cards = rawSeries.map((sr, i) => {
           const obj = sr || {}, values = Array.isArray(obj.values) ? obj.values.map((v) => Math.max(0, Number(v) || 0)) : [];
           const peakVal = values.reduce((a, v) => (v > a ? v : a), 0), latestVal = values.length ? values[values.length - 1] : 0;
@@ -595,7 +612,7 @@
             x, y, w: cardW, h: cardH, headH, plotX: x + 8, plotY: y + headH + 4, plotW: Math.max(20, cardW - 16), plotH: Math.max(16, cardH - headH - footH - 8),
           };
         });
-        return { w: dims.w, h: dims.h, labels, isDelta, unit: isDelta ? "Δ LOC" : "LOC", cards, cols, rows, playheadT, cutoffRatio, colorAxis: s.colorAxis || "subsystem", soloId: s.riverSoloId || null, dIdx };
+        return { w: dims.w, h: dims.h, dossier: d, firstTs, lastTs, labels, isDelta, unit: isDelta ? "Δ LOC" : "LOC", cards, cols, rows, defaultPlayheadT, defaultCutoffRatio, colorAxis: s.colorAxis || "subsystem", soloId: s.riverSoloId || null, dIdx };
       },
       paintBase(ctx, L, rawPal) {
         const pal = normPal(rawPal);
@@ -633,22 +650,6 @@
             ctx.strokeStyle = strokeCol; ctx.lineWidth = 1.6; ctx.lineJoin = "round"; ctx.stroke();
             ctx.beginPath(); ctx.arc(ptX(n - 1), ptY(c.values[n - 1]), 2.2, 0, Math.PI * 2); ctx.fillStyle = strokeCol; ctx.fill();
           }
-          if (L.cutoffRatio != null && L.cutoffRatio < 0.999) {
-            const cutX = c.plotX + L.cutoffRatio * c.plotW;
-            VC.drawCrispRect(ctx, cutX, c.plotY, Math.max(0, c.plotX + c.plotW - cutX), c.plotH + 1, { fillStyle: pal.bg, alpha: 0.62, lineWidth: 0 });
-            ctx.save(); ctx.strokeStyle = pal.borderStrong; ctx.lineWidth = 1;
-            if (typeof ctx.setLineDash === "function") ctx.setLineDash([2, 2]);
-            ctx.beginPath(); ctx.moveTo(cutX, c.plotY); ctx.lineTo(cutX, baseY); ctx.stroke(); ctx.restore();
-          }
-          if (L.playheadT != null) {
-            const px = c.plotX + L.playheadT * c.plotW;
-            ctx.save(); ctx.strokeStyle = pal.accent; ctx.lineWidth = 1.1; ctx.beginPath(); ctx.moveTo(px, c.plotY - 2); ctx.lineTo(px, baseY + 2); ctx.stroke();
-            if (n > 0) {
-              const sIdx = n > 1 ? clamp(Math.round(L.playheadT * (n - 1)), 0, n - 1) : 0;
-              ctx.beginPath(); ctx.arc(px, baseY - (c.values[sIdx] / c.yMax) * (c.plotH - 2), 2.6, 0, Math.PI * 2); ctx.fillStyle = pal.accent; ctx.fill();
-            }
-            ctx.restore();
-          }
           if (c.h >= 88 && L.labels.length >= 2) {
             drawTxt(VC, ctx, L.labels[0], c.plotX, baseY + 3, c.plotW * 0.48, `500 7.5px ${pal.fontMono}`, pal.textMuted, "left", "top");
             drawTxt(VC, ctx, L.labels[L.labels.length - 1], c.plotX + c.plotW, baseY + 3, c.plotW * 0.48, `500 7.5px ${pal.fontMono}`, pal.textMuted, "right", "top");
@@ -657,8 +658,51 @@
         }
       },
       paintOverlay(ctx, L, hover, rawPal) {
-        if (!L.cards.length || !hover || hover.type !== "river-subsystem") return;
-        const pal = normPal(rawPal), nLbl = Math.max(L.labels.length, L.cards[0].values.length);
+        if (!L || !L.cards.length) return;
+        const pal = normPal(rawPal);
+        const live = (L.dossier && typeof L.dossier === "object") ? _temporalByDossier.get(L.dossier) : null;
+        const pT = (hover && hover.timePlayheadT != null && Number.isFinite(Number(hover.timePlayheadT)))
+          ? clamp(Number(hover.timePlayheadT), 0, 1)
+          : (live ? live.playheadT : L.defaultPlayheadT);
+        const rawCut = (hover && hover.timeCutoffTs != null)
+          ? normCutoff(hover.timeCutoffTs)
+          : (live ? live.cutoffTs : undefined);
+        const cutRatio = rawCut !== undefined
+          ? ((rawCut != null && L.lastTs > L.firstTs) ? clamp((rawCut - L.firstTs) / (L.lastTs - L.firstTs), 0, 1) : null)
+          : L.defaultCutoffRatio;
+
+        if (cutRatio != null && cutRatio < 0.999) {
+          for (const c of L.cards) {
+            const cutX = c.plotX + cutRatio * c.plotW, baseY = c.plotY + c.plotH;
+            ctx.save();
+            try {
+              if (L.soloId && L.soloId !== c.id) ctx.globalAlpha = 0.34;
+              VC.drawCrispRect(ctx, cutX, c.plotY, Math.max(0, c.plotX + c.plotW - cutX), c.plotH + 1, { fillStyle: pal.bg, alpha: 0.62, lineWidth: 0 });
+              ctx.strokeStyle = pal.borderStrong; ctx.lineWidth = 1;
+              if (typeof ctx.setLineDash === "function") ctx.setLineDash([2, 2]);
+              ctx.beginPath(); ctx.moveTo(cutX, c.plotY); ctx.lineTo(cutX, baseY); ctx.stroke();
+            } finally { ctx.restore(); }
+          }
+        }
+        if (pT != null) {
+          for (const c of L.cards) {
+            const px = c.plotX + pT * c.plotW, baseY = c.plotY + c.plotH, n = c.values.length;
+            ctx.save();
+            try {
+              if (L.soloId && L.soloId !== c.id) ctx.globalAlpha = 0.34;
+              ctx.strokeStyle = pal.accent; ctx.lineWidth = 1.1;
+              ctx.beginPath(); ctx.moveTo(px, c.plotY - 2); ctx.lineTo(px, baseY + 2); ctx.stroke();
+              if (n > 0) {
+                const sIdx = n > 1 ? clamp(Math.round(pT * (n - 1)), 0, n - 1) : 0;
+                ctx.beginPath(); ctx.arc(px, baseY - (c.values[sIdx] / c.yMax) * (c.plotH - 2), 2.6, 0, Math.PI * 2);
+                ctx.fillStyle = pal.accent; ctx.fill();
+              }
+            } finally { ctx.restore(); }
+          }
+        }
+
+        if (!hover || hover.type !== "river-subsystem") return;
+        const nLbl = Math.max(L.labels.length, L.cards[0].values.length);
         const sliceIdx = hover.sliceIdx != null && Number.isFinite(Number(hover.sliceIdx)) ? clamp(Math.round(Number(hover.sliceIdx)), 0, Math.max(0, nLbl - 1)) : 0;
         const ratio = Number.isFinite(hover.sliceRatio) ? clamp(hover.sliceRatio, 0, 1) : (nLbl > 1 ? sliceIdx / (nLbl - 1) : 1);
         const hovCard = L.cards.find((c) => c.id === hover.id) || null;
