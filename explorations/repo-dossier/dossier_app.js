@@ -123,7 +123,7 @@
     { id: "delta", label: "Commit Churn Δ" },
   ];
   const RIVER_MODES = [
-    { id: "silhouette", label: "Silhouette" },
+    { id: "silhouette", label: "Stream" },
     { id: "wiggle", label: "Wiggle" },
     { id: "stacked", label: "Stacked" },
     { id: "normalized", label: "100% Share" },
@@ -141,8 +141,9 @@
     { id: "delta", label: "Churn Δ" },
   ];
   const OVERVIEW_RIVER_MODES = [
-    { id: "silhouette", label: "Silhouette" },
-    { id: "wiggle", label: "Wiggle" },
+    { id: "silhouette", label: "Stream" },
+    { id: "stacked", label: "Stacked" },
+    { id: "normalized", label: "100% Share" },
   ];
   const LOD_ELEMENT_SPECS = [
     { key: "title", label: "Title" },

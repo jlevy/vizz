@@ -3272,11 +3272,11 @@ test("Flagship CodeRiver (Band 1 overview_river + Categories axis): mounts open 
     assert.ok(b1Html.includes('href="#band-evolution"'));
     assert.ok(b1Html.includes("Full Evolution Band ↓"));
 
-    // Inline Band 1 axis chooser (Categories | Subsystems | Churn Δ) + layout chooser (Silhouette | Wiggle)
+    // Inline Band 1 axis chooser (Categories | Subsystems | Churn Δ) + layout chooser (Stream | Stacked | 100% Share)
     for (const ax of ["categories", "cumulative", "delta"]) {
       assert.ok(b1Html.includes(`data-river-metric="${ax}"`), `Band 1 overview_river missing axis ${ax}`);
     }
-    for (const md of ["silhouette", "wiggle"]) {
+    for (const md of ["silhouette", "stacked", "normalized"]) {
       assert.ok(b1Html.includes(`data-river-mode="${md}"`), `Band 1 overview_river missing mode ${md}`);
     }
     // Band 6 includes Categories axis + Stacked mode

@@ -3438,8 +3438,14 @@
           : axis === "languages"
             ? "LANGUAGES"
             : "ENTITIES";
+    const modeLabel =
+      mode === "normalized"
+        ? "100% SHARE"
+        : mode === "silhouette"
+          ? "STREAM"
+          : mode.toUpperCase();
     const rightTag = hasTimeSpread
-      ? `${axisName} · ${mode.toUpperCase()}`
+      ? `${axisName} · ${modeLabel}`
       : hasDepthSpread
         ? `${axisName} · DEPTH ORDER`
         : `${axisName} · SNAPSHOT ORDER`;
@@ -3454,7 +3460,7 @@
     const soloSeries = soloId ? series.find((sr) => sr.id === soloId) : null;
     const dateTag = hasTimeSpread ? fmtDateAt(playheadT, ds, false) : labels[pIdx] || "100%";
     const leftHud =
-      `LIVING CODERIVER · ${dateTag} (${Math.round(playheadT * 100)}%)  ·  ` +
+      `CODERIVER · ${dateTag} (${Math.round(playheadT * 100)}%)  ·  ` +
       `${cumFiles[pIdx].toLocaleString()}/${activeFiles.length.toLocaleString()} files  ·  ` +
       `${fmtK(totAtPlayhead)} ${unit}` +
       (soloSeries ? `  ·  SOLO: ${soloSeries.label}` : "");
