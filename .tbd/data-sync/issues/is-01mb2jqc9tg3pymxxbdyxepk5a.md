@@ -5,15 +5,17 @@ title: Systematic two-pane God-View workbench exposing all 21 views with collaps
 kind: feature
 status: in_progress
 priority: 1
-version: 3
+version: 4
 delegate: antigravity-c080debd@spud10.local
 labels: []
-dependencies: []
+dependencies:
+  - type: blocks
+    target: is-01mb3t319smay85arxvc7ksnx9
 parent_id: is-01maxaefk2zw61gr8vtdpm36xb
 hold: null
 hold_until: null
 created_at: 2026-12-30T04:18:24.697Z
-updated_at: 2026-12-30T06:09:28.308Z
+updated_at: 2026-12-30T15:46:21.110Z
 started_at: 2026-12-30T04:18:25.632Z
 ---
 
