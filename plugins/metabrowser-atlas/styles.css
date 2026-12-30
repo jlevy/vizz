@@ -48,7 +48,7 @@
   margin: 0;
   font-family: var(--font-serif, var(--kpress-host-font-serif, "Gelasio", "KPress Quotes", "PT Serif", Georgia, serif));
   font-size: 16px;
-  font-weight: var(--weight-bold, 700);
+  font-weight: var(--mb-prose-heading-weight, 400);
   line-height: 1.25;
   color: var(--text, #121212);
 }

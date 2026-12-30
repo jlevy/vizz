@@ -342,8 +342,9 @@ code {
 .hero h1 {
   font-family: var(--font-serif);
   font-size: clamp(28px, 3.3vw, 39px);
+  font-weight: var(--mb-prose-heading-weight);
   line-height: 1.18;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.01em;
   margin: 0 0 var(--space-3);
 }
 
@@ -505,9 +506,9 @@ code {
 .plate-title {
   font-family: var(--font-serif);
   font-size: 22px;
-  font-weight: var(--weight-bold);
+  font-weight: var(--mb-prose-heading-weight);
   margin: 0 0 4px;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.005em;
 }
 
 .plate-sub {
@@ -1754,19 +1755,86 @@ code {
 .tok-key { color: var(--tok-key); font-weight: var(--mb-mono-bold-weight); }
 .tok-comment { color: var(--tok-comment); font-style: italic; }
 
-/* Rendered Full Markdown Prose inside Deep Reader (Proportional Prominence!) */
+/* Rendered Full Markdown Prose inside Deep Reader (MetaBrowser + KPress Heading & Prose Ramp) */
 .md-reader {
   font-family: var(--font-serif);
+  font-size: var(--document-body-font-size);
+  font-weight: var(--mb-prose-body-weight);
   color: var(--text);
   max-width: 74ch;
-  line-height: 1.64;
+  line-height: var(--prose-line-height);
 }
-.md-reader h1 { font-size: 24px; line-height: 1.24; margin: 0 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 7px; }
-.md-reader h2 { font-size: 18px; line-height: 1.3; margin: 22px 0 8px; padding-bottom: 3px; border-bottom: 1px solid var(--border-subtle); color: var(--text); }
-.md-reader h3 { font-family: var(--font-sans); font-size: 14.5px; font-weight: var(--weight-bold); margin: 16px 0 5px; color: var(--text); }
-.md-reader h4 { font-family: var(--font-sans); font-size: 13px; font-weight: var(--weight-bold); margin: 12px 0 4px; color: var(--text-sec); }
-.md-reader p { margin: 0 0 10px; font-size: 15px; color: var(--text-sec); }
-.md-reader ul, .md-reader ol { margin: 0 0 12px; padding-left: 22px; font-size: 14.5px; color: var(--text-sec); }
+.md-reader h1 {
+  font-family: var(--font-serif);
+  font-size: calc(var(--document-body-font-size) * 1.68);
+  font-weight: var(--mb-prose-heading-weight);
+  font-style: normal;
+  line-height: 1.22;
+  letter-spacing: 0em;
+  margin: 0 0 12px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 7px;
+}
+.md-reader h2 {
+  font-family: var(--font-serif);
+  font-size: calc(var(--document-body-font-size) * 1.38);
+  font-weight: var(--mb-prose-heading-weight);
+  font-style: italic;
+  line-height: 1.26;
+  letter-spacing: 0em;
+  margin: 22px 0 8px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text);
+}
+.md-reader h3 {
+  font-family: var(--font-sans);
+  font-size: calc(var(--document-body-font-size) * 1.18);
+  font-weight: var(--weight-medium);
+  font-style: normal;
+  line-height: 1.25;
+  margin: 16px 0 5px;
+  color: var(--text);
+}
+.md-reader h4 {
+  font-family: var(--font-sans);
+  font-size: calc(var(--document-body-font-size) * 1.08);
+  font-weight: var(--weight-medium);
+  font-style: italic;
+  letter-spacing: 0.015em;
+  line-height: 1.28;
+  margin: 12px 0 4px;
+  color: var(--text-sec);
+}
+.md-reader h5 {
+  font-family: var(--font-serif);
+  font-size: var(--document-body-font-size);
+  font-weight: var(--mb-prose-bold-weight);
+  font-style: normal;
+  line-height: 1.35;
+  margin: 10px 0 4px;
+  color: var(--text);
+}
+.md-reader h6 {
+  font-family: var(--font-serif);
+  font-size: var(--document-body-font-size);
+  font-weight: var(--mb-prose-heading-weight);
+  font-style: italic;
+  line-height: 1.35;
+  margin: 10px 0 4px;
+  color: var(--text-sec);
+}
+.md-reader :is(strong, b) { font-weight: var(--mb-prose-bold-weight); color: var(--text); }
+.md-reader table :is(strong, b) { font-weight: var(--weight-bold); }
+.md-reader :is(h1, h2, h3, h4, h5, h6) code:not(pre *) {
+  font-weight: inherit;
+  font-style: normal;
+  text-transform: none;
+  font-variant-caps: normal;
+  letter-spacing: normal;
+}
+.md-reader p { margin: 0 0 10px; font-size: var(--document-body-font-size); color: var(--text-sec); }
+.md-reader ul, .md-reader ol { margin: 0 0 12px; padding-left: 22px; font-size: var(--document-body-font-size); color: var(--text-sec); }
 .md-reader li { margin: 3px 0; }
 .md-reader blockquote {
   margin: 10px 0 14px;

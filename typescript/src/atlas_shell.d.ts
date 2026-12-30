@@ -44,6 +44,7 @@ export interface ShellPalette {
   weightMedium: number;
   weightBold: number;
   weightProseNormal: number;
+  weightProseHeading: number;
   weightProseBold: number;
   weightMonoNormal: number;
   weightMonoBold: number;

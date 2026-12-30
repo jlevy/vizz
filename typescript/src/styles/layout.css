@@ -106,8 +106,9 @@ code {
 .hero h1 {
   font-family: var(--font-serif);
   font-size: clamp(28px, 3.3vw, 39px);
+  font-weight: var(--mb-prose-heading-weight);
   line-height: 1.18;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.01em;
   margin: 0 0 var(--space-3);
 }
 
@@ -269,9 +270,9 @@ code {
 .plate-title {
   font-family: var(--font-serif);
   font-size: 22px;
-  font-weight: var(--weight-bold);
+  font-weight: var(--mb-prose-heading-weight);
   margin: 0 0 4px;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.005em;
 }
 
 .plate-sub {
