@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
 import fdu
 
-from vizz import __version__, build_atlas, build_mathlib4_atlas, extract_fdu_graph, serve
+from vizz import __version__, build_atlas, build_mathlib4_atlas, extract_fdu_graph, fonts, serve
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -182,6 +183,77 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Open the local server URL in your default browser (pass --no-open to disable).",
     )
 
+    p_fonts = sub.add_parser(
+        "fonts",
+        help="Manage MetaBrowser-compatible Fontset/v1 offline local font cache.",
+    )
+    fonts_sub = p_fonts.add_subparsers(dest="fonts_command", required=True)
+
+    p_flist = fonts_sub.add_parser(
+        "list",
+        help="List curated and custom installed fontsets with cache status.",
+    )
+    p_flist.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON output.")
+    p_flist.add_argument(
+        "--font-cache",
+        type=Path,
+        default=None,
+        help="Override local font cache directory.",
+    )
+
+    p_fshow = fonts_sub.add_parser(
+        "show",
+        help="Show roles, weights, metrics, and cache status for one fontset.",
+    )
+    p_fshow.add_argument("target", help="Fontset ID or local .fontset.json/.yml path.")
+    p_fshow.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON output.")
+    p_fshow.add_argument(
+        "--font-cache",
+        type=Path,
+        default=None,
+        help="Override local font cache directory.",
+    )
+
+    p_fpull = fonts_sub.add_parser(
+        "pull",
+        help="Download .woff2 font faces into vizz's content-addressed local cache.",
+    )
+    p_fpull.add_argument(
+        "target",
+        nargs="?",
+        default=None,
+        help=f"Fontset ID or local .fontset.json/.yml path (defaults to {fonts.DEFAULT_FONTSET_ID!r} unless --all).",
+    )
+    p_fpull.add_argument(
+        "--all",
+        dest="pull_all",
+        action="store_true",
+        help="Download all curated webfont fontsets.",
+    )
+    p_fpull.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-download blobs even when already cached.",
+    )
+    p_fpull.add_argument(
+        "--font-cache",
+        type=Path,
+        default=None,
+        help="Override destination font cache directory.",
+    )
+
+    p_fremove = fonts_sub.add_parser(
+        "remove",
+        help="Remove a cached fontset manifest from vizz's cache and sweep orphan blobs.",
+    )
+    p_fremove.add_argument("fontset_id", help="Fontset ID to remove from vizz's local cache.")
+    p_fremove.add_argument(
+        "--font-cache",
+        type=Path,
+        default=None,
+        help="Override local font cache directory.",
+    )
+
     args = parser.parse_args(argv)
     if args.command == "atlas":
         repo_root = args.path.resolve()
@@ -239,6 +311,135 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (ValueError, FileNotFoundError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+
+    if args.command == "fonts":
+        return _run_fonts_command(args)
+
+    return 2
+
+
+def _fmt_font_bytes(size: int) -> str:
+    if size <= 0:
+        return "-"
+    if size < 1024:
+        return f"{size} B"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.1f} KiB"
+    return f"{size / (1024 * 1024):.2f} MiB"
+
+
+def _run_fonts_command(args: argparse.Namespace) -> int:
+    cmd = str(args.fonts_command)
+    cache_dir: Path | None = args.font_cache.resolve() if args.font_cache is not None else None
+
+    if cmd == "list":
+        entries = fonts.list_fontset_entries(cache_dir=cache_dir)
+        payload = {
+            "default": fonts.DEFAULT_FONTSET_ID,
+            "cache_dir": str(fonts.resolve_write_cache_dir(cache_dir)),
+            "fontsets": [entry.to_api_dict() for entry in entries],
+        }
+        if args.as_json:
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+            return 0
+        print(f"{'ID':15s} {'LABEL':13s} {'STATUS':11s} {'SOURCE':12s} {'SIZE':>10s}")
+        for entry in entries:
+            fid = f"{entry.id}*" if entry.id == fonts.DEFAULT_FONTSET_ID else entry.id
+            src = entry.cache_source if entry.cache_source != "none" else "-"
+            print(
+                f"{fid:15s} {entry.label:13s} {entry.status:11s} "
+                f"{src:12s} {_fmt_font_bytes(entry.cached_bytes):>10s}"
+            )
+        print(f"\nDefault: {fonts.DEFAULT_FONTSET_ID} (*)")
+        print(f"Cache:   {fonts.resolve_write_cache_dir(cache_dir)}")
+        return 0
+
+    if cmd == "show":
+        try:
+            entry = fonts.resolve_fontset(args.target, cache_dir=cache_dir)
+        except (FileNotFoundError, ValueError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if args.as_json:
+            print(json.dumps(entry.to_api_dict(), indent=2, ensure_ascii=False))
+            return 0
+        summary = entry.role_summary
+        w = entry.fontset.weights
+        print(f"id:          {entry.id}")
+        print(f"label:       {entry.label}")
+        if entry.description:
+            print(f"description: {entry.description}")
+        print(f"status:      {entry.status} (source: {entry.cache_source})")
+        print(f"cached:      {_fmt_font_bytes(entry.cached_bytes)}")
+        print(f"etag:        {entry.etag}")
+        print("roles:")
+        for role_name in ("sans", "serif", "mono"):
+            print(f"  {role_name}: {summary[role_name]}")
+        print(
+            f"weights:\n"
+            f"  sans:  light={w.sans_light} regular={w.sans_regular} "
+            f"medium={w.sans_medium} bold={w.sans_bold}\n"
+            f"  prose: regular={w.prose_regular} headings={w.prose_headings} bold={w.prose_bold}\n"
+            f"  mono:  regular={w.mono_regular} bold={w.mono_bold}"
+        )
+        return 0
+
+    if cmd == "pull":
+        if args.target is not None and args.pull_all:
+            print("error: provide either a target fontset or --all (not both)", file=sys.stderr)
+            return 2
+        targets = (
+            [
+                fid
+                for fid in fonts.BUILTIN_FONTSET_IDS
+                if fonts.load_builtin_fontset(fid).delivery == "cached"
+            ]
+            if args.pull_all
+            else [args.target or fonts.DEFAULT_FONTSET_ID]
+        )
+        errors = 0
+        for target in targets:
+            try:
+                entry = fonts.resolve_fontset(target, cache_dir=cache_dir)
+                res = fonts.pull_fontset(
+                    entry.fontset,
+                    cache_dir=cache_dir,
+                    materialize_installed=not entry.builtin,
+                    force=bool(args.force),
+                )
+            except (fonts.FontDownloadError, FileNotFoundError, ValueError, OSError) as exc:
+                print(f"error: {target}: {exc}", file=sys.stderr)
+                errors += 1
+                continue
+            if res.status == "system":
+                print(f"{res.fontset_id:14s} system (no download required)")
+            elif res.downloaded_bytes > 0:
+                print(
+                    f"{res.fontset_id:14s} pulled  {res.face_count} faces, "
+                    f"{_fmt_font_bytes(res.downloaded_bytes)} downloaded "
+                    f"({_fmt_font_bytes(res.total_bytes)} cached)"
+                )
+            else:
+                print(
+                    f"{res.fontset_id:14s} up to date  {res.face_count} faces, "
+                    f"{_fmt_font_bytes(res.total_bytes)} cached"
+                )
+        return 1 if errors else 0
+
+    if cmd == "remove":
+        try:
+            res = fonts.remove_fontset(args.fontset_id, cache_dir=cache_dir)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if res.removed_manifest or res.removed_installed:
+            swept = (
+                f" ({len(res.swept_blobs)} unreferenced blob(s) swept)" if res.swept_blobs else ""
+            )
+            print(f"removed {res.fontset_id}{swept}")
+        else:
+            print(f"already uncached: {res.fontset_id}")
+        return 0
 
     return 2
 

@@ -64,6 +64,19 @@ REQUIRED_WHEEL_MODULES: tuple[str, ...] = (
     "vizz/extract_fdu_graph.py",
     "vizz/extract_mathlib4.py",
     "vizz/fdu_graph.py",
+    "vizz/fonts/__init__.py",
+    "vizz/fonts/cache.py",
+    "vizz/fonts/css.py",
+    "vizz/fonts/downloader.py",
+    "vizz/fonts/schema.py",
+    "vizz/data/fontsets/catalog_meta.json",
+    "vizz/data/fontsets/hanken.fontset.json",
+    "vizz/data/fontsets/hyperlegible.fontset.json",
+    "vizz/data/fontsets/kpress.fontset.json",
+    "vizz/data/fontsets/noto.fontset.json",
+    "vizz/data/fontsets/plex.fontset.json",
+    "vizz/data/fontsets/public.fontset.json",
+    "vizz/data/fontsets/system.fontset.json",
     "vizz/git_history.py",
     "vizz/graph_analysis.py",
     "vizz/metabrowser_palette.py",
@@ -425,7 +438,7 @@ def smoke_test_wheel(
         import_code = (
             "from pathlib import Path\n"
             "import vizz\n"
-            "from vizz import serve, fdu_graph, git_history, graph_analysis, profiles\n"
+            "from vizz import serve, fdu_graph, fonts, git_history, graph_analysis, profiles\n"
             "from vizz._assets import web_dir\n"
             f"repo_root = Path({str(repo_abs)!r})\n"
             "pkg_root = Path(vizz.__file__).resolve().parent\n"
@@ -434,6 +447,9 @@ def smoke_test_wheel(
             "assert (pkg_root / 'py.typed').is_file(), 'Missing py.typed in installed wheel'\n"
             "assert web_dir().resolve() == (pkg_root / 'web').resolve(), "
             "f'Unexpected web_dir(): {web_dir()}'\n"
+            "assert fonts.DEFAULT_FONTSET_ID == 'public'\n"
+            "assert len(fonts.BUILTIN_FONTSET_IDS) == 7\n"
+            "assert fonts.load_builtin_fontset('public').roles.sans.family == 'Public Sans'\n"
             "assert callable(serve.serve_forever)\n"
             "assert callable(fdu_graph.extract_native_snapshot)\n"
             "assert callable(git_history.sanitized_git_env)\n"

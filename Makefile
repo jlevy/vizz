@@ -17,10 +17,12 @@ UV ?= uv
 NODE ?= node
 PNPM ?= pnpm
 
-.PHONY: help install install-locked fmt lint lint-check test check build verify-package demo dossier clean \
+.PHONY: help install install-locked fmt lint lint-check test check build verify-package demo dossier fonts-pull clean \
 	python-install python-install-locked python-fmt python-fmt-check python-lint \
 	python-typecheck python-lint-check python-test python-check python-build python-verify-package \
 	ts-install ts-lock-check ts-typecheck ts-check ts-test
+
+FONTSET ?= public
 
 help:
 	@echo "make install        Sync python/.venv (uv.lock) and typescript/node_modules (pnpm-lock.yaml)"
@@ -32,6 +34,7 @@ help:
 	@echo "make verify-package Build and verify sdist hygiene, wheel contents, and isolated CLI smoke test"
 	@echo "make demo           Build standalone dist/vizz-atlas.html demo for this repository"
 	@echo "make dossier        Build standalone dist/vizz-dossier.html orientation dossier for this repository"
+	@echo "make fonts-pull     Download curated offline fontset into ~/.cache/vizz/fonts (FONTSET=public|all|<id>)"
 	@echo "make clean          Remove generated dist/, fixtures/, and caches"
 
 install: python-install ts-install
@@ -57,6 +60,13 @@ demo:
 
 dossier:
 	$(UV) run --project $(PYTHON_DIR) --locked python explorations/repo-dossier/build_dossier.py . --overlay explorations/repo-dossier/vizz_overlay.json --out $(DIST_DIR)/vizz-dossier.html
+
+fonts-pull:
+	@if [ "$(FONTSET)" = "all" ]; then \
+		$(UV) run --project $(PYTHON_DIR) --locked vizz fonts pull --all; \
+	else \
+		$(UV) run --project $(PYTHON_DIR) --locked vizz fonts pull "$(FONTSET)"; \
+	fi
 
 # ---- Python targets (simple-modern-uv) ----
 
