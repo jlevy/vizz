@@ -1,6 +1,6 @@
 // Dossier Canvas2D Plates Facade — unites Band 1 Treemap, Band 2-3 Arch/Terrain,
-// Band 4-5 Contact Sheet/Loom, and all 4 Layer-3 Alternate Lens Modules (A1, A2, B, C)
-// into one UMD/CJS entrypoint (`window.VizzDossierPlates` / `module.exports`).
+// Band 4-5 Contact Sheet/Loom, and all 5 Alternate Lens Modules (A1, A2, B, C, D)
+// into one UMD/CJS entrypoint (`window.VizzDossierPlates` / `module.exports`, 17 plates total).
 (function () {
   "use strict";
 
@@ -24,6 +24,7 @@
   const LensesA2 = loadOptional("./dossier_plates_lenses_a2.js", "VizzDossierPlatesLensesA2");
   const LensesB = loadOptional("./dossier_plates_lenses_b.js", "VizzDossierPlatesLensesB");
   const LensesC = loadOptional("./dossier_plates_lenses_c.js", "VizzDossierPlatesLensesC");
+  const LensesD = loadOptional("./dossier_plates_lenses_d.js", "VizzDossierPlatesLensesD");
 
   const POSTURE_COLORS = (Arch && Arch.POSTURE_COLORS) || Object.freeze({
     light: Object.freeze({ "essential-core": "#157a4c", "clean-piercing": "#007e8c", "possible-accidental": "#c45d14", "boundary-friction": "#c93b2b", "transitional-overlap": "#6b57c7", "verification-gap": "#a66d08", "structural-note": "#4e647a" }),
@@ -102,6 +103,9 @@
     const cMod = d.LensesC !== undefined
       ? d.LensesC
       : (LensesC || (typeof window !== "undefined" ? window.VizzDossierPlatesLensesC : null));
+    const dMod = d.LensesD !== undefined
+      ? d.LensesD
+      : (LensesD || (typeof window !== "undefined" ? window.VizzDossierPlatesLensesD : null));
 
     if (!archMod || !codeMod) throw new Error("registerDossierPlates requires VizzDossierPlatesArch and VizzDossierPlatesCode");
 
@@ -139,6 +143,10 @@
       if (typeof cMod.makeWatershedBasinPlate === "function") plates.push(cMod.makeWatershedBasinPlate(VC));
       if (typeof cMod.makeRadialHivePlotPlate === "function") plates.push(cMod.makeRadialHivePlotPlate(VC));
       if (typeof cMod.makeSubsystemMiniRiversPlate === "function") plates.push(cMod.makeSubsystemMiniRiversPlate(VC));
+    }
+    if (dMod) {
+      if (typeof dMod.makeVertebralSpinePlate === "function") plates.push(dMod.makeVertebralSpinePlate(VC));
+      if (typeof dMod.makeChronicleStrataPlate === "function") plates.push(dMod.makeChronicleStrataPlate(VC));
     }
 
     return plates.map((p) => registry.register(p, { replace: true }));

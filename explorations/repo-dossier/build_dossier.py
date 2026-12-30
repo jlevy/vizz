@@ -85,6 +85,7 @@ def render_dossier_html(
         "dossier_plates_lenses_a2.js",
         "dossier_plates_lenses_b.js",
         "dossier_plates_lenses_c.js",
+        "dossier_plates_lenses_d.js",
         "dossier_plates.js",
         "dossier_app.js",
     ):
@@ -117,16 +118,22 @@ def render_dossier_html(
 <body>
 <header class="dossier-deck" id="dossier-deck" role="banner"></header>
 
-<main class="dossier-page" id="dossier-page">
-  <section class="dossier-band" id="band-overview" aria-labelledby="h-overview"></section>
-  <section class="dossier-band" id="band-architecture" aria-labelledby="h-architecture"></section>
-  <section class="dossier-band" id="band-complexity" aria-labelledby="h-complexity"></section>
-  <section class="dossier-band" id="band-anatomy" aria-labelledby="h-anatomy"></section>
-  <section class="dossier-band" id="band-dependencies" aria-labelledby="h-dependencies"></section>
-  <section class="dossier-band" id="band-evolution" aria-labelledby="h-evolution"></section>
-  <section class="dossier-band band-docs" id="band-docs" aria-labelledby="h-docs"></section>
-  <footer class="dossier-footer" id="dossier-footer"></footer>
-</main>
+<div class="workbench-shell" id="workbench-shell">
+  <aside class="atlas-sidebar" id="atlas-sidebar" aria-label="Atlas View Directory"></aside>
+  <div class="atlas-sidebar-backdrop" id="atlas-sidebar-backdrop"></div>
+  <div class="workbench-main" id="workbench-main">
+    <main class="dossier-page" id="dossier-page">
+      <section class="dossier-band" id="band-overview" aria-labelledby="h-overview"></section>
+      <section class="dossier-band" id="band-architecture" aria-labelledby="h-architecture"></section>
+      <section class="dossier-band" id="band-complexity" aria-labelledby="h-complexity"></section>
+      <section class="dossier-band" id="band-anatomy" aria-labelledby="h-anatomy"></section>
+      <section class="dossier-band" id="band-dependencies" aria-labelledby="h-dependencies"></section>
+      <section class="dossier-band" id="band-evolution" aria-labelledby="h-evolution"></section>
+      <section class="dossier-band band-docs" id="band-docs" aria-labelledby="h-docs"></section>
+      <footer class="dossier-footer" id="dossier-footer"></footer>
+    </main>
+  </div>
+</div>
 
 <!-- Level 2: Calm 2-Slot Anchored Hover Preview Card (shared across all Canvas2D plates) -->
 <div class="hover-panel" id="hover-panel" role="dialog" aria-label="File or component preview">
@@ -163,7 +170,7 @@ def render_dossier_html(
 <div class="cmdk-bg" id="cmdk-bg" role="dialog" aria-modal="true" aria-label="Search files and symbols">
   <div class="cmdk-card">
     <div class="cmdk-input-row">
-      <input type="search" class="cmdk-input" id="cmdk-input" placeholder="Jump to any file, function, class, type, or doc heading..." autocomplete="off" spellcheck="false">
+      <input type="search" class="cmdk-input" id="cmdk-input" placeholder="Jump to any view, file, function, class, type, or doc heading..." autocomplete="off" spellcheck="false">
       <span class="kbd-hint">ESC</span>
     </div>
     <div class="cmdk-stats" id="cmdk-stats"></div>

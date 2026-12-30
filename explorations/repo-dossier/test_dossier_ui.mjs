@@ -232,7 +232,8 @@ function createFakeDom() {
   };
   doc.documentElement = createMockElement("html", "", doc);
   const ids = [
-    ["header", "dossier-deck"], ["main", "dossier-page"],
+    ["header", "dossier-deck"], ["div", "workbench-shell"], ["aside", "atlas-sidebar"],
+    ["div", "atlas-sidebar-backdrop"], ["div", "workbench-main"], ["main", "dossier-page"],
     ["section", "band-overview"], ["section", "band-architecture"], ["section", "band-complexity"],
     ["section", "band-anatomy"], ["section", "band-dependencies"], ["section", "band-evolution"],
     ["section", "band-docs"],
@@ -252,10 +253,17 @@ function createFakeDom() {
   minimapBar.classList.add("reader-minimap-bar");
   minimapBar.appendChild(doc.getElementById("reader-ribbon-meta"));
 
+  const store = new Map();
   const win = {
     innerWidth: 1440,
     innerHeight: 900,
     devicePixelRatio: 1,
+    localStorage: {
+      getItem(k) { return store.has(k) ? store.get(k) : null; },
+      setItem(k, v) { store.set(k, String(v)); },
+      removeItem(k) { store.delete(k); },
+      clear() { store.clear(); },
+    },
     addEventListener(ev, fn) {
       if (!winListeners.has(ev)) winListeners.set(ev, []);
       winListeners.get(ev).push(fn);
@@ -433,7 +441,7 @@ function makeSyntheticDossier({ withOverlay = true, injectXss = false } = {}) {
 
 // ── 1. dossier_plates.js Contract Tests ───────────────────────────────────
 
-test("dossier_plates: registerDossierPlates validates arguments and registers all 15 dossier plates", () => {
+test("dossier_plates: registerDossierPlates validates arguments and registers all 17 dossier plates", () => {
   assert.throws(() => DossierPlates.registerDossierPlates(null), TypeError);
   const reg = PlateRegistry.createPlateRegistry();
   const registered = DossierPlates.registerDossierPlates(reg, { VizCanvas, VizDoc });
@@ -444,8 +452,9 @@ test("dossier_plates: registerDossierPlates validates arguments and registers al
     "geological_tectonics", "subsystem_xray_multiples",
     "karyotype_genome", "itol_radial_tree",
     "watershed_basin", "radial_hive_plot", "subsystem_mini_rivers",
+    "vertebral_spine", "chronicle_strata",
   ];
-  assert.equal(registered.length, 15);
+  assert.equal(registered.length, 17);
   assert.deepEqual(registered.map((p) => p.id), expectedIds);
   for (const id of expectedIds) {
     const def = reg.get(id);
@@ -1937,10 +1946,10 @@ test("Layer 2 (Band 1): MetaBrowser population table, measure & ignored toggles,
 
     // Details starts collapsed; clicking #ft-details-toggle expands 6-group table + family extension drilldown
     assert.equal(doc.getElementById("pop-details-host").innerHTML.includes("ft-table"), false);
-    const popSec = doc.getElementById("pop-section");
+    const bandOverview = doc.getElementById("band-overview");
     const fakeToggle = doc.createElement("button");
     fakeToggle.closest = (sel) => (sel === "#ft-details-toggle" ? fakeToggle : null);
-    popSec.dispatchEvent({ type: "click", target: fakeToggle });
+    bandOverview.dispatchEvent({ type: "click", target: fakeToggle });
     assert.equal(app.state.detailsOpen, true);
     const detHtml = doc.getElementById("pop-details-host").innerHTML;
     assert.ok(detHtml.includes("ft-table"));
@@ -1952,16 +1961,16 @@ test("Layer 2 (Band 1): MetaBrowser population table, measure & ignored toggles,
     const fakeFamBtn = doc.createElement("button");
     fakeFamBtn.setAttribute("data-ft-family-toggle", "python");
     fakeFamBtn.closest = (sel) => (sel === "[data-ft-family-toggle]" ? fakeFamBtn : null);
-    popSec.dispatchEvent({ type: "click", target: fakeFamBtn });
+    bandOverview.dispatchEvent({ type: "click", target: fakeFamBtn });
     assert.ok(app.state.expandedFamilies.has("python"));
     assert.ok(doc.getElementById("pop-details-host").innerHTML.includes("ft-ext-row"));
     assert.ok(doc.getElementById("pop-details-host").innerHTML.includes(".py"));
 
-    // Lens switch: Summary -> Full Treemap (with folder drilling + ↑ Parent) -> File Age & Recent
+    // Explicit Band 1 panels: Full Treemap (with folder drilling + ↑ Parent) & File Age & Recent
+    assert.equal(doc.getElementById("view-body-treemap_full").hidden, true);
     app.setBand1Lens("treemap");
     assert.equal(app.state.band1Lens, "treemap");
-    assert.equal(doc.getElementById("pop-pane-summary").hidden, true);
-    assert.equal(doc.getElementById("pop-pane-treemap").hidden, false);
+    assert.equal(doc.getElementById("view-body-treemap_full").hidden, false);
     app.setTreemapPath("python/core");
     assert.equal(app.state.treemapPath, "python/core");
     const crumbHtml = doc.getElementById("treemap-crumb-bar").innerHTML;
@@ -1969,12 +1978,13 @@ test("Layer 2 (Band 1): MetaBrowser population table, measure & ignored toggles,
     assert.ok(crumbHtml.includes("core"));
     const fakeParentBtn = doc.createElement("button");
     fakeParentBtn.closest = (sel) => (sel === "#treemap-parent-btn" ? fakeParentBtn : null);
-    popSec.dispatchEvent({ type: "click", target: fakeParentBtn });
+    bandOverview.dispatchEvent({ type: "click", target: fakeParentBtn });
     assert.equal(app.state.treemapPath, "python");
 
+    assert.equal(doc.getElementById("view-body-recency_age").hidden, true);
     app.setBand1Lens("age");
     assert.equal(app.state.band1Lens, "age");
-    assert.equal(doc.getElementById("pop-pane-age").hidden, false);
+    assert.equal(doc.getElementById("view-body-recency_age").hidden, false);
     const ageHtml = doc.getElementById("pop-age-panel").innerHTML;
     assert.ok(ageHtml.includes("age-bar-row"));
     assert.ok(ageHtml.includes('data-age-tier="live"'));
@@ -2428,7 +2438,7 @@ test("Layer 3 (Global Deck, Lens Switching, Terrain Y-Axis, Time Playhead & Full
     assert.equal(app.state.band2Lens, "pcb_backplane");
     assert.ok(app.getPlateStats().pcb_backplane);
 
-    // Band 3 terrainYAxis switch + lens toggle hiding Y-Axis group off contour terrain
+    // Band 3 terrainYAxis switch + independent panel opening for tectonics & multiples
     assert.equal(app.state.terrainYAxis, "coupling");
     app.setTerrainYAxis("churn");
     assert.equal(app.state.terrainYAxis, "churn");
@@ -2436,7 +2446,7 @@ test("Layer 3 (Global Deck, Lens Switching, Terrain Y-Axis, Time Playhead & Full
     assert.equal(app.state.terrainYAxis, "depth");
     app.setBandLens("band3", "geological_tectonics");
     assert.equal(app.state.band3Lens, "geological_tectonics");
-    assert.equal(doc.getElementById("terrain-yaxis-group").hidden, true);
+    assert.ok(app.getPlateStats().geological_tectonics);
     app.setBandLens("band3", "subsystem_xray_multiples");
     assert.ok(app.getPlateStats().subsystem_xray_multiples);
 
@@ -2900,7 +2910,7 @@ test("Layer 4 (Plate Focus Modal): repeated open/close destroys stage compositor
   }
 });
 
-test("Layer 4 (Band 6): switching from prkinds/depth to subsystem_mini_rivers resets riverMetric to cumulative with active button state", () => {
+test("Layer 4/5 (Band 6): CodeRiver 4-axis metric stays independent from Subsystem Mini-Rivers 2-axis metric", () => {
   const { doc, win } = createFakeDom();
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
@@ -2915,43 +2925,22 @@ test("Layer 4 (Band 6): switching from prkinds/depth to subsystem_mini_rivers re
     });
 
     const band6 = doc.getElementById("band-evolution");
-    // Attach real mock metric buttons to band6.querySelectorAll so classList & aria-pressed sync is verified directly
-    const metricBtns = ["cumulative", "delta", "prkinds", "depth"].map((mid) => {
-      const btn = doc.createElement("button");
-      btn.setAttribute("data-river-metric", mid);
-      btn.setAttribute("aria-pressed", mid === "cumulative" ? "true" : "false");
-      if (mid === "cumulative") btn.classList.add("is-active");
-      return btn;
-    });
-    const origQsa = band6.querySelectorAll.bind(band6);
-    band6.querySelectorAll = (sel) => (sel === "[data-river-metric]" ? metricBtns : origQsa(sel));
-
-    // Switch CodeRiver metric to prkinds, then switch Band 6 lens to subsystem_mini_rivers
-    const fakePrKindsBtn = metricBtns[2];
+    const fakePrKindsBtn = doc.createElement("button");
+    fakePrKindsBtn.setAttribute("data-river-metric", "prkinds");
     fakePrKindsBtn.closest = (sel) => (sel === "[data-river-metric]" ? fakePrKindsBtn : null);
     band6.dispatchEvent({ type: "click", target: fakePrKindsBtn });
     assert.equal(app.state.riverMetric, "prkinds");
 
-    app.setBandLens("band6", "subsystem_mini_rivers");
-    assert.equal(app.state.band6Lens, "subsystem_mini_rivers");
-    assert.equal(app.state.riverMetric, "cumulative", "prkinds must reset to cumulative on subsystem_mini_rivers");
-    assert.equal(metricBtns[0].classList.contains("is-active"), true, "cumulative button must be active");
-    assert.equal(metricBtns[0].getAttribute("aria-pressed"), "true");
-    assert.equal(metricBtns[0].hidden, false);
-    assert.equal(metricBtns[2].classList.contains("is-active"), false, "prkinds button must no longer be active");
-    assert.equal(metricBtns[2].hidden, true);
-    assert.equal(metricBtns[3].hidden, true);
-
-    // Repeat with depth -> subsystem_mini_rivers
-    app.setBandLens("band6", "code_river");
-    const fakeDepthBtn = metricBtns[3];
-    fakeDepthBtn.closest = (sel) => (sel === "[data-river-metric]" ? fakeDepthBtn : null);
-    band6.dispatchEvent({ type: "click", target: fakeDepthBtn });
-    assert.equal(app.state.riverMetric, "depth");
-    app.setBandLens("band6", "subsystem_mini_rivers");
-    assert.equal(app.state.riverMetric, "cumulative");
-    assert.equal(metricBtns[0].classList.contains("is-active"), true);
-    assert.equal(metricBtns[3].classList.contains("is-active"), false);
+    // Opening Subsystem Mini-Rivers keeps its own 2-axis miniRiverMetric strictly valid ("cumulative"|"delta")
+    app.setViewOpen("subsystem_mini_rivers", true);
+    assert.equal(app.state.miniRiverMetric, "cumulative");
+    assert.ok(app.getPlateStats().subsystem_mini_rivers);
+    const fakeMiniDelta = doc.createElement("button");
+    fakeMiniDelta.setAttribute("data-mini-river-metric", "delta");
+    fakeMiniDelta.closest = (sel) => (sel === "[data-mini-river-metric]" ? fakeMiniDelta : null);
+    band6.dispatchEvent({ type: "click", target: fakeMiniDelta });
+    assert.equal(app.state.miniRiverMetric, "delta");
+    assert.equal(app.state.riverMetric, "prkinds");
 
     app.dispose();
   } finally {
@@ -3087,6 +3076,192 @@ test("Layer 4 (Reader, Theme aria-label, VRAM & Large-File Jump): SURFACE BUDGET
     assert.equal(zoomGrp.style.display, "");
 
     app.closeReader();
+    app.dispose();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("Layer 5 (Vertebral Spine & Chronicle Strata): new Core Atlas plates render cleanly with baseHits >= 2 and getSaveDepth() === 0", () => {
+  const reg = PlateRegistry.createPlateRegistry();
+  DossierPlates.registerDossierPlates(reg, { VizCanvas, VizDoc });
+  const dossier = makeSyntheticDossierV3({ withGithubPulls: true });
+  const pal = AtlasShell.DEFAULT_PALETTES.light;
+  for (const id of ["vertebral_spine", "chronicle_strata"]) {
+    const def = reg.get(id);
+    assert.ok(def, `missing plate ${id}`);
+    const renderer = PlateRegistry.createPlateRenderer(def, { surfaceFactory: createMockSurface });
+    const ctx = createMockCtx();
+    const state = { layers: { "static-import": true, "dynamic-import": true }, colorAxis: "filetype", timePlayheadT: 1, timeCutoffTs: null };
+    renderer.render(ctx, dossier, state, { w: 960, h: 520, dpr: 2 }, pal, null);
+    assert.equal(ctx.getSaveDepth(), 0, `${id} leaked canvas save state`);
+    renderer.render(ctx, dossier, state, { w: 960, h: 520, dpr: 2 }, pal, { type: "file", file: dossier.files[0], fileIdx: 0 });
+    renderer.render(ctx, dossier, state, { w: 960, h: 520, dpr: 2 }, pal, null);
+    assert.equal(ctx.getSaveDepth(), 0, `${id} leaked canvas save state after hover`);
+    assert.ok(renderer.getStats().baseHits >= 2, `${id} baseHits=${renderer.getStats().baseHits} < 2`);
+    renderer.dispose();
+  }
+});
+
+test("Layer 5 (22-View Systematic Workbench): sidebar directory, 9/22 defaults, lazy closed panels, presets & localStorage persistence", () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dossier = makeSyntheticDossierV3({ withGithubPulls: true });
+    assert.equal(DossierApp.ATLAS_VIEWS.length, 22);
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+
+    // Sidebar lists all 22 explicit views and starts with 9 open / 13 collapsed
+    const sidebarHtml = doc.getElementById("atlas-sidebar").innerHTML;
+    assert.ok(sidebarHtml.includes("9 / 22 open"));
+    for (const v of DossierApp.ATLAS_VIEWS) {
+      assert.ok(sidebarHtml.includes(`data-nav-view="${v.id}"`), `sidebar missing view ${v.id}`);
+    }
+
+    // Closed panels do NOT instantiate Canvas2D renderers upfront
+    const s0 = app.getPlateStats();
+    assert.equal(s0.vertebral_spine, undefined);
+    assert.equal(s0.chronicle_strata, undefined);
+    assert.equal(s0.itol_radial_tree, undefined);
+    assert.equal(doc.getElementById("view-body-vertebral_spine").hidden, true);
+
+    // Expanding a closed panel instantiates & paints it on demand and persists preference
+    app.setViewOpen("vertebral_spine", true);
+    assert.equal(doc.getElementById("view-body-vertebral_spine").hidden, false);
+    assert.ok(app.getPlateStats().vertebral_spine);
+
+    // Presets: Min (2 open), All (22 open), Default (9 open)
+    app.applyViewPreset("min");
+    assert.equal(doc.getElementById("atlas-open-count").textContent, "2 / 22 open");
+    assert.equal(app.state.openViews.overview_population, true);
+    assert.equal(app.state.openViews.loc_summary, true);
+    assert.equal(app.state.openViews.arch_blueprint, false);
+
+    app.applyViewPreset("all");
+    assert.equal(doc.getElementById("atlas-open-count").textContent, "22 / 22 open");
+    assert.ok(app.getPlateStats().chronicle_strata);
+    assert.ok(app.getPlateStats().itol_radial_tree);
+
+    // Sidebar collapse persists across remount
+    app.toggleSidebar(false);
+    assert.equal(app.state.sidebarCollapsed, true);
+    app.setViewOpen("itol_radial_tree", false);
+    app.dispose();
+
+    // Remount with same localStorage preserves exact view open/closed & sidebar collapsed prefs
+    const app2 = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+    assert.equal(app2.state.sidebarCollapsed, true);
+    assert.equal(app2.state.openViews.itol_radial_tree, false);
+    assert.equal(app2.state.openViews.chronicle_strata, true);
+    app2.dispose();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("Layer 5 (Semantic fdu Lines of Code Table): loc_summary scopes, sorting, inline drill-down & totals", () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dossier = makeSyntheticDossierV3({ withGithubPulls: false });
+    dossier.locSummary = {
+      analyzer: "fdu/code-sloc-v1",
+      totals: { files: 5, sourceFiles: 4, analyzedFiles: 3, textFiles: 5, bytes: 12000, codeLines: 500, commentLines: 60, codeBlankLines: 40, blankLines: 55, nonblankLines: 640, physicalLines: 695, commentRatioPct: 10.7 },
+      byRole: {},
+      groups: [
+        {
+          id: "code", label: "Code",
+          totals: { files: 4, analyzedFiles: 3, bytes: 10000, codeLines: 500, commentLines: 60, codeBlankLines: 40, blankLines: 48, nonblankLines: 600, physicalLines: 648, commentRatioPct: 10.7 },
+          rows: [
+            {
+              id: "python", label: "Python", family: "python", group: "code", isCodeFamily: true, slocSupported: true,
+              colorLight: "#0285d5", colorDark: "#5caef3", files: 3, analyzedFiles: 3, bytes: 9000,
+              codeLines: 500, commentLines: 60, codeBlankLines: 40, blankLines: 40, nonblankLines: 560, physicalLines: 600,
+              shareCodePct: 100.0, shareAllPct: 86.3, commentRatioPct: 10.7,
+              roles: [
+                { id: "authored-source", label: "Authored Source", files: 2, analyzedFiles: 2, bytes: 7000, codeLines: 400, commentLines: 50, codeBlankLines: 30, blankLines: 30, nonblankLines: 450, physicalLines: 480, commentRatioPct: 11.1 },
+                { id: "test", label: "Automated Tests", files: 1, analyzedFiles: 1, bytes: 2000, codeLines: 100, commentLines: 10, codeBlankLines: 10, blankLines: 10, nonblankLines: 110, physicalLines: 120, commentRatioPct: 9.1 },
+              ],
+              extensions: [{ ext: ".py", files: 3, analyzedFiles: 3, bytes: 9000, codeLines: 500, commentLines: 60, codeBlankLines: 40, blankLines: 40, nonblankLines: 560, physicalLines: 600, commentRatioPct: 10.7 }],
+            },
+            {
+              id: "css", label: "CSS", family: "css", group: "code", isCodeFamily: true, slocSupported: false,
+              colorLight: "#9055ce", colorDark: "#b386ec", files: 1, analyzedFiles: 0, bytes: 1000,
+              codeLines: 0, commentLines: 0, codeBlankLines: 0, blankLines: 8, nonblankLines: 40, physicalLines: 48,
+              shareCodePct: 0.0, shareAllPct: 6.9, commentRatioPct: 0.0,
+              roles: [{ id: "authored-source", label: "Authored Source", files: 1, analyzedFiles: 0, bytes: 1000, codeLines: 0, commentLines: 0, codeBlankLines: 0, blankLines: 8, nonblankLines: 40, physicalLines: 48, commentRatioPct: 0.0 }],
+              extensions: [{ ext: ".css", files: 1, analyzedFiles: 0, bytes: 1000, codeLines: 0, commentLines: 0, codeBlankLines: 0, blankLines: 8, nonblankLines: 40, physicalLines: 48, commentRatioPct: 0.0 }],
+            },
+          ],
+        },
+        {
+          id: "docs", label: "Documentation",
+          totals: { files: 1, analyzedFiles: 0, bytes: 2000, codeLines: 0, commentLines: 0, codeBlankLines: 0, blankLines: 7, nonblankLines: 40, physicalLines: 47, commentRatioPct: 0.0 },
+          rows: [
+            {
+              id: "markdown", label: "Markdown", family: "markdown", group: "docs", isCodeFamily: false, slocSupported: false,
+              colorLight: "#0070b6", colorDark: "#2c98eb", files: 1, analyzedFiles: 0, bytes: 2000,
+              codeLines: 0, commentLines: 0, codeBlankLines: 0, blankLines: 7, nonblankLines: 40, physicalLines: 47,
+              shareCodePct: 0.0, shareAllPct: 6.8, commentRatioPct: 0.0,
+              roles: [{ id: "doc", label: "Documentation", files: 1, analyzedFiles: 0, bytes: 2000, codeLines: 0, commentLines: 0, codeBlankLines: 0, blankLines: 7, nonblankLines: 40, physicalLines: 47, commentRatioPct: 0.0 }],
+              extensions: [{ ext: ".md", files: 1, analyzedFiles: 0, bytes: 2000, codeLines: 0, commentLines: 0, codeBlankLines: 0, blankLines: 7, nonblankLines: 40, physicalLines: 47, commentRatioPct: 0.0 }],
+            },
+          ],
+        },
+      ],
+      codeRows: [],
+    };
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+
+    const host = doc.getElementById("loc-summary-host");
+    assert.ok(host.innerHTML.includes("loc-table"));
+    assert.ok(host.innerHTML.includes("Python"));
+    assert.ok(host.innerHTML.includes("500"));
+    assert.ok(host.innerHTML.includes("60"));
+    assert.ok(host.innerHTML.includes("CSS"));
+    assert.equal(host.innerHTML.includes("Markdown"), false, "Source Code scope excludes docs");
+
+    // Switch to All Files scope -> shows Documentation group + Markdown row
+    app.setLocScope("all");
+    assert.ok(host.innerHTML.includes("Documentation"));
+    assert.ok(host.innerHTML.includes("Markdown"));
+
+    // Switch to Tests scope -> shows only Python test slice (100 code lines)
+    app.setLocScope("test");
+    assert.ok(host.innerHTML.includes("100"));
+    assert.equal(host.innerHTML.includes("Markdown"), false);
+
+    // Inline row expansion shows By Role & By Extension child rows
+    app.setLocScope("code");
+    const bandOverview = doc.getElementById("band-overview");
+    const fakeExpand = doc.createElement("button");
+    fakeExpand.setAttribute("data-loc-toggle", "code:python");
+    fakeExpand.closest = (sel) => (sel === "[data-loc-toggle]" ? fakeExpand : null);
+    bandOverview.dispatchEvent({ type: "click", target: fakeExpand });
+    assert.ok(host.innerHTML.includes("By Role"));
+    assert.ok(host.innerHTML.includes("Authored Source"));
+    assert.ok(host.innerHTML.includes("By Extension"));
+    assert.ok(host.innerHTML.includes(".py"));
+
     app.dispose();
   } finally {
     if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;

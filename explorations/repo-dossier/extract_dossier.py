@@ -53,6 +53,8 @@ SCHEMA_VERSION = "vizz.dossier/2"
 MAX_EMBED_BYTES = 512 * 1024
 MAX_LOCKFILE_EMBED_BYTES = 256 * 1024
 MAX_EMBED_TOTAL_BYTES = 10 * 1024 * 1024
+MAX_LARGE_REPO_FILE_BYTES = 48 * 1024
+MAX_LARGE_REPO_DOC_BYTES = 40 * 1024
 MAX_SYMBOLS_PER_FILE = 120
 MAX_BARCODE_SYMBOLS = 200
 MAX_PRIORITY_DOCS = 40
@@ -3100,12 +3102,36 @@ def _read_text_prefix_safe(path: Path, max_bytes: int) -> str | None:
     return prefix + "\n\n<!-- Truncated for offline dossier archive -->\n"
 
 
+def _truncate_text_at_newline(raw_txt: str, cap_bytes: int, rel_path: str) -> str:
+    """Truncate text cleanly at a UTF-8 newline boundary with an honest archive notice."""
+    enc = raw_txt.encode("utf-8")
+    if len(enc) <= cap_bytes:
+        return raw_txt
+    prefix = enc[:cap_bytes].decode("utf-8", errors="ignore")
+    if "\n" in prefix:
+        prefix = prefix.rsplit("\n", 1)[0]
+    ext = posixpath.splitext(rel_path.lower())[1]
+    if ext in PROSE_DOC_EXTS or ext in {".html", ".xml", ".svg"}:
+        notice = "\n\n<!-- Truncated for offline dossier archive -->\n"
+    elif ext in {".py", ".pyi", ".sh", ".bash", ".zsh", ".rb", ".yaml", ".yml", ".toml", ".r"}:
+        notice = "\n\n# ... truncated for offline dossier archive ...\n"
+    else:
+        notice = "\n\n// ... truncated for offline dossier archive ...\n"
+    return prefix + notice
+
+
 def _build_contents_gz_b64(
     records: Sequence[fdu_graph.NativeFileRecord],
     texts: Mapping[str, str],
     roles: Mapping[str, str] | None = None,
     docs_catalog: Sequence[Mapping[str, Any]] | None = None,
     readme_path: str | None = None,
+    *,
+    files: Sequence[Mapping[str, Any]] | None = None,
+    packages: Sequence[Mapping[str, Any]] | None = None,
+    annotations: Sequence[Mapping[str, Any]] | None = None,
+    recent_commits: Sequence[Mapping[str, Any]] | None = None,
+    recency: Mapping[str, Any] | None = None,
 ) -> str:
     role_map = roles or {}
     top_doc_rank: dict[str, int] = {}
@@ -3121,60 +3147,193 @@ def _build_contents_gz_b64(
             if isinstance(doc_path := doc.get("path"), str) and doc_path:
                 top_doc_rank[doc_path] = rank
 
+    # Identify visually prominent "chart hero" files so large repos NEVER starve
+    # hubs, complexity outliers, Contact Sheet specimens, or Review Lens targets.
+    hero_rank: dict[str, int] = {}
+    next_hero = 0
+
+    def _mark_hero(path: str) -> None:
+        nonlocal next_hero
+        if path and path not in hero_rank:
+            hero_rank[path] = next_hero
+            next_hero += 1
+
+    # Primary Review Lens targets (first 6 visible chips per note) + package entrypoints first
+    tail_ann_targets: list[str] = []
+    for ann in annotations or ():
+        tgts = [t for t in (ann.get("targets") or ()) if isinstance(t, str)]
+        for tgt in tgts[:6]:
+            _mark_hero(tgt)
+        tail_ann_targets.extend(tgts[6:])
+    for pkg in packages or ():
+        for ep in pkg.get("entrypoints") or ():
+            if isinstance(ep, str):
+                ep_path = ep.split("->", 1)[0].strip()
+                _mark_hero(ep_path)
+
+    file_prominence: dict[str, tuple[int, int, int]] = {}
+    if files:
+        by_group: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+        for f in files:
+            p = str(f.get("path") or "")
+            coup = int(f.get("inCode") or 0) + int(f.get("outCode") or 0)
+            syms = int(f.get("symbolCount") or 0)
+            loc = int(f.get("loc") or 0)
+            file_prominence[p] = (coup, syms, loc)
+            if str(f.get("role") or "") == "authored-source":
+                by_group[str(f.get("group") or "root")].append(f)
+
+        # Interleave top hubs, tangles, LOC, symbols, commits, and bay specimens round-robin
+        hero_candidates = [
+            f for f in files if str(f.get("role") or "") in {"authored-source", "test"}
+        ]
+        ranked_queues: list[list[str]] = []
+        for rank_mode, cap in (
+            ("coupling", 220),
+            ("loc", 220),
+            ("tangle", 180),
+            ("symbols", 180),
+            ("commits", 140),
+        ):
+            ranked = sorted(
+                hero_candidates,
+                key=lambda x, rm=rank_mode: (
+                    -(int(x.get("inCode") or 0) + int(x.get("outCode") or 0))
+                    if rm == "coupling"
+                    else -int(x.get("tangleIndex") or 0)
+                    if rm == "tangle"
+                    else -int(x.get("loc") or 0)
+                    if rm == "loc"
+                    else -int(x.get("symbolCount") or 0)
+                    if rm == "symbols"
+                    else -int(x.get("commits") or 0),
+                    str(x.get("path") or ""),
+                ),
+            )
+            ranked_queues.append([str(f.get("path") or "") for f in ranked[:cap]])
+
+        group_queues = [
+            sorted(
+                gfiles,
+                key=lambda x: (
+                    -(int(x.get("inCode") or 0) + int(x.get("outCode") or 0)),
+                    -int(x.get("symbolCount") or 0),
+                    -int(x.get("loc") or 0),
+                    str(x.get("path") or ""),
+                ),
+            )[:12]
+            for _, gfiles in sorted(by_group.items())
+        ]
+        bay_interleaved: list[str] = []
+        for slot in range(12):
+            for q in group_queues:
+                if slot < len(q):
+                    bay_interleaved.append(str(q[slot].get("path") or ""))
+        ranked_queues.append(bay_interleaved)
+
+        max_q = max((len(q) for q in ranked_queues), default=0)
+        for idx in range(max_q):
+            for q in ranked_queues:
+                if idx < len(q):
+                    _mark_hero(q[idx])
+
+    for tgt in tail_ann_targets:
+        _mark_hero(tgt)
+
+    for commit in recent_commits or ():
+        top_commit_files = _as_list(commit.get("topFiles")) or []
+        for tf_raw in top_commit_files[:6]:
+            if (tf := _as_dict(tf_raw)) is not None and isinstance(tf.get("path"), str):
+                _mark_hero(str(tf["path"]))
+    if isinstance(recency, Mapping):
+        recent_items = _as_list(recency.get("recentFiles")) or []
+        for rf_raw in recent_items[:30]:
+            if (rf := _as_dict(rf_raw)) is not None and isinstance(rf.get("path"), str):
+                _mark_hero(str(rf["path"]))
+
+    eligible_total_bytes = sum(
+        rec.bytes
+        for rec in records
+        if posixpath.splitext(rec.rel_path.lower())[1] not in BINARY_EXTS
+        and not _is_secret_path(rec.rel_path)
+    )
+    large_repo = eligible_total_bytes > MAX_EMBED_TOTAL_BYTES
+
     def _embed_sort_key(rec: fdu_graph.NativeFileRecord) -> tuple[int, int, int, int, str]:
         rel = rec.rel_path
         base = posixpath.basename(rel)
         role = role_map.get(rel, "authored-source")
         if readme_path is not None and rel == readme_path:
-            return (-1, 0, 0, 0, rel)
+            return (-2, 0, 0, 0, rel)
         if ("/" not in rel and base not in LOCKFILE_NAMES) or (
             base in _MANIFEST_NAMES and role not in {"fixture", "generated-harness", "test"}
         ):
-            return (0, 0, rel.count("/"), rec.bytes, rel)
+            return (-1, 0, rel.count("/"), rec.bytes, rel)
+        # Priority docs run in tier 0 with a strict 25% doc-budget cap so top docs
+        # (e.g. docs/architecture.md) always render AND giant doc dumps never starve code.
         if rel in top_doc_rank:
-            return (0, 1 + top_doc_rank[rel], rel.count("/"), rec.bytes, rel)
-        prio = _EMBED_ROLE_PRIORITY.get(role, 4)
-        return (prio, 0, rel.count("/"), rec.bytes, rel)
+            return (0, top_doc_rank[rel], rel.count("/"), rec.bytes, rel)
+        if rel in hero_rank:
+            return (1, hero_rank[rel], rel.count("/"), rec.bytes, rel)
+        prio = 1 + _EMBED_ROLE_PRIORITY.get(role, 4)
+        coup, syms, loc = file_prominence.get(rel, (0, 0, 0))
+        return (prio, -(coup * 100 + syms * 10 + min(loc, 5000)), rel.count("/"), rec.bytes, rel)
 
     ordered = sorted(records, key=_embed_sort_key)
     payload: dict[str, str] = {}
     used_bytes = 2  # JSON object braces "{}"
+    priority_docs_bytes = 0
+    priority_docs_budget = max(MAX_EMBED_BYTES, int(MAX_EMBED_TOTAL_BYTES * 0.40))
     for rec in ordered:
         rel, base = rec.rel_path, posixpath.basename(rec.rel_path)
         is_readme = readme_path is not None and rel == readme_path
-        limit = MAX_LOCKFILE_EMBED_BYTES if base in LOCKFILE_NAMES else MAX_EMBED_BYTES
         if posixpath.splitext(base.lower())[1] in BINARY_EXTS or _is_secret_path(rel):
             continue
-        is_priority_doc = rel in top_doc_rank
-        if is_readme:
-            readme_cap = max(limit, min(2_000_000, MAX_EMBED_TOTAL_BYTES))
-            txt: str | None = (
-                texts.get(rel) if rel in texts else _read_text_safe(rec.path, max_bytes=readme_cap)
-            )
-        elif rec.bytes > limit and not is_priority_doc:
+        is_priority_doc = rel in top_doc_rank and not is_readme
+        if is_priority_doc and large_repo and priority_docs_bytes >= priority_docs_budget:
             continue
-        elif rec.bytes > limit:
-            prefix_cap = max(1024, limit - 96)
-            if (raw_txt := texts.get(rel)) is not None:
-                prefix = raw_txt.encode("utf-8")[:prefix_cap].decode("utf-8", errors="ignore")
-                if "\n" in prefix:
-                    prefix = prefix.rsplit("\n", 1)[0]
-                txt = prefix + "\n\n<!-- Truncated for offline dossier archive -->\n"
-            else:
-                txt = _read_text_prefix_safe(rec.path, max_bytes=prefix_cap)
+        if is_readme:
+            limit = max(MAX_EMBED_BYTES, min(2_000_000, MAX_EMBED_TOTAL_BYTES))
+        elif base in LOCKFILE_NAMES:
+            limit = min(MAX_LOCKFILE_EMBED_BYTES, MAX_EMBED_BYTES)
+        elif large_repo and is_priority_doc:
+            limit = min(MAX_LARGE_REPO_DOC_BYTES, MAX_EMBED_BYTES)
+        elif large_repo:
+            limit = min(MAX_LARGE_REPO_FILE_BYTES, MAX_EMBED_BYTES)
         else:
-            txt = texts.get(rel) if rel in texts else _read_text_safe(rec.path, max_bytes=limit)
-        if txt is not None:
-            entry_bytes = (
-                len(json.dumps(rel, ensure_ascii=False).encode("utf-8"))
-                + 1
-                + len(json.dumps(txt, ensure_ascii=False).encode("utf-8"))
-                + (1 if payload else 0)
-            )
-            if used_bytes + entry_bytes > MAX_EMBED_TOTAL_BYTES:
+            limit = MAX_EMBED_BYTES
+
+        raw_txt = texts.get(rel) if rel in texts else _read_text_safe(rec.path, max_bytes=limit)
+        if raw_txt is None and (is_priority_doc or rel in hero_rank or is_readme):
+            raw_txt = _read_text_prefix_safe(rec.path, max_bytes=max(1024, limit - 96))
+        if raw_txt is None:
+            continue
+        if len(raw_txt.encode("utf-8")) > limit:
+            if not (is_priority_doc or rel in hero_rank or is_readme or large_repo):
                 continue
-            payload[rel] = txt
-            used_bytes += entry_bytes
+            txt = _truncate_text_at_newline(raw_txt, max(1024, limit - 96), rel)
+        else:
+            txt = raw_txt
+
+        entry_bytes = (
+            len(json.dumps(rel, ensure_ascii=False).encode("utf-8"))
+            + 1
+            + len(json.dumps(txt, ensure_ascii=False).encode("utf-8"))
+            + (1 if payload else 0)
+        )
+        if (
+            is_priority_doc
+            and large_repo
+            and priority_docs_bytes > 0
+            and priority_docs_bytes + entry_bytes > priority_docs_budget
+        ):
+            continue
+        if used_bytes + entry_bytes > MAX_EMBED_TOTAL_BYTES:
+            continue
+        payload[rel] = txt
+        used_bytes += entry_bytes
+        if is_priority_doc:
+            priority_docs_bytes += entry_bytes
     raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     return base64.b64encode(gzip.compress(raw, compresslevel=6, mtime=0)).decode("ascii")
 
@@ -3336,11 +3495,34 @@ def _classify_file_family(rel_path: str, ft_hint: str = "") -> str:
 _classify_tree_family = _classify_file_family
 
 
-def _pop_acc_add(acc: list[int], is_tracked: bool, size: int, loc: int) -> None:
+_POP_ACC_LEN = 11
+
+
+def _pop_acc_zero() -> list[int]:
+    return [0] * _POP_ACC_LEN
+
+
+def _pop_acc_add(
+    acc: list[int],
+    is_tracked: bool,
+    size: int,
+    loc: int,
+    *,
+    analyzed: int = 0,
+    code_lines: int = 0,
+    comment_lines: int = 0,
+    blank_lines: int = 0,
+    physical_lines: int = 0,
+) -> None:
     if is_tracked:
         acc[0] += 1
         acc[1] += size
         acc[2] += loc
+        acc[6] += analyzed
+        acc[7] += code_lines
+        acc[8] += comment_lines
+        acc[9] += blank_lines
+        acc[10] += physical_lines
     else:
         acc[3] += 1
         acc[4] += size
@@ -3348,17 +3530,66 @@ def _pop_acc_add(acc: list[int], is_tracked: bool, size: int, loc: int) -> None:
 
 
 def _pop_acc_merge(dst: list[int], src: Sequence[int]) -> None:
-    for idx in range(6):
+    for idx in range(_POP_ACC_LEN):
         dst[idx] += src[idx]
 
 
 def _pop_metric_dict(acc: Sequence[int]) -> dict[str, dict[str, int]]:
-    tf, tb, tl, igf, igb, igl = acc
+    tf, tb, tl, igf, igb, igl, af, cl, cm, bl, pl = acc
     return {
-        "tracked": {"files": tf, "bytes": tb, "loc": tl},
+        "tracked": {
+            "files": tf,
+            "bytes": tb,
+            "loc": tl,
+            "analyzedFiles": af,
+            "codeLines": cl,
+            "commentLines": cm,
+            "blankLines": bl,
+            "physicalLines": pl,
+        },
         "ignored": {"files": igf, "bytes": igb, "loc": igl},
-        "total": {"files": tf + igf, "bytes": tb + igb, "loc": tl + igl},
+        "total": {
+            "files": tf + igf,
+            "bytes": tb + igb,
+            "loc": tl + igl,
+            "analyzedFiles": af,
+            "codeLines": cl,
+            "commentLines": cm,
+            "blankLines": bl,
+            "physicalLines": pl,
+        },
     }
+
+
+def _file_semantic_line_tuple(
+    met: fdu_graph.NativeFileMetrics | None,
+) -> tuple[int, int, int, int, int, int]:
+    """Return `(analyzed, code_lines, comment_lines, blank_lines, nonblank_lines, physical_lines)`.
+
+    Uses `fdu`'s Rust `code-sloc-v1` counters verbatim: when `met.code_lines` is not None,
+    `code + comment + code_blank == physical`; otherwise `code = comment = 0` and
+    `nonblank + blank == physical`.
+    """
+    if met is None:
+        return (0, 0, 0, 0, 0, 0)
+    if met.code_lines is not None:
+        cblk = met.code_blank_lines if met.code_blank_lines is not None else met.blank_lines
+        return (
+            1,
+            int(met.code_lines),
+            int(met.comment_lines or 0),
+            int(cblk),
+            int(met.nonblank_lines),
+            int(met.physical_lines),
+        )
+    return (
+        0,
+        0,
+        0,
+        int(met.blank_lines),
+        int(met.nonblank_lines),
+        int(met.physical_lines),
+    )
 
 
 def _build_population(
@@ -3367,35 +3598,53 @@ def _build_population(
     *,
     truncated: bool,
     scanned_entries: int,
+    metrics_by_path: Mapping[str, fdu_graph.NativeFileMetrics] | None = None,
 ) -> dict[str, Any]:
     """Build MetaBrowser-parity conserved File Overview population, breakdown, and legend."""
-    root_acc = [0, 0, 0, 0, 0, 0]
+    root_acc = _pop_acc_zero()
     fam_acc: dict[str, list[int]] = {}
     fam_ext_acc: dict[str, dict[str, list[int]]] = defaultdict(dict)
-    no_ext_acc = [0, 0, 0, 0, 0, 0]
+    no_ext_acc = _pop_acc_zero()
     no_ext_names: dict[str, list[int]] = {}
-    rem_acc = [0, 0, 0, 0, 0, 0]
+    rem_acc = _pop_acc_zero()
     rem_exts: dict[str, list[int]] = {}
 
-    def _record(rel: str, size: int, loc: int, is_tracked: bool) -> None:
-        _pop_acc_add(root_acc, is_tracked, size, loc)
+    def _record(
+        rel: str,
+        size: int,
+        loc: int,
+        is_tracked: bool,
+        sem: tuple[int, int, int, int, int, int] = (0, 0, 0, 0, 0, 0),
+    ) -> None:
+        af, cl, cm, bl, _nb, pl = sem
+        kw = {
+            "analyzed": af,
+            "code_lines": cl,
+            "comment_lines": cm,
+            "blank_lines": bl,
+            "physical_lines": pl,
+        }
+        _pop_acc_add(root_acc, is_tracked, size, loc, **kw)
         grp, fam, ext, base = _classify_population_file(rel)
         if not ext:
-            _pop_acc_add(no_ext_acc, is_tracked, size, loc)
-            slot = no_ext_names.setdefault(base, [0, 0, 0, 0, 0, 0])
-            _pop_acc_add(slot, is_tracked, size, loc)
+            _pop_acc_add(no_ext_acc, is_tracked, size, loc, **kw)
+            slot = no_ext_names.setdefault(base, _pop_acc_zero())
+            _pop_acc_add(slot, is_tracked, size, loc, **kw)
         elif fam is not None and grp is not None:
-            fslot = fam_acc.setdefault(fam, [0, 0, 0, 0, 0, 0])
-            _pop_acc_add(fslot, is_tracked, size, loc)
-            eslot = fam_ext_acc[fam].setdefault(ext, [0, 0, 0, 0, 0, 0])
-            _pop_acc_add(eslot, is_tracked, size, loc)
+            fslot = fam_acc.setdefault(fam, _pop_acc_zero())
+            _pop_acc_add(fslot, is_tracked, size, loc, **kw)
+            eslot = fam_ext_acc[fam].setdefault(ext, _pop_acc_zero())
+            _pop_acc_add(eslot, is_tracked, size, loc, **kw)
         else:
-            _pop_acc_add(rem_acc, is_tracked, size, loc)
-            rslot = rem_exts.setdefault(ext, [0, 0, 0, 0, 0, 0])
-            _pop_acc_add(rslot, is_tracked, size, loc)
+            _pop_acc_add(rem_acc, is_tracked, size, loc, **kw)
+            rslot = rem_exts.setdefault(ext, _pop_acc_zero())
+            _pop_acc_add(rslot, is_tracked, size, loc, **kw)
 
     for f in files:
-        _record(str(f["path"]), int(f["bytes"]), int(f["loc"]), True)
+        rel = str(f["path"])
+        met = metrics_by_path.get(rel) if metrics_by_path is not None else None
+        sem = _file_semantic_line_tuple(met)
+        _record(rel, int(f["bytes"]), int(f["loc"]), True, sem)
     for rel, size, _mtime in ignored_files:
         _record(rel, size, 0, False)
 
@@ -3414,7 +3663,7 @@ def _build_population(
         if not grp_fams:
             continue
         grp_fams.sort(key=_sort_acc_key)
-        grp_acc = [0, 0, 0, 0, 0, 0]
+        grp_acc = _pop_acc_zero()
         fam_list: list[dict[str, Any]] = []
         for fid, facc in grp_fams:
             _pop_acc_merge(grp_acc, facc)
@@ -3446,7 +3695,7 @@ def _build_population(
     no_ext_tail = no_ext_sorted[MAX_BREAKDOWN_TAIL_ITEMS:]
     no_ext_others: dict[str, Any] | None = None
     if no_ext_tail:
-        tail_acc = [0, 0, 0, 0, 0, 0]
+        tail_acc = _pop_acc_zero()
         for _, a in no_ext_tail:
             _pop_acc_merge(tail_acc, a)
         no_ext_others = {"metrics": _pop_metric_dict(tail_acc), "omittedCount": len(no_ext_tail)}
@@ -3456,7 +3705,7 @@ def _build_population(
     rem_tail = rem_sorted[MAX_BREAKDOWN_TAIL_ITEMS:]
     rem_others: dict[str, Any] | None = None
     if rem_tail:
-        tail_acc = [0, 0, 0, 0, 0, 0]
+        tail_acc = _pop_acc_zero()
         for _, a in rem_tail:
             _pop_acc_merge(tail_acc, a)
         rem_others = {"metrics": _pop_metric_dict(tail_acc), "omittedCount": len(rem_tail)}
@@ -3539,6 +3788,318 @@ def _build_population(
             },
         },
         "legend": legend,
+    }
+
+
+_FDU_LANG_LABELS: dict[str, str] = {
+    "asciidoc": "AsciiDoc",
+    "c": "C",
+    "clojure": "Clojure",
+    "cpp": "C++",
+    "csharp": "C#",
+    "css": "CSS",
+    "csv": "CSV",
+    "dart": "Dart",
+    "dockerfile": "Dockerfile",
+    "elixir": "Elixir",
+    "erlang": "Erlang",
+    "go": "Go",
+    "graphql": "GraphQL",
+    "haskell": "Haskell",
+    "html": "HTML",
+    "ini": "INI",
+    "java": "Java",
+    "javascript": "JavaScript",
+    "json": "JSON",
+    "jsonl": "JSONL",
+    "julia": "Julia",
+    "kotlin": "Kotlin",
+    "lean": "Lean 4",
+    "lua": "Lua",
+    "make": "Make",
+    "markdown": "Markdown",
+    "org": "Org",
+    "perl": "Perl",
+    "php": "PHP",
+    "powershell": "PowerShell",
+    "proto": "Protocol Buffers",
+    "python": "Python",
+    "rst": "reStructuredText",
+    "ruby": "Ruby",
+    "rust": "Rust",
+    "scala": "Scala",
+    "shell": "Shell",
+    "sql": "SQL",
+    "svelte": "Svelte",
+    "swift": "Swift",
+    "text": "Plain text",
+    "toml": "TOML",
+    "tsv": "TSV",
+    "typescript": "TypeScript",
+    "vue": "Vue",
+    "xml": "XML",
+    "yaml": "YAML",
+}
+
+_FDU_LANG_TO_MB_FAM: dict[str, str] = {
+    "c": "c-cpp",
+    "cpp": "c-cpp",
+    "csv": "delimited-text",
+    "dockerfile": "shell",
+    "jsonl": "log-files",
+    "make": "shell",
+    "perl": "ruby",
+    "proto": "protocol-buffers",
+    "rst": "restructured-text",
+    "text": "plain-text",
+    "tsv": "delimited-text",
+}
+
+_LOC_GROUP_SPECS: tuple[tuple[str, str], ...] = (
+    ("code", "Code"),
+    ("docs", "Documentation"),
+    ("data", "Data"),
+    ("other", "Other"),
+)
+
+_ROLE_LABELS: dict[str, str] = {rid: lbl for rid, lbl, *_ in ROLE_SPECS}
+_ROLE_ORDER: dict[str, int] = {rid: idx for idx, (rid, *_) in enumerate(ROLE_SPECS)}
+
+# Accumulator slots:
+# [0:files, 1:analyzedFiles, 2:bytes, 3:codeLines, 4:commentLines,
+#  5:codeBlankLines, 6:blankLines, 7:nonblankLines, 8:physicalLines]
+_LOC_ACC_LEN = 9
+
+
+def _loc_acc_zero() -> list[int]:
+    return [0] * _LOC_ACC_LEN
+
+
+def _loc_acc_add(
+    acc: list[int],
+    *,
+    size: int,
+    analyzed: int,
+    code: int,
+    comments: int,
+    blank: int,
+    nonblank: int,
+    physical: int,
+) -> None:
+    acc[0] += 1
+    acc[1] += analyzed
+    acc[2] += size
+    acc[3] += code
+    acc[4] += comments
+    acc[5] += blank if analyzed else 0
+    acc[6] += blank
+    acc[7] += nonblank
+    acc[8] += physical
+
+
+def _loc_acc_merge(dst: list[int], src: Sequence[int]) -> None:
+    for idx in range(_LOC_ACC_LEN):
+        dst[idx] += src[idx]
+
+
+def _loc_acc_to_dict(acc: Sequence[int]) -> dict[str, Any]:
+    files, analyzed, size, code, comments, code_blank, blank, nonblank, physical = acc
+    denom = code + comments
+    return {
+        "files": files,
+        "analyzedFiles": analyzed,
+        "bytes": size,
+        "codeLines": code,
+        "commentLines": comments,
+        "codeBlankLines": code_blank,
+        "blankLines": blank,
+        "nonblankLines": nonblank,
+        "physicalLines": physical,
+        "commentRatioPct": round(100.0 * comments / denom, 1) if denom > 0 else 0.0,
+    }
+
+
+def _resolve_loc_language(
+    rec: fdu_graph.NativeFileRecord,
+    mb_family: str,
+    analyzed: int,
+) -> tuple[str, str, str, str]:
+    """Return `(lang_id, label, loc_group, color_family)` from `fdu` + MetaBrowser palette."""
+    raw_ft = (rec.file_type or "").strip().lower()
+    if raw_ft and raw_ft != "unknown" and not raw_ft.startswith("unknown:"):
+        lang_id = raw_ft
+    elif mb_family and mb_family != "other":
+        lang_id = mb_family
+    else:
+        lang_id = "other"
+
+    color_fam = _FDU_LANG_TO_MB_FAM.get(lang_id)
+    if color_fam not in metabrowser_palette.MB_FAMILIES:
+        color_fam = (
+            lang_id
+            if lang_id in metabrowser_palette.MB_FAMILIES
+            else (mb_family if mb_family in metabrowser_palette.MB_FAMILIES else "other")
+        )
+    mb_info = metabrowser_palette.MB_FAMILIES[color_fam]
+    label = _FDU_LANG_LABELS.get(lang_id) or (
+        mb_info["label"]
+        if lang_id == color_fam
+        else lang_id.replace("-", " ").replace("_", " ").title()
+    )
+
+    fdu_fam = (rec.family or "").strip().lower()
+    mb_grp = str(mb_info["grp"])
+    if analyzed or fdu_fam == "code" or mb_grp == "code":
+        loc_grp = "code"
+    elif fdu_fam == "prose" or mb_grp == "docs":
+        loc_grp = "docs"
+    elif fdu_fam == "data" or mb_grp == "data":
+        loc_grp = "data"
+    else:
+        loc_grp = "other"
+
+    return (lang_id, label, loc_grp, color_fam)
+
+
+def _build_loc_summary(
+    records: Sequence[fdu_graph.NativeFileRecord],
+    files: Sequence[Mapping[str, Any]],
+    metrics_by_path: Mapping[str, fdu_graph.NativeFileMetrics],
+) -> dict[str, Any]:
+    """Build semantic `fdu/code-sloc-v1` + MetaBrowser-grouped Lines of Code rollup."""
+    root_acc = _loc_acc_zero()
+    source_files = 0
+    text_files = 0
+    code_physical_lines = 0
+    role_totals: dict[str, list[int]] = {rid: _loc_acc_zero() for rid, *_ in ROLE_SPECS}
+
+    # Keyed by `(loc_grp, lang_id)` so a language never splits or collides across groups
+    lang_meta: dict[tuple[str, str], tuple[str, str]] = {}
+    lang_acc: dict[tuple[str, str], list[int]] = {}
+    lang_roles: dict[tuple[str, str], dict[str, list[int]]] = defaultdict(dict)
+    lang_exts: dict[tuple[str, str], dict[str, list[int]]] = defaultdict(dict)
+
+    for rec, f in zip(records, files, strict=True):
+        rel = rec.rel_path
+        met = metrics_by_path.get(rel)
+        analyzed, code, comments, blank, nonblank, physical = _file_semantic_line_tuple(met)
+        size = int(rec.bytes)
+        role = str(f["role"])
+        mb_fam = str(f["family"])
+        lang_id, label, loc_grp, color_fam = _resolve_loc_language(rec, mb_fam, analyzed)
+
+        if loc_grp == "code":
+            source_files += 1
+            code_physical_lines += physical
+        if physical > 0:
+            text_files += 1
+
+        add_kw = {
+            "size": size,
+            "analyzed": analyzed,
+            "code": code,
+            "comments": comments,
+            "blank": blank,
+            "nonblank": nonblank,
+            "physical": physical,
+        }
+        _loc_acc_add(root_acc, **add_kw)
+        rslot = role_totals.setdefault(role, _loc_acc_zero())
+        _loc_acc_add(rslot, **add_kw)
+
+        lkey = (loc_grp, lang_id)
+        lang_meta.setdefault(lkey, (label, color_fam))
+        lslot = lang_acc.setdefault(lkey, _loc_acc_zero())
+        _loc_acc_add(lslot, **add_kw)
+
+        lrslot = lang_roles[lkey].setdefault(role, _loc_acc_zero())
+        _loc_acc_add(lrslot, **add_kw)
+
+        ext = _split_population_ext(posixpath.basename(rel)) or "(no ext)"
+        leslot = lang_exts[lkey].setdefault(ext, _loc_acc_zero())
+        _loc_acc_add(leslot, **add_kw)
+
+    total_code = root_acc[3]
+    total_physical = root_acc[8]
+
+    def _row_sort_key(item: tuple[tuple[str, str], list[int]]) -> tuple[int, int, int, str]:
+        lkey, acc = item
+        return (-acc[3], -acc[8], -acc[0], lang_meta[lkey][0].lower())
+
+    groups_out: list[dict[str, Any]] = []
+    code_rows_out: list[dict[str, Any]] = []
+
+    for gid, glabel in _LOC_GROUP_SPECS:
+        grp_items = [(lk, acc) for lk, acc in lang_acc.items() if lk[0] == gid]
+        if not grp_items:
+            continue
+        grp_items.sort(key=_row_sort_key)
+        grp_acc = _loc_acc_zero()
+        rows_out: list[dict[str, Any]] = []
+        for lkey, acc in grp_items:
+            _loc_acc_merge(grp_acc, acc)
+            label, color_fam = lang_meta[lkey]
+            fi = metabrowser_palette.MB_FAMILIES.get(
+                color_fam, metabrowser_palette.MB_FAMILIES["other"]
+            )
+            d = _loc_acc_to_dict(acc)
+            roles_list = [
+                {"id": rid, "label": _ROLE_LABELS.get(rid, rid), **_loc_acc_to_dict(racc)}
+                for rid, racc in sorted(
+                    lang_roles[lkey].items(),
+                    key=lambda kv: (-kv[1][3], -kv[1][8], _ROLE_ORDER.get(kv[0], 99)),
+                )
+            ]
+            exts_list = [
+                {"ext": ext, **_loc_acc_to_dict(eacc)}
+                for ext, eacc in sorted(
+                    lang_exts[lkey].items(),
+                    key=lambda kv: (-kv[1][3], -kv[1][8], -kv[1][0], kv[0]),
+                )
+            ]
+            row_obj = {
+                "id": lkey[1],
+                "label": label,
+                "family": color_fam,
+                "group": gid,
+                "isCodeFamily": gid == "code",
+                "slocSupported": acc[1] > 0,
+                "colorLight": fi["light"],
+                "colorDark": fi["dark"],
+                **d,
+                "shareCodePct": (
+                    round(100.0 * acc[3] / total_code, 1) if total_code > 0 and acc[3] > 0 else 0.0
+                ),
+                "shareAllPct": (
+                    round(100.0 * acc[8] / total_physical, 1) if total_physical > 0 else 0.0
+                ),
+                "roles": roles_list,
+                "extensions": exts_list,
+            }
+            rows_out.append(row_obj)
+            if gid == "code":
+                code_rows_out.append(row_obj)
+        groups_out.append(
+            {
+                "id": gid,
+                "label": glabel,
+                "totals": _loc_acc_to_dict(grp_acc),
+                "rows": rows_out,
+            }
+        )
+
+    totals_dict = {
+        **_loc_acc_to_dict(root_acc),
+        "sourceFiles": source_files,
+        "textFiles": text_files,
+        "codePhysicalLines": code_physical_lines,
+    }
+    return {
+        "analyzer": "fdu/code-sloc-v1",
+        "totals": totals_dict,
+        "byRole": {rid: _loc_acc_to_dict(racc) for rid, racc in role_totals.items()},
+        "groups": groups_out,
+        "codeRows": code_rows_out,
     }
 
 
@@ -4687,7 +5248,9 @@ def extract_dossier(
         ignored_files,
         truncated=ignored_truncated,
         scanned_entries=ignored_scanned,
+        metrics_by_path=snapshot.metrics_by_path,
     )
+    loc_summary = _build_loc_summary(records, files, snapshot.metrics_by_path)
     dir_tree = _build_dir_tree(repo_name, files, tracked_mtimes, ignored_files)
     recency = _build_recency(files, tracked_mtimes, ignored_files, now_ts)
     depth_profile = _build_depth_profile(files)
@@ -4703,6 +5266,7 @@ def extract_dossier(
         "languages": languages,
         "roles": roles_out,
         "population": population,
+        "locSummary": loc_summary,
         "dirTree": dir_tree,
         "recency": recency,
         "gitHistory": git_hist,
@@ -4734,6 +5298,11 @@ def extract_dossier(
             roles,
             docs_catalog,
             readme_path=str(readme["path"]) if readme is not None else None,
+            files=files,
+            packages=packages,
+            annotations=annotations,
+            recent_commits=recent_commits,
+            recency=recency,
         ),
     }
 

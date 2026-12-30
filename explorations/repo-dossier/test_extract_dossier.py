@@ -38,6 +38,7 @@ REQUIRED_TOP_KEYS = {
     "languages",
     "roles",
     "population",
+    "locSummary",
     "dirTree",
     "recency",
     "gitHistory",
@@ -881,6 +882,34 @@ def _assert_population_conserved(pop: dict[str, Any]) -> None:
         for fam in g["families"]:
             for scope in ("tracked", "ignored", "total"):
                 for measure in ("files", "bytes", "loc"):
+                    assert (
+                        sum(ext["metrics"][scope][measure] for ext in fam["extensions"])
+                        == fam["metrics"][scope][measure]
+                    )
+
+    # Also verify semantic fdu LOC fields are conserved on tracked and total scopes
+    for scope in ("tracked", "total"):
+        for measure in (
+            "analyzedFiles",
+            "codeLines",
+            "commentLines",
+            "blankLines",
+            "physicalLines",
+        ):
+            if measure not in pm[scope]:
+                continue
+            grp_sum = sum(g["metrics"][scope][measure] for g in bd["groups"])
+            no_ext = bd["noExtension"]["metrics"][scope][measure]
+            rem = bd["remainingTypes"]["metrics"][scope][measure]
+            assert grp_sum + no_ext + rem == pm[scope][measure], (
+                f"semantic mismatch on {scope}.{measure}"
+            )
+            for g in bd["groups"]:
+                assert (
+                    sum(fam["metrics"][scope][measure] for fam in g["families"])
+                    == g["metrics"][scope][measure]
+                )
+                for fam in g["families"]:
                     assert (
                         sum(ext["metrics"][scope][measure] for ext in fam["extensions"])
                         == fam["metrics"][scope][measure]
@@ -2008,3 +2037,219 @@ def test_extension_family_alignment_across_population_files_and_dir_tree(tmp_pat
     for rel, exp_fam in expected.items():
         assert tree_fams[rel] == exp_fam, f"dirTree mismatch for {rel}"
     assert tree_fams["ignored.whl"] == "archives"
+
+
+def _assert_loc_summary_conserved(d: dict[str, Any]) -> None:
+    ls = d["locSummary"]
+    assert ls["analyzer"] == "fdu/code-sloc-v1"
+    tot = ls["totals"]
+    assert tot["files"] == len(d["files"])
+
+    # Group conservation across all semantic measures
+    for field in (
+        "files",
+        "analyzedFiles",
+        "bytes",
+        "codeLines",
+        "commentLines",
+        "codeBlankLines",
+        "blankLines",
+        "nonblankLines",
+        "physicalLines",
+    ):
+        assert sum(g["totals"][field] for g in ls["groups"]) == tot[field], f"group {field}"
+        assert sum(r[field] for r in ls["byRole"].values()) == tot[field], f"byRole {field}"
+        for g in ls["groups"]:
+            assert sum(row[field] for row in g["rows"]) == g["totals"][field], f"{g['id']}.{field}"
+
+    # Every row conserves across roles and extensions
+    for g in ls["groups"]:
+        for row in g["rows"]:
+            for field in (
+                "files",
+                "analyzedFiles",
+                "bytes",
+                "codeLines",
+                "commentLines",
+                "blankLines",
+                "nonblankLines",
+                "physicalLines",
+            ):
+                assert sum(r[field] for r in row["roles"]) == row[field]
+                assert sum(e[field] for e in row["extensions"]) == row[field]
+
+    # codeRows match the exact fdu CODE table conservation
+    assert sum(r["codeLines"] for r in ls["codeRows"]) == tot["codeLines"]
+    assert sum(r["commentLines"] for r in ls["codeRows"]) == tot["commentLines"]
+    assert sum(r["analyzedFiles"] for r in ls["codeRows"]) == tot["analyzedFiles"]
+    assert sum(r["files"] for r in ls["codeRows"]) == tot["sourceFiles"]
+
+
+def test_loc_summary_semantic_fdu_conservation(
+    vizz_dossier: dict[str, Any], tmp_path: Path
+) -> None:
+    # 1. Verify on the full vizz repository dossier
+    _assert_loc_summary_conserved(vizz_dossier)
+    v_tot = vizz_dossier["locSummary"]["totals"]
+    assert v_tot["codeLines"] > 40_000
+    assert v_tot["commentLines"] > 1_000
+    assert v_tot["analyzedFiles"] >= 90
+    code_ids = [r["id"] for r in vizz_dossier["locSummary"]["codeRows"]]
+    assert "javascript" in code_ids and "python" in code_ids and "typescript" in code_ids
+
+    # 2. Verify exact semantic SLOC vs non-SLOC line accounting on a synthetic repo
+    repo = tmp_path / "sloc_repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "tests").mkdir()
+    (repo / "docs").mkdir()
+    (repo / "src" / "app.py").write_text(
+        "# Module header comment\n"
+        "\n"
+        "def add(a: int, b: int) -> int:\n"
+        "    # Compute sum\n"
+        "    return a + b\n",
+        encoding="utf-8",
+    )
+    (repo / "tests" / "test_app.py").write_text(
+        "# Test comment\n"
+        "from src.app import add\n"
+        "\n"
+        "def test_add() -> None:\n"
+        "    assert add(1, 2) == 3\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "ui.ts").write_text(
+        "/* block comment\n   second line */\n\nexport const answer = 42;\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "theme.css").write_text(
+        "/* css comment */\n\n.card { color: inherit; }\n",
+        encoding="utf-8",
+    )
+    (repo / "docs" / "guide.md").write_text(
+        "# Guide\n\nSome prose line.\n",
+        encoding="utf-8",
+    )
+    (repo / "data.json").write_text('{\n  "ok": true\n}\n', encoding="utf-8")
+
+    d = ed.extract_dossier(repo, include_github=False)
+    _assert_population_conserved(d["population"])
+    _assert_loc_summary_conserved(d)
+
+    ls = d["locSummary"]
+    rows_by_id = {r["id"]: r for g in ls["groups"] for r in g["rows"]}
+
+    py = rows_by_id["python"]
+    assert py["slocSupported"] is True
+    assert py["files"] == 2 and py["analyzedFiles"] == 2
+    assert py["codeLines"] == 5
+    assert py["commentLines"] == 3
+    assert py["blankLines"] == 2
+    assert py["physicalLines"] == 10
+    assert {r["id"] for r in py["roles"]} == {"authored-source", "test"}
+
+    ts = rows_by_id["typescript"]
+    assert ts["slocSupported"] is True
+    assert ts["codeLines"] == 1
+    assert ts["commentLines"] == 2
+    assert ts["blankLines"] == 1
+    assert ts["physicalLines"] == 4
+
+    # CSS is in the code group, unsupported for semantic SLOC, with real nonblank/blank lines
+    css = rows_by_id["css"]
+    assert css["group"] == "code"
+    assert css["slocSupported"] is False
+    assert css["codeLines"] == 0 and css["commentLines"] == 0
+    assert css["nonblankLines"] == 2 and css["blankLines"] == 1 and css["physicalLines"] == 3
+
+    md = rows_by_id["markdown"]
+    assert md["group"] == "docs"
+    assert md["slocSupported"] is False
+    assert md["nonblankLines"] == 2 and md["blankLines"] == 1 and md["physicalLines"] == 3
+
+    jsn = rows_by_id["json"]
+    assert jsn["group"] == "data"
+    assert jsn["physicalLines"] == 3
+
+
+def test_large_repo_embed_prioritizes_chart_heroes_over_giant_docs(tmp_path: Path) -> None:
+    """Giant priority Markdown reports must never starve deep coupled source files."""
+    from vizz import fdu_graph
+
+    docs_dir = tmp_path / "reports"
+    src_dir = tmp_path / "packages" / "core" / "src" / "core"
+    docs_dir.mkdir(parents=True)
+    src_dir.mkdir(parents=True)
+
+    records: list[fdu_graph.NativeFileRecord] = []
+    texts: dict[str, str] = {}
+    roles: dict[str, str] = {}
+    docs_catalog: list[dict[str, Any]] = []
+    files: list[dict[str, Any]] = []
+
+    # 36 giant 520 KiB Markdown reports (~18.7 MiB total > MAX_EMBED_TOTAL_BYTES)
+    big_doc_body = "# Huge Generated Report\n\n" + ("word " * 100 + "\n") * 1050
+    for idx in range(36):
+        rel = f"reports/report_{idx:02d}.md"
+        p = tmp_path / rel
+        p.write_text(big_doc_body, encoding="utf-8")
+        sz = p.stat().st_size
+        records.append(fdu_graph.NativeFileRecord(rel_path=rel, path=p, bytes=sz))
+        texts[rel] = big_doc_body
+        roles[rel] = "doc"
+        docs_catalog.append({"path": rel, "inLinks": 5, "loc": 1050})
+        files.append(
+            {
+                "path": rel,
+                "role": "doc",
+                "group": "reports",
+                "loc": 1050,
+                "inCode": 0,
+                "outCode": 0,
+                "tangleIndex": 0,
+                "symbolCount": 0,
+                "commits": 1,
+            }
+        )
+
+    # Deeply nested prominent hub source file (>64 KiB)
+    hero_rel = "packages/core/src/core/engine_hub.py"
+    hero_body = "# Engine Hub\n\n" + "".join(
+        f"def compute_{i}(x: int) -> int:\n    return x + {i}\n\n" for i in range(1800)
+    )
+    hero_path = tmp_path / hero_rel
+    hero_path.write_text(hero_body, encoding="utf-8")
+    hero_sz = hero_path.stat().st_size
+    assert hero_sz > ed.MAX_LARGE_REPO_FILE_BYTES
+    records.append(fdu_graph.NativeFileRecord(rel_path=hero_rel, path=hero_path, bytes=hero_sz))
+    texts[hero_rel] = hero_body
+    roles[hero_rel] = "authored-source"
+    files.append(
+        {
+            "path": hero_rel,
+            "role": "authored-source",
+            "group": "packages",
+            "loc": 3600,
+            "inCode": 45,
+            "outCode": 5,
+            "tangleIndex": 225,
+            "symbolCount": 180,
+            "commits": 12,
+        }
+    )
+
+    gz_b64 = ed._build_contents_gz_b64(
+        records,
+        texts,
+        roles,
+        docs_catalog,
+        files=files,
+        annotations=[{"targets": [hero_rel]}],
+    )
+    embedded = _decode_embedded(gz_b64)
+    assert hero_rel in embedded, "prominent hub source file must be embedded even with 18+ MiB docs"
+    assert "def compute_0" in embedded[hero_rel]
+    assert "truncated for offline dossier archive" in embedded[hero_rel]
+    # Priority docs also stay embedded (capped cleanly) without consuming all 16 MiB
+    embedded_docs = [k for k in embedded if k.startswith("reports/")]
+    assert len(embedded_docs) >= 20
