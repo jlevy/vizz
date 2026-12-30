@@ -13,20 +13,22 @@ All writes go strictly into vizz's own cache root (never mutating MetaBrowser's 
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import os
 import re
+import secrets
 import stat
+import sys
 import threading
 from collections.abc import Generator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
-from vizz.atomic_write import write_bytes_atomic
 from vizz.fonts.downloader import (
     MAX_FONT_FILE_BYTES,
     WOFF2_MAGIC,
@@ -38,6 +40,7 @@ from vizz.fonts.schema import (
     DEFAULT_FONTSET_ID,
     FONTSET_DATA_DIR,
     FONTSET_ID_RE,
+    FONTSET_MAX_BYTES,
     MANIFEST_MAX_BYTES,
     SHA256_HEX_RE,
     Fontset,
@@ -47,13 +50,23 @@ from vizz.fonts.schema import (
     parse_fontset_text,
     parse_manifest_dict,
     parse_metabrowser_manifest_yaml,
-    read_bounded_file_bytes,
 )
 
+fcntl: Any
 try:
-    import fcntl
+    import fcntl as _fcntl
 except ImportError:  # pragma: no cover - Windows fallback
     fcntl = None
+else:
+    fcntl = _fcntl
+
+msvcrt: Any
+if sys.platform == "win32":  # pragma: no cover - Windows
+    import msvcrt as _msvcrt
+
+    msvcrt = _msvcrt
+else:
+    msvcrt = None
 
 BLOBS_DIRNAME: Final = "blobs"
 INSTALLED_DIRNAME: Final = "installed"
@@ -61,6 +74,22 @@ MANIFESTS_DIRNAME: Final = "manifests"
 LOCKS_DIRNAME: Final = "locks"
 INSTALLED_SUFFIXES: Final[tuple[str, ...]] = (".fontset.json", ".fontset.yml", ".fontset.yaml")
 _STORE_LOCK_NAME: Final = "_store.lock"
+_PRIVATE_DIR_MODE: Final = 0o700
+_PRIVATE_FILE_MODE: Final = 0o600
+_SHARED_BITS: Final = stat.S_IRWXG | stat.S_IRWXO
+_BINARY_FLAG: Final[int] = getattr(os, "O_BINARY", 0)
+_MAX_READ_OPENS: Final = 3
+_LOCK_STABILIZE_ATTEMPTS: Final = 3
+
+CACHEDIR_TAG_FILENAME: Final = "CACHEDIR.TAG"
+# https://bford.info/cachedir/: backup and cleanup tools skip a directory holding a file
+# with this name that begins with this signature.
+CACHEDIR_TAG_SIGNATURE: Final = b"Signature: 8a477f597d28d172789f06886806bc55"
+CACHEDIR_TAG_CONTENT: Final = (
+    CACHEDIR_TAG_SIGNATURE + b"\n"
+    b"# This file is a cache directory tag created by vizz.\n"
+    b"# For information about cache directory tags, see https://bford.info/cachedir/\n"
+)
 _OPENTYPE_TAG_PAIR_RE: Final = re.compile(r'"([A-Za-z0-9 ]{4})"\s+([0-9]+)')
 _SYSTEM_GENERIC_LABELS: Final[dict[str, str]] = {
     "-apple-system": "System sans",
@@ -146,26 +175,40 @@ def _utc_now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _validate_env_cache_path(raw: str, env_name: str) -> Path:
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError(f"{env_name} must not contain control characters")
+    stripped = raw.strip()
+    if not stripped:
+        raise ValueError(f"{env_name} must not be empty")
+    path = Path(stripped).expanduser()
+    if not path.is_absolute():
+        raise ValueError(f"{env_name} must be an absolute path: {raw!r}")
+    if ".." in path.parts:
+        raise ValueError(f"{env_name} must not contain '..' segments: {raw!r}")
+    return path
+
+
 def _xdg_cache_home() -> Path:
-    xdg = os.environ.get("XDG_CACHE_HOME")
-    if xdg and xdg.strip():
-        return Path(xdg).expanduser()
+    if "XDG_CACHE_HOME" in os.environ:
+        return _validate_env_cache_path(os.environ["XDG_CACHE_HOME"], "XDG_CACHE_HOME")
     return Path.home() / ".cache"
 
 
 def default_vizz_font_cache() -> Path:
     """Return vizz's default writable font cache (`VIZZ_FONT_CACHE` or `~/.cache/vizz/fonts`)."""
-    override = os.environ.get("VIZZ_FONT_CACHE")
-    if override and override.strip():
-        return Path(override).expanduser()
+    if "VIZZ_FONT_CACHE" in os.environ:
+        return _validate_env_cache_path(os.environ["VIZZ_FONT_CACHE"], "VIZZ_FONT_CACHE")
     return _xdg_cache_home() / "vizz" / "fonts"
 
 
 def default_metabrowser_font_cache() -> Path:
     """Return MetaBrowser's font cache path for read-only blob reuse."""
-    mb_cache = os.environ.get("METABROWSER_CACHE_DIR")
-    if mb_cache and mb_cache.strip():
-        return Path(mb_cache).expanduser() / "fonts"
+    if "METABROWSER_CACHE_DIR" in os.environ:
+        return (
+            _validate_env_cache_path(os.environ["METABROWSER_CACHE_DIR"], "METABROWSER_CACHE_DIR")
+            / "fonts"
+        )
     return _xdg_cache_home() / "metabrowser" / "fonts"
 
 
@@ -263,72 +306,508 @@ def load_builtin_fontset(fontset_id: str) -> Fontset:
     )
 
 
-def _ensure_private_dir(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True)
-    if os.name == "posix":
-        with contextlib.suppress(OSError):
-            os.chmod(path, 0o700)
+class _EntryReplacedError(OSError):
+    """Raised when a directory entry changed inode during verification so reads can retry."""
 
 
-def _write_private_bytes(path: Path, data: bytes) -> None:
-    _ensure_private_dir(path.parent)
-    write_bytes_atomic(path, data)
-    if os.name == "posix":
-        with contextlib.suppress(OSError):
-            os.chmod(path, 0o600)
+def _validate_entry_name(name: str) -> None:
+    if "/" in name or "\\" in name or "\x00" in name or name in ("", ".", ".."):
+        raise ValueError("directory entry name must be a single path component")
 
 
-def _is_regular_non_symlink(path: Path) -> bool:
+def _posix_owner_checks() -> bool:
+    return os.name == "posix" and hasattr(os, "getuid") and hasattr(os, "fchmod")
+
+
+def _supports_dir_fd_traversal() -> bool:
+    return (
+        hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW") and os.open in os.supports_dir_fd
+    )
+
+
+def _write_all_fd(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        written += os.write(fd, view[written:])
+
+
+def _read_fd_bounded(fd: int, name: str, max_bytes: int) -> bytes:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        raise OSError(f"{name!r} is not a regular file")
+    if st.st_size > max_bytes:
+        raise ValueError(f"file {name!r} exceeds maximum size ({max_bytes} bytes)")
+    chunks: list[bytes] = []
+    remaining = max_bytes + 1
+    while remaining > 0:
+        chunk = os.read(fd, remaining)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    data = b"".join(chunks)
+    if len(data) > max_bytes:
+        raise ValueError(f"file {name!r} exceeds maximum size ({max_bytes} bytes)")
+    return data
+
+
+def _tighten_fd_mode(fd: int, st: os.stat_result) -> None:
+    if not _posix_owner_checks():
+        return
+    if st.st_uid != os.getuid():
+        raise PermissionError("cache entry is not owned by the current user")
+    mode = stat.S_IMODE(st.st_mode)
+    if mode & _SHARED_BITS:
+        os.fchmod(fd, mode & ~_SHARED_BITS)
+
+
+def _open_verified_subdir_fd(
+    cache_dir: Path,
+    subdir_name: str | None = None,
+    *,
+    create: bool = False,
+) -> int | None:
+    """Open *cache_dir* (and optional *subdir_name*) via pinned POSIX `dir_fd` traversal.
+
+    Refuses symlinks and non-directories on both *cache_dir* and *subdir_name*. Returns an
+    open directory descriptor on POSIX (caller must close) or ``None`` on platforms lacking
+    `O_DIRECTORY`/`O_NOFOLLOW`/`dir_fd` after verifying path components via `os.lstat`.
+    """
+    if subdir_name is not None:
+        _validate_entry_name(subdir_name)
+
+    if not _supports_dir_fd_traversal():
+        if create:
+            try:
+                st_base = os.lstat(cache_dir)
+            except FileNotFoundError:
+                cache_dir.mkdir(mode=_PRIVATE_DIR_MODE, parents=True, exist_ok=True)
+            else:
+                if stat.S_ISLNK(st_base.st_mode) or not stat.S_ISDIR(st_base.st_mode):
+                    raise OSError(f"cache root {cache_dir} must be a real directory")
+        else:
+            if cache_dir.is_symlink():
+                raise OSError(f"cache root {cache_dir} must not be a symlink")
+            st_base = os.lstat(cache_dir)
+            if stat.S_ISLNK(st_base.st_mode) or not stat.S_ISDIR(st_base.st_mode):
+                raise NotADirectoryError(str(cache_dir))
+
+        if subdir_name is not None:
+            sub = cache_dir / subdir_name
+            if sub.is_symlink():
+                raise OSError(f"cache subdirectory {subdir_name!r} must not be a symlink")
+            if create:
+                try:
+                    st_sub = os.lstat(sub)
+                except FileNotFoundError:
+                    sub.mkdir(mode=_PRIVATE_DIR_MODE, exist_ok=True)
+                else:
+                    if stat.S_ISLNK(st_sub.st_mode) or not stat.S_ISDIR(st_sub.st_mode):
+                        raise NotADirectoryError(str(sub))
+            else:
+                st_sub = os.lstat(sub)
+                if stat.S_ISLNK(st_sub.st_mode) or not stat.S_ISDIR(st_sub.st_mode):
+                    raise NotADirectoryError(str(sub))
+        return None
+
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    if create:
+        try:
+            st_base = os.lstat(cache_dir)
+        except FileNotFoundError:
+            cache_dir.mkdir(mode=_PRIVATE_DIR_MODE, parents=True, exist_ok=True)
+        else:
+            if stat.S_ISLNK(st_base.st_mode) or not stat.S_ISDIR(st_base.st_mode):
+                raise OSError(f"cache root {cache_dir} must be a real directory")
+
+    dfd = os.open(cache_dir, dir_flags)
     try:
-        st = os.lstat(path)
-    except OSError:
-        return False
-    return stat.S_ISREG(st.st_mode)
+        st_cur = os.fstat(dfd)
+        if not stat.S_ISDIR(st_cur.st_mode):
+            raise NotADirectoryError(str(cache_dir))
+        if create:
+            _tighten_fd_mode(dfd, st_cur)
+        if subdir_name is not None:
+            if create:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(subdir_name, _PRIVATE_DIR_MODE, dir_fd=dfd)
+            next_fd = os.open(subdir_name, dir_flags, dir_fd=dfd)
+            os.close(dfd)
+            dfd = next_fd
+            st_next = os.fstat(dfd)
+            if not stat.S_ISDIR(st_next.st_mode):
+                raise NotADirectoryError(subdir_name)
+            if create:
+                _tighten_fd_mode(dfd, st_next)
+    except BaseException:
+        os.close(dfd)
+        raise
+    return dfd
+
+
+def _open_regular_in_dir_fd_once(
+    dfd: int | None,
+    dir_path: Path,
+    leaf: str,
+    flags: int,
+    *,
+    check_nlink: bool = True,
+    repair_mode: bool = False,
+) -> int:
+    _validate_entry_name(leaf)
+    open_flags = flags | _BINARY_FLAG
+    if hasattr(os, "O_NOFOLLOW"):
+        open_flags |= os.O_NOFOLLOW
+    if hasattr(os, "O_NONBLOCK"):
+        open_flags |= os.O_NONBLOCK
+
+    pre_lstat: os.stat_result | None = None
+    if dfd is not None and os.open in os.supports_dir_fd:
+        fd = os.open(leaf, open_flags, _PRIVATE_FILE_MODE, dir_fd=dfd)
+    else:
+        target = dir_path / leaf
+        if not hasattr(os, "O_NOFOLLOW"):
+            try:
+                pre_lstat = os.lstat(target)
+            except FileNotFoundError:
+                if not (flags & os.O_CREAT):
+                    raise
+            else:
+                if stat.S_ISLNK(pre_lstat.st_mode):
+                    raise OSError(f"{leaf!r} must not be a symbolic link")
+                if not stat.S_ISREG(pre_lstat.st_mode):
+                    raise OSError(f"{leaf!r} is not a regular file")
+        fd = os.open(target, open_flags, _PRIVATE_FILE_MODE)
+
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(f"{leaf!r} is not a regular file")
+        if check_nlink and os.name == "posix" and st.st_nlink > 1:
+            raise OSError(f"cache file {leaf!r} must not have multiple hard links")
+        if pre_lstat is not None and (st.st_dev, st.st_ino) != (
+            pre_lstat.st_dev,
+            pre_lstat.st_ino,
+        ):
+            raise _EntryReplacedError(f"{leaf!r} was replaced while opening")
+        if repair_mode:
+            _tighten_fd_mode(fd, st)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _open_regular_in_dir_fd_retry(
+    dfd: int | None,
+    dir_path: Path,
+    leaf: str,
+    flags: int,
+    *,
+    check_nlink: bool = True,
+    repair_mode: bool = False,
+) -> int:
+    for attempt in range(_MAX_READ_OPENS):
+        try:
+            return _open_regular_in_dir_fd_once(
+                dfd,
+                dir_path,
+                leaf,
+                flags,
+                check_nlink=check_nlink,
+                repair_mode=repair_mode,
+            )
+        except _EntryReplacedError:
+            if attempt + 1 == _MAX_READ_OPENS:
+                raise
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _open_regular_in_subdir(
+    cache_dir: Path,
+    subdir_name: str,
+    leaf: str,
+    max_bytes: int,
+) -> bytes:
+    """Read at most *max_bytes* from regular file *leaf* under *cache_dir*/*subdir_name*.
+
+    Pins *cache_dir* and *subdir_name* via POSIX `dir_fd` (`O_DIRECTORY | O_NOFOLLOW`) when
+    supported, opens *leaf* with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`, verifies `S_ISREG`
+    and single hard link, and falls back safely to `is_symlink()` + `os.lstat` checks with
+    bounded atomic-replacement retries on platforms without `dir_fd`/`O_NOFOLLOW`.
+    """
+    _validate_entry_name(subdir_name)
+    _validate_entry_name(leaf)
+    subdir_path = cache_dir / subdir_name
+    dfd = _open_verified_subdir_fd(cache_dir, subdir_name)
+    try:
+        fd = _open_regular_in_dir_fd_retry(
+            dfd,
+            subdir_path,
+            leaf,
+            os.O_RDONLY,
+            check_nlink=True,
+        )
+        try:
+            return _read_fd_bounded(fd, leaf, max_bytes)
+        finally:
+            os.close(fd)
+    finally:
+        if dfd is not None:
+            os.close(dfd)
+
+
+def _stat_entry_in_dir_fd(dfd: int | None, dir_path: Path, name: str) -> os.stat_result:
+    _validate_entry_name(name)
+    if dfd is not None and os.stat in os.supports_dir_fd:
+        return os.stat(name, dir_fd=dfd, follow_symlinks=False)
+    return os.lstat(dir_path / name)
+
+
+def _ensure_private_dir(path: Path) -> None:
+    dfd = _open_verified_subdir_fd(path, create=True)
+    if dfd is not None:
+        os.close(dfd)
+
+
+def _ensure_verified_subdir(cache_dir: Path, subdir_name: str) -> Path:
+    dfd = _open_verified_subdir_fd(cache_dir, subdir_name, create=True)
+    if dfd is not None:
+        os.close(dfd)
+    return cache_dir / subdir_name
+
+
+def _write_private_bytes_in_subdir(
+    cache_dir: Path,
+    subdir_name: str | None,
+    leaf: str,
+    data: bytes,
+) -> None:
+    _validate_entry_name(leaf)
+    target_dir = cache_dir if subdir_name is None else cache_dir / subdir_name
+    tmp_name = f".{leaf}.{secrets.token_hex(8)}.tmp"
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | _BINARY_FLAG
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    dfd = _open_verified_subdir_fd(cache_dir, subdir_name, create=True)
+    try:
+        use_dir_fd = (
+            dfd is not None
+            and os.open in os.supports_dir_fd
+            and os.unlink in os.supports_dir_fd
+            and (os.replace in os.supports_dir_fd or os.rename in os.supports_dir_fd)
+        )
+        if use_dir_fd:
+            assert dfd is not None
+            fd = os.open(tmp_name, flags, _PRIVATE_FILE_MODE, dir_fd=dfd)
+        else:
+            fd = os.open(target_dir / tmp_name, flags, _PRIVATE_FILE_MODE)
+        try:
+            try:
+                if _posix_owner_checks():
+                    os.fchmod(fd, _PRIVATE_FILE_MODE)
+                _write_all_fd(fd, data)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            if use_dir_fd:
+                assert dfd is not None
+                os.replace(tmp_name, leaf, src_dir_fd=dfd, dst_dir_fd=dfd)
+                with contextlib.suppress(OSError):
+                    os.fsync(dfd)
+            else:
+                os.replace(target_dir / tmp_name, target_dir / leaf)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                if use_dir_fd:
+                    assert dfd is not None
+                    os.unlink(tmp_name, dir_fd=dfd)
+                else:
+                    os.unlink(target_dir / tmp_name)
+            raise
+    finally:
+        if dfd is not None:
+            os.close(dfd)
+
+
+def ensure_cachedir_tag(cache_dir: Path) -> None:
+    """Create or repair `CACHEDIR.TAG` in *cache_dir* unless its signature prefix already matches."""
+    _ensure_private_dir(cache_dir)
+    dfd = _open_verified_subdir_fd(cache_dir)
+    try:
+        try:
+            fd = _open_regular_in_dir_fd_retry(
+                dfd,
+                cache_dir,
+                CACHEDIR_TAG_FILENAME,
+                os.O_RDONLY,
+                check_nlink=True,
+                repair_mode=True,
+            )
+        except FileNotFoundError:
+            _write_private_bytes_in_subdir(
+                cache_dir, None, CACHEDIR_TAG_FILENAME, CACHEDIR_TAG_CONTENT
+            )
+            return
+        try:
+            chunks: list[bytes] = []
+            remaining = len(CACHEDIR_TAG_SIGNATURE)
+            while remaining > 0:
+                chunk = os.read(fd, remaining)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            existing = b"".join(chunks)
+        finally:
+            os.close(fd)
+    finally:
+        if dfd is not None:
+            os.close(dfd)
+    if existing != CACHEDIR_TAG_SIGNATURE:
+        _write_private_bytes_in_subdir(cache_dir, None, CACHEDIR_TAG_FILENAME, CACHEDIR_TAG_CONTENT)
 
 
 def _unlink_regular_non_symlink(path: Path) -> bool:
-    if not _is_regular_non_symlink(path):
+    leaf = path.name
+    subdir = path.parent
+    try:
+        _validate_entry_name(leaf)
+        dfd = _open_verified_subdir_fd(subdir.parent, subdir.name)
+    except (OSError, ValueError):
         return False
     try:
-        os.unlink(path)
+        if dfd is not None and os.stat in os.supports_dir_fd and os.unlink in os.supports_dir_fd:
+            st = os.stat(leaf, dir_fd=dfd, follow_symlinks=False)
+            if not stat.S_ISREG(st.st_mode):
+                return False
+            os.unlink(leaf, dir_fd=dfd)
+        else:
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode):
+                return False
+            os.unlink(path)
     except OSError:
         return False
+    finally:
+        if dfd is not None:
+            os.close(dfd)
     return True
 
 
 def _list_regular_names(directory: Path) -> list[str]:
-    if not directory.is_dir() or directory.is_symlink():
+    try:
+        dfd = _open_verified_subdir_fd(directory.parent, directory.name)
+    except (OSError, ValueError):
         return []
     out: list[str] = []
     try:
-        entries = sorted(os.listdir(directory))
+        if dfd is not None and os.listdir in os.supports_fd and os.stat in os.supports_dir_fd:
+            for name in sorted(os.listdir(dfd)):
+                try:
+                    st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISREG(st.st_mode):
+                    out.append(name)
+        else:
+            for name in sorted(os.listdir(directory)):
+                try:
+                    st = os.lstat(directory / name)
+                except OSError:
+                    continue
+                if stat.S_ISREG(st.st_mode):
+                    out.append(name)
     except OSError:
         return []
-    for name in entries:
-        if _is_regular_non_symlink(directory / name):
-            out.append(name)
+    finally:
+        if dfd is not None:
+            os.close(dfd)
     return out
+
+
+def _acquire_file_lock(fd: int) -> None:
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    elif msvcrt is not None:  # pragma: no cover - Windows
+        while True:
+            os.lseek(fd, 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                return
+            except OSError as error:
+                if error.errno != errno.EDEADLK:
+                    raise
+
+
+def _release_file_lock(fd: int) -> None:
+    if fcntl is not None:
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    elif msvcrt is not None:  # pragma: no cover - Windows
+        with contextlib.suppress(OSError):
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 
 
 @contextlib.contextmanager
 def _named_lock(cache_dir: Path, lock_name: str) -> Generator[None, None, None]:
-    locks_root = cache_dir / LOCKS_DIRNAME
-    _ensure_private_dir(locks_root)
+    _validate_entry_name(lock_name)
+    locks_root = _ensure_verified_subdir(cache_dir, LOCKS_DIRNAME)
     key = (str(locks_root.resolve()), lock_name)
     with _IN_PROCESS_LOCKS_GUARD:
         thread_lock = _IN_PROCESS_LOCKS.setdefault(key, threading.Lock())
     with thread_lock:
-        lock_file = locks_root / lock_name
-        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(lock_file, flags, 0o600)
+        fd: int | None = None
+        last_error: OSError | None = None
+        for _ in range(_LOCK_STABILIZE_ATTEMPTS):
+            _ensure_verified_subdir(cache_dir, LOCKS_DIRNAME)
+            open_dfd = _open_verified_subdir_fd(cache_dir, LOCKS_DIRNAME)
+            try:
+                candidate_fd = _open_regular_in_dir_fd_retry(
+                    open_dfd,
+                    locks_root,
+                    lock_name,
+                    os.O_CREAT | os.O_RDWR,
+                    check_nlink=True,
+                )
+            finally:
+                if open_dfd is not None:
+                    os.close(open_dfd)
+            locked = False
+            try:
+                _acquire_file_lock(candidate_fd)
+                locked = True
+                verify_dfd = _open_verified_subdir_fd(cache_dir, LOCKS_DIRNAME)
+                try:
+                    path_st = _stat_entry_in_dir_fd(verify_dfd, locks_root, lock_name)
+                finally:
+                    if verify_dfd is not None:
+                        os.close(verify_dfd)
+                fd_st = os.fstat(candidate_fd)
+            except FileNotFoundError as error:
+                last_error = error
+                if locked:
+                    _release_file_lock(candidate_fd)
+                os.close(candidate_fd)
+                continue
+            except BaseException:
+                if locked:
+                    _release_file_lock(candidate_fd)
+                os.close(candidate_fd)
+                raise
+            if path_st.st_dev == fd_st.st_dev and path_st.st_ino == fd_st.st_ino:
+                fd = candidate_fd
+                break
+            _release_file_lock(candidate_fd)
+            os.close(candidate_fd)
+        if fd is None:
+            raise OSError(f"could not stabilize font cache lock {lock_name!r}") from last_error
         try:
-            if fcntl is not None:
-                fcntl.flock(fd, fcntl.LOCK_EX)
             yield
         finally:
-            if fcntl is not None:
-                with contextlib.suppress(OSError):
-                    fcntl.flock(fd, fcntl.LOCK_UN)
+            _release_file_lock(fd)
             os.close(fd)
 
 
@@ -341,8 +820,9 @@ def blob_path(cache_dir: Path, sha256: str) -> Path:
 
 def read_blob_bytes(cache_dir: Path, sha256: str) -> bytes:
     """Safely read one verified `.woff2` blob from `<cache_dir>/blobs/` without following symlinks."""
-    path = blob_path(cache_dir, sha256)
-    data = read_bounded_file_bytes(path, MAX_FONT_FILE_BYTES, nofollow=True)
+    if SHA256_HEX_RE.fullmatch(sha256) is None:
+        raise ValueError("blob digest must be 64 lowercase hexadecimal characters")
+    data = _open_regular_in_subdir(cache_dir, BLOBS_DIRNAME, f"{sha256}.woff2", MAX_FONT_FILE_BYTES)
     if len(data) < 4 or data[:4] != WOFF2_MAGIC:
         raise ValueError(f"cached blob {sha256}.woff2 is not a valid WOFF2 binary")
     return data
@@ -352,39 +832,64 @@ def read_manifest(cache_dir: Path, fontset_id: str) -> tuple[FontsetManifest, by
     """Read `manifests/<id>.json` (preferred) or MetaBrowser's `manifests/<id>.yml`."""
     if FONTSET_ID_RE.fullmatch(fontset_id) is None:
         return None
-    mdir = cache_dir / MANIFESTS_DIRNAME
-    if not mdir.is_dir() or mdir.is_symlink():
+
+    try:
+        raw_bytes: bytes | None = _open_regular_in_subdir(
+            cache_dir, MANIFESTS_DIRNAME, f"{fontset_id}.json", MANIFEST_MAX_BYTES
+        )
+    except FileNotFoundError:
+        raw_bytes = None
+    except (OSError, ValueError):
         return None
 
-    json_path = mdir / f"{fontset_id}.json"
-    if _is_regular_non_symlink(json_path):
+    if raw_bytes is not None:
         try:
-            raw_bytes = read_bounded_file_bytes(json_path, MANIFEST_MAX_BYTES, nofollow=True)
             manifest = parse_manifest_dict(json.loads(raw_bytes.decode("utf-8")))
-        except (OSError, UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError):
             return None
         if manifest.fontset_id == fontset_id:
             return manifest, raw_bytes
         return None
 
-    yml_path = mdir / f"{fontset_id}.yml"
-    if _is_regular_non_symlink(yml_path):
-        try:
-            raw_bytes = read_bounded_file_bytes(yml_path, MANIFEST_MAX_BYTES, nofollow=True)
-            manifest = parse_metabrowser_manifest_yaml(raw_bytes.decode("utf-8"))
-        except (OSError, UnicodeDecodeError, ValueError):
-            return None
-        if manifest.fontset_id == fontset_id:
-            return manifest, raw_bytes
+    try:
+        raw_bytes = _open_regular_in_subdir(
+            cache_dir, MANIFESTS_DIRNAME, f"{fontset_id}.yml", MANIFEST_MAX_BYTES
+        )
+    except (OSError, ValueError):
+        return None
+
+    try:
+        manifest = parse_metabrowser_manifest_yaml(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if manifest.fontset_id == fontset_id:
+        return manifest, raw_bytes
     return None
 
 
 def manifest_blobs_present(cache_dir: Path, manifest: FontsetManifest) -> bool:
     """Return True when every `.woff2` blob referenced by *manifest* exists as a regular file."""
     bdir = cache_dir / BLOBS_DIRNAME
-    if not bdir.is_dir() or bdir.is_symlink():
+    try:
+        dfd = _open_verified_subdir_fd(cache_dir, BLOBS_DIRNAME)
+    except OSError:
         return False
-    return all(_is_regular_non_symlink(bdir / f"{face.sha256}.woff2") for face in manifest.faces)
+    try:
+        for face in manifest.faces:
+            fd = _open_regular_in_dir_fd_retry(
+                dfd,
+                bdir,
+                f"{face.sha256}.woff2",
+                os.O_RDONLY,
+                check_nlink=True,
+            )
+            os.close(fd)
+    except OSError:
+        return False
+    finally:
+        if dfd is not None:
+            os.close(dfd)
+    return True
 
 
 def _referenced_blob_digests(cache_dir: Path) -> set[str]:
@@ -550,7 +1055,12 @@ def list_fontset_entries(
         if custom_id in seen:
             continue
         try:
-            fs = parse_fontset_file(path, allow_loopback=allow_loopback, nofollow=True)
+            raw = _open_regular_in_subdir(
+                primary_root, INSTALLED_DIRNAME, path.name, FONTSET_MAX_BYTES
+            )
+            fs = parse_fontset_text(
+                raw.decode("utf-8-sig"), allow_loopback=allow_loopback, filename=path.name
+            )
         except (OSError, UnicodeDecodeError, ValueError):
             continue
         if fs.id != custom_id:
@@ -645,6 +1155,7 @@ def pull_fontset(
 
     base = resolve_write_cache_dir(cache_dir)
     _ensure_private_dir(base)
+    ensure_cachedir_tag(base)
 
     with _named_lock(base, f"{fontset.id}.lock"):
         expected_digest = fontset.sources_digest()
@@ -658,10 +1169,13 @@ def pull_fontset(
             manifest = existing[0]
             inst_path: Path | None = None
             if materialize_installed:
-                inst_path = base / INSTALLED_DIRNAME / f"{fontset.id}.fontset.json"
-                if not inst_path.is_file():
-                    _write_private_bytes(
-                        inst_path,
+                inst_name = f"{fontset.id}.fontset.json"
+                inst_path = base / INSTALLED_DIRNAME / inst_name
+                if inst_name not in set(_list_regular_names(base / INSTALLED_DIRNAME)):
+                    _write_private_bytes_in_subdir(
+                        base,
+                        INSTALLED_DIRNAME,
+                        inst_name,
                         (json.dumps(fontset.to_dict(), indent=2, ensure_ascii=False) + "\n").encode(
                             "utf-8"
                         ),
@@ -684,12 +1198,9 @@ def pull_fontset(
         )
 
         with _named_lock(base, _STORE_LOCK_NAME):
-            bdir = base / BLOBS_DIRNAME
-            mdir = base / MANIFESTS_DIRNAME
-            idir = base / INSTALLED_DIRNAME
-            _ensure_private_dir(bdir)
-            _ensure_private_dir(mdir)
-            _ensure_private_dir(idir)
+            bdir = _ensure_verified_subdir(base, BLOBS_DIRNAME)
+            mdir = _ensure_verified_subdir(base, MANIFESTS_DIRNAME)
+            idir = _ensure_verified_subdir(base, INSTALLED_DIRNAME)
 
             existing_blobs = set(_list_regular_names(bdir))
             new_bytes = 0
@@ -697,7 +1208,7 @@ def pull_fontset(
             for face in downloaded:
                 blob_name = f"{face.sha256}.woff2"
                 if force or blob_name not in existing_blobs:
-                    _write_private_bytes(bdir / blob_name, face.data)
+                    _write_private_bytes_in_subdir(base, BLOBS_DIRNAME, blob_name, face.data)
                     existing_blobs.add(blob_name)
                     new_bytes += len(face.data)
                 resolved.append(
@@ -721,9 +1232,12 @@ def pull_fontset(
                 pulled_at=_utc_now(),
                 faces=tuple(resolved),
             )
-            mpath = mdir / f"{fontset.id}.json"
-            _write_private_bytes(
-                mpath,
+            mname = f"{fontset.id}.json"
+            mpath = mdir / mname
+            _write_private_bytes_in_subdir(
+                base,
+                MANIFESTS_DIRNAME,
+                mname,
                 (json.dumps(new_manifest.to_dict(), indent=2, ensure_ascii=False) + "\n").encode(
                     "utf-8"
                 ),
@@ -731,9 +1245,12 @@ def pull_fontset(
 
             inst_path = None
             if materialize_installed or fontset.id not in BUILTIN_FONTSET_IDS:
-                inst_path = idir / f"{fontset.id}.fontset.json"
-                _write_private_bytes(
-                    inst_path,
+                inst_name = f"{fontset.id}.fontset.json"
+                inst_path = idir / inst_name
+                _write_private_bytes_in_subdir(
+                    base,
+                    INSTALLED_DIRNAME,
+                    inst_name,
                     (json.dumps(fontset.to_dict(), indent=2, ensure_ascii=False) + "\n").encode(
                         "utf-8"
                     ),
@@ -759,13 +1276,17 @@ def remove_fontset(fontset_id: str, *, cache_dir: Path | None = None) -> RemoveR
     if FONTSET_ID_RE.fullmatch(fontset_id) is None:
         raise ValueError(f"invalid fontset id: {fontset_id!r}")
     base = resolve_write_cache_dir(cache_dir)
-    if not base.exists():
+    try:
+        dfd = _open_verified_subdir_fd(base)
+    except FileNotFoundError:
         return RemoveResult(
             fontset_id=fontset_id,
             removed_manifest=False,
             removed_installed=False,
             swept_blobs=(),
         )
+    if dfd is not None:
+        os.close(dfd)
     with _named_lock(base, f"{fontset_id}.lock"), _named_lock(base, _STORE_LOCK_NAME):
         removed_manifest = _unlink_regular_non_symlink(
             base / MANIFESTS_DIRNAME / f"{fontset_id}.json"

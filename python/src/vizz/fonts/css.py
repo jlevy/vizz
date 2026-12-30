@@ -10,12 +10,14 @@ Supports both delivery modes with one unified token vocabulary matching MetaBrow
 from __future__ import annotations
 
 import base64
+import re
 from collections.abc import Callable
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 from vizz.fonts.cache import FontsetEntry, read_blob_bytes
 from vizz.fonts.schema import (
+    FONTSET_ID_RE,
     FontMetricsSpec,
     FontRoleName,
     Fontset,
@@ -27,6 +29,19 @@ from vizz.fonts.schema import (
     HeadingLevelName,
     ResolvedFontFace,
 )
+
+FontDisplay = Literal["auto", "block", "swap", "fallback", "optional"]
+
+_ALLOWED_FONT_DISPLAY: Final[frozenset[str]] = frozenset(
+    {"auto", "block", "swap", "fallback", "optional"}
+)
+_UNSAFE_CSS_URL_CHARS: Final[tuple[str, ...]] = ('"', "'", "(", ")", "{", "}", ";", "\\", "<", ">")
+_UNSAFE_SELECTOR_TOKENS: Final[tuple[str, ...]] = ("{", "}", ";", "/*", "*/", "\\", "@", "<", ">")
+_DATA_WOFF2_URL_RE: Final[re.Pattern[str]] = re.compile(
+    r"^data:font/woff2;base64,[A-Za-z0-9+/]+={0,2}$"
+)
+_URL_SCHEME_RE: Final[re.Pattern[str]] = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):")
+_FAMILY_TAG_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9 _.,/+-]*$")
 
 _CAPS_STYLES: Final[dict[HeadingCaps, tuple[str, str, str, str | None]]] = {
     "normal": ("none", "normal", "normal", None),
@@ -95,6 +110,94 @@ _OFFLINE_SYSTEM_WEIGHTS: Final = FontWeightsSpec(
 FaceSrcFn = Callable[[ResolvedFontFace], str]
 
 
+def _has_control_or_html_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch in "<>" for ch in value)
+
+
+def _validate_css_url(url: str) -> str:
+    if not url or _has_control_or_html_chars(url):
+        raise ValueError("font face URL contains unsafe CSS URL characters")
+    if url.startswith("//"):
+        raise ValueError("font face URL contains unsafe CSS URL scheme-relative prefix")
+    scheme_match = _URL_SCHEME_RE.match(url)
+    if scheme_match is not None:
+        scheme = scheme_match.group(1).lower()
+        if scheme == "data":
+            if _DATA_WOFF2_URL_RE.fullmatch(url) is None:
+                raise ValueError(
+                    "font face URL contains unsafe CSS URL data URI "
+                    "(expected data:font/woff2;base64,...)"
+                )
+            return url
+        if scheme not in {"http", "https"}:
+            raise ValueError(f"font face URL contains unsafe CSS URL scheme: {scheme!r}")
+    if any(ch.isspace() or ch in _UNSAFE_CSS_URL_CHARS for ch in url):
+        raise ValueError("font face URL contains unsafe CSS URL characters")
+    return url
+
+
+def _validate_selector(selector: str) -> str:
+    if _has_control_or_html_chars(selector):
+        raise ValueError("root_selector contains unsafe CSS selector syntax")
+    stripped = selector.strip()
+    if not stripped or any(tok in stripped for tok in _UNSAFE_SELECTOR_TOKENS):
+        raise ValueError("root_selector contains unsafe CSS selector syntax")
+    quote: str | None = None
+    bracket_depth = 0
+    for ch in stripped:
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            continue
+        if ch in {'"', "'"}:
+            quote = ch
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]":
+            bracket_depth -= 1
+            if bracket_depth < 0:
+                raise ValueError("root_selector contains unbalanced brackets")
+    if quote is not None or bracket_depth != 0:
+        raise ValueError("root_selector contains unbalanced quotes or brackets")
+    return stripped
+
+
+def _validate_family_tag(family_tag: str) -> str:
+    if _has_control_or_html_chars(family_tag):
+        raise ValueError("family_tag contains unsafe CSS characters")
+    stripped = family_tag.strip()
+    if _FAMILY_TAG_RE.fullmatch(stripped) is None:
+        raise ValueError("family_tag contains unsafe CSS characters")
+    return stripped
+
+
+def _validate_font_display(font_display: str) -> str:
+    if font_display not in _ALLOWED_FONT_DISPLAY:
+        allowed = ", ".join(sorted(_ALLOWED_FONT_DISPLAY))
+        raise ValueError(f"font_display must be one of {allowed}")
+    return font_display
+
+
+def _blob_url_src_fn(base_url: str) -> FaceSrcFn:
+    if base_url:
+        if (
+            _has_control_or_html_chars(base_url)
+            or any(ch.isspace() or ch in _UNSAFE_CSS_URL_CHARS for ch in base_url)
+            or (base_url != "/" and base_url.startswith("//"))
+        ):
+            raise ValueError("base_url contains unsafe CSS URL characters")
+        prefix = base_url.rstrip("/")
+        if prefix:
+            _validate_css_url(prefix)
+    else:
+        prefix = ""
+
+    def _src(face: ResolvedFontFace) -> str:
+        return f"{prefix}/api/fonts/blobs/{face.sha256}.woff2"
+
+    return _src
+
+
 def _fmt_num(value: float) -> str:
     if value == int(value):
         return str(int(value))
@@ -116,7 +219,7 @@ def _scoped_family(
     override_count: int = 0,
 ) -> str:
     base = _clean_family_label(family)
-    tags: list[str] = [family_tag]
+    tags: list[str] = [family_tag] if family_tag else []
     if override_index is not None:
         if override_count > 1:
             tags.append(f"{role} override {override_index + 1}")
@@ -124,6 +227,8 @@ def _scoped_family(
             tags.append(f"{role} override")
     elif base.lower() in duplicate_families:
         tags.append(role)
+    if not tags:
+        return base
     return f"{base} ({', '.join(tags)})"
 
 
@@ -142,6 +247,7 @@ def _emit_font_face(
     unicode_range_override: str | None = None,
     stretch_override: str | None = None,
 ) -> str:
+    safe_url = _validate_css_url(src_url)
     lines = [
         "@font-face {",
         f'  font-family: "{family}";',
@@ -156,7 +262,7 @@ def _emit_font_face(
     if feature_settings:
         lines.append(f"  font-feature-settings: {feature_settings};")
     lines.append(f"  font-display: {display};")
-    lines.append(f'  src: url("{src_url}") format("woff2");')
+    lines.append(f'  src: url("{safe_url}") format("woff2");')
     unicode_range = (
         unicode_range_override if unicode_range_override is not None else face.unicode_range
     )
@@ -166,15 +272,14 @@ def _emit_font_face(
     return "\n".join(lines)
 
 
-def _compose_mono_features(fontset: Fontset) -> str:
+def _compose_mono_features(fontset: Fontset, *, include_role_features: bool = True) -> str:
     parts = [
         '"liga" 1, "clig" 1, "calt" 1, "dlig" 1'
         if fontset.features.mono_ligatures
         else '"liga" 0, "calt" 0'
     ]
-    extra = fontset.roles.mono.feature_settings
-    if extra:
-        parts.append(extra)
+    if include_role_features and fontset.roles.mono.feature_settings:
+        parts.append(fontset.roles.mono.feature_settings)
     return ", ".join(parts)
 
 
@@ -191,23 +296,29 @@ def compile_fontset_css(
     face_src_fn: FaceSrcFn | None = None,
 ) -> str:
     """Compile *fontset* (and optional *manifest*) into deterministic CSS."""
-    if any(ch in base_url for ch in ('"', "'", ")", "\r", "\n", "\\")):
-        raise ValueError("base_url contains unsafe CSS URL characters")
+    if FONTSET_ID_RE.fullmatch(fontset.id) is None:
+        raise ValueError(f"fontset.id contains invalid characters: {fontset.id!r}")
 
-    sel = (
+    http_src_fn = _blob_url_src_fn(base_url)
+
+    raw_sel = (
         root_selector
         if root_selector is not None
         else (":root" if embed_data_uris else f'html[data-app-font="{fontset.id}"]')
     )
-    if any(ch in sel for ch in ("{", "}", ";", "\r", "\n")):
-        raise ValueError("root_selector contains unsafe CSS characters")
+    sel = _validate_selector(raw_sel)
 
-    tag = (
+    raw_tag = (
         family_tag
         if family_tag is not None
         else ("vizz embedded" if embed_data_uris else "vizz cache")
     )
-    display = font_display if font_display is not None else ("block" if embed_data_uris else "swap")
+    tag = _validate_family_tag(raw_tag)
+
+    raw_display = (
+        font_display if font_display is not None else ("block" if embed_data_uris else "swap")
+    )
+    display = _validate_font_display(raw_display)
 
     if face_src_fn is not None:
         resolve_src = face_src_fn
@@ -227,13 +338,9 @@ def compile_fontset_css(
 
         resolve_src = _data_uri_src
     else:
+        resolve_src = http_src_fn
 
-        def _http_blob_src(face: ResolvedFontFace) -> str:
-            return f"{base_url}/api/fonts/blobs/{face.sha256}.woff2"
-
-        resolve_src = _http_blob_src
-
-    blocks: list[str] = [f"/* Compiled fontset: {fontset.id} ({fontset.label}) */"]
+    blocks: list[str] = [f"/* Compiled fontset: {fontset.id} */"]
     primary_faces_by_role: dict[FontRoleName, list[ResolvedFontFace]] = {
         "sans": [],
         "serif": [],
@@ -334,8 +441,8 @@ def compile_fontset_css(
     numerals = (
         "proportional-nums" if fontset.features.numerals == "proportional" else "tabular-nums"
     )
-    mono_features = _compose_mono_features(fontset)
-    mono_stretch = fontset.roles.mono.stretch or "100%"
+    mono_features = _compose_mono_features(fontset, include_role_features=not offline_fallback)
+    mono_stretch = "100%" if offline_fallback else (fontset.roles.mono.stretch or "100%")
 
     s = _OFFLINE_SYSTEM_SIZES if offline_fallback else fontset.sizes
     w = _OFFLINE_SYSTEM_WEIGHTS if offline_fallback else fontset.weights
@@ -430,15 +537,19 @@ def compile_fontset_css(
         f"}}"
     )
 
-    serif_extras: list[str] = []
-    if fontset.roles.serif.stretch:
-        serif_extras.append(f"  font-stretch: {fontset.roles.serif.stretch};")
-    if fontset.roles.serif.feature_settings:
-        serif_extras.append(f"  font-feature-settings: {fontset.roles.serif.feature_settings};")
-    if serif_extras:
-        blocks.append(
-            f"{scope_prefix}:where(.md-reader, .readme-body) {{\n" + "\n".join(serif_extras) + "\n}"
-        )
+    # Omit cached-face serif extras when an uncached fontset falls back to system fonts.
+    if not offline_fallback:
+        serif_extras: list[str] = []
+        if fontset.roles.serif.stretch:
+            serif_extras.append(f"  font-stretch: {fontset.roles.serif.stretch};")
+        if fontset.roles.serif.feature_settings:
+            serif_extras.append(f"  font-feature-settings: {fontset.roles.serif.feature_settings};")
+        if serif_extras:
+            blocks.append(
+                f"{scope_prefix}:where(.md-reader, .readme-body) {{\n"
+                + "\n".join(serif_extras)
+                + "\n}"
+            )
 
     heading_items = fontset.headings.items()
     if heading_items:

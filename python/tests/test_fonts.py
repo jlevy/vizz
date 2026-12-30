@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
+import errno
 import hashlib
 import http.server
 import json
 import os
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 
 from vizz import build_atlas, cli, fonts
+from vizz.fonts import cache as fonts_cache
 
 FAKE_WOFF2_A = b"wOF2\x00\x01\x00\x00fake-public-sans-normal"
 FAKE_WOFF2_B = b"wOF2\x00\x01\x00\x00fake-arimo-numerals"
@@ -528,3 +532,509 @@ def test_compile_fontset_css_emits_metabrowser_heading_ramp() -> None:
     kpress_css = fonts.compile_fontset_css(kpress, None)
     assert ":where(.md-reader, .readme-body) :is(h1, h2, h6) {" in kpress_css
     assert "font-weight: var(--mb-prose-heading-weight);" in kpress_css
+
+
+def _dummy_manifest(
+    fontset_id: str,
+    roles: tuple[fonts.FontRoleName, ...] = ("sans", "serif", "mono"),
+) -> fonts.FontsetManifest:
+    faces = tuple(
+        fonts.ResolvedFontFace(
+            role=role,
+            weight="400",
+            style="normal",
+            sha256=hashlib.sha256(f"{fontset_id}:{role}".encode()).hexdigest(),
+            size_bytes=1234,
+            source_url=f"https://fonts.gstatic.com/{fontset_id}-{role}.woff2",
+        )
+        for role in roles
+    )
+    return fonts.FontsetManifest(
+        fontset_id=fontset_id,
+        sources_digest=hashlib.sha256(fontset_id.encode()).hexdigest(),
+        pulled_at="2026-12-30T00:00:00Z",
+        faces=faces,
+    )
+
+
+def test_css_validators_reject_control_chars_html_breakout_and_unsafe_inputs() -> None:
+    public = fonts.load_builtin_fontset("public")
+    manifest = _dummy_manifest("public", ("sans",))
+
+    for bad_url in (
+        "",
+        "/fonts/a\x0cb.woff2",
+        "/fonts/a\x00b.woff2",
+        "/fonts/a\x7fb.woff2",
+        "/fonts/</style><script>alert(1)</script>",
+        "javascript:alert(1)",
+        "data:text/html;base64,PHNjcmlwdD4=",
+        "data:font/woff2;base64,not valid!",
+        "//evil.example/font.woff2",
+        "/fonts/with space.woff2",
+        'x") ; } body {',
+    ):
+        with pytest.raises(ValueError, match="unsafe CSS URL"):
+            fonts.compile_fontset_css(public, manifest, face_src_fn=lambda _f, u=bad_url: u)
+
+    for bad_base in (
+        "//evil.example",
+        "///evil",
+        "https://a.example/ </style>",
+        "javascript:alert(1)",
+        "/a\x0cb",
+        '/a"b',
+        "/a\\b",
+    ):
+        with pytest.raises(ValueError, match="unsafe CSS URL"):
+            fonts.compile_fontset_css(public, manifest, base_url=bad_base)
+
+    for bad_sel in (
+        "",
+        "   ",
+        ":root\x0c",
+        ":root</style><script>",
+        r"html\7b color:red\7d",
+        "@import",
+        'html[data-app-font="unclosed]',
+        "html]a[",
+        ":root { color: red }",
+        ":root; body",
+        ":root /* comment */",
+    ):
+        with pytest.raises(ValueError, match="root_selector"):
+            fonts.compile_fontset_css(public, None, root_selector=bad_sel)
+
+    for bad_tag in ("tag\x0c", "tag</style>", "bad(tag)", 'bad"tag'):
+        with pytest.raises(ValueError, match="family_tag"):
+            fonts.compile_fontset_css(public, None, family_tag=bad_tag)
+
+    with pytest.raises(ValueError, match="font_display"):
+        fonts.compile_fontset_css(public, None, font_display="bogus")
+
+    # Empty family_tag is valid and emits bare family names without empty parens.
+    bare_css = fonts.compile_fontset_css(public, manifest, family_tag="")
+    assert 'font-family: "Public Sans";' in bare_css
+    assert "()" not in bare_css
+
+    # Trailing-slash normalization on base_url never produces scheme-relative "//api/...".
+    slash_css = fonts.compile_fontset_css(public, manifest, base_url="/")
+    assert 'src: url("/api/fonts/blobs/' in slash_css
+    assert "//api/fonts/blobs/" not in slash_css
+
+    origin_css = fonts.compile_fontset_css(public, manifest, base_url="https://cdn.example.com/")
+    assert 'src: url("https://cdn.example.com/api/fonts/blobs/' in origin_css
+    assert "cdn.example.com//api" not in origin_css
+
+    subpath_css = fonts.compile_fontset_css(public, manifest, base_url="/sub/")
+    assert 'src: url("/sub/api/fonts/blobs/' in subpath_css
+
+    # Malicious fontset.label cannot break out of CSS comment or inline <style>.
+    evil_label = dataclasses.replace(
+        public, label='*/ </style><script>alert(1)</script> @import url("https://evil.example"); /*'
+    )
+    safe_css = fonts.compile_fontset_css(evil_label, None)
+    assert "</style>" not in safe_css
+    assert "<script>" not in safe_css
+    assert "@import" not in safe_css
+    assert "evil.example" not in safe_css
+
+    # Programmatically constructed invalid fontset.id is also rejected.
+    evil_id = dataclasses.replace(public, id='bad"</style>')
+    with pytest.raises(ValueError, match=r"fontset\.id"):
+        fonts.compile_fontset_css(evil_id, None)
+
+
+def test_css_offline_fallback_gates_cached_serif_and_mono_extras() -> None:
+    public = fonts.load_builtin_fontset("public")
+    tuned = dataclasses.replace(
+        public,
+        roles=dataclasses.replace(
+            public.roles,
+            serif=dataclasses.replace(
+                public.roles.serif,
+                stretch="95%",
+                feature_settings='"onum" 1',
+            ),
+            mono=dataclasses.replace(
+                public.roles.mono,
+                stretch="92%",
+                feature_settings='"ss01" 1',
+            ),
+        ),
+    )
+
+    # Uncached (offline_fallback=True): cached-face serif extras, mono stretch, and cached
+    # mono OpenType features are NOT applied to the system fallback fonts.
+    offline_css = fonts.compile_fontset_css(tuned, None)
+    assert "font-stretch: 95%;" not in offline_css
+    assert 'font-feature-settings: "onum" 1;' not in offline_css
+    assert "--font-mono-stretch: 100%;" in offline_css
+    assert "--font-mono-stretch: 92%;" not in offline_css
+    assert '--font-mono-features: "liga" 0, "calt" 0;' in offline_css
+    assert '"ss01" 1' not in offline_css
+
+    # Builtin noto also carries mono feature_settings ("ss01" 1) -> omitted offline.
+    noto_offline = fonts.compile_fontset_css(fonts.load_builtin_fontset("noto"), None)
+    assert '"ss01" 1' not in noto_offline
+
+    # Cached with manifest (offline_fallback=False): all extras ARE applied.
+    cached_css = fonts.compile_fontset_css(tuned, _dummy_manifest("public"))
+    assert "font-stretch: 95%;" in cached_css
+    assert 'font-feature-settings: "onum" 1;' in cached_css
+    assert "--font-mono-stretch: 92%;" in cached_css
+    assert '--font-mono-features: "liga" 0, "calt" 0, "ss01" 1;' in cached_css
+
+    # System delivery is not an offline fallback -> configured extras still emit.
+    system_fs = fonts.load_builtin_fontset("system")
+    tuned_sys = dataclasses.replace(
+        system_fs,
+        roles=dataclasses.replace(
+            system_fs.roles,
+            serif=dataclasses.replace(system_fs.roles.serif, stretch="95%"),
+            mono=dataclasses.replace(
+                system_fs.roles.mono, stretch="92%", feature_settings='"ss01" 1'
+            ),
+        ),
+    )
+    sys_css = fonts.compile_fontset_css(tuned_sys, None)
+    assert "font-stretch: 95%;" in sys_css
+    assert "--font-mono-stretch: 92%;" in sys_css
+    assert '"ss01" 1' in sys_css
+
+
+def test_cachedir_tag_creation_repair_preservation_and_symlink_refusal(tmp_path: Path) -> None:
+    cache_dir = tmp_path / "tag-cache"
+    tag_path = cache_dir / fonts_cache.CACHEDIR_TAG_FILENAME
+
+    # 1. Creates CACHEDIR.TAG atomically when missing.
+    fonts_cache.ensure_cachedir_tag(cache_dir)
+    assert tag_path.read_bytes() == fonts_cache.CACHEDIR_TAG_CONTENT
+
+    # 2. Repairs corrupted / mismatched prefix atomically.
+    tag_path.write_bytes(b"corrupted-tag")
+    fonts_cache.ensure_cachedir_tag(cache_dir)
+    assert tag_path.read_bytes() == fonts_cache.CACHEDIR_TAG_CONTENT
+
+    # 3. Preserves valid >64-byte third-party tag with matching signature prefix.
+    long_valid_tag = fonts_cache.CACHEDIR_TAG_SIGNATURE + b"\n# " + (b"comment-" * 20) + b"\n"
+    assert len(long_valid_tag) > 64
+    tag_path.write_bytes(long_valid_tag)
+    fonts_cache.ensure_cachedir_tag(cache_dir)
+    assert tag_path.read_bytes() == long_valid_tag
+
+    # 4. Refuses symlinked CACHEDIR.TAG without touching symlink target.
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"do-not-overwrite")
+    tag_path.unlink()
+    os.symlink(outside, tag_path)
+    with pytest.raises(OSError):
+        fonts_cache.ensure_cachedir_tag(cache_dir)
+    assert outside.read_bytes() == b"do-not-overwrite"
+
+    # 5. pull_fontset ensures CACHEDIR.TAG in its writable cache directory.
+    pull_dir = tmp_path / "pull-cache"
+    raw = fonts.load_builtin_fontset("system").to_dict()
+    raw["id"] = "tag-pull"
+    raw["delivery"] = "cached"
+    raw["roles"]["sans"]["faces"] = [
+        {"url": "https://cdn.jsdelivr.net/font.woff2", "weight": "400"}
+    ]
+    fs = fonts.parse_fontset_dict(raw)
+    res = fonts.pull_fontset(
+        fs,
+        cache_dir=pull_dir,
+        fetch_bytes=lambda _url, _max: FAKE_WOFF2_A,
+    )
+    assert res.status == "cached"
+    assert (pull_dir / fonts_cache.CACHEDIR_TAG_FILENAME).read_bytes() == (
+        fonts_cache.CACHEDIR_TAG_CONTENT
+    )
+
+
+def test_env_cache_path_validation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for var in ("VIZZ_FONT_CACHE", "METABROWSER_CACHE_DIR", "XDG_CACHE_HOME"):
+        monkeypatch.delenv(var, raising=False)
+
+    bad_values = (
+        "",
+        "   ",
+        "/tmp/cache\nevil",
+        "/tmp/cache\x1fevil",
+        "/tmp/cache\x7fevil",
+        "relative/cache",
+        "/tmp/../escape",
+        "~/../escape",
+    )
+
+    with pytest.raises(ValueError, match="VIZZ_FONT_CACHE"):
+        fonts_cache._validate_env_cache_path("/tmp/cache\x00evil", "VIZZ_FONT_CACHE")
+
+    for bad in bad_values:
+        monkeypatch.setenv("VIZZ_FONT_CACHE", bad)
+        with pytest.raises(ValueError, match="VIZZ_FONT_CACHE"):
+            fonts.default_vizz_font_cache()
+    monkeypatch.delenv("VIZZ_FONT_CACHE")
+
+    for bad in bad_values:
+        monkeypatch.setenv("METABROWSER_CACHE_DIR", bad)
+        with pytest.raises(ValueError, match="METABROWSER_CACHE_DIR"):
+            fonts.default_metabrowser_font_cache()
+    monkeypatch.delenv("METABROWSER_CACHE_DIR")
+
+    for bad in bad_values:
+        monkeypatch.setenv("XDG_CACHE_HOME", bad)
+        with pytest.raises(ValueError, match="XDG_CACHE_HOME"):
+            fonts.default_vizz_font_cache()
+        with pytest.raises(ValueError, match="XDG_CACHE_HOME"):
+            fonts.default_metabrowser_font_cache()
+
+    # Valid absolute and tilde paths are accepted.
+    valid_dir = tmp_path / "valid-xdg"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(valid_dir))
+    assert fonts.default_vizz_font_cache() == valid_dir / "vizz" / "fonts"
+    assert fonts.default_metabrowser_font_cache() == valid_dir / "metabrowser" / "fonts"
+
+    monkeypatch.setenv("VIZZ_FONT_CACHE", "~/vizz-fonts-test")
+    assert fonts.default_vizz_font_cache() == Path.home() / "vizz-fonts-test"
+
+
+def test_named_lock_fd_leak_guard_stabilization_and_windows_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache_dir = tmp_path / "lock-cache"
+    cache_dir.mkdir(mode=0o700)
+
+    # 1. FD leak guard when flock raises OSError.
+    opened_fds: list[int] = []
+    closed_fds: list[int] = []
+    real_open = os.open
+    real_close = os.close
+
+    def tracking_open(*args: Any, **kwargs: Any) -> int:
+        fd = real_open(*args, **kwargs)
+        opened_fds.append(fd)
+        return fd
+
+    def tracking_close(fd: int) -> None:
+        closed_fds.append(fd)
+        real_close(fd)
+
+    def failing_flock(_fd: int, _op: int) -> None:
+        raise OSError(errno.EIO, "simulated flock failure")
+
+    monkeypatch.setattr(os, "open", tracking_open)
+    monkeypatch.setattr(os, "close", tracking_close)
+    assert fonts_cache.fcntl is not None
+    monkeypatch.setattr(fonts_cache.fcntl, "flock", failing_flock)
+
+    with (
+        pytest.raises(OSError, match="simulated flock failure"),
+        fonts_cache._named_lock(cache_dir, "leak-test.lock"),
+    ):
+        pass
+    assert opened_fds
+    assert sorted(opened_fds) == sorted(closed_fds)
+
+    # Restore normal flock for stabilization tests.
+    monkeypatch.undo()
+
+    # 2. Bounded 3-attempt stabilization retries FileNotFoundError and preserves __cause__.
+    opened_fds.clear()
+    closed_fds.clear()
+    monkeypatch.setattr(os, "open", tracking_open)
+    monkeypatch.setattr(os, "close", tracking_close)
+
+    attempts = 0
+    real_stat_entry = fonts_cache._stat_entry_in_dir_fd
+
+    def flaky_stat_once(dfd: int | None, dir_path: Path, name: str) -> os.stat_result:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise FileNotFoundError(errno.ENOENT, "unlinked concurrently", name)
+        return real_stat_entry(dfd, dir_path, name)
+
+    monkeypatch.setattr(fonts_cache, "_stat_entry_in_dir_fd", flaky_stat_once)
+    with fonts_cache._named_lock(cache_dir, "retry-ok.lock"):
+        pass
+    assert attempts == 2
+    assert sorted(opened_fds) == sorted(closed_fds)
+
+    # Exhausting 3 FileNotFoundError retries raises OSError chained from FileNotFoundError.
+    opened_fds.clear()
+    closed_fds.clear()
+    exhaust_attempts = 0
+
+    def always_missing(_dfd: int | None, _dir_path: Path, name: str) -> os.stat_result:
+        nonlocal exhaust_attempts
+        exhaust_attempts += 1
+        raise FileNotFoundError(errno.ENOENT, "still missing", name)
+
+    monkeypatch.setattr(fonts_cache, "_stat_entry_in_dir_fd", always_missing)
+    with (
+        pytest.raises(OSError, match="could not stabilize") as exc_info,
+        fonts_cache._named_lock(cache_dir, "retry-exhaust.lock"),
+    ):
+        pass
+    assert exhaust_attempts == 3
+    assert isinstance(exc_info.value.__cause__, FileNotFoundError)
+    assert sorted(opened_fds) == sorted(closed_fds)
+
+    # Non-FileNotFoundError fails immediately without retrying and without leaking FDs.
+    opened_fds.clear()
+    closed_fds.clear()
+    perm_attempts = 0
+
+    def always_perm(_dfd: int | None, _dir_path: Path, name: str) -> os.stat_result:
+        nonlocal perm_attempts
+        perm_attempts += 1
+        raise PermissionError(errno.EACCES, "denied", name)
+
+    monkeypatch.setattr(fonts_cache, "_stat_entry_in_dir_fd", always_perm)
+    with pytest.raises(PermissionError), fonts_cache._named_lock(cache_dir, "perm-fail.lock"):
+        pass
+    assert perm_attempts == 1
+    assert sorted(opened_fds) == sorted(closed_fds)
+
+    # 3. Windows msvcrt.locking retries errno.EDEADLK and unlocks cleanly.
+    monkeypatch.undo()
+    lock_ops: list[int] = []
+    deadlock_once = True
+
+    def fake_locking(_fd: int, mode: int, _nbytes: int) -> None:
+        nonlocal deadlock_once
+        lock_ops.append(mode)
+        if mode == 1 and deadlock_once:
+            deadlock_once = False
+            raise OSError(errno.EDEADLK, "resource deadlock avoided")
+
+    fake_msvcrt = SimpleNamespace(LK_LOCK=1, LK_UNLCK=0, locking=fake_locking)
+    monkeypatch.setattr(fonts_cache, "fcntl", None)
+    monkeypatch.setattr(fonts_cache, "msvcrt", fake_msvcrt)
+    with fonts_cache._named_lock(cache_dir, "win-lock.lock"):
+        pass
+    assert lock_ops == [1, 1, 0]
+
+
+def test_pinned_dir_fd_symlinked_subdirs_hardlinks_fifo_and_nofollow_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = hashlib.sha256(FAKE_WOFF2_A).hexdigest()
+    manifest = fonts.FontsetManifest(
+        fontset_id="public",
+        sources_digest=fonts.load_builtin_fontset("public").sources_digest(),
+        pulled_at="2026-12-30T00:00:00Z",
+        faces=(
+            fonts.ResolvedFontFace(
+                role="sans",
+                weight="400",
+                style="normal",
+                sha256=sha,
+                size_bytes=len(FAKE_WOFF2_A),
+                source_url="https://fonts.gstatic.com/public.woff2",
+            ),
+        ),
+    )
+
+    # 1. Symlinked blobs/ and manifests/ subdirectories are refused cleanly.
+    outside_blobs = tmp_path / "outside-blobs"
+    outside_blobs.mkdir()
+    (outside_blobs / f"{sha}.woff2").write_bytes(FAKE_WOFF2_A)
+
+    outside_manifests = tmp_path / "outside-manifests"
+    outside_manifests.mkdir()
+    (outside_manifests / "public.json").write_text(json.dumps(manifest.to_dict()), encoding="utf-8")
+
+    sym_cache = tmp_path / "sym-cache"
+    sym_cache.mkdir()
+    os.symlink(outside_blobs, sym_cache / "blobs")
+    os.symlink(outside_manifests, sym_cache / "manifests")
+
+    with pytest.raises(OSError):
+        fonts.read_blob_bytes(sym_cache, sha)
+    assert fonts_cache.manifest_blobs_present(sym_cache, manifest) is False
+    assert fonts_cache._list_regular_names(sym_cache / "blobs") == []
+    assert fonts_cache._unlink_regular_non_symlink(sym_cache / "blobs" / f"{sha}.woff2") is False
+    assert (outside_blobs / f"{sha}.woff2").is_file()
+    assert fonts.read_manifest(sym_cache, "public") is None
+
+    # 2. Hardlinked cache blob is rejected, while read_bounded_file_bytes still allows hardlinked
+    #    arbitrary user files.
+    hl_cache = tmp_path / "hl-cache"
+    (hl_cache / "blobs").mkdir(parents=True)
+    blob_file = hl_cache / "blobs" / f"{sha}.woff2"
+    blob_file.write_bytes(FAKE_WOFF2_A)
+    os.link(blob_file, tmp_path / "blob-hardlink.woff2")
+    with pytest.raises(OSError, match="hard links"):
+        fonts.read_blob_bytes(hl_cache, sha)
+    assert fonts_cache.manifest_blobs_present(hl_cache, manifest) is False
+
+    user_json = tmp_path / "user.fontset.json"
+    user_json.write_text(fonts.load_builtin_fontset_text("system"), encoding="utf-8")
+    os.link(user_json, tmp_path / "user-hardlink.fontset.json")
+    assert fonts.read_bounded_file_bytes(user_json, fonts.FONTSET_MAX_BYTES, nofollow=True)
+
+    # 3. Leaf symlink refusal when os.O_NOFOLLOW is absent (Windows fallback path).
+    win_cache = tmp_path / "win-fallback-cache"
+    (win_cache / "blobs").mkdir(parents=True)
+    (win_cache / "manifests").mkdir(parents=True)
+    outside_blob = tmp_path / "outside-leaf.woff2"
+    outside_blob.write_bytes(FAKE_WOFF2_A)
+    outside_manifest = tmp_path / "outside-leaf.json"
+    outside_manifest.write_text(json.dumps(manifest.to_dict()), encoding="utf-8")
+    leaf_blob_link = win_cache / "blobs" / f"{sha}.woff2"
+    leaf_manifest_link = win_cache / "manifests" / "public.json"
+    os.symlink(outside_blob, leaf_blob_link)
+    os.symlink(outside_manifest, leaf_manifest_link)
+
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+    with pytest.raises(OSError, match="symbolic link"):
+        fonts.read_bounded_file_bytes(leaf_blob_link, fonts.MAX_FONT_FILE_BYTES, nofollow=True)
+    with pytest.raises(OSError, match="symbolic link"):
+        fonts.read_blob_bytes(win_cache, sha)
+    assert fonts.read_manifest(win_cache, "public") is None
+    assert fonts_cache.manifest_blobs_present(win_cache, manifest) is False
+
+    # 4. Atomic replacement retry succeeds when inode changes once on the O_NOFOLLOW fallback path.
+    leaf_blob_link.unlink()
+    leaf_blob_link.write_bytes(FAKE_WOFF2_A)
+    real_fstat = os.fstat
+    fstat_calls = 0
+
+    def flaky_fstat(fd: int) -> os.stat_result:
+        nonlocal fstat_calls
+        st = real_fstat(fd)
+        fstat_calls += 1
+        if fstat_calls == 1:
+            return os.stat_result(
+                (
+                    st.st_mode,
+                    st.st_ino + 999_999,
+                    st.st_dev,
+                    st.st_nlink,
+                    st.st_uid,
+                    st.st_gid,
+                    st.st_size,
+                    int(st.st_atime),
+                    int(st.st_mtime),
+                    int(st.st_ctime),
+                )
+            )
+        return st
+
+    monkeypatch.setattr(os, "fstat", flaky_fstat)
+    assert fonts.read_blob_bytes(win_cache, sha) == FAKE_WOFF2_A
+    assert fstat_calls >= 2
+    monkeypatch.undo()
+
+    # 5. FIFO (named pipe) fails immediately via O_NONBLOCK without blocking.
+    if hasattr(os, "mkfifo"):
+        fifo_cache = tmp_path / "fifo-cache"
+        (fifo_cache / "blobs").mkdir(parents=True)
+        fifo_path = fifo_cache / "blobs" / f"{sha}.woff2"
+        os.mkfifo(fifo_path)
+        with pytest.raises(OSError, match="regular file"):
+            fonts.read_bounded_file_bytes(fifo_path, fonts.MAX_FONT_FILE_BYTES, nofollow=True)
+        with pytest.raises(OSError, match="regular file"):
+            fonts.read_blob_bytes(fifo_cache, sha)
