@@ -520,10 +520,17 @@ def _read_optional_mathlib_archive(data_json_path: Path) -> str:
     return content_gz_b64
 
 
-def _render_live_atlas_html(datasets: dict[str, Any], fonts_dir: Path | None) -> str:
+def _render_live_atlas_html(
+    datasets: dict[str, Any],
+    fonts_dir: Path | None,
+    *,
+    fontset: str | Path | None = None,
+    font_cache: Path | None = None,
+) -> str:
     """Render the live 13-plate atlas HTML referencing /assets/* with on-demand /api/file."""
-    resolved_fonts = build_atlas.discover_fonts_dir(fonts_dir)
-    font_css = build_atlas.build_embedded_font_css(resolved_fonts)
+    font_css, _font_desc = build_atlas.resolve_embedded_font_css(
+        fontset=fontset, font_cache=font_cache, fonts_dir=fonts_dir
+    )
     if "</style" in font_css.lower():
         raise ValueError("Embedded font CSS contains a closing </style tag sequence")
 
@@ -535,7 +542,7 @@ def _render_live_atlas_html(datasets: dict[str, Any], fonts_dir: Path | None) ->
         raise ValueError("Expected atlas HTML template script block exactly once")
 
     css_tags = (
-        f'<style>\n{font_css}\n</style>\n<link rel="stylesheet" href="/assets/atlas.css" />'
+        f'<link rel="stylesheet" href="/assets/atlas.css" />\n<style>\n{font_css}\n</style>'
         if font_css
         else '<link rel="stylesheet" href="/assets/atlas.css" />'
     )
@@ -578,11 +585,14 @@ def _render_live_mathlib_html(
     data: dict[str, Any],
     fonts_dir: Path | None,
     *,
+    fontset: str | Path | None = None,
+    font_cache: Path | None = None,
     content_gz_b64: str = "",
 ) -> str:
     """Render the live 6-plate Mathlib4 atlas HTML referencing /assets/* and /api."""
-    resolved_fonts = build_atlas.discover_fonts_dir(fonts_dir)
-    font_css = build_atlas.build_embedded_font_css(resolved_fonts)
+    font_css, _font_desc = build_atlas.resolve_embedded_font_css(
+        fontset=fontset, font_cache=font_cache, fonts_dir=fonts_dir
+    )
     if "</style" in font_css.lower():
         raise ValueError("Embedded font CSS contains a closing </style tag sequence")
     extra_css = build_mathlib4_atlas.MATHLIB_EXTRA_CSS
@@ -593,7 +603,7 @@ def _render_live_mathlib_html(
     ):
         raise ValueError("Invalid mathlib content archive payload")
 
-    style_block = "<style>\n__FONTS_CSS__\n__BASE_CSS__\n__EXTRA_CSS__\n</style>"
+    style_block = "<style>\n__BASE_CSS__\n__FONTS_CSS__\n__EXTRA_CSS__\n</style>"
     script_block = "<script>\n__JS_BUNDLE__\n</script>"
     if build_mathlib4_atlas.HTML_TEMPLATE.count(style_block) != 1:
         raise ValueError("Expected mathlib HTML template style block exactly once")
@@ -962,6 +972,8 @@ class _ServerState:
         mode: ServeMode,
         data_json: Path | None,
         use_fdu: bool,
+        fontset: str | Path | None = None,
+        font_cache: Path | None = None,
         fonts_dir: Path | None,
         web_root: Path,
     ) -> None:
@@ -969,6 +981,8 @@ class _ServerState:
         self.mode: ServeMode = mode
         self.data_json = data_json
         self.use_fdu = use_fdu
+        self.fontset = fontset
+        self.font_cache = font_cache
         self.fonts_dir = fonts_dir
         self.web_root = web_root
         self._state_lock = threading.Lock()
@@ -990,7 +1004,12 @@ class _ServerState:
                     fixtures_dir=fixtures_dir,
                     repo_root=self.repo_root,
                 )
-            html = _render_live_atlas_html(dataset, self.fonts_dir)
+            html = _render_live_atlas_html(
+                dataset,
+                self.fonts_dir,
+                fontset=self.fontset,
+                font_cache=self.font_cache,
+            )
             datasets_list = list(dataset.keys())
             raw_fdu_full = dataset.get("fdu_full")
             fdu_full: dict[str, Any] = (
@@ -1048,6 +1067,8 @@ class _ServerState:
             html = _render_live_mathlib_html(
                 dataset,
                 self.fonts_dir,
+                fontset=self.fontset,
+                font_cache=self.font_cache,
                 content_gz_b64=content_gz_b64,
             )
             datasets_list = ["mathlib4"]
@@ -1659,6 +1680,8 @@ def create_server(
     mode: str = "atlas",
     data_json: Path | None = None,
     use_fdu: bool = True,
+    fontset: str | Path | None = None,
+    font_cache: Path | None = None,
     fonts_dir: Path | None = None,
     quiet: bool = True,
 ) -> VizzServer:
@@ -1692,6 +1715,8 @@ def create_server(
         mode=mode,
         data_json=resolved_data_json,
         use_fdu=use_fdu,
+        fontset=fontset,
+        font_cache=font_cache,
         fonts_dir=fonts_dir,
         web_root=web_root,
     )
@@ -1728,6 +1753,8 @@ def serve_forever(
     mode: str = "atlas",
     data_json: Path | None = None,
     use_fdu: bool = True,
+    fontset: str | Path | None = None,
+    font_cache: Path | None = None,
     fonts_dir: Path | None = None,
     open_browser: bool = True,
     quiet: bool = True,
@@ -1740,6 +1767,8 @@ def serve_forever(
         mode=mode,
         data_json=data_json,
         use_fdu=use_fdu,
+        fontset=fontset,
+        font_cache=font_cache,
         fonts_dir=fonts_dir,
         quiet=quiet,
     )

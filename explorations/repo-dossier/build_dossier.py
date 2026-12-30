@@ -20,10 +20,9 @@ from typing import Any, cast
 from vizz.atomic_write import write_text_atomic
 from vizz.build_atlas import (
     WEB_DIR,
-    build_embedded_font_css,
-    discover_fonts_dir,
     escape_json_script,
     load_atlas_css,
+    resolve_embedded_font_css,
 )
 
 # Allow running directly as `python explorations/repo-dossier/build_dossier.py ...`
@@ -60,15 +59,21 @@ def _safe_inline_style(source: str) -> str:
 def render_dossier_html(
     dossier: dict[str, Any],
     *,
+    fontset: str | Path | None = None,
+    font_cache: Path | None = None,
     fonts_dir: Path | None = None,
 ) -> str:
     """Assemble the standalone offline One-Page Repository Orientation Dossier HTML."""
-    css_parts: list[str] = []
-    resolved_fonts = discover_fonts_dir(fonts_dir)
-    embedded_fonts = build_embedded_font_css(resolved_fonts)
+    css_parts: list[str] = [
+        "/* === @vizz/web-kit layered CSS === */\n" + load_atlas_css(WEB_DIR),
+    ]
+    embedded_fonts, _font_desc = resolve_embedded_font_css(
+        fontset=fontset, font_cache=font_cache, fonts_dir=fonts_dir
+    )
     if embedded_fonts:
-        css_parts.append("/* === embedded metabrowser/kpress webfonts === */\n" + embedded_fonts)
-    css_parts.append("/* === @vizz/web-kit layered CSS === */\n" + load_atlas_css(WEB_DIR))
+        css_parts.append(
+            "/* === compiled MetaBrowser Fontset/v1 CSS === */\n" + embedded_fonts
+        )
     css_parts.append(
         "/* === dossier.css === */\n" + (_HERE / "dossier.css").read_text(encoding="utf-8")
     )
@@ -230,6 +235,8 @@ def build_dossier_html(
     overlay_path: Path | None = None,
     dossier_json_path: Path | None = None,
     include_github: bool = False,
+    fontset: str | Path | None = None,
+    font_cache: Path | None = None,
     fonts_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Extract (or load) a ``vizz.dossier/2`` payload and emit standalone HTML."""
@@ -244,7 +251,9 @@ def build_dossier_html(
             overlay_path=overlay_path,
             include_github=include_github,
         )
-    html_text = render_dossier_html(dossier, fonts_dir=fonts_dir)
+    html_text = render_dossier_html(
+        dossier, fontset=fontset, font_cache=font_cache, fonts_dir=fonts_dir
+    )
     out_path.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(out_path, html_text, encoding="utf-8")
     return dossier
@@ -274,10 +283,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Optional pre-extracted vizz.dossier/2 (or /1) JSON file to render without re-extracting.",
     )
     parser.add_argument(
+        "--fontset",
+        type=str,
+        default=None,
+        help="Fontset ID or .fontset.json/.yml path (defaults to VIZZ_FONTSET or 'public').",
+    )
+    parser.add_argument(
+        "--font-cache",
+        type=Path,
+        default=None,
+        help="Optional local font cache directory (defaults to ~/.cache/vizz/fonts and MetaBrowser cache).",
+    )
+    parser.add_argument(
         "--fonts-dir",
         type=Path,
         default=None,
-        help="Optional directory of vendored KPress WOFF2 fonts (or set ATLAS_FONTS_DIR).",
+        help="Deprecated KPress-only WOFF2 fallback directory (or set ATLAS_FONTS_DIR).",
     )
     parser.add_argument(
         "--github",
@@ -294,14 +315,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    resolved_fonts = discover_fonts_dir(args.fonts_dir.resolve() if args.fonts_dir else None)
+    resolved_fonts_dir = args.fonts_dir.resolve() if args.fonts_dir else None
+    resolved_cache = args.font_cache.resolve() if args.font_cache else None
+    _font_css, font_note = resolve_embedded_font_css(
+        fontset=args.fontset, font_cache=resolved_cache, fonts_dir=resolved_fonts_dir
+    )
     dossier = build_dossier_html(
         args.repo.resolve(),
         args.out.resolve(),
         overlay_path=args.overlay.resolve() if args.overlay else None,
         dossier_json_path=args.dossier_json.resolve() if args.dossier_json else None,
         include_github=args.include_github,
-        fonts_dir=resolved_fonts,
+        fontset=args.fontset,
+        font_cache=resolved_cache,
+        fonts_dir=resolved_fonts_dir,
     )
     size_kib = args.out.resolve().stat().st_size / 1024.0
     kpis_raw = dossier.get("kpis")
@@ -331,7 +358,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         pulls_list = gh_pulls_dict.get("pulls")
         if isinstance(pulls_list, list):
             pr_note = f", {len(cast('list[Any]', pulls_list))} open PRs"
-    font_note = "embedded KPress fonts" if resolved_fonts else "system font fallback"
     print(
         f"Dossier built ({dossier.get('schema', 'vizz.dossier')}): {args.out} "
         f"({size_kib:.1f} KiB, {font_note}, "

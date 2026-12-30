@@ -24,9 +24,12 @@ model.
 - **Self-contained offline bundle:** `build_dossier.py` packages `@vizz/web-kit`, the
   dossier plates, and a gzipped offline file archive (bounded at 10 MiB, prioritizing
   root manifests and the top 40 prominent prose documents) into a single HTML file.
-  Optional Metabrowser KPress WOFF2 fonts passed via `--fonts-dir` or `ATLAS_FONTS_DIR`
-  are embedded as base64 `@font-face` rules, falling back cleanly to system fonts when
-  absent.
+  By default, MetaBrowser’s **`Public`** fontset (`Public Sans`, `Arimo` `0–9` numerals,
+  `Gelasio`, `Google Sans Code`) is embedded as base64 `@font-face` rules from
+  `~/.cache/vizz/fonts` or `~/.cache/metabrowser/fonts` (select any fontset via
+  `--fontset <id>` or `VIZZ_FONTSET`, and populate offline with `vizz fonts pull public`).
+  Legacy `--fonts-dir` and `ATLAS_FONTS_DIR` remain supported as a deprecated KPress
+  fallback.
 
 ## Six Visual Bands and Interactive Surfaces
 
@@ -58,16 +61,17 @@ make dossier
 UV_CONFIG_FILE=$(pwd)/python/uv.toml uv run --project python --locked \
   python explorations/repo-dossier/build_dossier.py /path/to/repo --out dist/repo-dossier.html
 
-# Optional: add a curated vizz.dossier.overlay/2 file, embedded KPress fonts, or GitHub metadata
+# Optional: add a curated vizz.dossier.overlay/2 file, select a fontset, or fetch GitHub metadata
 UV_CONFIG_FILE=$(pwd)/python/uv.toml uv run --project python --locked \
   python explorations/repo-dossier/build_dossier.py /path/to/repo \
     --overlay /path/to/overlay.json \
-    --fonts-dir /path/to/kpress-woff2 \
+    --fontset public \
     --out dist/repo-dossier.html --github
 ```
 
-Set `ATLAS_FONTS_DIR` in the environment as an alternative to `--fonts-dir` to auto-embed
-Metabrowser KPress WOFF2 fonts on every build.
+Run `vizz fonts pull public` (or `make fonts-pull`) once if `~/.cache/metabrowser/fonts`
+is not already populated. Set `VIZZ_FONTSET` or `VIZZ_FONT_CACHE` in the environment to
+override defaults without passing flags every time.
 
 ## Tests
 

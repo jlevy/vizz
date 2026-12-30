@@ -126,13 +126,21 @@ through the shared `CanvasMotion` compositor (`canvas_motion.js`):
 
 ## 6. Typography and Architectural Geometry
 
-- **Faces (Metabrowser “Serif Is for Documents” Rule):** `Source Sans 3 Variable` (with
-  `tabular-nums` for numbers) for all data information, telemetry, metrics, UI chrome,
-  chrome prose, tooltips, tables, labels, badges, and filenames or paths; `PT Serif`
-  (with `KPress Quotes`) strictly for rendered repository document text (prose and
-  document headings inside Markdown previews and readers) and, where appropriate,
-  editorial titles (page and plate titles); system monospace (`ui-monospace`, `SF Mono`,
-  `Menlo`) for source code and structured data text.
+- **Faces (MetaBrowser Fontset/v1 and “Serif Is for Documents” Rule):** Pluggable
+  MetaBrowser fontsets defaulting to **`Public`** (`Public Sans` with `Arimo` `0–9`
+  tabular numerals, `Gelasio` serif, and `Google Sans Code` monospace), while also
+  supporting `KPress` (`Source Sans 3` and `PT Serif`), `Hanken`, `Hyperlegible`,
+  `Noto`, `Plex`, and `System`. `--font-sans` (with `--tabular-numerals`) governs all
+  data information, telemetry, metrics, UI chrome, chrome prose, tooltips, tables,
+  labels, badges, and filenames or paths; `--font-serif` is strictly for rendered
+  repository document text (prose and document headings inside Markdown previews and
+  readers) and editorial titles (page and plate titles); `--font-mono` (with optical
+  `font-size-adjust`) governs source code and structured data literals.
+- **Weight Tiers:** Use MetaBrowser’s three-tier UI weight tokens (`--weight-normal`,
+  `--weight-medium`, `--weight-bold`) plus role-specific prose and monospace weights
+  (`--mb-prose-*`, `--mb-mono-*`) rather than hardcoded numeric weights, and avoid
+  `-webkit-font-smoothing: antialiased` so normal-weight strokes keep native stem
+  density.
 - **Corners:** Square architectural frames (`0 px` radius) for plates, enclosures,
   cards, bays, tooltips, modals, and document pages; rounded corners reserved for
   semantic shapes (`999 px` toggleable filter pills, `3 px` compact tags and buttons).

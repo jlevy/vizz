@@ -106,8 +106,8 @@ HTML_TEMPLATE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Mathlib4 Code River &amp; Multi-Granularity Atlas · 6 Full-Scale Lean 4 Plates</title>
 <style>
-__FONTS_CSS__
 __BASE_CSS__
+__FONTS_CSS__
 __EXTRA_CSS__
 </style>
 </head>
@@ -234,6 +234,8 @@ def build_mathlib4_atlas(
     out_path: Path,
     data_json_path: Path | None = None,
     mathlib_repo: Path | None = None,
+    fontset: str | Path | None = None,
+    font_cache: Path | None = None,
     fonts_dir: Path | None = None,
     max_embed_files: int = 180,
 ) -> Path:
@@ -255,12 +257,8 @@ def build_mathlib4_atlas(
         raise ValueError(f"Invalid base64 characters in content archive: {arch_path.name}")
     content_gz_b64 = _guard_inline_asset("script", content_gz_b64, "content archive")
 
-    resolved_fonts = build_atlas.discover_fonts_dir(fonts_dir)
-    fonts_css = build_atlas.build_embedded_font_css(resolved_fonts)
-    font_desc = (
-        f"embedded fonts from {resolved_fonts.name}/"
-        if fonts_css and resolved_fonts is not None
-        else "system font stack"
+    fonts_css, font_desc = build_atlas.resolve_embedded_font_css(
+        fontset=fontset, font_cache=font_cache, fonts_dir=fonts_dir
     )
     fonts_css = _guard_inline_asset("style", fonts_css, "embedded fonts css")
     base_css = _guard_inline_asset("style", build_atlas.load_atlas_css(WEB_DIR), "atlas.css")
@@ -328,10 +326,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Output standalone HTML path.",
     )
     parser.add_argument(
+        "--fontset",
+        type=str,
+        default=None,
+        help="Fontset ID or .fontset.json/.yml path (defaults to VIZZ_FONTSET or 'public').",
+    )
+    parser.add_argument(
+        "--font-cache",
+        type=Path,
+        default=None,
+        help="Optional local font cache directory.",
+    )
+    parser.add_argument(
         "--fonts-dir",
         type=Path,
         default=None,
-        help="Optional directory containing Source Sans 3 & PT Serif WOFF2 files.",
+        help="Deprecated KPress-only WOFF2 fallback directory.",
     )
     parser.add_argument(
         "--max-embed",
@@ -348,6 +358,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         out_path=args.out,
         data_json_path=args.data_json,
         mathlib_repo=args.mathlib_repo,
+        fontset=args.fontset,
+        font_cache=args.font_cache,
         fonts_dir=args.fonts_dir,
         max_embed_files=args.max_embed,
     )

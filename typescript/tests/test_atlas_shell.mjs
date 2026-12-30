@@ -148,6 +148,19 @@ test("CSS layers concatenate byte-for-byte into atlas.css and satisfy motion + t
     "--font-sans:",
     "--font-serif:",
     "--font-mono:",
+    "--font-sans-ex-height:",
+    "--label-caps-scale:",
+    "--label-font-size:",
+    "--mono-block-font-size-adjust:",
+    "--weight-normal:",
+    "--weight-medium:",
+    "--weight-bold:",
+    "--mb-sans-light-weight:",
+    "--mb-prose-body-weight:",
+    "--mb-prose-heading-weight:",
+    "--mb-prose-bold-weight:",
+    "--mb-mono-body-weight:",
+    "--mb-mono-bold-weight:",
     "--space-1:",
     "--radius-chrome:",
     "--shadow-md:",
@@ -256,14 +269,28 @@ test("CSS layers concatenate byte-for-byte into atlas.css and satisfy motion + t
     );
   }
 
-  // Typography invariant: Source Sans for data, PT Serif for .md-reader docs
+  // Typography invariant: MetaBrowser Public default, zero -webkit-font-smoothing: antialiased,
+  // zero hardcoded numeric font-weight literals outside :root, sans for data, serif for .md-reader docs.
+  assert.ok(
+    !noComments.includes("-webkit-font-smoothing"),
+    "atlas.css must not set -webkit-font-smoothing (thins regular strokes on macOS)"
+  );
+  const rawWeights = noRoot.match(/font-weight\s*:\s*\d+/g) || [];
+  assert.deepEqual(
+    rawWeights,
+    [],
+    `hardcoded numeric font-weight literals outside :root: ${rawWeights.join(", ")}`
+  );
   const heroP = /\.hero p\s*\{([^}]*)\}/.exec(atlas);
   const readerTitle = /\.reader-title\s*\{([^}]*)\}/.exec(atlas);
   const mdReader = /\.md-reader\s*\{([^}]*)\}/.exec(atlas);
   assert.ok(heroP && heroP[1].includes("var(--font-sans)") && !heroP[1].includes("var(--font-serif)"));
   assert.ok(readerTitle && readerTitle[1].includes("var(--font-sans)") && !readerTitle[1].includes("var(--font-serif)"));
   assert.ok(mdReader && mdReader[1].includes("var(--font-serif)"));
-  assert.ok(tokens.includes("Source Sans 3 Variable") && tokens.includes("PT Serif"));
+  assert.ok(
+    tokens.includes("Public Sans") && tokens.includes("Gelasio") && tokens.includes("Google Sans Code"),
+    "tokens.css must default to MetaBrowser's Public fontset (Public Sans, Gelasio, Google Sans Code)"
+  );
 });
 
 // ── 3–5. createThemeController ─────────────────────────────────────────────
