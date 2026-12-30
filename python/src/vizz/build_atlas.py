@@ -198,7 +198,7 @@ def resolve_embedded_font_css(
     )
     return (
         fonts.compile_entry_css(entry, embed_data_uris=True),
-        f"fontset '{entry.id}' (system font fallback — not cached)",
+        f"fontset '{entry.id}' (system font fallback, not cached)",
     )
 
 
