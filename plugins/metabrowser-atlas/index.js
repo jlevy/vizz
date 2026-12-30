@@ -465,15 +465,30 @@ export function readHostTheme(doc) {
     return trimmed || fallback;
   };
   const c = (prop, fallbackHex) => normalizeCssColorToHex(v(prop, ""), fallbackHex);
+  const wt = (prop, fallback) => {
+    const n = Math.round(parseFloat(v(prop, "")));
+    return Number.isFinite(n) && n >= 100 && n <= 900 ? n : fallback;
+  };
 
   return {
     isDark,
     fontSans: v(
       "--font-sans",
-      '"Source Sans 3 Variable", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+      '"Public Sans", "Source Sans 3 Variable", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
     ),
-    fontSerif: v("--font-serif", '"KPress Quotes", "PT Serif", Georgia, serif'),
-    fontMono: v("--font-mono", 'ui-monospace, "SF Mono", Menlo, Consolas, monospace'),
+    fontSerif: v(
+      "--font-serif",
+      v("--kpress-host-font-serif", '"Gelasio", "KPress Quotes", "PT Serif", Georgia, serif')
+    ),
+    fontMono: v("--font-mono", '"Google Sans Code", ui-monospace, "SF Mono", Menlo, Consolas, monospace'),
+    weightNormal: wt("--weight-normal", 400),
+    weightMedium: wt("--weight-medium", 550),
+    weightBold: wt("--weight-bold", 700),
+    weightProseNormal: wt("--mb-prose-body-weight", 400),
+    weightProseBold: wt("--mb-prose-bold-weight", 610),
+    weightMonoNormal: wt("--mb-mono-body-weight", 400),
+    weightMonoBold: wt("--mb-mono-bold-weight", 580),
+    fontEpoch: Number(globalThis.__metabrowserFontEpoch) || 0,
     surface: c("--surface", isDark ? "#1f232d" : "#ffffff"),
     surfaceRaised: c("--surface-raised", isDark ? "#1b1e27" : "#f8fafc"),
     bg: c("--bg", isDark ? "#15171e" : "#fafafa"),
@@ -2039,6 +2054,31 @@ export default function registerVizzAtlasPlugin(mb) {
     };
     previewClose.addEventListener("click", onPreviewCloseClick);
     cleanups.push(() => previewClose.removeEventListener("click", onPreviewCloseClick));
+
+    const winHost = doc && doc.defaultView ? doc.defaultView : globalThis;
+    const onHostFontsetChange = () => {
+      if (disposed || cancelled || !rawPayload) return;
+      renderDatasetView();
+      if (activeRibbon && typeof activeRibbon.setTheme === "function") {
+        activeRibbon.setTheme(readHostTheme(doc));
+      }
+    };
+    if (winHost && typeof winHost.addEventListener === "function") {
+      winHost.addEventListener("metabrowser:fontset-change", onHostFontsetChange);
+      cleanups.push(() => {
+        if (typeof winHost.removeEventListener === "function") {
+          winHost.removeEventListener("metabrowser:fontset-change", onHostFontsetChange);
+        }
+      });
+    }
+    if (typeof MutationObserver === "function" && doc && doc.documentElement) {
+      const fontMo = new MutationObserver(onHostFontsetChange);
+      fontMo.observe(doc.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-app-font"],
+      });
+      cleanups.push(() => fontMo.disconnect());
+    }
 
     const ready = (async () => {
       try {

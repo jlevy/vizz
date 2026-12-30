@@ -959,6 +959,9 @@
     const vizRegistry = VZ && VZ.createRegistry ? VZ.createRegistry() : null;
     let activeLodPolicy = VZ && VZ.createLodPolicy ? VZ.createLodPolicy("retina") : null;
     const themeCtrl = Shell && Shell.createThemeController ? Shell.createThemeController({ doc: document, storageKey: "vizz-dossier-theme", defaultTheme: "light", onChange: () => repaintAllCanvases("layout") }) : null;
+    if (themeCtrl && typeof themeCtrl.onFontsReady === "function") {
+      themeCtrl.onFontsReady(() => repaintAllCanvases("layout"));
+    }
     if (themeCtrl && typeof themeCtrl.dispose === "function") cleanups.push(() => themeCtrl.dispose());
     if (vizRegistry && typeof vizRegistry.dispose === "function") cleanups.push(() => vizRegistry.dispose());
 

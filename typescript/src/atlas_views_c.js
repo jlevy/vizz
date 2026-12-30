@@ -211,7 +211,7 @@
   function drawEmptyNotice(ctx, w, h, pal, msg) {
     ctx.save();
     ctx.fillStyle = pal.textMuted;
-    ctx.font = `600 12px ${pal.fontSans}`;
+    ctx.font = `${pal.weightMedium || 550} 12px ${pal.fontSans}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(msg || "No files match the active Category & Timeline filters.", w / 2, h / 2);
@@ -253,6 +253,13 @@
       isDark: false,
       fontSans: '-apple-system, BlinkMacSystemFont, "Inter", sans-serif',
       fontMono: 'ui-monospace, "SF Mono", Menlo, monospace',
+      weightNormal: 400,
+      weightMedium: 550,
+      weightBold: 700,
+      weightProseNormal: 400,
+      weightProseBold: 610,
+      weightMonoNormal: 400,
+      weightMonoBold: 580,
       surface: "#ffffff",
       border: "#cbd5e1",
       borderStrong: "#94a3b8",
@@ -386,12 +393,12 @@
       const rowsCnt = dat?.r || f.loc || 0;
 
       ctx.fillStyle = "#ffffff";
-      ctx.font = `800 7.5px ${P.fontMono}`;
+      ctx.font = `${P.weightMonoBold || 580} 7.5px ${P.fontMono}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       ctx.fillText(fitText(ctx, fmtBadge, pw - 38), px + 6, py + 10.5);
 
-      ctx.font = `600 6.5px ${P.fontMono}`;
+      ctx.font = `${P.weightMonoBold || 580} 6.5px ${P.fontMono}`;
       ctx.textAlign = "right";
       ctx.fillStyle = "rgba(255,255,255,0.88)";
       ctx.fillText(`${fmtK(rowsCnt)}r`, px + pw - 6, py + 10.5);
@@ -405,7 +412,7 @@
 
       if (keys.length > 0) {
         ctx.fillStyle = P.textMuted;
-        ctx.font = `700 6px ${P.fontMono}`;
+        ctx.font = `${P.weightMonoBold || 580} 6px ${P.fontMono}`;
         ctx.textAlign = "left";
         ctx.textBaseline = "top";
         ctx.fillText(`SCHEMA KEYS (${dat.n || keys.length})`, ix, y);
@@ -440,7 +447,7 @@
           // Key label
           const lbl = item.count > 1 ? `${item.key} ×${item.count}` : item.key;
           ctx.fillStyle = P.text;
-          ctx.font = `600 7px ${P.fontMono}`;
+          ctx.font = `${P.weightMonoBold || 580} 7px ${P.fontMono}`;
           ctx.textAlign = "left";
           ctx.textBaseline = "middle";
           ctx.fillText(fitText(ctx, lbl, iw - 24), railX + 10, ky + 4.2);
@@ -456,7 +463,7 @@
       // Array / Record Density Matrix below keys!
       if (footerY - y >= 22) {
         ctx.fillStyle = P.textMuted;
-        ctx.font = `700 6px ${P.fontMono}`;
+        ctx.font = `${P.weightMonoBold || 580} 6px ${P.fontMono}`;
         ctx.textAlign = "left";
         ctx.textBaseline = "top";
         ctx.fillText("RECORD DENSITY", ix, y);
@@ -491,7 +498,7 @@
       ctx.fillStyle = P.isDark ? "#0f172a" : "#e8f2fc";
       ctx.fillRect(px, footerY, pw, py + ph - footerY);
       ctx.fillStyle = P.textMuted;
-      ctx.font = `600 6.5px ${P.fontMono}`;
+      ctx.font = `${P.weightMonoBold || 580} 6.5px ${P.fontMono}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       ctx.fillText(`${fmtK(f.loc)}L`, px + 6, footerY + 7.5);
@@ -617,7 +624,7 @@
               c.fillRect(ix, py, iw - fold, 3.6);
               if (txt && rFm.textAlpha > 0.02 && wCard * effZoom >= 48) {
                 const cl = clipMicro(txt, iw - fold - 1, bodySz, true);
-                if (batch) batch.push(`600 ${bodySz}px ${pal.fontMono}`, pal.textMuted, rFm.textAlpha, "top", "left", cl, ix + 1, py + 0.3);
+                if (batch) batch.push(`${pal.weightMonoBold || 580} ${bodySz}px ${pal.fontMono}`, pal.textMuted, rFm.textAlpha, "top", "left", cl, ix + 1, py + 0.3);
               }
               cy = py + 4.4;
             } else if (bt === 0) {
@@ -632,7 +639,7 @@
               }
               if (txt && rTitle.textAlpha > 0.02) {
                 const cl = clipMicro(txt, maxTw, h1Sz, false);
-                if (batch) batch.push(`700 ${h1Sz}px ${serifFont}`, inkD, rTitle.textAlpha, "top", "left", cl, ix + 3.2, py);
+                if (batch) batch.push(`${pal.weightProseBold || 610} ${h1Sz}px ${serifFont}`, inkD, rTitle.textAlpha, "top", "left", cl, ix + 3.2, py);
               }
               cy = py + h1Sz + 2.0;
             } else if (bt === 1) {
@@ -645,7 +652,7 @@
               }
               if (txt && rH2.textAlpha > 0.02) {
                 const cl = clipMicro(txt, maxTw, h2Sz, false);
-                if (batch) batch.push(`700 ${h2Sz}px ${serifFont}`, inkD, rH2.textAlpha, "top", "left", cl, ix, py);
+                if (batch) batch.push(`${pal.weightProseBold || 610} ${h2Sz}px ${serifFont}`, inkD, rH2.textAlpha, "top", "left", cl, ix, py);
               }
               cy = py + h2Sz + 1.6;
             } else if (bt === 2) {
@@ -658,7 +665,7 @@
               }
               if (txt && rH3.textAlpha > 0.02) {
                 const cl = clipMicro(txt, maxTw, h3Sz, false);
-                if (batch) batch.push(`600 ${h3Sz}px ${pal.fontSans}`, inkSub, rH3.textAlpha, "top", "left", cl, ix + 1.5, py);
+                if (batch) batch.push(`${pal.weightMedium || 550} ${h3Sz}px ${pal.fontSans}`, inkSub, rH3.textAlpha, "top", "left", cl, ix + 1.5, py);
               }
               cy = py + h3Sz + 1.4;
             } else if (bt === 7) {
@@ -694,7 +701,7 @@
               c.stroke();
               if (txt && txt !== "table" && rTbl.textAlpha > 0.02 && wCard * effZoom >= 44) {
                 const cl = clipMicro(txt, iw - 2, bodySz, false);
-                if (batch) batch.push(`600 ${bodySz}px ${pal.fontSans}`, inkD, rTbl.textAlpha, "top", "left", cl, ix + 1, py + 0.4);
+                if (batch) batch.push(`${pal.weightMedium || 550} ${bodySz}px ${pal.fontSans}`, inkD, rTbl.textAlpha, "top", "left", cl, ix + 1, py + 0.4);
               }
               cy = py + chB + 1.8;
             } else {
@@ -708,7 +715,7 @@
               }
               if (snippet && rBody.textAlpha > 0.02 && wCard * effZoom >= 38) {
                 const cl = clipMicro(snippet, iw, bodySz, false);
-                if (batch) batch.push(`400 ${bodySz}px ${serifFont}`, inkBody, rBody.textAlpha, "top", "left", cl, ix, py);
+                if (batch) batch.push(`${pal.weightProseNormal || 400} ${bodySz}px ${serifFont}`, inkBody, rBody.textAlpha, "top", "left", cl, ix, py);
                 cy = py + bodySz + 1.2;
               } else {
                 cy = py + 3.8;
@@ -720,7 +727,7 @@
           if (rTitle.textAlpha > 0.02) {
             c.fillStyle = docCol;
             c.fillRect(ix, by0, 1.8, h1Sz + 1);
-            if (batch) batch.push(`700 ${h1Sz}px ${serifFont}`, inkD, rTitle.textAlpha, "top", "left", clipMicro(titleGuess, Math.max(8, iw - fold - 3), h1Sz, false), ix + 3.2, by0);
+            if (batch) batch.push(`${pal.weightProseBold || 610} ${h1Sz}px ${serifFont}`, inkD, rTitle.textAlpha, "top", "left", clipMicro(titleGuess, Math.max(8, iw - fold - 3), h1Sz, false), ix + 3.2, by0);
           } else {
             c.fillStyle = inkD;
             c.fillRect(ix, by0, Math.max(8, iw - fold), 2.4);
@@ -745,7 +752,7 @@
         c.fillStyle = headCol;
         c.fillRect(0.5, 0.5, wCard - 1, 9.5);
         c.fillStyle = "#ffffff";
-        c.font = `800 6px ${pal.fontMono}`;
+        c.font = `${pal.weightMonoBold || 580} 6px ${pal.fontMono}`;
         c.textAlign = "left";
         c.textBaseline = "middle";
         const datHdr = (f.ft || "DAT").toUpperCase() + (f.dat?.r ? ` · ${fmtK(f.dat.r)}` : "");
@@ -775,7 +782,7 @@
               c.globalAlpha = 1;
             }
             if (rKey.textAlpha > 0.02 && batch) {
-              batch.push(`500 ${kSz}px ${pal.fontMono}`, pal.textMeta, rKey.textAlpha, "middle", "left", clipMicro(keys[ki].key, iw - 6, kSz, true), ix + 5, ky + 2.4);
+              batch.push(`${pal.weightMonoNormal || 400} ${kSz}px ${pal.fontMono}`, pal.textMeta, rKey.textAlpha, "middle", "left", clipMicro(keys[ki].key, iw - 6, kSz, true), ix + 5, ky + 2.4);
             }
           }
           if (batch) batch.flush(c);
@@ -867,7 +874,7 @@
               c.fillRect(ix - 0.5, ly - 0.5, iw + 1, Math.min(rowH - 1, lSz + 2.2));
               c.fillStyle = kCols?.[code] || codeFamCol;
               c.fillRect(ix, ly + 0.8, 1.8, Math.max(3.5, lSz));
-              if (batch) batch.push(`600 ${lSz}px ${pal.fontMono}`, pal.text, rLand.textAlpha, "top", "left", clipMicro(nm, iw - 3.5, lSz, true), ix + 3.2, ly + 0.4);
+              if (batch) batch.push(`${pal.weightMonoBold || 580} ${lSz}px ${pal.fontMono}`, pal.text, rLand.textAlpha, "top", "left", clipMicro(nm, iw - 3.5, lSz, true), ix + 3.2, ly + 0.4);
             });
             if (batch) batch.flush(c);
           }
@@ -897,7 +904,7 @@
           c.fillStyle = "#dc2626";
           c.fill();
           c.fillStyle = "#ffffff";
-          c.font = `800 7px ${pal.fontMono}`;
+          c.font = `${pal.weightMonoBold || 580} 7px ${pal.fontMono}`;
           c.textAlign = "center";
           c.textBaseline = "middle";
           c.fillText(f.st === "sorry" ? "!" : "↻", fx + 4.5, fy + 4.8);
@@ -910,7 +917,7 @@
       c.fillStyle = pal.borderSubtle;
       c.fillRect(1, hCard - 12, wCard - 2, 0.6);
       c.fillStyle = pal.text;
-      c.font = `600 7.5px ${pal.fontSans}`;
+      c.font = `${pal.weightMedium || 550} 7.5px ${pal.fontSans}`;
       c.textAlign = "left";
       c.textBaseline = "middle";
       c.fillText(clipMicro(shortName(f.n), wCard - 6, 7.5, false), 3, hCard - 6.2);
@@ -1008,7 +1015,7 @@
     const availW = w - padX * 2 - bayGap * Math.max(0, bays.length - 1);
 
     // Top compact legend bar
-    ctx.font = `700 9.5px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`;
     ctx.fillStyle = pal.textMuted;
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
@@ -1099,13 +1106,13 @@
       const bayLoc = bayBorn.reduce((s, f) => s + f.loc, 0);
 
       ctx.fillStyle = pal.text;
-      ctx.font = `700 10.5px ${pal.fontSans}`;
+      ctx.font = `${pal.weightBold || 700} 10.5px ${pal.fontSans}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       ctx.fillText(fitText(ctx, bay.label, bw - 14), bx + 7, by + 6);
 
       ctx.fillStyle = pal.textMuted;
-      ctx.font = `600 8.5px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
       ctx.fillText(fitText(ctx, `${bayBorn.length}f · ${fmtK(bayLoc)} LOC`, bw - 14), bx + 7, by + 19);
 
       // Tiny category proportion strip right below header
@@ -1202,7 +1209,7 @@
       ctx.stroke();
 
       ctx.fillStyle = pal.textMuted;
-      ctx.font = `700 7.5px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 7.5px ${pal.fontMono}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       if (rest.length === 0) {
@@ -1343,7 +1350,7 @@
 
       // Compact floating sightline readout pill top-right
       const pillTxt = `${focusFile.n}: ↓${inVis} in (blue) · ↑${outVis} out (orange) · ${crossBay} cross-bay`;
-      ctx.font = `700 9.5px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`;
       const pw = Math.min(w * 0.45, ctx.measureText(pillTxt).width + 16);
       const px = w - padX - pw;
       rrect(ctx, px, 3, pw, 17, 4);
@@ -1508,7 +1515,7 @@
       ctx.lineWidth = 1.2;
       ctx.stroke();
       ctx.fillStyle = isBackHov ? pal.accent : pal.text;
-      ctx.font = `700 10px ${pal.fontSans}`;
+      ctx.font = `${pal.weightBold || 700} 10px ${pal.fontSans}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText("← All System Zones", backRect.x + backRect.w / 2, backRect.y + backRect.h / 2);
@@ -1525,7 +1532,7 @@
       ctx.fillStyle = zm.color;
       ctx.fillRect(164, 11, 5, 14);
       ctx.fillStyle = pal.text;
-      ctx.font = `800 12px ${pal.fontSans}`;
+      ctx.font = `${pal.weightBold || 700} 12px ${pal.fontSans}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       ctx.fillText(
@@ -1601,7 +1608,7 @@
       ctx.stroke();
 
       ctx.fillStyle = zm.color;
-      ctx.font = `800 8.5px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       ctx.fillText("PUBLIC PORT WALL", portWallX + 6, portWallY + 6);
@@ -1625,13 +1632,13 @@
         ctx.stroke();
 
         ctx.fillStyle = pal.text;
-        ctx.font = `700 9px ${pal.fontSans}`;
+        ctx.font = `${pal.weightBold || 700} 9px ${pal.fontSans}`;
         ctx.textAlign = "left";
         ctx.textBaseline = "top";
         ctx.fillText(fitText(ctx, pf.n, portColW - 18), portWallX + 10, py + 5);
 
         ctx.fillStyle = pal.textMuted;
-        ctx.font = `600 8px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`;
         ctx.fillText(`↓${extIn[pf.i]} ext · ↑${extOut[pf.i]} ext`, portWallX + 10, py + 19);
 
         posMap.set(pf.i, { x: encX - 5, y: py + ph / 2, rx: portWallX + portColW - 5, ry: py + ph / 2 });
@@ -1645,7 +1652,7 @@
       const modsH = mainH - 36;
 
       ctx.fillStyle = pal.textMuted;
-      ctx.font = `800 8.5px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       ctx.fillText("ENCAPSULATED SUBSYSTEM MODULES & INTERNAL FILES (CLICK FILE TO PIN CABLES)", modsX, topY + 11);
@@ -1684,12 +1691,12 @@
         ctx.fillStyle = hexA(gm.color, pal.isDark ? 0.25 : 0.12);
         ctx.fillRect(mx0 + 1, my0 + 1, mw - 2, 20);
         ctx.fillStyle = pal.text;
-        ctx.font = `700 9.5px ${pal.fontSans}`;
+        ctx.font = `${pal.weightBold || 700} 9.5px ${pal.fontSans}`;
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
         ctx.fillText(fitText(ctx, gm.label, mw - 64), mx0 + 6, my0 + 11);
         ctx.fillStyle = pal.textMuted;
-        ctx.font = `600 8px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`;
         ctx.textAlign = "right";
         ctx.fillText(`${mFiles.length}f · ${mCoh}%`, mx0 + mw - 6, my0 + 11);
 
@@ -1725,7 +1732,7 @@
           ctx.fillRect(cx + 1, cy + 1, 3, chipH - 2);
 
           ctx.fillStyle = pal.text;
-          ctx.font = `600 8px ${pal.fontSans}`;
+          ctx.font = `${pal.weightMedium || 550} 8px ${pal.fontSans}`;
           ctx.textAlign = "left";
           ctx.textBaseline = "middle";
           ctx.fillText(fitText(ctx, shortName(f.n), chipW - 10), cx + 6, cy + chipH / 2);
@@ -1750,14 +1757,14 @@
         ctx.stroke();
 
         ctx.fillStyle = pal.textMuted;
-        ctx.font = `800 8.5px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
         ctx.textAlign = "left";
         ctx.textBaseline = "top";
         ctx.fillText(fitText(ctx, title, dockW - 12), dx + 7, topY + 8);
 
         if (list.length === 0) {
           ctx.fillStyle = pal.textMuted;
-          ctx.font = `500 9.5px ${pal.fontSans}`;
+          ctx.font = `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`;
           ctx.fillText("None (clean boundary)", dx + 7, topY + 28);
           return;
         }
@@ -1781,13 +1788,13 @@
           ctx.fillRect(dx + 7, iy + 1, 3, ih - 2);
 
           ctx.fillStyle = pal.text;
-          ctx.font = `700 8.5px ${pal.fontSans}`;
+          ctx.font = `${pal.weightBold || 700} 8.5px ${pal.fontSans}`;
           ctx.textAlign = "left";
           ctx.textBaseline = "top";
           ctx.fillText(fitText(ctx, f.n, dockW - 44), dx + 13, iy + 3);
 
           ctx.fillStyle = pal.textMuted;
-          ctx.font = `600 7.5px ${pal.fontMono}`;
+          ctx.font = `${pal.weightMonoBold || 580} 7.5px ${pal.fontMono}`;
           ctx.fillText(fitText(ctx, ds.zones[f.z]?.label.split(" ")[0] || f.z, dockW - 44), dx + 13, iy + 15);
 
           ctx.textAlign = "right";
@@ -1888,7 +1895,7 @@
 
     // Header legend
     ctx.fillStyle = pal.textMuted;
-    ctx.font = `700 9.5px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
     ctx.fillText(
@@ -1943,13 +1950,13 @@
       ctx.fillStyle = zm.color;
       ctx.fill();
       ctx.fillStyle = "#ffffff";
-      ctx.font = `800 8px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(`Z${zm.rank}`, zx + 18, encY + 15.2);
 
       ctx.fillStyle = pal.text;
-      ctx.font = `700 10.5px ${pal.fontSans}`;
+      ctx.font = `${pal.weightBold || 700} 10.5px ${pal.fontSans}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       ctx.fillText(fitText(ctx, zm.label, zw - 38), zx + 33, encY + 15);
@@ -1957,13 +1964,13 @@
       // Cohesion % Gauge + Stats
       const cohCol = cohesion >= 65 ? "#15803d" : cohesion >= 40 ? "#d97706" : "#dc2626";
       ctx.fillStyle = pal.textMuted;
-      ctx.font = `600 8.5px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       ctx.fillText(fitText(ctx, `${zFiles.length}f · ${fmtK(zLoc)}L`, zw - 78), zx + 8, encY + 26);
 
       ctx.fillStyle = cohCol;
-      ctx.font = `800 8.5px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
       ctx.textAlign = "right";
       ctx.fillText(`${cohesion}% coh`, zx + zw - 8, encY + 26);
 
@@ -2003,7 +2010,7 @@
         ctx.stroke();
 
         ctx.fillStyle = zm.color;
-        ctx.font = `800 7.5px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoBold || 580} 7.5px ${pal.fontMono}`;
         ctx.textAlign = "left";
         ctx.textBaseline = "top";
         ctx.fillText("INTERFACE PORT WALL", zx + 11, innerY + 5);
@@ -2028,13 +2035,13 @@
           ctx.stroke();
 
           ctx.fillStyle = pal.text;
-          ctx.font = `700 8.5px ${pal.fontSans}`;
+          ctx.font = `${pal.weightBold || 700} 8.5px ${pal.fontSans}`;
           ctx.textAlign = "left";
           ctx.textBaseline = "middle";
           ctx.fillText(fitText(ctx, pf.n, zw - 66), zx + 15, py + ph / 2);
 
           ctx.fillStyle = pal.textMuted;
-          ctx.font = `600 7.5px ${pal.fontMono}`;
+          ctx.font = `${pal.weightMonoBold || 580} 7.5px ${pal.fontMono}`;
           ctx.textAlign = "right";
           ctx.fillText(`↓${extIn[pf.i]} ↑${extOut[pf.i]}`, zx + zw - 14, py + ph / 2);
 
@@ -2048,7 +2055,7 @@
         const modKeys = Object.keys(ds.groups).filter((gk) => zFiles.some((f) => f.g === gk));
 
         ctx.fillStyle = pal.textMuted;
-        ctx.font = `700 7.5px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoBold || 580} 7.5px ${pal.fontMono}`;
         ctx.textAlign = "left";
         ctx.textBaseline = "top";
         ctx.fillText(`ENCAPSULATED INTERNALS (${modKeys.length} mod)`, zx + 9, intY);
@@ -2074,13 +2081,13 @@
           ctx.fillRect(zx + 9, my + 1, 3, mh - 2);
 
           ctx.fillStyle = pal.textMeta;
-          ctx.font = `600 8px ${pal.fontSans}`;
+          ctx.font = `${pal.weightMedium || 550} 8px ${pal.fontSans}`;
           ctx.textAlign = "left";
           ctx.textBaseline = "middle";
           ctx.fillText(fitText(ctx, gm.label, zw - 56), zx + 15, my + mh / 2);
 
           ctx.fillStyle = pal.textMuted;
-          ctx.font = `600 7.5px ${pal.fontMono}`;
+          ctx.font = `${pal.weightMonoBold || 580} 7.5px ${pal.fontMono}`;
           ctx.textAlign = "right";
           ctx.fillText(`${mf.length}f`, zx + zw - 12, my + mh / 2);
         });
@@ -2114,13 +2121,13 @@
           ctx.fillRect(zx + 8, my + 1, 3.5, mH - 2);
 
           ctx.fillStyle = pal.text;
-          ctx.font = `700 8.5px ${pal.fontSans}`;
+          ctx.font = `${pal.weightBold || 700} 8.5px ${pal.fontSans}`;
           ctx.textAlign = "left";
           ctx.textBaseline = "top";
           ctx.fillText(fitText(ctx, gm.label, zw - 62), zx + 15, my + 4);
 
           ctx.fillStyle = pal.textMuted;
-          ctx.font = `600 7.5px ${pal.fontMono}`;
+          ctx.font = `${pal.weightMonoBold || 580} 7.5px ${pal.fontMono}`;
           ctx.textAlign = "right";
           ctx.fillText(`${mf.length}f·${mCoh}%`, zx + zw - 11, my + 4.5);
 
@@ -2129,7 +2136,7 @@
             const topP = mf[0];
             if (topP && mH >= 38) {
               ctx.fillStyle = pal.textMuted;
-              ctx.font = `500 7.5px ${pal.fontMono}`;
+              ctx.font = `${pal.weightMonoNormal || 400} 7.5px ${pal.fontMono}`;
               ctx.textAlign = "left";
               ctx.fillText(fitText(ctx, `port: ${topP.n}`, zw - 28), zx + 15, my + 16);
             }
@@ -2236,7 +2243,7 @@
 
       // Non-overlapping edge-count pill at arch apex
       const lbl = `${rb.count}e`;
-      ctx.font = `700 8.5px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
       const pw = ctx.measureText(lbl).width + 8;
       const py = peakY + archH * 0.22;
       if (!pillPlaced.some((p) => Math.abs(p.x - midX) < (p.w + pw) / 2 + 4 && Math.abs(p.y - py) < 14)) {
@@ -2275,13 +2282,13 @@
     const violPillPlaced = [];
     if (violRibbons.length === 0) {
       ctx.fillStyle = "#15803d";
-      ctx.font = `700 10px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 10px ${pal.fontMono}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText("✓ ZERO CROSS-BOUNDARY VIOLATIONS OR CYCLES DETECTED UNDER CURRENT FILTERS", w / 2, botY + lowerChanH * 0.48);
     } else {
       ctx.fillStyle = pal.textMuted;
-      ctx.font = `700 8.5px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "bottom";
       ctx.fillText(
@@ -2332,7 +2339,7 @@
                 : rb.viol.kind === "bypass"
                   ? `⚡ ${rb.count}`
                   : `⇢ ${rb.count}`;
-        ctx.font = `700 8.5px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
         const pw = ctx.measureText(tag).width + 10;
         const py = peakY - drop * 0.22;
         if (!violPillPlaced.some((p) => Math.abs(p.x - midX) < (p.w + pw) / 2 + 4 && Math.abs(p.y - py) < 15)) {
@@ -2768,12 +2775,12 @@
 
     const drawQuadTag = (label, sub, x, y, align, base, tint) => {
       ctx.fillStyle = hexA(tint, pal.isDark ? 0.85 : 0.78);
-      ctx.font = `800 9.5px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`;
       ctx.textAlign = align;
       ctx.textBaseline = base;
       ctx.fillText(label, x, y);
       ctx.fillStyle = pal.textMuted;
-      ctx.font = `600 8px ${pal.fontSans}`;
+      ctx.font = `${pal.weightMedium || 550} 8px ${pal.fontSans}`;
       ctx.fillText(sub, x, base === "top" ? y + 12 : y - 12);
     };
 
@@ -3016,7 +3023,7 @@
     ];
 
     function tryPlaceLabel(pt, text, col, bold) {
-      ctx.font = `${bold ? "700" : "600"} 8.5px ${pal.fontMono}`;
+      ctx.font = `${bold ? (pal.weightMonoBold || 580) : (pal.weightMonoNormal || 400)} 8.5px ${pal.fontMono}`;
       const tw = Math.min(118, ctx.measureText(text).width) + 8;
       const th = 14;
       const offsets = [
@@ -3092,7 +3099,7 @@
 
     // X-Axis ticks & title
     ctx.fillStyle = pal.textMuted;
-    ctx.font = `600 9px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 9px ${pal.fontMono}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
     for (const tv of xTicks) {
@@ -3104,12 +3111,12 @@
       ctx.fillText(fmtK(tv), tx, padT + plotH + 6);
     }
     ctx.fillStyle = pal.textMeta;
-    ctx.font = `700 10px ${pal.fontSans}`;
+    ctx.font = `${pal.weightBold || 700} 10px ${pal.fontSans}`;
     ctx.fillText("FILE SIZE — LOG₁₀(LOC + 1)", padL + plotW / 2, h - 14);
 
     // Y-Axis ticks & rotated title
     ctx.fillStyle = pal.textMuted;
-    ctx.font = `600 9px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 9px ${pal.fontMono}`;
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
     for (const tv of yTicks) {
@@ -3126,7 +3133,7 @@
     ctx.translate(14, padT + plotH / 2);
     ctx.rotate(-Math.PI / 2);
     ctx.fillStyle = pal.textMeta;
-    ctx.font = `700 10px ${pal.fontSans}`;
+    ctx.font = `${pal.weightBold || 700} 10px ${pal.fontSans}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     const yTitle = !altY
@@ -3139,7 +3146,7 @@
 
     // Top bar: Left title + Right crisp glyph key legend
     ctx.fillStyle = pal.textMuted;
-    ctx.font = `700 9.5px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
     ctx.fillText(
@@ -3158,7 +3165,7 @@
     if (ds.isDag) legend.push({ sym: "★", label: "Sorry", col: pal.statusError || "#dc2828" });
 
     let lx = padL + plotW;
-    ctx.font = `700 9px ${pal.fontSans}`;
+    ctx.font = `${pal.weightBold || 700} 9px ${pal.fontSans}`;
     ctx.textAlign = "right";
     ctx.textBaseline = "top";
     for (let li = legend.length - 1; li >= 0; li--) {

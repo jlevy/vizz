@@ -40,6 +40,16 @@ export interface ShellPalette {
   fontSans: string;
   fontSerif: string;
   fontMono: string;
+  weightNormal: number;
+  weightMedium: number;
+  weightBold: number;
+  weightProseNormal: number;
+  weightProseBold: number;
+  weightMonoNormal: number;
+  weightMonoBold: number;
+  fontSansExHeight: number;
+  labelCapsScale: number;
+  fontEpoch: number;
 }
 
 export interface StorageLike {
@@ -72,6 +82,8 @@ export interface ThemeController {
   setTheme(nextTheme: ThemeMode | boolean, opts?: SetThemeOptions): ThemeMode;
   toggle(): ThemeMode;
   readPalette(): ShellPalette;
+  bumpFontEpoch(): number;
+  onFontsReady(fn: (palette: ShellPalette) => void): () => void;
   subscribe(fn: (theme: ThemeMode, palette: ShellPalette) => void): () => void;
   bindToggleButton(buttonEl: HTMLElement | null, opts?: ToggleButtonOptions): () => void;
   dispose(): void;

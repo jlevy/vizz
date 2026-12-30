@@ -219,7 +219,7 @@
 
   function drawEmptyNotice(ctx, w, h, pal, msg) {
     ctx.fillStyle = pal.textMuted;
-    ctx.font = `600 12px ${pal.fontSans}`;
+    ctx.font = `${pal.weightMedium || 550} 12px ${pal.fontSans}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(msg, w / 2, h / 2);
@@ -375,19 +375,19 @@
       ctx.fillStyle = hasAny ? enc.gm.color : pal.border;
       ctx.fillRect(enc.x + 6, enc.y + 5, 3, 10);
 
-      ctx.font = `700 9.5px ${pal.fontSans}`;
+      ctx.font = `${pal.weightBold || 700} 9.5px ${pal.fontSans}`;
       ctx.fillStyle = hasAny ? pal.text : pal.textMuted;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       const countText = `${enc.born}/${enc.total}`;
-      ctx.font = `600 8.5px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
       const cwBadge = ctx.measureText(countText).width + 6;
-      ctx.font = `700 9.5px ${pal.fontSans}`;
+      ctx.font = `${pal.weightBold || 700} 9.5px ${pal.fontSans}`;
       const lbl = fitText(ctx, shortGroupLabel(enc.gm.label), Math.max(12, enc.w - cwBadge - 18));
       ctx.fillText(lbl, enc.x + 12, enc.y + 5);
 
       if (enc.w >= 54) {
-        ctx.font = `600 8.5px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
         ctx.fillStyle = hasAny ? pal.textMeta : pal.textMuted;
         ctx.textAlign = "right";
         ctx.fillText(countText, enc.x + enc.w - 6, enc.y + 5.5);
@@ -616,7 +616,7 @@
       if (placedCount >= 7) break;
       const p = c.p;
       const lbl = stripExt(p.f.n);
-      ctx.font = `700 9px ${pal.fontSans}`;
+      ctx.font = `${pal.weightBold || 700} 9px ${pal.fontSans}`;
       const tw = Math.min(118, ctx.measureText(lbl).width + 8);
       const th = 14;
       const lx = Math.max(padX + 2, Math.min(w - padX - tw - 2, p.x - tw / 2));
@@ -667,7 +667,7 @@
       ctx.lineWidth = 0.8;
       ctx.strokeRect(barX, barY, barW, barH);
 
-      ctx.font = `700 9.5px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`;
       ctx.textAlign = "right";
       ctx.textBaseline = "middle";
       const hudTxt = `PROVED ${leanProved + leanExternal}  ·  SORRY ${leanSorry}  ·  BLOCKED ${leanBlocked}`;
@@ -675,7 +675,7 @@
       ctx.fillText(hudTxt, barX - 10, 13);
       rightHudLeft = barX - 10 - ctx.measureText(hudTxt).width - 12;
     } else {
-      ctx.font = `700 9.5px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`;
       ctx.textAlign = "right";
       ctx.textBaseline = "middle";
       const editTxt = `~${recentEdits} edited near t`;
@@ -700,7 +700,7 @@
     }
 
     // Left-aligned header fitted cleanly against right HUD
-    ctx.font = `700 10px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 10px ${pal.fontMono}`;
     ctx.fillStyle = pal.text;
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
@@ -816,7 +816,7 @@
     }
 
     // Subtle vertical quarter-time gridlines + bottom date labels
-    ctx.font = `600 9px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 9px ${pal.fontMono}`;
     ctx.textBaseline = "top";
     for (let q = 0; q <= 4; q++) {
       const qt = q / 4;
@@ -916,7 +916,7 @@
       const ly = (y0[si][bestK] + y1[si][bestK]) / 2;
       const endVal = vals[si][Math.round(t * N)];
       const txt = `${series[si].label} (${metricLoc ? fmtK(endVal) : endVal})`;
-      ctx.font = `700 9.5px ${pal.fontSans}`;
+      ctx.font = `${pal.weightBold || 700} 9.5px ${pal.fontSans}`;
       const tw = ctx.measureText(txt).width + 6;
       const clampedX = Math.max(sgX + tw / 2 + 4, Math.min(sgX + sgW - tw / 2 - 4, lx));
       if (!sgPlacer.tryPlace(clampedX - tw / 2, ly - 6, tw, 12, 2)) continue;
@@ -931,7 +931,7 @@
     }
 
     // Streamgraph header & compact series legend strip
-    ctx.font = `700 9.5px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`;
     ctx.fillStyle = pal.textMeta;
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
@@ -943,7 +943,7 @@
 
     // Right-aligned compact swatches for all series (especially narrow ones that didn't fit inline labels)
     let swX = sgX + sgW;
-    ctx.font = `600 8.5px ${pal.fontSans}`;
+    ctx.font = `${pal.weightMedium || 550} 8.5px ${pal.fontSans}`;
     ctx.textAlign = "right";
     for (let si = series.length - 1; si >= 0; si--) {
       const s = series[si];
@@ -967,7 +967,7 @@
 
     // Top scrub knob pill
     const pillTxt = `◀ ${fmtDateAt(t, ds, true)} ▶`;
-    ctx.font = `700 9px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 9px ${pal.fontMono}`;
     const pillW = ctx.measureText(pillTxt).width + 12;
     const pillX = Math.max(sgX, Math.min(sgX + sgW - pillW, playheadX - pillW / 2));
     const pillY = sgTop - 11;
@@ -1399,7 +1399,7 @@
           : anchorV[rawFocus];
 
     // Header & anatomical wing titles (collision-proof across all widths)
-    ctx.font = `700 10px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 10px ${pal.fontMono}`;
     ctx.textBaseline = "top";
     const centerHdr = `VERTEBRAL SPINE (${spine.length} BACKBONE HUBS · ENTRY ↓ BEDROCK)`;
     const centerHdrW = ctx.measureText(centerHdr).width;
@@ -1638,7 +1638,7 @@
           ? CAT_LABELS[domKey] || domKey
           : shortGroupLabel((ds.groups[domKey] && ds.groups[domKey].label) || domKey);
         const tag = list.length >= 6 ? `${list.length} · ${domLbl}` : `${list.length}`;
-        ctx.font = `${isActiveV ? 700 : 600} 8.5px ${pal.fontMono}`;
+        ctx.font = `${isActiveV ? (pal.weightMonoBold || 580) : (pal.weightMonoNormal || 400)} 8.5px ${pal.fontMono}`;
         ctx.fillStyle = isActiveV ? pal.text : pal.textMuted;
         ctx.textAlign = dir < 0 ? "right" : "left";
         ctx.textBaseline = "middle";
@@ -1682,7 +1682,7 @@
       ctx.stroke();
       ctx.setLineDash([]);
 
-      ctx.font = `700 9px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 9px ${pal.fontMono}`;
       ctx.fillStyle = pal.textMeta;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
@@ -1747,7 +1747,7 @@
       drawDetachedWing(detachedLeft, -1);
       drawDetachedWing(detachedRight, 1);
     } else {
-      ctx.font = `600 9px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 9px ${pal.fontMono}`;
       ctx.fillStyle = "#16a34a";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
@@ -1810,7 +1810,7 @@
 
       // Vertebra filename + compact degree readout
       const degTxt = `↓${f.in}↑${f.out}`;
-      ctx.font = `600 8px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`;
       const degW = ctx.measureText(degTxt).width + 4;
       const textY = vb.y + (vb.h - dnaH) / 2 + 0.5;
 
@@ -1819,7 +1819,7 @@
       ctx.textBaseline = "middle";
       ctx.fillText(degTxt, vb.x + vb.w - 4, textY);
 
-      ctx.font = `${isFocus ? 700 : 600} 9.2px ${pal.fontSans}`;
+      ctx.font = `${isFocus ? (pal.weightBold || 700) : (pal.weightMedium || 550)} 9.2px ${pal.fontSans}`;
       ctx.fillStyle = ds.isDag && f.st === "sorry" ? "#dc2626" : pal.text;
       ctx.textAlign = "left";
       ctx.fillText(fitText(ctx, stripExt(f.n), vb.w - degW - 10), vb.x + 5, textY);
@@ -1897,7 +1897,7 @@
 
         // Crisp floating callout label for hovered rib file
         const lbl = np.f.n;
-        ctx.font = `700 9.5px ${pal.fontSans}`;
+        ctx.font = `${pal.weightBold || 700} 9.5px ${pal.fontSans}`;
         const tw = Math.min(180, ctx.measureText(lbl).width + 12);
         const lx = Math.max(padX, Math.min(w - padX - tw, np.cx - tw / 2));
         const ly = np.cy - 22 > headerH ? np.cy - 22 : np.cy + 10;
@@ -2175,7 +2175,7 @@
     }
 
     // Top-left & top-right legend (fitted cleanly without overlap at any width)
-    ctx.font = `700 10px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 10px ${pal.fontMono}`;
     ctx.textBaseline = "top";
     const rightLeg = ds.isDag
       ? "TEAL = TYPE DEP · BLUE = PROOF DEP · CRIMSON = SORRY-TAINTED"
@@ -2403,7 +2403,7 @@
 
         // Label ticks on top-left and bottom-right axes to stay ultra-clean and readable
         if (a === 0 || a === 2) {
-          ctx.font = `600 8px ${pal.fontMono}`;
+          ctx.font = `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`;
           ctx.fillStyle = pal.textMuted;
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
@@ -2442,14 +2442,14 @@
       ctx.fillStyle = spec.color;
       ctx.fillRect(bx + 1, by + 5, 3.5, cardH - 10);
 
-      ctx.font = `800 9.5px ${pal.fontSans}`;
+      ctx.font = `${pal.weightBold || 700} 9.5px ${pal.fontSans}`;
       ctx.fillStyle = pal.text;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       ctx.fillText(fitText(ctx, spec.title, cardW - 16), bx + 9, by + 6);
 
       const totLoc = flist.reduce((s, f) => s + f.loc, 0);
-      ctx.font = `600 8.5px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
       ctx.fillStyle = pal.textMeta;
       ctx.fillText(
         `${flist.length}f · ${fmtK(totLoc)} LOC · ${axisCrossCount[a]} loom`,
@@ -2554,13 +2554,13 @@
 
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.font = `800 13px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 13px ${pal.fontMono}`;
     ctx.fillStyle = pal.text;
     ctx.fillText(fmtK(crossEdges.length), cx, cy - 9);
-    ctx.font = `700 7.5px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 7.5px ${pal.fontMono}`;
     ctx.fillStyle = pal.textMuted;
     ctx.fillText("LOOM ARCS", cx, cy + 4);
-    ctx.font = `700 8px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`;
     ctx.fillStyle = riskCount > 0 ? "#dc2626" : "#16a34a";
     ctx.fillText(
       riskCount > 0
@@ -2592,7 +2592,7 @@
       for (const item of labelQueue) {
         const p = item.p;
         const lbl = stripExt(p.f.n);
-        ctx.font = `700 9px ${pal.fontSans}`;
+        ctx.font = `${pal.weightBold || 700} 9px ${pal.fontSans}`;
         const tw = Math.min(132, ctx.measureText(lbl).width + 10);
         const th = 15;
         const lx = Math.max(12, Math.min(w - 12 - tw, p.x - tw / 2));
@@ -2624,7 +2624,7 @@
           const p = nodePos[f.i];
           if (!p) continue;
           const lbl = stripExt(f.n);
-          ctx.font = `700 8.5px ${pal.fontSans}`;
+          ctx.font = `${pal.weightBold || 700} 8.5px ${pal.fontSans}`;
           const tw = Math.min(110, ctx.measureText(lbl).width + 8);
           const th = 14;
           const lx = Math.max(12, Math.min(w - 12 - tw, p.x - tw / 2));

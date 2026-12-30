@@ -119,6 +119,9 @@
       accent: p.accent || (d ? "#5caef3" : "#0277bd"),
       fontSans: p.fontSans || "'Source Sans 3 Variable', 'Source Sans 3', -apple-system, BlinkMacSystemFont, sans-serif",
       fontMono: p.fontMono || "ui-monospace, SFMono-Regular, Menlo, Monaco, monospace",
+      weightNormal: p.weightNormal || 400, weightMedium: p.weightMedium || 550, weightBold: p.weightBold || 700,
+      weightProseNormal: p.weightProseNormal || 400, weightProseBold: p.weightProseBold || 610,
+      weightMonoNormal: p.weightMonoNormal || 400, weightMonoBold: p.weightMonoBold || 580,
     };
   }
 
@@ -128,7 +131,7 @@
     const s = VC.truncateLabel(ctx, String(text), maxW); if (s) ctx.fillText(s, x, y); ctx.restore();
   }
   function measureTxtW(ctx, text, font) { ctx.save(); ctx.font = font; const w = ctx.measureText(String(text || "")).width; ctx.restore(); return Number.isFinite(w) ? w : 0; }
-  function drawEmptyNotice(ctx, w, h, pal, msg) { ctx.save(); ctx.fillStyle = pal.textMuted; ctx.font = `600 12px ${pal.fontSans}`; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(msg, w * 0.5, h * 0.5); ctx.restore(); }
+  function drawEmptyNotice(ctx, w, h, pal, msg) { ctx.save(); ctx.fillStyle = pal.textMuted; ctx.font = `${pal.weightMedium || 550} 12px ${pal.fontSans}`; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(msg, w * 0.5, h * 0.5); ctx.restore(); }
 
   function buildActiveGraph(d, s) {
     const L = normLayers(s), pf = s.packageFilter || null, allFiles = Array.isArray(d.files) ? d.files.filter(Boolean) : [];
@@ -186,7 +189,7 @@
   }
 
   function drawLabels(VC, ctx, items, pal, placed, w, h) {
-    ctx.save(); ctx.font = `600 9.5px ${pal.fontSans}`; ctx.textBaseline = "middle"; ctx.textAlign = "left";
+    ctx.save(); ctx.font = `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`; ctx.textBaseline = "middle"; ctx.textAlign = "left";
     for (const it of items) {
       const text = VC.truncateLabel(ctx, it.label, 132); if (!text) continue;
       const tw = Math.ceil(ctx.measureText(text).width) + 8, th = 14;
@@ -218,7 +221,7 @@
   }
 
   function drawReadoutPill(VC, ctx, readout, x, y, maxW, pal, stroke) {
-    const font = `600 9.5px ${pal.fontSans}`, pw = Math.min(maxW, Math.ceil(measureTxtW(ctx, readout, font)) + 16);
+    const font = `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`, pw = Math.min(maxW, Math.ceil(measureTxtW(ctx, readout, font)) + 16);
     VC.drawPill(ctx, x, y, pw, 17, { radius: 2, fillStyle: pal.surfaceRaised, strokeStyle: stroke || pal.borderStrong, label: readout, font, textColor: pal.text, padX: 6 });
   }
 
@@ -328,18 +331,18 @@
           const col = i < 4 ? (pal.isDark ? BANDS[i].dark : BANDS[i].light) : pal.textMuted, sw = Math.max(3, (segs[i] / tot) * barW);
           ctx.fillStyle = VC.hexWithAlpha(col, 0.85); ctx.fillRect(sx, 7, Math.max(1.5, sw - 1.5), 5); sx += sw;
         }
-        drawTxt(VC, ctx, `Headwaters ${c.headwaters} · Midstream ${c.midstream} · Confluence ${c.confluence} · Estuary ${c.estuary} · Endorheic Pond ${c.pond}`, 10, 14, barW, `600 9px ${pal.fontSans}`, pal.textMeta);
+        drawTxt(VC, ctx, `Headwaters ${c.headwaters} · Midstream ${c.midstream} · Confluence ${c.confluence} · Estuary ${c.estuary} · Endorheic Pond ${c.pond}`, 10, 14, barW, `${pal.weightMedium || 550} 9px ${pal.fontSans}`, pal.textMeta);
 
         for (let bi = 0; bi < L.bands.length; bi++) {
           const b = L.bands[bi], col = pal.isDark ? b.dark : b.light;
           VC.drawCrispRect(ctx, b.x, b.y, b.w, b.h, { fillStyle: VC.hexWithAlpha(col, (pal.isDark ? 0.045 : 0.03) + bi * (pal.isDark ? 0.018 : 0.014)), strokeStyle: pal.borderSubtle, lineWidth: 1 });
           VC.drawCrispRect(ctx, b.x, b.y, 3, b.h, { fillStyle: VC.hexWithAlpha(col, 0.82), lineWidth: 0 });
-          drawTxt(VC, ctx, `${b.label} (${b.count})`, b.x + 8, b.y + 4, b.w - 16, `700 8.5px ${pal.fontSans}`, col);
+          drawTxt(VC, ctx, `${b.label} (${b.count})`, b.x + 8, b.y + 4, b.w - 16, `${pal.weightBold || 700} 8.5px ${pal.fontSans}`, col);
         }
         if (L.pondRect) {
           const pr = L.pondRect;
           VC.drawCrispRect(ctx, pr.x, pr.y, pr.w, pr.h, { fillStyle: pal.trayBg, strokeStyle: pal.border, lineWidth: 1, dash: [3, 3] });
-          drawTxt(VC, ctx, `ENDORHEIC 0-EDGE POND (${pr.count})`, pr.x + 6, pr.y + 5, pr.w - 12, `700 8px ${pal.fontMono}`, pal.textMuted);
+          drawTxt(VC, ctx, `ENDORHEIC 0-EDGE POND (${pr.count})`, pr.x + 6, pr.y + 5, pr.w - 12, `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`, pal.textMuted);
         }
         const cutoff = L.timeCutoffTs;
         for (const e of L.ambientEdges) {
@@ -489,7 +492,7 @@
         const pal = normPal(rawPal);
         VC.drawCrispRect(ctx, 0, 0, L.w, L.h, { fillStyle: pal.bg, lineWidth: 0 });
         if (!L.nodes.length) return drawEmptyNotice(ctx, L.w, L.h, pal, "No files match the active Hive Plot filters.");
-        drawTxt(VC, ctx, `4-Axis Hive Loom · ${L.nodes.length} files · ${L.activeEdges.length} edges (${L.crossCount} cross-axis) · Radial scale: log(LOC + 1)`, 12, 8, L.w - 24, `600 9px ${pal.fontSans}`, pal.textMeta);
+        drawTxt(VC, ctx, `4-Axis Hive Loom · ${L.nodes.length} files · ${L.activeEdges.length} edges (${L.crossCount} cross-axis) · Radial scale: log(LOC + 1)`, 12, 8, L.w - 24, `${pal.weightMedium || 550} 9px ${pal.fontSans}`, pal.textMeta);
         const marks = [10, 50, 250, 1000, 4000].filter((m) => m <= L.maxLoc * 1.05);
         ctx.save();
         for (const m of marks) {
@@ -498,7 +501,7 @@
         }
         ctx.beginPath(); ctx.arc(L.cx, L.cy, L.innerR, 0, Math.PI * 2); ctx.fillStyle = pal.trayBg; ctx.fill(); ctx.strokeStyle = pal.border; ctx.lineWidth = 1; ctx.stroke();
         ctx.restore();
-        drawTxt(VC, ctx, "LOG LOC", L.cx, L.cy - 4, L.innerR * 1.7, `700 7.5px ${pal.fontMono}`, pal.textMuted, "center", "top");
+        drawTxt(VC, ctx, "LOG LOC", L.cx, L.cy - 4, L.innerR * 1.7, `${pal.weightMonoBold || 580} 7.5px ${pal.fontMono}`, pal.textMuted, "center", "top");
 
         const cutoff = L.timeCutoffTs;
         for (const e of L.restEdges) {
@@ -516,7 +519,7 @@
           }
           ctx.restore();
           const isR = ax.ux > 0, isT = ax.uy < 0;
-          drawTxt(VC, ctx, `${ax.label} (${ax.count})`, clamp(ax.x1 + (isR ? 8 : -8), 10, L.w - 10), clamp(ax.y1 + (isT ? -14 : 4), 24, L.h - 16), Math.max(96, L.w * 0.28), `700 8.5px ${pal.fontSans}`, col, isR ? "left" : "right", "top");
+          drawTxt(VC, ctx, `${ax.label} (${ax.count})`, clamp(ax.x1 + (isR ? 8 : -8), 10, L.w - 10), clamp(ax.y1 + (isT ? -14 : 4), 24, L.h - 16), Math.max(96, L.w * 0.28), `${pal.weightBold || 700} 8.5px ${pal.fontSans}`, col, isR ? "left" : "right", "top");
         }
         for (const n of L.nodes) {
           const post = isPostCutoff(n.file, cutoff), col = resolveFileColor(n.file, L.colorAxis, pal.isDark, L.dossier);
@@ -619,7 +622,7 @@
         VC.drawCrispRect(ctx, 0, 0, L.w, L.h, { fillStyle: pal.bg, lineWidth: 0 });
         if (!L.cards.length) return drawEmptyNotice(ctx, L.w, L.h, pal, "No subsystem git-history series available.");
         const spanTxt = L.labels.length ? `${L.labels[0]} → ${L.labels[L.labels.length - 1]}` : "0 slices";
-        drawTxt(VC, ctx, `SUBSYSTEM MINI-RIVERS (${L.cards.length}) · ${L.isDelta ? "PEAK Δ LOC CHURN" : "CUMULATIVE NET LOC"} · ${spanTxt}`, 12, 8, L.w - 24, `700 9px ${pal.fontSans}`, pal.textMeta);
+        drawTxt(VC, ctx, `SUBSYSTEM MINI-RIVERS (${L.cards.length}) · ${L.isDelta ? "PEAK Δ LOC CHURN" : "CUMULATIVE NET LOC"} · ${spanTxt}`, 12, 8, L.w - 24, `${pal.weightBold || 700} 9px ${pal.fontSans}`, pal.textMeta);
 
         for (const c of L.cards) {
           const baseHue = pickCardHue(c.rawSeries, c.idx, pal.isDark, L.colorAxis, L.dIdx);
@@ -628,8 +631,8 @@
           if (L.soloId && L.soloId !== c.id) ctx.globalAlpha = 0.34;
           VC.drawCrispRect(ctx, c.x, c.y, c.w, c.h, { fillStyle: pal.surface, strokeStyle: pal.border, lineWidth: 1 });
           VC.drawCrispRect(ctx, c.x, c.y, c.w, 2, { fillStyle: strokeCol, lineWidth: 0 });
-          drawTxt(VC, ctx, c.label, c.x + 8, c.y + 6, Math.max(24, c.w - 74), `700 10px ${pal.fontSans}`, pal.text);
-          drawTxt(VC, ctx, L.isDelta ? `Δ ${fmtLoc(c.peakVal)}` : `${fmtLoc(c.latestVal)} LOC`, c.x + c.w - 8, c.y + 7, 64, `600 8.5px ${pal.fontMono}`, strokeCol, "right", "top");
+          drawTxt(VC, ctx, c.label, c.x + 8, c.y + 6, Math.max(24, c.w - 74), `${pal.weightBold || 700} 10px ${pal.fontSans}`, pal.text);
+          drawTxt(VC, ctx, L.isDelta ? `Δ ${fmtLoc(c.peakVal)}` : `${fmtLoc(c.latestVal)} LOC`, c.x + c.w - 8, c.y + 7, 64, `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`, strokeCol, "right", "top");
 
           const baseY = c.plotY + c.plotH, n = c.values.length;
           ctx.strokeStyle = pal.borderSubtle; ctx.lineWidth = 0.85; ctx.beginPath(); ctx.moveTo(c.plotX, baseY + 0.5); ctx.lineTo(c.plotX + c.plotW, baseY + 0.5); ctx.stroke();
@@ -651,8 +654,8 @@
             ctx.beginPath(); ctx.arc(ptX(n - 1), ptY(c.values[n - 1]), 2.2, 0, Math.PI * 2); ctx.fillStyle = strokeCol; ctx.fill();
           }
           if (c.h >= 88 && L.labels.length >= 2) {
-            drawTxt(VC, ctx, L.labels[0], c.plotX, baseY + 3, c.plotW * 0.48, `500 7.5px ${pal.fontMono}`, pal.textMuted, "left", "top");
-            drawTxt(VC, ctx, L.labels[L.labels.length - 1], c.plotX + c.plotW, baseY + 3, c.plotW * 0.48, `500 7.5px ${pal.fontMono}`, pal.textMuted, "right", "top");
+            drawTxt(VC, ctx, L.labels[0], c.plotX, baseY + 3, c.plotW * 0.48, `${pal.weightMonoNormal || 400} 7.5px ${pal.fontMono}`, pal.textMuted, "left", "top");
+            drawTxt(VC, ctx, L.labels[L.labels.length - 1], c.plotX + c.plotW, baseY + 3, c.plotW * 0.48, `${pal.weightMonoNormal || 400} 7.5px ${pal.fontMono}`, pal.textMuted, "right", "top");
           }
           ctx.restore();
         }
@@ -721,12 +724,12 @@
           ctx.beginPath(); ctx.arc(cx, cy, isHov ? 3.8 : 2.6, 0, Math.PI * 2); ctx.fillStyle = isHov ? hCol : baseHue; ctx.fill();
           ctx.strokeStyle = pal.surface; ctx.lineWidth = 1; ctx.stroke(); ctx.restore();
           const lblRight = cx < c.plotX + c.plotW * 0.68;
-          drawTxt(VC, ctx, fmtLoc(val), lblRight ? cx + 4 : cx - 4, clamp(cy - 5, c.plotY, baseY - 10), 42, `700 8px ${pal.fontMono}`, isHov ? hCol : pal.textMeta, lblRight ? "left" : "right", "top");
+          drawTxt(VC, ctx, fmtLoc(val), lblRight ? cx + 4 : cx - 4, clamp(cy - 5, c.plotY, baseY - 10), 42, `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`, isHov ? hCol : pal.textMeta, lblRight ? "left" : "right", "top");
         }
         const sliceLabel = L.labels[sliceIdx] || hover.sliceLabel || `Slice ${sliceIdx + 1}`;
         const hVal = hovCard && hovCard.values.length ? (hovCard.values[Math.min(sliceIdx, hovCard.values.length - 1)] || 0) : (Number(hover.value) || 0);
         const readout = `${hovCard ? hovCard.label : (hover.label || hover.id)} · ${sliceLabel} · ${fmtLoc(hVal)} ${L.unit} (All: ${fmtLoc(sliceTotal)})`;
-        const pillFont = `600 9.5px ${pal.fontSans}`, pw = Math.min(L.w - 24, Math.ceil(measureTxtW(ctx, readout, pillFont)) + 16);
+        const pillFont = `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`, pw = Math.min(L.w - 24, Math.ceil(measureTxtW(ctx, readout, pillFont)) + 16);
         const stroke = hovCard ? VC.hoverColor(pickCardHue(hovCard.rawSeries, hovCard.idx, pal.isDark, L.colorAxis, L.dIdx), pal.isDark) : pal.borderStrong;
         VC.drawPill(ctx, L.w - pw - 12, 5, pw, 17, { radius: 2, fillStyle: pal.surfaceRaised, strokeStyle: stroke, label: readout, font: pillFont, textColor: pal.text, padX: 6 });
       },

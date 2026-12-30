@@ -25,14 +25,25 @@
   const DEFAULT_VP_MARGIN = 12;
   const DEFAULT_POINTER_CLEAR = 14;
 
-  // Exact Metabrowser Light & Dark Canvas2D fallback tokens (synced with styles/tokens.css)
+  // Exact MetaBrowser Light & Dark Canvas2D fallback tokens (Public default, synced with styles/tokens.css)
   const DEFAULT_PALETTES = Object.freeze({
     light: Object.freeze({
       isDark: false,
       fontSans:
-        '"Source Sans 3 Variable", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-      fontSerif: '"KPress Quotes", "PT Serif", Georgia, "Times New Roman", serif',
-      fontMono: 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
+        '"Public Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+      fontSerif: '"Gelasio", ui-serif, Georgia, "Times New Roman", serif',
+      fontMono:
+        '"Google Sans Code", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
+      weightNormal: 400,
+      weightMedium: 550,
+      weightBold: 700,
+      weightProseNormal: 400,
+      weightProseBold: 610,
+      weightMonoNormal: 400,
+      weightMonoBold: 580,
+      fontSansExHeight: 0.517,
+      labelCapsScale: 0.91,
+      fontEpoch: 0,
       surface: "#ffffff",
       surfaceRaised: "#f9fafb",
       bg: "#fafafa",
@@ -68,9 +79,20 @@
     dark: Object.freeze({
       isDark: true,
       fontSans:
-        '"Source Sans 3 Variable", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-      fontSerif: '"KPress Quotes", "PT Serif", Georgia, "Times New Roman", serif',
-      fontMono: 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
+        '"Public Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+      fontSerif: '"Gelasio", ui-serif, Georgia, "Times New Roman", serif',
+      fontMono:
+        '"Google Sans Code", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
+      weightNormal: 400,
+      weightMedium: 550,
+      weightBold: 700,
+      weightProseNormal: 400,
+      weightProseBold: 610,
+      weightMonoNormal: 400,
+      weightMonoBold: 580,
+      fontSansExHeight: 0.517,
+      labelCapsScale: 0.91,
+      fontEpoch: 0,
       surface: "#1f232d",
       surfaceRaised: "#1b1e27",
       bg: "#15171e",
@@ -372,6 +394,7 @@
       "light";
 
     let currentTheme = initialTheme;
+    let fontEpoch = 0;
     let disposed = false;
     const subscribers = new Set();
     const cleanups = new Set();
@@ -401,6 +424,14 @@
         return trimmed || fallback;
       };
       const c = (prop, fallback) => normalizeCssColorToHex(v(prop, ""), fallback);
+      const num = (prop, fallback) => {
+        const parsed = parseFloat(v(prop, ""));
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+      };
+      const wt = (prop, fallback) => {
+        const parsed = Math.round(num(prop, fallback));
+        return parsed >= 100 && parsed <= 900 ? parsed : fallback;
+      };
 
       return {
         isDark: dark,
@@ -436,9 +467,54 @@
         ftCodeBorder: fb.ftCodeBorder,
         age: fb.age.slice(),
         fontSans: v("--font-sans", fb.fontSans),
-        fontSerif: v("--font-serif", fb.fontSerif),
+        fontSerif: v("--font-serif", v("--kpress-host-font-serif", fb.fontSerif)),
         fontMono: v("--font-mono", fb.fontMono),
+        weightNormal: wt("--weight-normal", fb.weightNormal),
+        weightMedium: wt("--weight-medium", fb.weightMedium),
+        weightBold: wt("--weight-bold", fb.weightBold),
+        weightProseNormal: wt("--mb-prose-body-weight", fb.weightProseNormal),
+        weightProseBold: wt("--mb-prose-bold-weight", fb.weightProseBold),
+        weightMonoNormal: wt("--mb-mono-body-weight", fb.weightMonoNormal),
+        weightMonoBold: wt("--mb-mono-bold-weight", fb.weightMonoBold),
+        fontSansExHeight: num("--font-sans-ex-height", fb.fontSansExHeight),
+        labelCapsScale: num("--label-caps-scale", fb.labelCapsScale),
+        fontEpoch,
       };
+    }
+
+    function bumpFontEpoch() {
+      if (disposed) return fontEpoch;
+      fontEpoch += 1;
+      notifySubscribers();
+      return fontEpoch;
+    }
+
+    function onFontsReady(fn) {
+      if (disposed || typeof fn !== "function") return () => {};
+      let active = true;
+      const fire = () => {
+        if (disposed || !active) return;
+        fontEpoch += 1;
+        fn(readPalette());
+      };
+      const fontSet = doc && doc.fonts;
+      if (fontSet) {
+        if (fontSet.ready && typeof fontSet.ready.then === "function") {
+          fontSet.ready.then(fire, () => {});
+        }
+        if (typeof fontSet.addEventListener === "function") {
+          fontSet.addEventListener("loadingdone", fire);
+        }
+      }
+      const teardown = () => {
+        active = false;
+        cleanups.delete(teardown);
+        if (fontSet && typeof fontSet.removeEventListener === "function") {
+          fontSet.removeEventListener("loadingdone", fire);
+        }
+      };
+      cleanups.add(teardown);
+      return teardown;
     }
 
     function notifySubscribers() {
@@ -526,6 +602,22 @@
       cleanups.add(removeStorageListener);
     }
 
+    if (win && typeof win.addEventListener === "function") {
+      const onFontsetChange = () => {
+        bumpFontEpoch();
+      };
+      win.addEventListener("vizz:fontset-change", onFontsetChange);
+      win.addEventListener("metabrowser:fontset-change", onFontsetChange);
+      const removeFontListeners = () => {
+        cleanups.delete(removeFontListeners);
+        if (typeof win.removeEventListener === "function") {
+          win.removeEventListener("vizz:fontset-change", onFontsetChange);
+          win.removeEventListener("metabrowser:fontset-change", onFontsetChange);
+        }
+      };
+      cleanups.add(removeFontListeners);
+    }
+
     function dispose() {
       if (disposed) return;
       disposed = true;
@@ -546,6 +638,8 @@
       setTheme,
       toggle,
       readPalette,
+      bumpFontEpoch,
+      onFontsReady,
       subscribe,
       bindToggleButton,
       dispose,

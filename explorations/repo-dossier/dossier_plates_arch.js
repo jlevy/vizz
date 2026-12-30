@@ -181,6 +181,9 @@
       textMuted: p.textMuted || (d ? "#7c8ea3" : "#6f7d8f"), accent: p.accent || (d ? "#5caef3" : "#0277bd"),
       fontSans: p.fontSans || "'Source Sans 3 Variable', 'Source Sans 3', -apple-system, BlinkMacSystemFont, sans-serif",
       fontMono: p.fontMono || "ui-monospace, SFMono-Regular, Menlo, Monaco, monospace",
+      weightNormal: p.weightNormal || 400, weightMedium: p.weightMedium || 550, weightBold: p.weightBold || 700,
+      weightProseNormal: p.weightProseNormal || 400, weightProseBold: p.weightProseBold || 610,
+      weightMonoNormal: p.weightMonoNormal || 400, weightMonoBold: p.weightMonoBold || 580,
     };
   }
 
@@ -200,7 +203,7 @@
     ctx.fillStyle = active ? col : pal.surfaceRaised; ctx.fill();
     ctx.strokeStyle = active ? col : VC.hexWithAlpha(col, 0.88);
     ctx.lineWidth = active ? 1.8 : 1.2; ctx.stroke();
-    ctx.font = `700 ${num >= 10 ? 8 : 9}px ${pal.fontSans}`;
+    ctx.font = `${pal.weightBold || 700} ${num >= 10 ? 8 : 9}px ${pal.fontSans}`;
     ctx.fillStyle = active ? VC.pickReadableInk(col, "#11161c", "#ffffff") : col;
     ctx.textAlign = "center"; ctx.textBaseline = "middle";
     ctx.fillText(String(num), x, y + 0.4);
@@ -480,23 +483,23 @@
 
       const mat = !pkg.isExternal && pkg.maturity && c.w >= 145 ? String(pkg.maturity) : "";
       const matRes = mat ? Math.min(82, mat.length * 5.6 + 10) : 0;
-      const titleFont = `700 ${c.w < 110 ? 11 : 12.5}px ${pal.fontSans}`;
+      const titleFont = `${pal.weightBold || 700} ${c.w < 110 ? 11 : 12.5}px ${pal.fontSans}`;
       const titleMaxW = Math.max(12, c.w - 16 - matRes);
       ctx.save();
       ctx.font = titleFont;
       const titleStr = compactPkgTitle(pkg, titleMaxW, ctx);
       ctx.restore();
       drawTxt(VC, ctx, titleStr, c.x + 8, c.y + 8, titleMaxW, titleFont, pal.text);
-      if (mat) drawTxt(VC, ctx, mat, c.x + c.w - 8, c.y + 9.5, matRes, `600 9px ${pal.fontSans}`, VC.hexWithAlpha(acc, 0.9), "right", "top");
+      if (mat) drawTxt(VC, ctx, mat, c.x + c.w - 8, c.y + 9.5, matRes, `${pal.weightMedium || 550} 9px ${pal.fontSans}`, VC.hexWithAlpha(acc, 0.9), "right", "top");
 
       if (c.h >= 42) {
-        drawTxt(VC, ctx, pkg.isExternal ? (pkg.id === "ext:__more__" ? "external deps" : "external engine") : `${pkg.dir || "."}/`, c.x + 8, c.y + 24, c.w - 16, `500 10px ${pal.fontMono}`, pal.textMuted);
+        drawTxt(VC, ctx, pkg.isExternal ? (pkg.id === "ext:__more__" ? "external deps" : "external engine") : `${pkg.dir || "."}/`, c.x + 8, c.y + 24, c.w - 16, `${pal.weightMonoNormal || 400} 10px ${pal.fontMono}`, pal.textMuted);
       }
       if (!pkg.isExternal && c.h >= 58) {
         const subLine = c.isDocsPkg
           ? `${c.docFiles} docs · ${fmtLoc(c.docLoc)} LOC`
           : `${pkg.sourceFiles || 0} src · ${fmtLoc(pkg.sourceLoc)} LOC` + (pkg.testFiles ? ` · ${pkg.testFiles} test` : "");
-        drawTxt(VC, ctx, subLine, c.x + 8, c.y + 39, c.w - 16, `600 10px ${pal.fontSans}`, pal.textMeta);
+        drawTxt(VC, ctx, subLine, c.x + 8, c.y + 39, c.w - 16, `${pal.weightMedium || 550} 10px ${pal.fontSans}`, pal.textMeta);
       }
 
       if (c.strata) {
@@ -506,19 +509,19 @@
         VC.drawCrispRect(ctx, ur.x, ur.y, ur.w, ur.h, { fillStyle: VC.hexWithAlpha(uCol, pal.isDark ? 0.13 : 0.07), strokeStyle: VC.hexWithAlpha(uCol, 0.65), lineWidth: 1, dash: [3, 2] });
         const expLbl = st.wrapperCount > 0 ? `Exported Kit (${st.exportedRuntime} mod · ${st.wrapperCount} shims)` : `Exported Kit (${st.exportedRuntime} mod)`;
         const unexpLbl = `Unexported Globals (${st.unexportedCount} app · ${fmtLoc(st.unexportedLoc)})`;
-        drawTxt(VC, ctx, expLbl, er.x + 5, er.y + 4, er.w - 8, `700 8.5px ${pal.fontSans}`, eCol);
-        drawTxt(VC, ctx, unexpLbl, ur.x + 5, ur.y + 4, ur.w - 8, `700 8.5px ${pal.fontSans}`, uCol);
+        drawTxt(VC, ctx, expLbl, er.x + 5, er.y + 4, er.w - 8, `${pal.weightBold || 700} 8.5px ${pal.fontSans}`, eCol);
+        drawTxt(VC, ctx, unexpLbl, ur.x + 5, ur.y + 4, ur.w - 8, `${pal.weightBold || 700} 8.5px ${pal.fontSans}`, uCol);
         if (er.h >= 34) {
           if (st.wrapperCount > 0) {
             const ticks = Math.min(st.wrapperCount, Math.max(4, Math.floor((er.w - 12) / 4))), step = (er.w - 10) / Math.max(1, ticks);
             ctx.save(); ctx.fillStyle = VC.hexWithAlpha(uCol, pal.isDark ? 0.65 : 0.55);
             for (let i = 0; i < ticks; i++) ctx.fillRect(Math.round(er.x + 5 + i * step), er.y + er.h - 10, 1.8, 6);
             ctx.restore();
-            if (er.h >= 44) drawTxt(VC, ctx, `${fmtLoc(st.exportedLoc)} LOC · ${st.wrapperCount} wrapper shims`, er.x + 5, er.y + 17, er.w - 10, `500 8.5px ${pal.fontSans}`, pal.textMuted);
+            if (er.h >= 44) drawTxt(VC, ctx, `${fmtLoc(st.exportedLoc)} LOC · ${st.wrapperCount} wrapper shims`, er.x + 5, er.y + 17, er.w - 10, `${pal.weightMedium || 550} 8.5px ${pal.fontSans}`, pal.textMuted);
           } else {
-            drawTxt(VC, ctx, `${fmtLoc(st.exportedLoc)} LOC`, er.x + 5, er.y + 17, er.w - 10, `500 9px ${pal.fontSans}`, pal.textMuted);
+            drawTxt(VC, ctx, `${fmtLoc(st.exportedLoc)} LOC`, er.x + 5, er.y + 17, er.w - 10, `${pal.weightMedium || 550} 9px ${pal.fontSans}`, pal.textMuted);
           }
-          drawTxt(VC, ctx, `${st.unexportedCount} browser-global scripts`, ur.x + 5, ur.y + 17, ur.w - 10, `500 8.5px ${pal.fontSans}`, pal.textMuted);
+          drawTxt(VC, ctx, `${st.unexportedCount} browser-global scripts`, ur.x + 5, ur.y + 17, ur.w - 10, `${pal.weightMedium || 550} 8.5px ${pal.fontSans}`, pal.textMuted);
           const barMaxW = ur.w - 10 - (c.hasBottomRightPin ? 16 : 0);
           if (barMaxW > 12) {
             VC.drawCrispRect(ctx, ur.x + 5, ur.y + ur.h - 8, Math.max(8, Math.round(barMaxW * clamp(st.unexportedLoc / Math.max(1, st.exportedLoc + st.unexportedLoc), 0.14, 1))), 3, { fillStyle: VC.hexWithAlpha(uCol, 0.55), lineWidth: 0 });
@@ -537,12 +540,12 @@
           const locStr = fmtLoc(lmLocVal), locW = Math.min(34, locStr.length * 5.4 + 6);
           const midY = lm.y + lm.h * 0.5 + 0.3;
           if (lm.w >= 106) {
-            drawTxt(VC, ctx, lm.file.name || "", lm.x + 6, midY, lm.w - 10 - locW, `500 8.8px ${pal.fontMono}`, pal.textMeta, "left", "middle");
-            drawTxt(VC, ctx, locStr, lm.x + lm.w - 3, midY, locW, `500 8.5px ${pal.fontMono}`, pal.textMuted, "right", "middle");
+            drawTxt(VC, ctx, lm.file.name || "", lm.x + 6, midY, lm.w - 10 - locW, `${pal.weightMonoNormal || 400} 8.8px ${pal.fontMono}`, pal.textMeta, "left", "middle");
+            drawTxt(VC, ctx, locStr, lm.x + lm.w - 3, midY, locW, `${pal.weightMonoNormal || 400} 8.5px ${pal.fontMono}`, pal.textMuted, "right", "middle");
           } else if (c.w < 96 || lm.w < 80) {
-            drawTxt(VC, ctx, lm.file.name || "", lm.x + 5, midY, lm.w - 7, `500 8.2px ${pal.fontMono}`, pal.textMeta, "left", "middle");
+            drawTxt(VC, ctx, lm.file.name || "", lm.x + 5, midY, lm.w - 7, `${pal.weightMonoNormal || 400} 8.2px ${pal.fontMono}`, pal.textMeta, "left", "middle");
           } else {
-            drawTxt(VC, ctx, `${lm.file.name || ""} · ${locStr}`, lm.x + 5, midY, lm.w - 7, `500 8.5px ${pal.fontMono}`, pal.textMeta, "left", "middle");
+            drawTxt(VC, ctx, `${lm.file.name || ""} · ${locStr}`, lm.x + 5, midY, lm.w - 7, `${pal.weightMonoNormal || 400} 8.5px ${pal.fontMono}`, pal.textMeta, "left", "middle");
           }
         }
       }
@@ -551,7 +554,7 @@
         const pc = c.privateChamber, pCol = SEAM_COLORS[m]["private-piercing"];
         const rightPad = c.hasBottomRightPin ? 22 : 10;
         VC.drawCrispRect(ctx, pc.x, pc.y, pc.w, pc.h, { fillStyle: VC.hexWithAlpha(pCol, pal.isDark ? 0.14 : 0.08), strokeStyle: VC.hexWithAlpha(pCol, 0.62), lineWidth: 1, dash: [3, 2] });
-        drawTxt(VC, ctx, pc.w >= 76 ? "private · _*" : "private", pc.x + 5, pc.y + pc.h * 0.5, Math.max(12, pc.w - rightPad), `600 8.5px ${pal.fontMono}`, pCol, "left", "middle");
+        drawTxt(VC, ctx, pc.w >= 76 ? "private · _*" : "private", pc.x + 5, pc.y + pc.h * 0.5, Math.max(12, pc.w - rightPad), `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`, pCol, "left", "middle");
       }
     }
 
@@ -574,7 +577,7 @@
     function drawSeamPill(ctx, x, y, w, h, lbl, col, isPriv, pal) {
       VC.drawPill(ctx, x, y, w, h, {
         radius: 3, fillStyle: pal.surfaceRaised, strokeStyle: col, lineWidth: isPriv ? 1.25 : 1,
-        label: lbl, font: `600 9.5px ${pal.fontSans}`, textColor: col, alpha: 0.96, padX: 5,
+        label: lbl, font: `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`, textColor: col, alpha: 0.96, padX: 5,
       });
     }
 
@@ -653,7 +656,7 @@
         g.count += 1; g.sumX += s.pillX; g.sumY += s.pillY;
       }
       ctx.save();
-      ctx.font = `600 9.5px ${pal.fontSans}`;
+      ctx.font = `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`;
       const ph = 17, items = order.map((g) => {
         const lbl = g.count > 1 ? `${g.baseLbl} ×${g.count}` : g.baseLbl;
         const pw = Math.min(196, Math.max(52, Math.ceil(ctx.measureText(lbl).width) + 14));
@@ -1062,13 +1065,13 @@
       paintBase(ctx, layout, rawPal) {
         const pal = normPal(rawPal), m = pal.isDark ? "dark" : "light";
         VC.drawCrispRect(ctx, 0, 0, layout.w, layout.h, { fillStyle: pal.bg, lineWidth: 0 });
-        if (!layout.cards.length) { drawTxt(VC, ctx, "No packages discovered for architecture blueprint.", layout.w * 0.5, layout.h * 0.5, Math.max(40, layout.w - 40), `500 12px ${pal.fontSans}`, pal.textMuted, "center", "middle"); return; }
+        if (!layout.cards.length) { drawTxt(VC, ctx, "No packages discovered for architecture blueprint.", layout.w * 0.5, layout.h * 0.5, Math.max(40, layout.w - 40), `${pal.weightMedium || 550} 12px ${pal.fontSans}`, pal.textMuted, "center", "middle"); return; }
         // Paint multi-row jump arcs (e.g. Row 1 -> Row 3 externals) behind middle-row enclosures at rest so they never strike through card text
         for (const s of layout.seams) if (Math.abs(s.src.row - s.tgt.row) >= 2) drawSeamArc(ctx, s, pal, { alpha: 0.34 });
         for (const c of layout.cards) drawCard(ctx, c, pal, null, 1);
         for (const s of layout.seams) if (Math.abs(s.src.row - s.tgt.row) < 2) drawSeamArc(ctx, s, pal, null);
         // Paint resting key seam pills AFTER all seam arcs with the same 2D collision solver (>= 4px gap, zero pin overlap)
-        ctx.save(); ctx.font = `600 9.5px ${pal.fontSans}`;
+        ctx.save(); ctx.font = `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`;
         const restItems = [];
         for (const s of layout.seams) if (s.showPill) {
           const cls = s.seam.classification || "declared-seam", col = SEAM_COLORS[m][cls] || SEAM_COLORS[m]["declared-seam"];
@@ -1262,7 +1265,7 @@
 
       if (item.showLabel && item.labelText) {
         const lx = item.labelLeft ? item.badgeX - 10 : item.badgeX + 10;
-        ctx.save(); ctx.font = `600 9.5px ${pal.fontSans}`;
+        ctx.save(); ctx.font = `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`;
         const txt = VC.truncateLabel(ctx, item.labelText, item.labelW);
         const tw = Math.ceil(ctx.measureText(txt).width) + 8, rx = item.labelLeft ? lx - tw : lx;
         VC.drawCrispRect(ctx, rx, item.badgeY - 8, tw, 16, {
@@ -1325,7 +1328,7 @@
       // Clean floating title pill (clamped strictly inside plot frame)
       if (!o.skipTitlePill) {
         const title = `#${item.annIndex} · ${String(item.annotation.title || item.labelText || "Review note")}`;
-        ctx.save(); ctx.font = `700 9.5px ${pal.fontSans}`;
+        ctx.save(); ctx.font = `${pal.weightBold || 700} 9.5px ${pal.fontSans}`;
         const maxW = Math.min(270, Math.max(110, plotW * 0.56));
         const fitted = VC.truncateLabel(ctx, title, maxW - 14);
         const tw = Math.min(maxW, Math.ceil(ctx.measureText(fitted).width) + 14), th = 19;
@@ -1334,7 +1337,7 @@
         const py = clamp(item.badgeY - th * 0.5, padT + 6, Math.max(padT + 6, padT + plotH - th - 6));
         VC.drawPill(ctx, px, py, tw, th, {
           radius: 3, fillStyle: pal.surfaceRaised, strokeStyle: col, lineWidth: 1.35,
-          label: fitted, font: `700 9.5px ${pal.fontSans}`, textColor: col, alpha: 0.98, padX: 6,
+          label: fitted, font: `${pal.weightBold || 700} 9.5px ${pal.fontSans}`, textColor: col, alpha: 0.98, padX: 6,
         });
         ctx.restore();
         return { x: px, y: py, w: tw, h: th };
@@ -1677,7 +1680,7 @@
         const pal = normPal(rawPal), { padL, padT, plotW, plotH } = layout;
         VC.drawCrispRect(ctx, 0, 0, layout.w, layout.h, { fillStyle: pal.bg, lineWidth: 0 });
         VC.drawCrispRect(ctx, padL, padT, plotW, plotH, { fillStyle: pal.surface, strokeStyle: pal.border, lineWidth: 1 });
-        if (!layout.pts.length) { drawTxt(VC, ctx, "No files match current Complexity Terrain filters.", layout.w * 0.5, layout.h * 0.5, Math.max(40, layout.w - 40), `500 12px ${pal.fontSans}`, pal.textMuted, "center", "middle"); return; }
+        if (!layout.pts.length) { drawTxt(VC, ctx, "No files match current Complexity Terrain filters.", layout.w * 0.5, layout.h * 0.5, Math.max(40, layout.w - 40), `${pal.weightMedium || 550} 12px ${pal.fontSans}`, pal.textMuted, "center", "middle"); return; }
 
         const { grid, peak } = layout.kde, cellW = plotW / (GX - 1), cellH = plotH / (GY - 1), tone = pal.isDark ? "#8ea4bd" : "#5a6b7d";
         ctx.save();
@@ -1722,7 +1725,7 @@
         ctx.beginPath(); ctx.moveTo(layout.qx, padT); ctx.lineTo(layout.qx, padT + plotH); ctx.moveTo(padL, layout.qy); ctx.lineTo(padL + plotW, layout.qy); ctx.stroke();
         ctx.setLineDash([]);
 
-        const qInk = VC.hexWithAlpha(pal.textMuted, pal.isDark ? 0.62 : 0.66), qFont = `700 8.5px ${pal.fontSans}`;
+        const qInk = VC.hexWithAlpha(pal.textMuted, pal.isDark ? 0.62 : 0.66), qFont = `${pal.weightBold || 700} 8.5px ${pal.fontSans}`;
         const ql = layout.quadLabels || { tl: "ISOLATED HEAVYWEIGHTS", tr: "COUPLED HUBS & ORCHESTRATORS", bl: "SMALL LEAVES & PRIMITIVES", br: "HIGH-FANIN UTILITIES & BRIDGES" };
         drawTxt(VC, ctx, ql.tl, padL + 8, padT + 5, plotW * 0.45, qFont, qInk, "left", "top");
         drawTxt(VC, ctx, ql.tr, padL + plotW - 8, padT + 5, plotW * 0.48, qFont, qInk, "right", "top");
@@ -1756,16 +1759,16 @@
         }
         ctx.restore();
 
-        const tFont = `500 9.5px ${pal.fontMono}`;
+        const tFont = `${pal.weightMonoNormal || 400} 9.5px ${pal.fontMono}`;
         for (const tk of layout.xTicks) drawTxt(VC, ctx, tk.label, tk.x, padT + plotH + 5, 40, tFont, pal.textMuted, "center", "top");
         for (const tk of layout.yTicks) drawTxt(VC, ctx, tk.label, padL - 7, tk.y, 44, tFont, pal.textMuted, "right", "middle");
-        drawTxt(VC, ctx, "Architectural Coupling  log₂(1 + in + out + 0.5·tangle)   ·   Leaves → Orchestrators", padL + plotW * 0.5, layout.h - 4, plotW, `600 9.5px ${pal.fontSans}`, pal.textMeta, "center", "bottom");
+        drawTxt(VC, ctx, "Architectural Coupling  log₂(1 + in + out + 0.5·tangle)   ·   Leaves → Orchestrators", padL + plotW * 0.5, layout.h - 4, plotW, `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`, pal.textMeta, "center", "bottom");
         if (typeof ctx.rotate === "function") {
           ctx.save(); ctx.translate(13, padT + plotH * 0.5); ctx.rotate(-Math.PI * 0.5);
-          drawTxt(VC, ctx, layout.yAxisLabel || "Code Mass (LOC, log₁₀)", 0, 0, plotH, `600 9.5px ${pal.fontSans}`, pal.textMeta, "center", "middle");
+          drawTxt(VC, ctx, layout.yAxisLabel || "Code Mass (LOC, log₁₀)", 0, 0, plotH, `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`, pal.textMeta, "center", "middle");
           ctx.restore();
         } else {
-          drawTxt(VC, ctx, layout.yShortLabel || "LOC", 6, padT - 12, 42, `600 9px ${pal.fontSans}`, pal.textMeta, "left", "top");
+          drawTxt(VC, ctx, layout.yShortLabel || "LOC", 6, padT - 12, 42, `${pal.weightMedium || 550} 9px ${pal.fontSans}`, pal.textMeta, "left", "top");
         }
       },
       paintOverlay(ctx, layout, hover, rawPal) {
@@ -1826,7 +1829,7 @@
           drawGlyph(ctx, hoverPt, hCol, pal, { radius: hoverPt.r + 1.8, highlight: true, ring: true });
 
           const tag = `${hoverPt.f.name} · ${fmtLoc(hoverPt.f.loc)} LOC`;
-          ctx.font = `600 10px ${pal.fontSans}`;
+          ctx.font = `${pal.weightMedium || 550} 10px ${pal.fontSans}`;
           const tw = Math.min(200, Math.ceil(ctx.measureText(tag).width) + 12);
           let px = clamp(hoverPt.x + hoverPt.r + 10, padL + 4, padL + plotW - tw - 4);
           let py = clamp(hoverPt.y - 18, padT + 4, padT + plotH - 20);
@@ -1834,7 +1837,7 @@
             py = clamp(hoverPt.y + hoverPt.r + 8, padT + 4, padT + plotH - 20);
           }
           VC.drawPill(ctx, px, py, tw, 17, {
-            radius: 3, fillStyle: pal.surfaceRaised, strokeStyle: hCol, lineWidth: 1.25, label: tag, font: `600 10px ${pal.fontSans}`, textColor: pal.text, alpha: 0.96, padX: 5,
+            radius: 3, fillStyle: pal.surfaceRaised, strokeStyle: hCol, lineWidth: 1.25, label: tag, font: `${pal.weightMedium || 550} 10px ${pal.fontSans}`, textColor: pal.text, alpha: 0.96, padX: 5,
           });
           ctx.restore();
         }

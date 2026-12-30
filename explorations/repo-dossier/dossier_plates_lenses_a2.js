@@ -54,6 +54,9 @@
       textMuted: p.textMuted || (d ? "#7c8ea3" : "#6f7d8f"), accent: p.accent || (d ? "#5caef3" : "#0277bd"),
       fontSans: p.fontSans || "'Source Sans 3 Variable', 'Source Sans 3', -apple-system, BlinkMacSystemFont, sans-serif",
       fontMono: p.fontMono || "ui-monospace, SFMono-Regular, Menlo, Monaco, monospace",
+      weightNormal: p.weightNormal || 400, weightMedium: p.weightMedium || 550, weightBold: p.weightBold || 700,
+      weightProseNormal: p.weightProseNormal || 400, weightProseBold: p.weightProseBold || 610,
+      weightMonoNormal: p.weightMonoNormal || 400, weightMonoBold: p.weightMonoBold || 580,
     };
   }
 
@@ -125,7 +128,7 @@
     ctx.save(); ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fillStyle = active ? col : pal.surfaceRaised; ctx.fill();
     ctx.strokeStyle = active ? col : VC.hexWithAlpha(col, 0.88); ctx.lineWidth = active ? 1.8 : 1.2; ctx.stroke();
-    ctx.font = `700 ${num >= 10 ? 8 : 9}px ${pal.fontSans}`;
+    ctx.font = `${pal.weightBold || 700} ${num >= 10 ? 8 : 9}px ${pal.fontSans}`;
     ctx.fillStyle = active ? VC.pickReadableInk(col, "#11161c", "#ffffff") : col;
     ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(String(num), x, y + 0.4);
     ctx.restore();
@@ -150,7 +153,7 @@
       if (isMono && b.h >= 7 && !o.ghost) VC.drawCrispRect(ctx, b.x + 1, b.y + 1, Math.max(1, b.w - 2), 2, { fillStyle: VC.hexWithAlpha(pal.text, pal.isDark ? 0.28 : 0.22), lineWidth: 0, alpha: a });
       if (b.w >= 34 && b.h >= 10 && !o.ghost) {
         ctx.save(); ctx.globalAlpha = a;
-        drawTxt(VC, ctx, b.file.name, b.x + 4, b.y + b.h * 0.5, b.w - 8, `${isMono ? 700 : 500} 8.5px ${pal.fontSans}`, VC.pickReadableInk(fillCol, "#11161c", "#ffffff"), "left", "middle");
+        drawTxt(VC, ctx, b.file.name, b.x + 4, b.y + b.h * 0.5, b.w - 8, `${isMono ? (pal.weightBold || 700) : (pal.weightMedium || 550)} 8.5px ${pal.fontSans}`, VC.pickReadableInk(fillCol, "#11161c", "#ffffff"), "left", "middle");
         ctx.restore();
       }
     }
@@ -310,7 +313,7 @@
       paintBase(ctx, layout, rawPal) {
         const pal = normPal(rawPal), { padL, padT, plotW, plotH } = layout;
         VC.drawCrispRect(ctx, 0, 0, layout.w, layout.h, { fillStyle: pal.bg, lineWidth: 0 });
-        if (!layout.bricks.length) { drawTxt(VC, ctx, "No files match current Tectonics filters.", layout.w * 0.5, layout.h * 0.5, Math.max(40, layout.w - 40), `500 12px ${pal.fontSans}`, pal.textMuted, "center", "middle"); return; }
+        if (!layout.bricks.length) { drawTxt(VC, ctx, "No files match current Tectonics filters.", layout.w * 0.5, layout.h * 0.5, Math.max(40, layout.w - 40), `${pal.weightMedium || 550} 12px ${pal.fontSans}`, pal.textMuted, "center", "middle"); return; }
 
         VC.drawCrispRect(ctx, padL, padT, plotW, plotH, { fillStyle: pal.surface, strokeStyle: pal.border, lineWidth: 1 });
         const segs = Math.max(24, Math.min(72, Math.round(plotW / 14)));
@@ -366,11 +369,11 @@
           const acc = pkgColor(c.id, pal.isDark, layout.dossier), isSel = layout.selectedPackageId === c.id;
           VC.drawCrispRect(ctx, c.x, 4, c.w, padT - 6, { fillStyle: isSel ? VC.hexWithAlpha(acc, pal.isDark ? 0.18 : 0.10) : pal.surfaceRaised, strokeStyle: isSel ? acc : pal.border, lineWidth: isSel ? 1.4 : 1 });
           VC.drawCrispRect(ctx, c.x + 1, 5, Math.max(1, c.w - 2), 2, { fillStyle: acc, lineWidth: 0 });
-          drawTxt(VC, ctx, c.name, c.x + 5, 9, c.w - 10, `700 9.5px ${pal.fontSans}`, pal.text, "left", "top");
-          drawTxt(VC, ctx, `${c.files.length}f · ${fmtLoc(c.loc)}`, c.x + 5, 20, c.w - 10, `500 8.5px ${pal.fontMono}`, pal.textMuted, "left", "top");
+          drawTxt(VC, ctx, c.name, c.x + 5, 9, c.w - 10, `${pal.weightBold || 700} 9.5px ${pal.fontSans}`, pal.text, "left", "top");
+          drawTxt(VC, ctx, `${c.files.length}f · ${fmtLoc(c.loc)}`, c.x + 5, 20, c.w - 10, `${pal.weightMonoNormal || 400} 8.5px ${pal.fontMono}`, pal.textMuted, "left", "top");
         }
-        for (let sIdx = 0; sIdx < 6; sIdx++) drawTxt(VC, ctx, STRATA_META[sIdx].label, padL - 7, padT + (5 - sIdx + 0.5) * layout.bandH, padL - 12, `${sIdx === 0 || sIdx === 5 ? 700 : 600} 9px ${pal.fontSans}`, sIdx === 0 ? pal.text : pal.textMeta, "right", "middle");
-        drawTxt(VC, ctx, "Bedrock L0 → Apex · Brick Width ∝ √LOC · Amber: Hub Magma · Crimson: Faults", padL + plotW * 0.5, layout.h - 4, plotW, `500 8.5px ${pal.fontSans}`, pal.textMuted, "center", "bottom");
+        for (let sIdx = 0; sIdx < 6; sIdx++) drawTxt(VC, ctx, STRATA_META[sIdx].label, padL - 7, padT + (5 - sIdx + 0.5) * layout.bandH, padL - 12, `${sIdx === 0 || sIdx === 5 ? (pal.weightBold || 700) : (pal.weightMedium || 550)} 9px ${pal.fontSans}`, sIdx === 0 ? pal.text : pal.textMeta, "right", "middle");
+        drawTxt(VC, ctx, "Bedrock L0 → Apex · Brick Width ∝ √LOC · Amber: Hub Magma · Crimson: Faults", padL + plotW * 0.5, layout.h - 4, plotW, `${pal.weightMedium || 550} 8.5px ${pal.fontSans}`, pal.textMuted, "center", "bottom");
       },
       paintOverlay(ctx, layout, hover, rawPal) {
         if (!layout || !layout.bricks.length || !hover) return;
@@ -388,9 +391,9 @@
           for (const mb of pin.members) drawBrick(ctx, mb, VC.hoverColor(resolveFileColor(mb.file, layout.colorAxis, pal.isDark, layout.dossier), pal.isDark), pal, { stroke: pCol, lineWidth: 2, alpha: 1 });
           drawNumBadge(VC, ctx, pin.x, pin.y, pin.annIndex, pCol, pal, true, 9.2);
           const lbl = `#${pin.annIndex} · ${pin.annotation.title || pin.file.name}`;
-          ctx.font = `700 9.5px ${pal.fontSans}`;
+          ctx.font = `${pal.weightBold || 700} 9.5px ${pal.fontSans}`;
           const tw = Math.min(240, Math.max(84, Math.ceil(ctx.measureText(lbl).width) + 14));
-          VC.drawPill(ctx, clamp(pin.x + 12, padL + 6, padL + plotW - tw - 6), clamp(pin.y - 9, padT + 6, padT + plotH - 24), tw, 18, { radius: 2, fillStyle: pal.surfaceRaised, strokeStyle: pCol, lineWidth: 1.3, label: lbl, font: `700 9.5px ${pal.fontSans}`, textColor: pCol, alpha: 0.98 });
+          VC.drawPill(ctx, clamp(pin.x + 12, padL + 6, padL + plotW - tw - 6), clamp(pin.y - 9, padT + 6, padT + plotH - 24), tw, 18, { radius: 2, fillStyle: pal.surfaceRaised, strokeStyle: pCol, lineWidth: 1.3, label: lbl, font: `${pal.weightBold || 700} 9.5px ${pal.fontSans}`, textColor: pCol, alpha: 0.98 });
           ctx.restore();
           return;
         }
@@ -407,9 +410,9 @@
           const hCol = VC.hoverColor(resolveFileColor(ptrFile.file, layout.colorAxis, pal.isDark, layout.dossier), pal.isDark);
           drawBrick(ctx, ptrFile, hCol, pal, { stroke: pal.text, lineWidth: 2, alpha: 1 });
           const tag = `${ptrFile.file.name} · ${fmtLoc(ptrFile.file.loc)} LOC · L${ptrFile.file.layerCode || 0}`;
-          ctx.font = `600 9.5px ${pal.fontSans}`;
+          ctx.font = `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`;
           const tw = Math.min(230, Math.ceil(ctx.measureText(tag).width) + 12);
-          VC.drawPill(ctx, clamp(ptrFile.cx - tw * 0.5, padL + 4, padL + plotW - tw - 4), clamp(ptrFile.y - 21, padT + 4, padT + plotH - 22), tw, 17, { radius: 2, fillStyle: pal.surfaceRaised, strokeStyle: hCol, lineWidth: 1.25, label: tag, font: `600 9.5px ${pal.fontSans}`, textColor: pal.text, alpha: 0.96 });
+          VC.drawPill(ctx, clamp(ptrFile.cx - tw * 0.5, padL + 4, padL + plotW - tw - 4), clamp(ptrFile.y - 21, padT + 4, padT + plotH - 22), tw, 17, { radius: 2, fillStyle: pal.surfaceRaised, strokeStyle: hCol, lineWidth: 1.25, label: tag, font: `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`, textColor: pal.text, alpha: 0.96 });
           ctx.restore();
           return;
         }
@@ -521,7 +524,7 @@
       paintBase(ctx, layout, rawPal) {
         const pal = normPal(rawPal), m = pal.isDark ? "dark" : "light", cutoff = layout.timeCutoffTs;
         VC.drawCrispRect(ctx, 0, 0, layout.w, layout.h, { fillStyle: pal.bg, lineWidth: 0 });
-        if (!layout.cards.length) { drawTxt(VC, ctx, "No subsystems discovered for X-Ray small multiples.", layout.w * 0.5, layout.h * 0.5, Math.max(40, layout.w - 40), `500 12px ${pal.fontSans}`, pal.textMuted, "center", "middle"); return; }
+        if (!layout.cards.length) { drawTxt(VC, ctx, "No subsystems discovered for X-Ray small multiples.", layout.w * 0.5, layout.h * 0.5, Math.max(40, layout.w - 40), `${pal.weightMedium || 550} 12px ${pal.fontSans}`, pal.textMuted, "center", "middle"); return; }
 
         for (const c of layout.cards) {
           const domCol = c.domFile ? resolveFileColor(c.domFile, layout.colorAxis, pal.isDark, layout.dossier) : pkgColor(c.id, pal.isDark, layout.dossier);
@@ -532,8 +535,8 @@
           ctx.beginPath(); ctx.arc(c.x + 11, c.y + c.headH * 0.5, 3.6, 0, Math.PI * 2); ctx.fillStyle = domCol; ctx.fill(); ctx.restore();
 
           const stat = c.authoredFiles > 0 ? `${c.authoredFiles}f · ${fmtLoc(c.authoredLoc)}` : `${c.totalFiles}f · ${fmtLoc(c.totalLoc)}`;
-          drawTxt(VC, ctx, stat, c.x + c.w - 7, c.y + c.headH * 0.5, Math.min(92, c.w * 0.44), `500 9px ${pal.fontMono}`, pal.textMuted, "right", "middle");
-          drawTxt(VC, ctx, c.name, c.x + 19, c.y + c.headH * 0.5, Math.max(24, c.w - Math.min(108, c.w * 0.48) - 18), `700 10.5px ${pal.fontSans}`, pal.text, "left", "middle");
+          drawTxt(VC, ctx, stat, c.x + c.w - 7, c.y + c.headH * 0.5, Math.min(92, c.w * 0.44), `${pal.weightMonoNormal || 400} 9px ${pal.fontMono}`, pal.textMuted, "right", "middle");
+          drawTxt(VC, ctx, c.name, c.x + 19, c.y + c.headH * 0.5, Math.max(24, c.w - Math.min(108, c.w * 0.48) - 18), `${pal.weightBold || 700} 10.5px ${pal.fontSans}`, pal.text, "left", "middle");
 
           const baseY = Math.round(c.bodyY + c.bodyH) + 0.5, midY = Math.round(c.bodyY + c.bodyH * 0.5) + 0.5, divX = Math.round(c.bodyX + c.skyW + 3) + 0.5;
           ctx.save();
@@ -590,8 +593,8 @@
           VC.drawCrispRect(ctx, c.x, c.y, c.w, c.h, { strokeStyle: VC.hexWithAlpha(deps && !usedBy ? depBlue : usedAmber, 0.85), lineWidth: 1.5 });
           let by = c.y + c.headH + 4;
           const drawBadge = (txt, col) => {
-            ctx.save(); ctx.font = `700 9px ${pal.fontMono}`; const bw = Math.min(c.w - 12, Math.ceil(ctx.measureText(txt).width) + 12); ctx.restore();
-            VC.drawPill(ctx, c.x + c.w - bw - 6, by, bw, 16, { radius: 2, fillStyle: pal.surfaceRaised, strokeStyle: col, lineWidth: 1.25, label: txt, font: `700 9px ${pal.fontMono}`, textColor: col, alpha: 0.96, padX: 4 });
+            ctx.save(); ctx.font = `${pal.weightMonoBold || 580} 9px ${pal.fontMono}`; const bw = Math.min(c.w - 12, Math.ceil(ctx.measureText(txt).width) + 12); ctx.restore();
+            VC.drawPill(ctx, c.x + c.w - bw - 6, by, bw, 16, { radius: 2, fillStyle: pal.surfaceRaised, strokeStyle: col, lineWidth: 1.25, label: txt, font: `${pal.weightMonoBold || 580} 9px ${pal.fontMono}`, textColor: col, alpha: 0.96, padX: 4 });
             by += 19;
           };
           if (deps > 0) drawBadge(`↓ ${deps} deps`, depBlue);
@@ -604,8 +607,8 @@
             const hCol = VC.hoverColor(resolveFileColor(bar.file, layout.colorAxis, pal.isDark, layout.dossier), pal.isDark);
             VC.drawCrispRect(ctx, bar.x, bar.y, bar.w, bar.h, { fillStyle: hCol, strokeStyle: pal.text, lineWidth: 1.5 });
             const tag = `${bar.file.name} · ${fmtLoc(bar.file.loc)} LOC`;
-            ctx.save(); ctx.font = `600 9px ${pal.fontSans}`; const tw = Math.min(card.w - 10, Math.ceil(ctx.measureText(tag).width) + 10); ctx.restore();
-            VC.drawPill(ctx, clamp(bar.x + bar.w * 0.5 - tw * 0.5, card.x + 5, card.x + card.w - tw - 5), Math.max(card.y + card.headH + 2, bar.y - 19), tw, 16, { radius: 2, fillStyle: pal.surfaceRaised, strokeStyle: hCol, lineWidth: 1.15, label: tag, font: `600 9px ${pal.fontSans}`, textColor: pal.text, alpha: 0.96, padX: 4 });
+            ctx.save(); ctx.font = `${pal.weightMedium || 550} 9px ${pal.fontSans}`; const tw = Math.min(card.w - 10, Math.ceil(ctx.measureText(tag).width) + 10); ctx.restore();
+            VC.drawPill(ctx, clamp(bar.x + bar.w * 0.5 - tw * 0.5, card.x + 5, card.x + card.w - tw - 5), Math.max(card.y + card.headH + 2, bar.y - 19), tw, 16, { radius: 2, fillStyle: pal.surfaceRaised, strokeStyle: hCol, lineWidth: 1.15, label: tag, font: `${pal.weightMedium || 550} 9px ${pal.fontSans}`, textColor: pal.text, alpha: 0.96, padX: 4 });
           }
         }
       },

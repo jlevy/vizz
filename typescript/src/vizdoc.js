@@ -1599,9 +1599,22 @@
     const resolved = {
       isDark,
       themeKey: "",
-      fontSans: (pal && pal.fontSans) || 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-      fontSerif: (pal && pal.fontSerif) || '"PT Serif", Georgia, serif',
-      fontMono: (pal && pal.fontMono) || 'ui-monospace, "SF Mono", Menlo, monospace',
+      fontSans:
+        (pal && pal.fontSans) ||
+        '"Public Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+      fontSerif: (pal && pal.fontSerif) || '"Gelasio", "PT Serif", Georgia, serif',
+      fontMono:
+        (pal && pal.fontMono) ||
+        '"Google Sans Code", ui-monospace, "SF Mono", Menlo, monospace',
+      weightNormal: (pal && Number.isFinite(pal.weightNormal) && pal.weightNormal) || 400,
+      weightMedium: (pal && Number.isFinite(pal.weightMedium) && pal.weightMedium) || 550,
+      weightBold: (pal && Number.isFinite(pal.weightBold) && pal.weightBold) || 700,
+      weightProseNormal:
+        (pal && Number.isFinite(pal.weightProseNormal) && pal.weightProseNormal) || 400,
+      weightProseBold: (pal && Number.isFinite(pal.weightProseBold) && pal.weightProseBold) || 610,
+      weightMonoNormal: (pal && Number.isFinite(pal.weightMonoNormal) && pal.weightMonoNormal) || 400,
+      weightMonoBold: (pal && Number.isFinite(pal.weightMonoBold) && pal.weightMonoBold) || 580,
+      fontEpoch: (pal && Number.isFinite(pal.fontEpoch) && pal.fontEpoch) || 0,
       surface: (pal && pal.surface) || (isDark ? "#1f232d" : "#ffffff"),
       bg: (pal && pal.bg) || (isDark ? "#15171e" : "#f8fafc"),
       border: (pal && pal.border) || (isDark ? "#373d48" : "#cbd5e1"),
@@ -1630,6 +1643,14 @@
       resolved.fontSans,
       resolved.fontSerif,
       resolved.fontMono,
+      String(resolved.weightNormal),
+      String(resolved.weightMedium),
+      String(resolved.weightBold),
+      String(resolved.weightProseNormal),
+      String(resolved.weightProseBold),
+      String(resolved.weightMonoNormal),
+      String(resolved.weightMonoBold),
+      String(resolved.fontEpoch),
       resolved.surface,
       resolved.bg,
       resolved.border,
@@ -2018,7 +2039,7 @@
     const batch = createDrawBatch();
 
     batch.push(
-      `700 6.2px ${T.fontMono}`,
+      `${T.weightMonoBold || 580} 6.2px ${T.fontMono}`,
       T.textMuted,
       1,
       "top",
@@ -2108,7 +2129,7 @@
         }
         if (rTitle.textAlpha > 0.02 && pick.text) {
           batch.push(
-            `700 ${h1Px.toFixed(1)}px ${T.fontSerif}`,
+            `${T.weightProseBold || 610} ${h1Px.toFixed(1)}px ${T.fontSerif}`,
             T.inkStrong,
             rTitle.textAlpha,
             "middle",
@@ -2129,7 +2150,7 @@
         }
         if (rHead2.textAlpha > 0.02 && pick.text) {
           batch.push(
-            `700 ${h2Px.toFixed(1)}px ${T.fontSerif}`,
+            `${T.weightProseBold || 610} ${h2Px.toFixed(1)}px ${T.fontSerif}`,
             T.inkStrong,
             rHead2.textAlpha,
             "top",
@@ -2152,7 +2173,7 @@
         }
         if (rHead3.textAlpha > 0.02 && pick.text) {
           batch.push(
-            `700 ${h3Px.toFixed(1)}px ${T.fontSans}`,
+            `${T.weightBold || 700} ${h3Px.toFixed(1)}px ${T.fontSans}`,
             T.inkMid,
             rHead3.textAlpha,
             "top",
@@ -2173,7 +2194,7 @@
         if (bh >= 8 && rDiag.textAlpha > 0.02 && pick.text) {
           const dPx = Math.min(4.8, bodyPx + 0.6);
           batch.push(
-            `600 ${dPx.toFixed(1)}px ${T.fontSans}`,
+            `${T.weightMedium || 550} ${dPx.toFixed(1)}px ${T.fontSans}`,
             T.inkMid,
             rDiag.textAlpha,
             "middle",
@@ -2206,7 +2227,7 @@
         if (rTable.textAlpha > 0.02 && rowCells && rowCells.length > 0) {
           const tPx = Math.max(2.1, Math.min(4.0, bodyPx * 0.92));
           const colW = iw / nCols;
-          const font = `500 ${tPx.toFixed(1)}px ${T.fontSans}`;
+          const font = `${T.weightMedium || 550} ${tPx.toFixed(1)}px ${T.fontSans}`;
           for (let c = 0; c < Math.min(nCols, rowCells.length); c++) {
             if (!rowCells[c]) continue;
             batch.push(
@@ -2228,7 +2249,7 @@
         if (rFm.textAlpha > 0.02 && fmLine) {
           const mPx = Math.max(2.1, Math.min(3.8, bodyPx * 0.92));
           batch.push(
-            `600 ${mPx.toFixed(1)}px ${T.fontMono}`,
+            `${T.weightMonoBold || 580} ${mPx.toFixed(1)}px ${T.fontMono}`,
             T.textMuted,
             rFm.textAlpha,
             "middle",
@@ -2255,7 +2276,7 @@
           if (rCode.textAlpha > 0.02) {
             const cPx = Math.max(2.0, Math.min(3.9, bodyPx * 0.92));
             batch.push(
-              `500 ${cPx.toFixed(1)}px ${T.fontMono}`,
+              `${T.weightMonoNormal || 400} ${cPx.toFixed(1)}px ${T.fontMono}`,
               T.tintColors[cEntry[1]] || T.inkMid,
               rCode.textAlpha,
               "middle",
@@ -2288,7 +2309,7 @@
         }
         if (rProse.textAlpha > 0.02 && txt) {
           batch.push(
-            `400 ${bodyPx.toFixed(1)}px ${T.fontSerif}`,
+            `${T.weightProseNormal || 400} ${bodyPx.toFixed(1)}px ${T.fontSerif}`,
             T.inkBody,
             rProse.textAlpha,
             "middle",
@@ -2313,7 +2334,7 @@
     ctx.stroke();
 
     ctx.fillStyle = T.textMuted;
-    ctx.font = `600 6.2px ${T.fontMono}`;
+    ctx.font = `${T.weightMonoBold} 6.2px ${T.fontMono}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "bottom";
     ctx.fillText((dl.ft || "DOC").toUpperCase(), ix, py + ph - 3);
@@ -2359,7 +2380,7 @@
 
     const ftTag = String(opts.ftTag || dl.ft || "FILE").toUpperCase().slice(0, 6);
     ctx.fillStyle = T.text;
-    ctx.font = `800 7px ${T.fontMono}`;
+    ctx.font = `${T.weightBold} 7px ${T.fontMono}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     ctx.fillText(ftTag, px + 5, py + 10.5);
@@ -2373,7 +2394,7 @@
       ctx.fillText("↻ CYCLE", px + pw - 5, py + 10.5);
     } else {
       ctx.fillStyle = T.textMuted;
-      ctx.font = `600 6.5px ${T.fontMono}`;
+      ctx.font = `${T.weightMonoBold} 6.5px ${T.fontMono}`;
       const symCnt = opts.symCount != null ? opts.symCount : dl.meta.stats.symbols;
       ctx.fillText(`${symCnt} sym`, px + pw - 5, py + 10.5);
     }
@@ -2397,7 +2418,7 @@
     ctx.stroke();
 
     ctx.fillStyle = T.textMuted;
-    ctx.font = `600 5.5px ${T.fontMono}`;
+    ctx.font = `${T.weightMonoBold} 5.5px ${T.fontMono}`;
     ctx.textAlign = "right";
     ctx.textBaseline = "top";
     ctx.fillText("1", px + gutterW - 1.5, trackY0 + 1);
@@ -2423,7 +2444,7 @@
       ctx.rect(codeX, trackY0, fullCodeW, trackH);
       ctx.clip();
 
-      const font = `500 ${codePx.toFixed(1)}px ${T.fontMono}`;
+      const font = `${T.weightMonoNormal || 400} ${codePx.toFixed(1)}px ${T.fontMono}`;
       for (let b = 0; b < nBands; b++) {
         const l0 = 1 + Math.floor((b / nBands) * totalLines);
         const l1 = Math.max(l0, Math.min(totalLines, Math.floor(((b + 1) / nBands) * totalLines)));
@@ -2578,7 +2599,7 @@
         ctx.arc(annoX + 1.5, yLab, 1.7, 0, Math.PI * 2);
         ctx.fill();
         annoBatch.push(
-          `${isDag && p.code === 4 ? "700" : "600"} 6.2px ${T.fontMono}`,
+          `${isDag && p.code === 4 ? (T.weightMonoBold || 580) : (T.weightMonoNormal || 400)} 6.2px ${T.fontMono}`,
           isDag && p.code === 4 ? T.statusError : T.text,
           1,
           "middle",
@@ -2609,7 +2630,7 @@
       }
     }
     ctx.fillStyle = T.textMuted;
-    ctx.font = `600 6px ${T.fontMono}`;
+    ctx.font = `${T.weightMonoBold} 6px ${T.fontMono}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "bottom";
     ctx.fillText(opts.footerLeft || `${formatCompact(totalLines)}L`, px + 4, py + ph - 1.5);
@@ -2878,7 +2899,7 @@
             ctx.fillRect(fx, fy, estW, chipH);
             if (rFm.textAlpha > 0.02) {
               batch.push(
-                `600 ${fmPx.toFixed(1)}px ${T.fontMono}`,
+                `${T.weightMonoBold || 580} ${fmPx.toFixed(1)}px ${T.fontMono}`,
                 col,
                 rFm.textAlpha,
                 "middle",
@@ -2894,7 +2915,7 @@
           const step = bh / Math.max(1, lines.length);
           for (let li = 0; li < lines.length; li++) {
             batch.push(
-              `500 ${fmPx.toFixed(1)}px ${T.fontMono}`,
+              `${T.weightMonoNormal || 400} ${fmPx.toFixed(1)}px ${T.fontMono}`,
               T.textMuted,
               rFm.textAlpha,
               "middle",
@@ -2921,7 +2942,7 @@
         }
         if (rTitle.textAlpha > 0.02 && blk.text) {
           batch.push(
-            `700 ${h1Px.toFixed(1)}px ${T.fontSerif}`,
+            `${T.weightProseBold || 610} ${h1Px.toFixed(1)}px ${T.fontSerif}`,
             T.inkStrong,
             rTitle.textAlpha,
             "middle",
@@ -2943,7 +2964,7 @@
         }
         if (rHead2.textAlpha > 0.02 && blk.text) {
           batch.push(
-            `700 ${h2Px.toFixed(1)}px ${T.fontSerif}`,
+            `${T.weightProseBold || 610} ${h2Px.toFixed(1)}px ${T.fontSerif}`,
             T.inkStrong,
             rHead2.textAlpha,
             "middle",
@@ -2967,7 +2988,7 @@
         }
         if (rHead3.textAlpha > 0.02 && blk.text) {
           batch.push(
-            `700 ${h3Px.toFixed(1)}px ${T.fontSans}`,
+            `${T.weightBold || 700} ${h3Px.toFixed(1)}px ${T.fontSans}`,
             T.inkMid,
             rHead3.textAlpha,
             "middle",
@@ -3004,7 +3025,7 @@
         }
         if (rDiag.textAlpha > 0.02 && blk.text) {
           batch.push(
-            `600 ${diagPx.toFixed(1)}px ${T.fontSans}`,
+            `${T.weightMedium || 550} ${diagPx.toFixed(1)}px ${T.fontSans}`,
             T.inkMid,
             rDiag.textAlpha,
             "top",
@@ -3044,7 +3065,7 @@
           }
           const cells = rows[r] || [];
           if (rTbl.textAlpha > 0.02 && rowH >= 2.2) {
-            const cFont = `${r === 0 ? "700" : "400"} ${tblPx.toFixed(1)}px ${T.fontSans}`;
+            const cFont = `${r === 0 ? (T.weightBold || 700) : (T.weightNormal || 400)} ${tblPx.toFixed(1)}px ${T.fontSans}`;
             const cFill = r === 0 ? T.inkStrong : T.inkMid;
             for (let c = 0; c < Math.min(nCols, cells.length); c++) {
               if (!cells[c]) continue;
@@ -3082,7 +3103,7 @@
         const lines = blk.lines || [];
         const nL = Math.max(1, lines.length);
         const lineH = Math.max(1.6, (bh - 4) / nL);
-        const font = `500 ${codePx.toFixed(1)}px ${T.fontMono}`;
+        const font = `${T.weightMonoNormal || 400} ${codePx.toFixed(1)}px ${T.fontMono}`;
         for (let li = 0; li < lines.length; li++) {
           const ly = by + 2 + (li + 0.5) * lineH;
           if (ly < -4 || ly > hCss + 4) continue;
@@ -3121,7 +3142,7 @@
         if (bh >= 5 && gutterW >= 16) {
           const gPx = Math.max(4.5, Math.min(8.5, codePx * 0.92));
           batch.push(
-            `600 ${gPx.toFixed(1)}px ${T.fontMono}`,
+            `${T.weightMonoBold || 580} ${gPx.toFixed(1)}px ${T.fontMono}`,
             T.textMuted,
             0.75,
             "top",
@@ -3132,8 +3153,8 @@
           );
         }
 
-        const font = `500 ${codePx.toFixed(1)}px ${T.fontMono}`;
-        const boldFont = `700 ${codePx.toFixed(1)}px ${T.fontMono}`;
+        const font = `${T.weightMonoNormal || 400} ${codePx.toFixed(1)}px ${T.fontMono}`;
+        const boldFont = `${T.weightMonoBold || 580} ${codePx.toFixed(1)}px ${T.fontMono}`;
 
         if (lines.length > 0) {
           for (let li = 0; li < lines.length; li++) {
@@ -3192,7 +3213,7 @@
       }
       const nL = Math.max(1, lines.length);
       const lineH = Math.max(1.6, bh / nL);
-      const pFont = `400 ${bodyPx.toFixed(1)}px ${T.fontSerif}`;
+      const pFont = `${T.weightProseNormal || 400} ${bodyPx.toFixed(1)}px ${T.fontSerif}`;
 
       for (let li = 0; li < lines.length; li++) {
         const ly = by + (li + 0.5) * lineH;

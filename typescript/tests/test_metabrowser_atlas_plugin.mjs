@@ -1766,3 +1766,33 @@ test("CodeRiver Retina DPR, filtered dark series, VizDoc unavailable notice, doc
     ".mb-vizz-atlas-path must include Source Sans 3 Variable in fallback stack"
   );
 });
+
+test("readHostTheme inherits --kpress-host-font-serif when --font-serif is absent and reads weight tokens", () => {
+  const doc = {
+    documentElement: {
+      dataset: { theme: "light" },
+      getAttribute: () => "light",
+    },
+    defaultView: {
+      getComputedStyle: () => ({
+        getPropertyValue: (prop) =>
+          ({
+            "--font-sans": '"Public Sans (mb cache)", sans-serif',
+            "--kpress-host-font-serif": '"Gelasio (mb cache)", serif',
+            "--font-mono": '"Google Sans Code (mb cache)", monospace',
+            "--weight-normal": "400",
+            "--weight-medium": "550",
+            "--weight-bold": "700",
+            "--mb-mono-body-weight": "400",
+            "--mb-mono-bold-weight": "580",
+          })[prop] || "",
+      }),
+    },
+  };
+  const pal = readHostTheme(doc);
+  assert.equal(pal.fontSans, '"Public Sans (mb cache)", sans-serif');
+  assert.equal(pal.fontSerif, '"Gelasio (mb cache)", serif');
+  assert.equal(pal.fontMono, '"Google Sans Code (mb cache)", monospace');
+  assert.equal(pal.weightMedium, 550);
+  assert.equal(pal.weightMonoBold, 580);
+});

@@ -112,7 +112,7 @@
         ctx.setLineDash([]);
       }
       ctx.fillStyle = pal.textMuted;
-      ctx.font = `700 9px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 9px ${pal.fontMono}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       ctx.fillText(fitText(ctx, z.lbl, zw - 12), zx + 6, padT - 15);
@@ -120,7 +120,7 @@
 
     // Top title line
     ctx.fillStyle = pal.textMeta;
-    ctx.font = `700 10px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 10px ${pal.fontMono}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
     ctx.fillText(
@@ -134,7 +134,7 @@
     const activeFiles = ds.files.filter((f) => isFileActive(f, state));
     if (activeFiles.length === 0) {
       ctx.fillStyle = pal.textMuted;
-      ctx.font = `600 13px ${pal.fontSans}`;
+      ctx.font = `${pal.weightMedium || 550} 13px ${pal.fontSans}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText("No active files match the current category / timeline filters.", w / 2, h / 2);
@@ -248,7 +248,7 @@
           ctx.lineWidth = 1.4;
           ctx.stroke();
           ctx.fillStyle = pal.text;
-          ctx.font = `700 8px ${pal.fontMono}`;
+          ctx.font = `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`;
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
           ctx.fillText(fmtK(fl.count), mx, my);
@@ -271,13 +271,13 @@
 
         // Basin label & watershed metrics
         ctx.fillStyle = pal.text;
-        ctx.font = `700 11px ${pal.fontSans}`;
+        ctx.font = `${pal.weightBold || 700} 11px ${pal.fontSans}`;
         ctx.textAlign = "left";
         ctx.textBaseline = "top";
         ctx.fillText(fitText(ctx, shortGroupLabel(m.gm.label), m.w - 16), m.x + 11, m.y + 6);
 
         ctx.fillStyle = pal.textMeta;
-        ctx.font = `600 9.5px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`;
         ctx.fillText(`${m.fl.length}f · ${fmtK(m.totalLoc)} LOC`, m.x + 11, m.y + 22);
 
         // Mini watershed progress gauge
@@ -288,7 +288,7 @@
         ctx.fillStyle = m.sorryCnt > 0 ? "#dc2626" : "#0284c7";
         ctx.fillRect(m.x + 11, m.y + m.h - 14, Math.max(3, gaugeW * frac), 5);
         ctx.fillStyle = pal.textMuted;
-        ctx.font = `600 8.5px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
         ctx.textAlign = "right";
         ctx.textBaseline = "bottom";
         ctx.fillText(`peak ↓${m.maxWsi}f`, m.x + m.w - 8, m.y + m.h - 16);
@@ -370,7 +370,7 @@
         ctx.fillStyle = ds.groups[gk].color;
         ctx.fillRect(padL, curY + 3, 3, Math.max(6, sh - 6));
         ctx.fillStyle = pal.textMuted;
-        ctx.font = `700 9px ${pal.fontSans}`;
+        ctx.font = `${pal.weightBold || 700} 9px ${pal.fontSans}`;
         ctx.textAlign = "left";
         ctx.textBaseline = "top";
         ctx.fillText(fitText(ctx, shortGroupLabel(ds.groups[gk].label), 95), padL + 7, curY + 3);
@@ -433,7 +433,7 @@
       ctx.stroke();
 
       ctx.fillStyle = pal.textMuted;
-      ctx.font = `700 9px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 9px ${pal.fontMono}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       ctx.fillText(
@@ -597,7 +597,7 @@
       ctx.fillRect(p.x - 1.5, p.y - p.r - 4, 3, (p.r + 4) * 2);
 
       const tag = `${d.n.replace(/\.rs$|\.lean$|\.py$/, "")} ↓${d.wsi}f`;
-      ctx.font = `700 9px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 9px ${pal.fontMono}`;
       const tw = ctx.measureText(tag).width + 10;
       const lx = Math.max(padL + 104, Math.min(w - padR - tw - 4, p.x - tw / 2));
       const ly = p.y - p.r - 20;
@@ -621,7 +621,7 @@
 
     // Bottom status bar (live blast-radius readout on hover!)
     ctx.fillStyle = pal.textMeta;
-    ctx.font = `600 9.5px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "bottom";
     if (hovIdx != null && nodePos[hovIdx]) {
@@ -692,7 +692,7 @@
 
     if (gKeys.length === 0) {
       ctx.fillStyle = pal.textMuted;
-      ctx.font = `600 13px ${pal.fontSans}`;
+      ctx.font = `${pal.weightMedium || 550} 13px ${pal.fontSans}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText("No subsystems active under current category / timeline filters.", w / 2, h / 2);
@@ -724,7 +724,7 @@
     const padT = 28;
     const padB = 14;
     ctx.fillStyle = pal.textMeta;
-    ctx.font = `700 9.5px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
     ctx.fillText(
@@ -783,20 +783,20 @@
       const cycCnt = fl.filter((f) => f.cyc).length;
 
       ctx.fillStyle = pal.text;
-      ctx.font = `700 11px ${pal.fontSans}`;
+      ctx.font = `${pal.weightBold || 700} 11px ${pal.fontSans}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       ctx.fillText(fitText(ctx, gm.label, cardW - 88), x + 9, y + 8);
 
       ctx.fillStyle = pal.textMuted;
-      ctx.font = `600 9px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 9px ${pal.fontMono}`;
       ctx.textAlign = "right";
       ctx.fillText(`${fl.length}f · ${fmtK(totalLoc)}L`, x + cardW - 9, y + 9);
 
       // Subheader stats / Cross-filter pills
       const subY = y + 23;
       ctx.textAlign = "left";
-      ctx.font = `600 8.5px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
       if (selG && !isSel && (importsSel > 0 || importedBySel > 0)) {
         let bx = x + 9;
         if (importsSel > 0) {
@@ -873,7 +873,7 @@
       if (fl.length > 0 && skyW >= 54 && bodyH >= 28) {
         const anchorFile = fl.reduce((best, cur) => (cur.in + cur.out > best.in + best.out || (cur.in + cur.out === best.in + best.out && cur.loc > best.loc) ? cur : best), fl[0]);
         ctx.fillStyle = pal.textMuted;
-        ctx.font = `600 7.5px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoBold || 580} 7.5px ${pal.fontMono}`;
         ctx.textAlign = "left";
         ctx.textBaseline = "top";
         ctx.fillText(fitText(ctx, `★ ${anchorFile.n.replace(/\.rs$|\.lean$|\.py$/, "")}`, skyW - 6), skyX + 3, bodyY + 2);
@@ -915,7 +915,7 @@
       // Matrix micro-caption
       if (matSize >= 40) {
         ctx.fillStyle = pal.textMuted;
-        ctx.font = `600 7.5px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoBold || 580} 7.5px ${pal.fontMono}`;
         ctx.textAlign = "right";
         ctx.textBaseline = "bottom";
         ctx.fillText(intE.length ? `${intE.length}e` : "0e", matX + matSize - 2, matY + matSize - 1);
@@ -993,7 +993,7 @@
     const activeFiles = ds.files.filter((f) => isFileActive(f, state));
     if (activeFiles.length === 0) {
       ctx.fillStyle = pal.textMuted;
-      ctx.font = `600 13px ${pal.fontSans}`;
+      ctx.font = `${pal.weightMedium || 550} 13px ${pal.fontSans}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText("No active files match current filters.", w / 2, h / 2);
@@ -1256,7 +1256,7 @@
       ctx.stroke();
 
       ctx.fillStyle = pal.text;
-      ctx.font = `700 9.5px ${pal.fontSans}`;
+      ctx.font = `${pal.weightBold || 700} 9.5px ${pal.fontSans}`;
       ctx.textAlign = rightSide ? "left" : "right";
       ctx.textBaseline = "middle";
       ctx.fillText(
@@ -1280,7 +1280,7 @@
       ctx.stroke();
 
       ctx.fillStyle = pal.text;
-      ctx.font = `800 10px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 10px ${pal.fontMono}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       ctx.fillText("5 CONCENTRIC TRAIT RINGS", lx + 12, ly + 11);
@@ -1297,10 +1297,10 @@
         ctx.fillStyle = rd.col;
         ctx.fillRect(lx + 12, ry + 2, 10, 10);
         ctx.fillStyle = pal.text;
-        ctx.font = `700 10px ${pal.fontSans}`;
+        ctx.font = `${pal.weightBold || 700} 10px ${pal.fontSans}`;
         ctx.fillText(`${rd.num} · ${rd.name}`, lx + 28, ry);
         ctx.fillStyle = pal.textMuted;
-        ctx.font = `500 9px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoNormal || 400} 9px ${pal.fontMono}`;
         ctx.fillText(fitText(ctx, rd.sub, panelW - 38), lx + 28, ry + 13);
       });
 
@@ -1315,16 +1315,16 @@
       ctx.stroke();
 
       ctx.fillStyle = pal.text;
-      ctx.font = `800 10px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 10px ${pal.fontMono}`;
       ctx.fillText(hovIdx != null ? "FOCUSED WEDGE PROFILE" : "WHOLE-REPO FINGERPRINT", rx + 12, ry + 11);
 
       if (hovIdx != null && leafPos[hovIdx]) {
         const hf = ds.files[hovIdx];
         ctx.fillStyle = pal.accent;
-        ctx.font = `700 11.5px ${pal.fontSans}`;
+        ctx.font = `${pal.weightBold || 700} 11.5px ${pal.fontSans}`;
         ctx.fillText(fitText(ctx, hf.n, panelW - 24), rx + 12, ry + 30);
         ctx.fillStyle = pal.textMuted;
-        ctx.font = `500 9px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoNormal || 400} 9px ${pal.fontMono}`;
         ctx.fillText(fitText(ctx, ds.groups[hf.g]?.label || hf.g, panelW - 24), rx + 12, ry + 46);
 
         const bars = [
@@ -1336,7 +1336,7 @@
         bars.forEach((b, bi) => {
           const by = ry + 68 + bi * 27;
           ctx.fillStyle = pal.textMeta;
-          ctx.font = `600 9.5px ${pal.fontMono}`;
+          ctx.font = `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`;
           ctx.fillText(b.lbl, rx + 12, by);
           ctx.fillStyle = pal.borderSubtle;
           ctx.fillRect(rx + 12, by + 13, panelW - 24, 5);
@@ -1346,7 +1346,7 @@
       } else {
         const tot = activeFiles.length;
         ctx.fillStyle = pal.textMeta;
-        ctx.font = `600 10px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoBold || 580} 10px ${pal.fontMono}`;
         ctx.fillText(`${tot.toLocaleString()} active files`, rx + 12, ry + 30);
         ctx.fillText(`${fmtK(activeFiles.reduce((s, f) => s + f.sc, 0))} symbols · ${ds.edges.length} edges`, rx + 12, ry + 45);
         // Immediate Visibility: show top 5 Metabrowser file-type families inside the fingerprint panel!
@@ -1359,7 +1359,7 @@
             ctx.fillStyle = col;
             ctx.fillRect(rx + 12, by + 2, 8, 8);
             ctx.fillStyle = pal.textMeta;
-            ctx.font = `600 9.5px ${pal.fontSans}`;
+            ctx.font = `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`;
             const pPct = Math.round((tf.count / Math.max(1, ds.files.length)) * 100);
             const pStr = pPct === 0 && tf.count > 0 ? "<1%" : `${pPct}%`;
             ctx.fillText(fitText(ctx, `${entry?.label || tf.fam}: ${tf.count} (${pStr})`, panelW - 36), rx + 25, by);
@@ -1373,7 +1373,7 @@
             ctx.fillStyle = catPal[cat] || pal.textMuted;
             ctx.fillRect(rx + 12, by + 2, 8, 8);
             ctx.fillStyle = pal.textMeta;
-            ctx.font = `600 9.5px ${pal.fontSans}`;
+            ctx.font = `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`;
             ctx.fillText(`${cat.toUpperCase()}: ${cnt} (${Math.round((cnt / tot) * 100)}%)`, rx + 25, by);
           });
         }

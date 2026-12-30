@@ -39,6 +39,7 @@ from vizz import (
     build_mathlib4_atlas,
     extract_fdu_graph,
     extract_mathlib4,
+    fonts,
 )
 from vizz._assets import web_dir
 
@@ -156,6 +157,98 @@ _LIVE_API_BRIDGE_JS = """window.__VIZZ_LIVE_API__ = "/api";
       return null;
     }
   };
+
+  // Offline-only live Fontset switcher backed by read-only /api/fonts/* endpoints.
+  const FONTSET_STORAGE_KEY = "vizz-fontset";
+  function mountLiveFontsetControl() {
+    const link = document.getElementById("vizz-fontset-css");
+    if (!link) return;
+    fetch(window.__VIZZ_LIVE_API__ + "/fonts/fontsets", { credentials: "same-origin" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => {
+        if (!payload || !Array.isArray(payload.fontsets)) return;
+        const usable = payload.fontsets.filter(
+          (f) => f && (f.status === "cached" || f.status === "stale" || f.status === "system")
+        );
+        if (usable.length < 2) return;
+        const byId = Object.create(null);
+        for (const f of payload.fontsets) {
+          if (f && typeof f.id === "string") byId[f.id] = f;
+        }
+        const applyFontset = (id, persist) => {
+          const meta = byId[id];
+          if (!meta || (meta.status !== "cached" && meta.status !== "stale" && meta.status !== "system")) {
+            return;
+          }
+          document.documentElement.setAttribute("data-app-font", id);
+          if (persist) {
+            try { localStorage.setItem(FONTSET_STORAGE_KEY, id); } catch (_e) {}
+          }
+          const nextHref = meta.cssUrl || (window.__VIZZ_LIVE_API__ + "/fonts/fontsets/" + encodeURIComponent(id) + ".css");
+          const notify = () => {
+            const fire = () => {
+              window.dispatchEvent(new CustomEvent("vizz:fontset-change", { detail: { id } }));
+            };
+            if (document.fonts && document.fonts.ready) {
+              document.fonts.ready.then(fire, fire);
+            } else {
+              fire();
+            }
+          };
+          if (link.getAttribute("href") !== nextHref) {
+            link.addEventListener("load", notify, { once: true });
+            link.addEventListener("error", notify, { once: true });
+            link.setAttribute("href", nextHref);
+          } else {
+            notify();
+          }
+        };
+
+        const targetHost = document.querySelector(".deck .ctl-group") || document.querySelector(".deck-row");
+        if (targetHost && !document.getElementById("sel-fontset")) {
+          const lbl = document.createElement("span");
+          lbl.className = "ctl-lbl";
+          lbl.textContent = "Fontset";
+          const sel = document.createElement("select");
+          sel.className = "select";
+          sel.id = "sel-fontset";
+          sel.setAttribute("aria-label", "Select interface fontset");
+          const current = document.documentElement.getAttribute("data-app-font") || payload.active || payload.default || "public";
+          for (const f of payload.fontsets) {
+            const opt = document.createElement("option");
+            opt.value = f.id;
+            const ready = f.status === "cached" || f.status === "stale" || f.status === "system";
+            opt.textContent = ready ? f.label : f.label + " (not cached)";
+            opt.disabled = !ready;
+            if (!ready) opt.title = "Run: vizz fonts pull " + f.id;
+            if (f.id === current) opt.selected = true;
+            sel.appendChild(opt);
+          }
+          sel.addEventListener("change", () => applyFontset(sel.value, true));
+          const themeBtn = document.getElementById("btn-theme");
+          if (themeBtn && themeBtn.parentNode === targetHost) {
+            targetHost.insertBefore(lbl, themeBtn);
+            targetHost.insertBefore(sel, themeBtn);
+          } else {
+            targetHost.appendChild(lbl);
+            targetHost.appendChild(sel);
+          }
+          try {
+            const saved = localStorage.getItem(FONTSET_STORAGE_KEY);
+            if (saved && byId[saved] && !sel.querySelector('option[value="' + saved + '"]')?.disabled && saved !== current) {
+              sel.value = saved;
+              applyFontset(saved, false);
+            }
+          } catch (_e) {}
+        }
+      })
+      .catch(() => {});
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", mountLiveFontsetControl, { once: true });
+  } else {
+    mountLiveFontsetControl();
+  }
 })();
 """
 _LIVE_API_BRIDGE_BYTES = _LIVE_API_BRIDGE_JS.encode("utf-8")
@@ -527,12 +620,27 @@ def _render_live_atlas_html(
     fontset: str | Path | None = None,
     font_cache: Path | None = None,
 ) -> str:
-    """Render the live 13-plate atlas HTML referencing /assets/* with on-demand /api/file."""
-    font_css, _font_desc = build_atlas.resolve_embedded_font_css(
-        fontset=fontset, font_cache=font_cache, fonts_dir=fonts_dir
+    """Render the live 13-plate atlas HTML referencing /assets/* and /api/fonts/*."""
+    entry = fonts.resolve_fontset(fontset, cache_dir=font_cache)
+    use_legacy_inline = (
+        entry.status == "not_cached"
+        and fonts_dir is not None
+        and build_atlas.discover_fonts_dir(fonts_dir) is not None
     )
-    if "</style" in font_css.lower():
-        raise ValueError("Embedded font CSS contains a closing </style tag sequence")
+    if use_legacy_inline:
+        font_css, _font_desc = build_atlas.resolve_embedded_font_css(
+            fontset=fontset, font_cache=font_cache, fonts_dir=fonts_dir
+        )
+        if "</style" in font_css.lower():
+            raise ValueError("Embedded font CSS contains a closing </style tag sequence")
+        css_tags = (
+            f'<link rel="stylesheet" href="/assets/atlas.css" />\n<style>\n{font_css}\n</style>'
+        )
+    else:
+        css_tags = (
+            '<link rel="stylesheet" href="/assets/atlas.css" />\n'
+            f'<link rel="stylesheet" id="vizz-fontset-css" href="{entry.css_url}" />'
+        )
 
     style_block = "<style>\n__CSS__\n</style>"
     script_block = "<script>\n__JS__\n</script>"
@@ -541,11 +649,6 @@ def _render_live_atlas_html(
     if build_atlas.HTML_TEMPLATE.count(script_block) != 1:
         raise ValueError("Expected atlas HTML template script block exactly once")
 
-    css_tags = (
-        f'<link rel="stylesheet" href="/assets/atlas.css" />\n<style>\n{font_css}\n</style>'
-        if font_css
-        else '<link rel="stylesheet" href="/assets/atlas.css" />'
-    )
     js_tags = "\n".join(
         [
             f'<script src="/assets/{LIVE_BRIDGE_ASSET_NAME}"></script>',
@@ -553,8 +656,14 @@ def _render_live_atlas_html(
         ]
     )
 
-    live_template = build_atlas.HTML_TEMPLATE.replace(style_block, css_tags, 1).replace(
-        script_block, js_tags, 1
+    live_template = (
+        build_atlas.HTML_TEMPLATE.replace(
+            '<html lang="en" data-theme="light">',
+            f'<html lang="en" data-theme="light" data-app-font="{entry.id}">',
+            1,
+        )
+        .replace(style_block, css_tags, 1)
+        .replace(script_block, js_tags, 1)
     )
 
     data_json = build_atlas.escape_json_script(json.dumps(datasets, separators=(",", ":")))
@@ -589,12 +698,20 @@ def _render_live_mathlib_html(
     font_cache: Path | None = None,
     content_gz_b64: str = "",
 ) -> str:
-    """Render the live 6-plate Mathlib4 atlas HTML referencing /assets/* and /api."""
-    font_css, _font_desc = build_atlas.resolve_embedded_font_css(
-        fontset=fontset, font_cache=font_cache, fonts_dir=fonts_dir
+    """Render the live 6-plate Mathlib4 atlas HTML referencing /assets/* and /api/fonts/*."""
+    entry = fonts.resolve_fontset(fontset, cache_dir=font_cache)
+    use_legacy_inline = (
+        entry.status == "not_cached"
+        and fonts_dir is not None
+        and build_atlas.discover_fonts_dir(fonts_dir) is not None
     )
-    if "</style" in font_css.lower():
-        raise ValueError("Embedded font CSS contains a closing </style tag sequence")
+    font_css = ""
+    if use_legacy_inline:
+        font_css, _font_desc = build_atlas.resolve_embedded_font_css(
+            fontset=fontset, font_cache=font_cache, fonts_dir=fonts_dir
+        )
+        if "</style" in font_css.lower():
+            raise ValueError("Embedded font CSS contains a closing </style tag sequence")
     extra_css = build_mathlib4_atlas.MATHLIB_EXTRA_CSS
     if "</style" in extra_css.lower():
         raise ValueError("Mathlib extra CSS contains a closing </style tag sequence")
@@ -610,8 +727,14 @@ def _render_live_mathlib_html(
     if build_mathlib4_atlas.HTML_TEMPLATE.count(script_block) != 1:
         raise ValueError("Expected mathlib HTML template script block exactly once")
 
+    font_link = (
+        ""
+        if use_legacy_inline
+        else f'<link rel="stylesheet" id="vizz-fontset-css" href="{entry.css_url}" />\n'
+    )
     css_tags = (
         '<link rel="stylesheet" href="/assets/atlas.css" />\n'
+        f"{font_link}"
         "<style>\n__FONTS_CSS__\n__EXTRA_CSS__\n</style>"
     )
     js_tags = "\n".join(
@@ -621,8 +744,14 @@ def _render_live_mathlib_html(
         ]
     )
 
-    live_template = build_mathlib4_atlas.HTML_TEMPLATE.replace(style_block, css_tags, 1).replace(
-        script_block, js_tags, 1
+    live_template = (
+        build_mathlib4_atlas.HTML_TEMPLATE.replace(
+            '<html lang="en" data-theme="light">',
+            f'<html lang="en" data-theme="light" data-app-font="{entry.id}">',
+            1,
+        )
+        .replace(style_block, css_tags, 1)
+        .replace(script_block, js_tags, 1)
     )
 
     raw_data = json.dumps(data, separators=(",", ":"))
@@ -1263,8 +1392,12 @@ class _VizzRequestHandler(BaseHTTPRequestHandler):
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
+            has_cache_control = bool(
+                extra_headers and any(k.lower() == "cache-control" for k in extra_headers)
+            )
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Cache-Control", "no-store")
+            if not has_cache_control:
+                self.send_header("Cache-Control", "no-store")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Security-Policy", CONTENT_SECURITY_POLICY)
             has_connection_header = False
@@ -1492,6 +1625,78 @@ class _VizzRequestHandler(BaseHTTPRequestHandler):
                     "text/plain; charset=utf-8",
                     content_bytes,
                     send_body=send_body,
+                )
+                return
+
+            if raw_path == "/api/fonts/fontsets":
+                self._check_same_origin_api_request()
+                entries = fonts.list_fontset_entries(cache_dir=state.font_cache)
+                active_entry = fonts.resolve_fontset(state.fontset, cache_dir=state.font_cache)
+                payload = json.dumps(
+                    {
+                        "default": fonts.DEFAULT_FONTSET_ID,
+                        "active": active_entry.id,
+                        "fontsets": [e.to_api_dict() for e in entries],
+                    },
+                    separators=(",", ":"),
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    "application/json; charset=utf-8",
+                    payload,
+                    send_body=send_body,
+                    extra_headers={"Cache-Control": "no-cache"},
+                )
+                return
+
+            if raw_path.startswith("/api/fonts/fontsets/") and raw_path.endswith(".css"):
+                fid = raw_path[len("/api/fonts/fontsets/") : -len(".css")]
+                if fonts.FONTSET_ID_RE.fullmatch(fid) is None:
+                    raise _HttpError(HTTPStatus.NOT_FOUND, "Invalid fontset id")
+                try:
+                    entry = fonts.resolve_fontset(fid, cache_dir=state.font_cache)
+                except (ValueError, FileNotFoundError) as exc:
+                    raise _HttpError(HTTPStatus.NOT_FOUND, "Unknown fontset") from exc
+                etag_val = f'"fontset-css:{entry.id}:{entry.etag}"'
+                inm = (self.headers.get("If-None-Match") or "").strip()
+                if inm == etag_val or inm == f"W/{etag_val}":
+                    self._send_bytes(
+                        HTTPStatus.NOT_MODIFIED,
+                        "text/css; charset=utf-8",
+                        b"",
+                        send_body=False,
+                        extra_headers={"ETag": etag_val, "Cache-Control": "no-cache"},
+                    )
+                    return
+                css_bytes = fonts.compile_entry_css(entry, embed_data_uris=False).encode("utf-8")
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    "text/css; charset=utf-8",
+                    css_bytes,
+                    send_body=send_body,
+                    extra_headers={"ETag": etag_val, "Cache-Control": "no-cache"},
+                )
+                return
+
+            if raw_path.startswith("/api/fonts/blobs/") and raw_path.endswith(".woff2"):
+                sha = raw_path[len("/api/fonts/blobs/") : -len(".woff2")]
+                if fonts.SHA256_HEX_RE.fullmatch(sha) is None:
+                    raise _HttpError(HTTPStatus.NOT_FOUND, "Invalid font blob digest")
+                blob_map = fonts.known_blob_digests(cache_dir=state.font_cache)
+                owner_dir = blob_map.get(sha)
+                if owner_dir is None:
+                    raise _HttpError(HTTPStatus.NOT_FOUND, "Font blob not found")
+                try:
+                    blob_bytes = fonts.read_blob_bytes(owner_dir, sha)
+                except (OSError, ValueError) as exc:
+                    raise _HttpError(HTTPStatus.NOT_FOUND, "Font blob not found") from exc
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    "font/woff2",
+                    blob_bytes,
+                    send_body=send_body,
+                    extra_headers={"Cache-Control": "public, max-age=31536000, immutable"},
                 )
                 return
 

@@ -226,7 +226,7 @@
     ctx.stroke();
 
     ctx.fillStyle = pal.text;
-    ctx.font = `700 9.5px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     const subW = subtitle ? ctx.measureText(subtitle).width + 16 : 0;
@@ -234,7 +234,7 @@
 
     if (subtitle && w - 16 > subW + 40) {
       ctx.fillStyle = pal.textMuted;
-      ctx.font = `600 8.5px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
       ctx.textAlign = "right";
       ctx.fillText(subtitle, x + w - 9, y + hh * 0.5 + 0.5);
     }
@@ -247,6 +247,15 @@
       fontSans: (pal && pal.fontSans) || "system-ui, -apple-system, sans-serif",
       fontSerif: (pal && pal.fontSerif) || "Georgia, serif",
       fontMono: (pal && pal.fontMono) || "ui-monospace, Menlo, monospace",
+      weightNormal: (pal && Number.isFinite(pal.weightNormal) && pal.weightNormal) || 400,
+      weightMedium: (pal && Number.isFinite(pal.weightMedium) && pal.weightMedium) || 550,
+      weightBold: (pal && Number.isFinite(pal.weightBold) && pal.weightBold) || 700,
+      weightProseNormal:
+        (pal && Number.isFinite(pal.weightProseNormal) && pal.weightProseNormal) || 400,
+      weightProseBold: (pal && Number.isFinite(pal.weightProseBold) && pal.weightProseBold) || 610,
+      weightMonoNormal:
+        (pal && Number.isFinite(pal.weightMonoNormal) && pal.weightMonoNormal) || 400,
+      weightMonoBold: (pal && Number.isFinite(pal.weightMonoBold) && pal.weightMonoBold) || 580,
       surface: (pal && pal.surface) || (isDark ? "#181c24" : "#ffffff"),
       surfaceRaised: (pal && pal.surfaceRaised) || (isDark ? "#202530" : "#f6f8fa"),
       bandA: (pal && pal.bandA) || (isDark ? "#1d222c" : "#f8fafc"),
@@ -333,7 +342,7 @@
 
     // Compact square toggle pills in river header: [ENTITIES | CONTINENTS] & [SILHOUETTE | 100%]
     const drawMiniToggle = (rxRight, label, active, id, tipTitle, tipHtml, action) => {
-      ctx.font = `700 8px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`;
       const tw = ctx.measureText(label).width + 10;
       const tx = rxRight - tw;
       const ty = riverBox.y + 4;
@@ -413,7 +422,7 @@
     const legY = riverBox.y + rHdrH + 3;
     const legH = 16;
     let legX = riverBox.x + 10;
-    ctx.font = `600 9px ${pal.fontSans}`;
+    ctx.font = `${pal.weightMedium || 550} 9px ${pal.fontSans}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     for (let s = 0; s < riverSeries.length; s++) {
@@ -567,7 +576,7 @@
       // Match badge foreground ink to OKLCH lightness (L >= 0.62 -> dark ink, else white) for WCAG AA+ contrast
       const badgeL = hub.depth === 0 ? 0.50 : pal.isDark ? 0.42 + depthFrac * 0.30 : 0.76 - depthFrac * 0.24;
       ctx.fillStyle = badgeL >= 0.62 ? "#0f172a" : "#ffffff";
-      ctx.font = `700 ${Math.max(7, fontSz - 1.2).toFixed(1)}px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} ${Math.max(7, fontSz - 1.2).toFixed(1)}px ${pal.fontMono}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(`L${hub.depth}`, rx + badgeW * 0.5, midY + 0.4);
@@ -588,7 +597,7 @@
       // 2. Module Name (strip redundant "Mathlib." prefix cleanly for crisp density)
       const shortMod = String(hub.mod || hub.p || "").replace(/^Mathlib\./, "");
       ctx.fillStyle = pal.text;
-      ctx.font = `${isHov ? 700 : 600} ${fontSz.toFixed(1)}px ${pal.fontMono}`;
+      ctx.font = `${isHov ? (pal.weightMonoBold || 580) : (pal.weightMonoNormal || 400)} ${fontSz.toFixed(1)}px ${pal.fontMono}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       ctx.fillText(fitText(ctx, shortMod, nameW), nameX, midY + 0.3);
@@ -612,7 +621,7 @@
       // Blast-radius readout
       const pct = (wsFrac * 100).toFixed(1);
       ctx.fillStyle = isHov ? pal.text : pal.textMeta;
-      ctx.font = `600 ${Math.max(7.2, fontSz - 0.8).toFixed(1)}px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} ${Math.max(7.2, fontSz - 0.8).toFixed(1)}px ${pal.fontMono}`;
       ctx.textAlign = "left";
       ctx.fillText(
         twoCols ? `${pct}%` : `${(hub.ws || 0).toLocaleString()} (${pct}%)`,
@@ -647,7 +656,7 @@
       ctx.lineWidth = 0.8;
       ctx.strokeRect(prX + 0.4, midY - badgeH * 0.5 + 0.4, prBadgeW - 0.8, badgeH - 0.8);
       ctx.fillStyle = prFrac > 0.62 ? (pal.isDark ? "#0f172a" : "#ffffff") : pal.text;
-      ctx.font = `700 ${Math.max(7, fontSz - 1.2).toFixed(1)}px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} ${Math.max(7, fontSz - 1.2).toFixed(1)}px ${pal.fontMono}`;
       ctx.textAlign = "center";
       ctx.fillText(`${hub.prs || 0}PR`, prX + prBadgeW * 0.5, midY + 0.4);
 
@@ -675,7 +684,7 @@
 
     // Subtle footer key inside tower panel
     ctx.fillStyle = pal.textMuted;
-    ctx.font = `600 8px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "bottom";
     ctx.fillText(
@@ -821,7 +830,7 @@
           // Subtle crisp count inside sufficiently wide cells when focused or very dense
           if ((isExactHov || (isRelated && focusAreaPos != null && cell >= 18)) && cell >= 15) {
             ctx.fillStyle = t > 0.52 ? (pal.isDark ? "#0f172a" : "#ffffff") : pal.text;
-            ctx.font = `700 ${Math.min(9, Math.max(7, cell * 0.42)).toFixed(1)}px ${pal.fontMono}`;
+            ctx.font = `${pal.weightMonoBold || 580} ${Math.min(9, Math.max(7, cell * 0.42)).toFixed(1)}px ${pal.fontMono}`;
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
             ctx.fillText(String(cnt), cx + cell * 0.5, cy + cell * 0.5 + 0.4);
@@ -950,7 +959,7 @@
       ctx.fillStyle = cCol;
       ctx.fillRect(gx0 - 6, midY - Math.min(4, cell * 0.34), 4, Math.min(8, cell * 0.68));
 
-      ctx.font = `${isFocus || isPeerIn || isPeerOut ? 700 : 500} ${lblFontSz.toFixed(1)}px ${pal.fontSans}`;
+      ctx.font = `${isFocus || isPeerIn || isPeerOut ? (pal.weightBold || 700) : (pal.weightMedium || 550)} ${lblFontSz.toFixed(1)}px ${pal.fontSans}`;
       ctx.fillStyle = isFocus
         ? pal.text
         : isPeerIn
@@ -1000,7 +1009,7 @@
       ctx.save();
       ctx.translate(midX + 1, gy0 - 9);
       ctx.rotate(-0.84); // ~ -48°
-      ctx.font = `${isFocus || isPeerIn || isPeerOut ? 700 : 500} ${lblFontSz.toFixed(1)}px ${pal.fontSans}`;
+      ctx.font = `${isFocus || isPeerIn || isPeerOut ? (pal.weightBold || 700) : (pal.weightMedium || 550)} ${lblFontSz.toFixed(1)}px ${pal.fontSans}`;
       ctx.fillStyle = isFocus
         ? pal.text
         : isPeerOut
@@ -1040,7 +1049,7 @@
     if (mFootY + 22 <= matrixBox.y + matrixBox.h) {
       const ratio = upperCount > 0 ? (lowerCount / upperCount).toFixed(1) : "∞";
       ctx.fillStyle = pal.textMeta;
-      ctx.font = `700 8.5px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       ctx.fillText(
@@ -1068,7 +1077,7 @@
       ctx.strokeRect(rampX, barY, rampW, 6);
 
       ctx.fillStyle = pal.textMuted;
-      ctx.font = `600 8px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       ctx.fillText(
@@ -1480,14 +1489,14 @@
     ctx.stroke();
 
     ctx.fillStyle = pal.text;
-    ctx.font = `700 ${Math.max(8, Math.min(10.5, rCore * 0.27)).toFixed(1)}px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} ${Math.max(8, Math.min(10.5, rCore * 0.27)).toFixed(1)}px ${pal.fontMono}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText("mathlib4", cx, cy - 5);
     const shownPkgCount = Math.min(180, allPkgs.length);
     const totalAreaCount = allAreas.length;
     ctx.fillStyle = pal.textMuted;
-    ctx.font = `600 ${Math.max(7, Math.min(8.5, rCore * 0.21)).toFixed(1)}px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} ${Math.max(7, Math.min(8.5, rCore * 0.21)).toFixed(1)}px ${pal.fontMono}`;
     ctx.fillText(pkgMode ? `${shownPkgCount} PKGS` : `${totalAreaCount} AREAS`, cx, cy + 7);
 
     // ── 4. 5 SYNCHRONIZED CONCENTRIC OUTER TRAIT RINGS ──────────────────────
@@ -1652,7 +1661,7 @@
       ctx.stroke();
 
       ctx.fillStyle = pal.text;
-      ctx.font = `700 9px ${pal.fontSans}`;
+      ctx.font = `${pal.weightBold || 700} 9px ${pal.fontSans}`;
       ctx.textAlign = rightSide ? "left" : "right";
       ctx.textBaseline = "middle";
       const lblTxt = pkgMode ? `${aa.area.label} (${aa.count})` : aa.area.label;
@@ -1689,12 +1698,12 @@
           ctx.fillRect(lx + 10, ry + 2, 10, 10);
         }
         ctx.fillStyle = pal.text;
-        ctx.font = `700 9.5px ${pal.fontSans}`;
+        ctx.font = `${pal.weightBold || 700} 9.5px ${pal.fontSans}`;
         ctx.textAlign = "left";
         ctx.textBaseline = "top";
         ctx.fillText(fitText(ctx, `${rd.num} · ${rd.name}`, panelW - 34), lx + 25, ry);
         ctx.fillStyle = pal.textMuted;
-        ctx.font = `500 8.2px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoNormal || 400} 8.2px ${pal.fontMono}`;
         ctx.fillText(fitText(ctx, rd.sub, panelW - 34), lx + 25, ry + 12);
       });
 
@@ -1706,7 +1715,7 @@
       ctx.lineTo(lx + panelW - 8, cardY + cardH - 20.5);
       ctx.stroke();
       ctx.fillStyle = pal.textMuted;
-      ctx.font = `700 7.8px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 7.8px ${pal.fontMono}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "bottom";
       ctx.fillText(fitText(ctx, "CHORDS: BLUE IMPORTED BY · ORANGE IMPORTS", panelW - 18), lx + 10, cardY + cardH - 6);
@@ -1739,12 +1748,12 @@
         ctx.fillStyle = hovLeaf.contCol;
         ctx.fillRect(rx + 10, cardY + 28, 3, 24);
         ctx.fillStyle = pal.text;
-        ctx.font = `700 11px ${pal.fontSans}`;
+        ctx.font = `${pal.weightBold || 700} 11px ${pal.fontSans}`;
         ctx.textAlign = "left";
         ctx.textBaseline = "top";
         ctx.fillText(fitText(ctx, pkgMode ? it.id : `Mathlib.${it.label}`, panelW - 26), rx + 18, cardY + 27);
         ctx.fillStyle = pal.textMuted;
-        ctx.font = `600 8.2px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoBold || 580} 8.2px ${pal.fontMono}`;
         ctx.fillText(
           fitText(ctx, `${hovLeaf.cont.short} · ${it.files.toLocaleString()} modules`, panelW - 26),
           rx + 18,
@@ -1784,7 +1793,7 @@
         bars.forEach((b, bi) => {
           const by = cardY + 59 + bi * 24;
           ctx.fillStyle = pal.textMeta;
-          ctx.font = `600 8.2px ${pal.fontMono}`;
+          ctx.font = `${pal.weightMonoBold || 580} 8.2px ${pal.fontMono}`;
           ctx.textAlign = "left";
           ctx.textBaseline = "top";
           ctx.fillText(fitText(ctx, b.lbl, bw), rx + 10, by);
@@ -1796,7 +1805,7 @@
       } else {
         const st = data.stats || {};
         ctx.fillStyle = pal.text;
-        ctx.font = `700 10px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoBold || 580} 10px ${pal.fontMono}`;
         ctx.textAlign = "left";
         ctx.textBaseline = "top";
         ctx.fillText(
@@ -1805,7 +1814,7 @@
           cardY + 27
         );
         ctx.fillStyle = pal.textMuted;
-        ctx.font = `600 8.2px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoBold || 580} 8.2px ${pal.fontMono}`;
         ctx.fillText(
           fitText(
             ctx,
@@ -1829,12 +1838,12 @@
           const by = cardY + 59 + idx * 17;
           const col = pal.isDark ? x.c.dark : x.c.color;
           ctx.fillStyle = pal.textMeta;
-          ctx.font = `600 8px ${pal.fontSans}`;
+          ctx.font = `${pal.weightMedium || 550} 8px ${pal.fontSans}`;
           ctx.textAlign = "left";
           ctx.textBaseline = "top";
           ctx.fillText(fitText(ctx, x.c.short, bw - 40), rx + 10, by);
           ctx.fillStyle = pal.textMuted;
-          ctx.font = `600 8px ${pal.fontMono}`;
+          ctx.font = `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`;
           ctx.textAlign = "right";
           ctx.fillText(`${fmtK(x.loc)}L`, rx + panelW - 10, by);
 
@@ -1856,7 +1865,7 @@
         const totDef = (stEnts[2] || 0) + (stEnts[3] || 0) + (stEnts[4] || 0) + (stEnts[5] || 0);
         const prfPct = Math.round((totPrf / Math.max(1, totPrf + totDef)) * 100);
         ctx.fillStyle = pal.textMuted;
-        ctx.font = `700 8px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`;
         ctx.textAlign = "left";
         ctx.textBaseline = "bottom";
         ctx.fillText(
@@ -1871,7 +1880,7 @@
     const pillLabel = pkgMode
       ? `RING GRANULARITY: TOP ${shownPkgCount} PACKAGES ⇄ ${totalAreaCount} AREAS`
       : `RING GRANULARITY: ${totalAreaCount} AREAS ⇄ TOP ${shownPkgCount} PACKAGES`;
-    ctx.font = `700 8.5px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
     const pillW = ctx.measureText(pillLabel).width + 16;
     const pillH = 16;
     const pillX = Math.round(cx - pillW * 0.5);

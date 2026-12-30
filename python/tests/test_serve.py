@@ -1319,3 +1319,101 @@ class TestVizzServe(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestServeFontsetEndpoints(unittest.TestCase):
+    def test_fontsets_api_css_etag_and_blob_allowlist(self) -> None:
+        import hashlib
+
+        from vizz import fonts
+
+        fake_woff2 = b"wOF2\x00\x01\x00\x00live-serve-public-blob"
+        sha = hashlib.sha256(fake_woff2).hexdigest()
+        public = fonts.load_builtin_fontset("public")
+
+        with tempfile.TemporaryDirectory(prefix="vizz-serve-fonts-") as tmp:
+            base = Path(tmp)
+            repo, _outside = _create_sample_repo(base)
+            cache_dir = base / "font-cache"
+            (cache_dir / "blobs").mkdir(parents=True)
+            (cache_dir / "manifests").mkdir(parents=True)
+            (cache_dir / "blobs" / f"{sha}.woff2").write_bytes(fake_woff2)
+            manifest = fonts.FontsetManifest(
+                fontset_id="public",
+                sources_digest=public.sources_digest(),
+                pulled_at="2026-12-30T00:00:00Z",
+                faces=(
+                    fonts.ResolvedFontFace(
+                        role="sans",
+                        weight="300 800",
+                        style="normal",
+                        unicode_range="U+0000-00FF",
+                        sha256=sha,
+                        size_bytes=len(fake_woff2),
+                        source_url="https://fonts.gstatic.com/s/publicsans/live.woff2",
+                    ),
+                ),
+            )
+            (cache_dir / "manifests" / "public.json").write_text(
+                json.dumps(manifest.to_dict()), encoding="utf-8"
+            )
+            # Also plant an unreferenced blob to verify manifest allowlist refuses it.
+            unreferenced = b"wOF2\x00\x01\x00\x00orphan-blob"
+            orphan_sha = hashlib.sha256(unreferenced).hexdigest()
+            (cache_dir / "blobs" / f"{orphan_sha}.woff2").write_bytes(unreferenced)
+
+            with serve.create_server(
+                repo, port=0, use_fdu=False, fontset="public", font_cache=cache_dir
+            ) as srv:
+                # HTML links /api/fonts/fontsets/public.css and sets data-app-font="public"
+                status, _hdrs, html_body = _http_request(srv.port, "/")
+                self.assertEqual(status, 200)
+                html_text = html_body.decode("utf-8")
+                self.assertIn('data-app-font="public"', html_text)
+                self.assertIn('id="vizz-fontset-css"', html_text)
+                self.assertIn("/api/fonts/fontsets/public.css?v=", html_text)
+
+                # GET /api/fonts/fontsets returns curated inventory with public cached
+                st_list, _h_list, list_body = _http_request(srv.port, "/api/fonts/fontsets")
+                self.assertEqual(st_list, 200)
+                list_json = json.loads(list_body.decode("utf-8"))
+                self.assertEqual(list_json["default"], "public")
+                self.assertEqual(list_json["active"], "public")
+                by_id = {item["id"]: item for item in list_json["fontsets"]}
+                self.assertEqual(by_id["public"]["status"], "cached")
+                self.assertEqual(by_id["system"]["status"], "system")
+
+                # GET /api/fonts/fontsets/public.css returns CSS + ETag, 304 on If-None-Match
+                st_css, h_css, css_body = _http_request(srv.port, "/api/fonts/fontsets/public.css")
+                self.assertEqual(st_css, 200)
+                etag = h_css.get("ETag")
+                self.assertIsNotNone(etag)
+                css_text = css_body.decode("utf-8")
+                self.assertIn(f"/api/fonts/blobs/{sha}.woff2", css_text)
+                self.assertIn("--font-serif:", css_text)
+                self.assertIn("--weight-medium: 550;", css_text)
+
+                st_304, _h_304, body_304 = _http_request(
+                    srv.port,
+                    "/api/fonts/fontsets/public.css",
+                    headers={"If-None-Match": str(etag)},
+                )
+                self.assertEqual(st_304, 304)
+                self.assertEqual(body_304, b"")
+
+                # GET /api/fonts/blobs/<sha>.woff2 returns verified bytes with immutable Cache-Control
+                st_blob, h_blob, blob_body = _http_request(
+                    srv.port, f"/api/fonts/blobs/{sha}.woff2"
+                )
+                self.assertEqual(st_blob, 200)
+                self.assertEqual(blob_body, fake_woff2)
+                self.assertIn("immutable", h_blob.get("Cache-Control") or "")
+                self.assertEqual(h_blob.get("X-Content-Type-Options"), "nosniff")
+
+                # Unreferenced blob and bad digests return 404
+                st_orphan, _ho, _bo = _http_request(
+                    srv.port, f"/api/fonts/blobs/{orphan_sha}.woff2"
+                )
+                self.assertEqual(st_orphan, 404)
+                st_bad, _hb, _bb = _http_request(srv.port, "/api/fonts/blobs/../secret.woff2")
+                self.assertEqual(st_bad, 404)
