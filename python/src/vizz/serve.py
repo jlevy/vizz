@@ -1,6 +1,6 @@
 """Local HTTP server for interactive vizz visualizations with on-demand file loading.
 
-Serves the 14-plate Deep Code & Lean Visualization Atlas (`mode="atlas"`) or the
+Serves the 14-plate Repository Visualization Atlas (`mode="atlas"`) or the
 6-plate Mathlib4 Code River Atlas (`mode="mathlib"`) directly over loopback HTTP
 using Python's standard library (`http.server.ThreadingHTTPServer`), loading full
 repository file contents on demand via `/api/file?path=<relpath>` instead of

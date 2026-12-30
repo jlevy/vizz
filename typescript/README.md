@@ -1,7 +1,7 @@
 # `vizz` Web and TypeScript Libraries (`typescript/`)
 
 Standalone, zero-runtime-dependency browser and Node.js modules for multi-scale Retina
-document rendering (**VizDoc**), Canvas2D visualization primitives, 19 full-scale
+document rendering (**VizDoc**), Canvas2D visualization primitives, 20 full-scale
 codebase and Lean 4 plates, and reusable application shell controllers, packaged as the
 dual CJS/ESM `@vizz/web-kit` workspace.
 
@@ -18,7 +18,7 @@ dual CJS/ESM `@vizz/web-kit` workspace.
 | `tooltip_dock.{js,mjs,d.ts,d.mts}` | Calm 2-slot stage docking and velocity-gated safe-triangle hover corridor |
 | `canvas_motion.{js,mjs,d.ts,d.mts}` | Token-driven Canvas2D cross-dissolve stage compositor respecting `prefers-reduced-motion` |
 | `styles/{tokens,layout,components}.css`, `atlas.css` | OKLCH UI and file-type design tokens, layout, components, motion curves, and concatenated CSS bundle |
-| `atlas_views_{a,b,c,d}.js`, `atlas_app.js` | 13-plate Deep Code and Lean Visualization Atlas renderers and shell |
+| `atlas_views_{a,b,c,d}.js`, `atlas_app.js` | 14-plate Repository Visualization Atlas renderers and shell |
 | `mathlib4_views_{a,b}.js`, `mathlib4_app.js` | 6-plate Mathlib4 Code River and Multi-Granularity Lean 4 plates and shell |
 
 Host integrations (such as the JavaScript-only `metabrowser` plugin) live in

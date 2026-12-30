@@ -186,18 +186,18 @@
 
   const DEFAULT_PLATE_DESCRIPTORS = Object.freeze(
     [
-      // 14 Deep Code & Lean Atlas plates (universal across repo profiles)
+      // 14 Repository Visualization Atlas plates (universal across repo profiles)
       {
         id: "code_river",
         num: "01",
         order: 1,
         surface: "atlas",
-        title: "Living CodeRiver — Repository Evolution & Composition Streamgraph",
+        title: "CodeRiver: Evolution and Composition Streamgraph",
         category: "temporal",
         maturity: "core",
         badge: "CodeRiver",
         description:
-          "Multi-axis repository evolution ThemeRiver across categories, subsystems, languages, and parsed entities with velocity bars, click-to-solo, and live timeline scrubbing.",
+          "Streamgraph of git history across categories, subsystems, languages, and parsed symbols with velocity bars, click-to-solo, and timeline scrubbing.",
         supportedProfiles: ["*"],
       },
       {
@@ -205,12 +205,12 @@
         num: "02",
         order: 2,
         surface: "atlas",
-        title: "Genome & Chromosome Synteny Browser",
+        title: "Genome and Chromosome Synteny Browser",
         category: "anatomy",
         maturity: "core",
-        badge: "100% active files",
+        badge: "All active files",
         description:
-          "Subsystem chromosome tracks packing all active files with symbol-DNA barcodes, coupling ridges, and synteny arcs.",
+          "Subsystem tracks containing every active file with line-ordered symbol barcodes, coupling sparklines, and synteny arcs.",
         supportedProfiles: ["*"],
       },
       {
@@ -218,12 +218,12 @@
         num: "03",
         order: 3,
         surface: "atlas",
-        title: "Whole-Repo Object-Mnemonic Contact Sheet & Pinboard Wall",
+        title: "Repository Contact Sheet and Pinboard Wall",
         category: "mnemonics",
         maturity: "core",
-        badge: "Retina mnemonics",
+        badge: "File previews",
         description:
-          "Distinct visual mnemonics for code outlines, Retina Markdown page thumbnails, and structured data schema ledgers.",
+          "Miniature visual representations for code outlines, Markdown page skeletons, and structured data schema ledgers.",
         supportedProfiles: ["*"],
       },
       {
@@ -231,12 +231,12 @@
         num: "04",
         order: 4,
         surface: "atlas",
-        title: "Logical System-Boundary & Abstraction-Layer Blueprint",
+        title: "System-Boundary and Abstraction-Layer Blueprint",
         category: "architecture",
         maturity: "core",
         badge: "System zones",
         description:
-          "Explicit architectural zones with interface port walls, internal cohesion metrics, and multi-granularity drill-down.",
+          "Architectural zones with interface port walls, internal cohesion percentages, and zone-to-module drill-down.",
         supportedProfiles: ["*"],
       },
       {
@@ -244,12 +244,12 @@
         num: "05",
         order: 5,
         surface: "atlas",
-        title: "Bow-Tie / Onion Core-Periphery Gravity Well",
+        title: "Bow-Tie Core-Periphery Topology",
         category: "topology",
         maturity: "core",
         badge: "Tarjan SCC",
         description:
-          "Topological decomposition into entry consumers, cyclic nucleus SCC, pure bedrock, and detached satellite halo.",
+          "Topological partition into entry consumers, cyclic nucleus SCC, pure bedrock, and zero-edge satellite halo.",
         supportedProfiles: ["*"],
       },
       {
@@ -257,12 +257,12 @@
         num: "06",
         order: 6,
         surface: "atlas",
-        title: "Geological Tectonics & Stratigraphic Cross-Section",
+        title: "Stratigraphic Cross-Section and Fault Lines",
         category: "topology",
         maturity: "experimental",
         badge: "Stratigraphy",
         description:
-          "Sedimentary abstraction strata with micro-stratified symbol bricks, hub magma conduits, and seismic fault lines.",
+          "Dependency depth strata with stratified symbol bricks, vertical hub conduits, and Lean sorry fault lines.",
         supportedProfiles: ["*"],
       },
       {
@@ -270,12 +270,12 @@
         num: "07",
         order: 7,
         surface: "atlas",
-        title: "PCB / VLSI Architectural Backplane & Bus Routing",
+        title: "PCB Backplane and Orthogonal Bus Routing",
         category: "architecture",
         maturity: "experimental",
-        badge: "Manhattan bus",
+        badge: "Orthogonal bus",
         description:
-          "Subsystem IC packages packed with copper heat cells wired across an orthogonal multi-lane signal bus.",
+          "Subsystem IC packages packed with coupling-heat cells wired across an orthogonal multi-lane signal bus.",
         supportedProfiles: ["*"],
       },
       {
@@ -283,12 +283,12 @@
         num: "08",
         order: 8,
         surface: "atlas",
-        title: "Hydrological Watershed & Transitive Impact River Basin",
+        title: "Dependency Watershed and Transitive Impact Basin",
         category: "topology",
         maturity: "core",
         badge: "Transitive impact",
         description:
-          "Strahler-ordered transitive reachability rivers proportional to downstream LOC mass and chokepoint dams.",
+          "Strahler-ordered transitive reachability rivers sized by downstream LOC mass with chokepoint markers.",
         supportedProfiles: ["*"],
       },
       {
@@ -296,12 +296,12 @@
         num: "09",
         order: 9,
         surface: "atlas",
-        title: "Tufte Small-Multiples Architectural X-Ray Atlas",
+        title: "Small-Multiples Subsystem X-Ray",
         category: "comparison",
         maturity: "core",
-        badge: "Zero occlusion",
+        badge: "Uniform scale",
         description:
-          "Uniform comparative subsystem X-Ray cards pairing symbol skylines, N×N coupling spark-matrices, and cross-filtering.",
+          "Uniform comparative subsystem cards pairing symbol skylines, N×N coupling matrices, and cross-filtering.",
         supportedProfiles: ["*"],
       },
       {
@@ -309,12 +309,12 @@
         num: "10",
         order: 10,
         surface: "atlas",
-        title: "Temporal Evolution Chronicle & Growth Streamgraph",
+        title: "Evolution Chronicle and Growth Streamgraph",
         category: "temporal",
         maturity: "core",
         badge: "Git timestamps",
         description:
-          "Spatial evolution playback driven by real git birth/modification timestamps paired with an interactive growth ThemeRiver.",
+          "Spatial growth playback driven by git creation and modification timestamps paired with a synchronized streamgraph.",
         supportedProfiles: ["*"],
       },
       {
@@ -322,12 +322,12 @@
         num: "11",
         order: 11,
         surface: "atlas",
-        title: "Size × Coupling × Churn Terrain with Category Glyphs",
+        title: "Size × Coupling × Churn Terrain",
         category: "metrics",
         maturity: "core",
-        badge: "4-axis terrain",
+        badge: "4-axis scatter",
         description:
-          "Logarithmic scatter landscape with 2D iso-density contours, insight quadrants, and distinct file-category glyphs.",
+          "Logarithmic scatter plot with 2D density contours, quadrant dividers, and file-category glyphs.",
         supportedProfiles: ["*"],
       },
       {
@@ -335,12 +335,12 @@
         num: "12",
         order: 12,
         surface: "atlas",
-        title: "Architectural Vertebral Spine & Category Ribs",
+        title: "Vertebral Spine and Category Ribs",
         category: "anatomy",
         maturity: "experimental",
         badge: "Power-law spine",
         description:
-          "Central vertebral backbone of load-bearing hubs flanked by outward category ribs and dependency tendons.",
+          "Central spine of high-centrality hub files flanked by horizontal category ribs and dependency edges.",
         supportedProfiles: ["*"],
       },
       {
@@ -348,12 +348,12 @@
         num: "13",
         order: 13,
         surface: "atlas",
-        title: "Radial 4-Axis Hive Plot & Cross-Boundary Loom",
+        title: "Radial 4-Axis Hive Plot",
         category: "topology",
         maturity: "experimental",
-        badge: "Zero jitter",
+        badge: "Deterministic",
         description:
-          "Deterministic 4-axis radial hive plot weaving inter-zone loom ribbons by file size or topological depth.",
+          "Deterministic 4-axis radial hive plot connecting adjacent zones by file size or topological depth.",
         supportedProfiles: ["*"],
       },
       {
@@ -361,12 +361,12 @@
         num: "14",
         order: 14,
         surface: "atlas",
-        title: "iTOL Radial Tree-of-Code with 5 Concentric Trait Rings",
+        title: "Radial Tree-of-Code with 5 Trait Rings",
         category: "hierarchy",
         maturity: "experimental",
         badge: "5 trait rings",
         description:
-          "Radial hierarchy tree wrapped in 5 synchronized quantitative rings with on-demand hollow-core dependency chords.",
+          "Radial directory tree wrapped in five aligned quantitative rings with on-demand dependency chords.",
         supportedProfiles: ["*"],
       },
 
@@ -735,7 +735,7 @@
 
   /**
    * Populate an existing registry (or create a fresh one when omitted) with all 20 built-in
-   * plate metadata descriptors (14 Deep Code & Lean Atlas + 6 Mathlib4 plates).
+   * plate metadata descriptors (14 Repository Atlas + 6 Mathlib4 plates).
    * Supports both `registerDefaultDescriptors(registry, opts)` and single-argument
    * `registerDefaultDescriptors(opts)`.
    */

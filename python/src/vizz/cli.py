@@ -27,7 +27,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     p_atlas = sub.add_parser(
         "atlas",
-        help="Build the 13-plate Deep Code & Lean Visualization Atlas for any folder or repo.",
+        help="Build the 14-plate Repository Visualization Atlas for any folder or repository.",
     )
     p_atlas.add_argument(
         "path",
@@ -181,7 +181,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--mode",
         choices=("atlas", "mathlib"),
         default="atlas",
-        help="Visualization mode: 'atlas' (13-plate repo atlas, default) or 'mathlib' (6-plate Lean 4 atlas).",
+        help="Visualization mode: 'atlas' (14-plate repo atlas, default) or 'mathlib' (6-plate Lean 4 atlas).",
     )
     p_serve.add_argument(
         "--data-json",
