@@ -1293,6 +1293,288 @@
     return `full:${rawText.length}:${fnv1aHash(rawText)}`;
   }
 
+  const LANDMARK_PRI3_KINDS = new Set([
+    "class", "struct", "trait", "interface", "enum", "module", "mod",
+    "type", "theorem", "lemma", "inductive", "structure", "abbrev", "opaque",
+    "axiom", "h1", "h2", "heading1", "heading2", "section",
+  ]);
+  const LANDMARK_PRI2_KINDS = new Set([
+    "function", "def", "fn", "method", "macro", "instance", "constructor",
+    "syntax", "elab", "simproc", "h3", "heading3",
+  ]);
+  const LANDMARK_ALERT_KINDS = new Set(["sorry", "admit", "alert"]);
+
+  const SHORT_LANDMARK_KIND = Object.freeze({
+    class: "cls",
+    struct: "struct",
+    structure: "struct",
+    trait: "trait",
+    interface: "iface",
+    enum: "enum",
+    module: "mod",
+    mod: "mod",
+    type: "type",
+    abbrev: "type",
+    opaque: "type",
+    inductive: "ind",
+    theorem: "thm",
+    lemma: "lem",
+    axiom: "ax",
+    function: "fn",
+    def: "def",
+    fn: "fn",
+    method: "def",
+    macro: "mac",
+    instance: "inst",
+    h1: "H1",
+    h2: "H2",
+    h3: "H3",
+    h4: "H4",
+    sorry: "★",
+    admit: "★",
+    alert: "★",
+  });
+
+  function classifyLandmarkKind(rawKind, fallbackTint) {
+    const k = String(rawKind || "").trim().toLowerCase();
+    if (LANDMARK_ALERT_KINDS.has(k) || fallbackTint === TINT.ALERT) {
+      return { kind: k || "sorry", priority: 3, tint: TINT.ALERT };
+    }
+    if (LANDMARK_PRI3_KINDS.has(k)) {
+      return { kind: k, priority: 3, tint: TINT.TYPE };
+    }
+    if (LANDMARK_PRI2_KINDS.has(k)) {
+      return { kind: k, priority: 2, tint: TINT.FN };
+    }
+    if (fallbackTint === TINT.TYPE) {
+      return { kind: k || "type", priority: 3, tint: TINT.TYPE };
+    }
+    if (fallbackTint === TINT.FN) {
+      return { kind: k || "fn", priority: 2, tint: TINT.FN };
+    }
+    return { kind: k || "sym", priority: 1, tint: TINT.KEYWORD };
+  }
+
+  function formatLandmarkLabel(lm, includeKind) {
+    if (!lm) return "";
+    const name = String(lm.name || "").trim();
+    if (!includeKind) return name;
+    const rawKind = String(lm.kind || "").toLowerCase();
+    const tag = SHORT_LANDMARK_KIND[rawKind] || "";
+    if (!tag) return name;
+    const lowName = name.toLowerCase();
+    const lowTag = tag.toLowerCase();
+    if (
+      lowName === lowTag ||
+      lowName.startsWith(`${lowTag} `) ||
+      (rawKind && lowName.startsWith(`${rawKind} `))
+    ) {
+      return name;
+    }
+    return `${tag} ${name}`;
+  }
+
+  function extractCodeLandmarkMeta(trimmed, tint) {
+    const raw = String(trimmed || "").trim();
+    if (!raw) return null;
+    if (tint === TINT.ALERT) {
+      return {
+        kind: "sorry",
+        name: /\badmit\b/.test(raw) ? "admit" : "sorry",
+        priority: 3,
+        tint: TINT.ALERT,
+      };
+    }
+    if (/^\[+[^\]]+\]+/.test(raw)) {
+      const secName = raw.replace(/\s+#.*$/, "").trim();
+      return { kind: "section", name: secName, priority: 3, tint: TINT.TYPE };
+    }
+    let head = raw;
+    while (head.startsWith("@[")) {
+      let bDepth = 0;
+      let endIdx = -1;
+      for (let j = 1; j < head.length; j++) {
+        if (head[j] === "[") bDepth++;
+        else if (head[j] === "]") {
+          bDepth--;
+          if (bDepth === 0) {
+            endIdx = j;
+            break;
+          }
+        }
+      }
+      if (endIdx < 0) break;
+      head = head.slice(endIdx + 1).trimStart();
+    }
+    head = head.replace(
+      /^(?:(?:pub(?:\([^)]*\))?|export|default|declare|private|protected|public|noncomputable|unsafe|partial|scoped|local|meta|abstract|static|async)\s+)+/,
+      ""
+    );
+    const m = head.match(
+      /^(class|struct|structure|inductive|enum|trait|interface|type|abbrev|opaque|module|theorem|lemma|axiom|def|fn|function|method|macro|instance|syntax|elab|simproc)\b\s*([^\s(:{<=;,[`]+|`[^`]+`)?/
+    );
+    if (m) {
+      const kw = m[1].toLowerCase();
+      const symName = (m[2] || "").replace(/^`|`$/g, "").trim();
+      const cls = classifyLandmarkKind(kw, tint);
+      return {
+        kind: cls.kind,
+        name: symName || head.slice(0, 40).trim(),
+        priority: cls.priority,
+        tint: cls.tint,
+      };
+    }
+    const cls = classifyLandmarkKind("", tint);
+    return {
+      kind: cls.kind,
+      name: head.slice(0, 44).trim(),
+      priority: cls.priority,
+      tint: cls.tint,
+    };
+  }
+
+  function extractLandmarks(desc, blocks, totalLines) {
+    const maxLn = Math.max(1, totalLines || 1);
+    const explicitByLine = new Map();
+
+    function putExplicit(rawLine, rawName, kind, priority, tint) {
+      const name = String(rawName || "").trim();
+      const lnNum = Number(rawLine);
+      if (!name || !Number.isFinite(lnNum) || lnNum < 1) return;
+      const line = Math.max(1, Math.min(maxLn, Math.round(lnNum)));
+      const prev = explicitByLine.get(line);
+      if (!prev || priority > prev.priority) {
+        explicitByLine.set(line, { line, name, kind, priority, tint });
+      }
+    }
+
+    // Format 1: docDesc.symbols — dossier fdu symbol format [{ n, k, l }]
+    if (desc && Array.isArray(desc.symbols)) {
+      for (let i = 0; i < desc.symbols.length; i++) {
+        const s = desc.symbols[i];
+        if (!s || typeof s !== "object") continue;
+        const name = s.n != null ? s.n : s.name;
+        const rawKind = s.k != null ? s.k : s.kind;
+        const line = s.l != null ? s.l : s.line;
+        const cls = classifyLandmarkKind(rawKind);
+        putExplicit(line, name, cls.kind, cls.priority, cls.tint);
+      }
+    }
+
+    // Format 2: docDesc.syms — atlas format [[code, l0, l1, name]]
+    if (desc && Array.isArray(desc.syms)) {
+      const isDag = !!desc.isDag;
+      for (let i = 0; i < desc.syms.length; i++) {
+        const s = desc.syms[i];
+        if (!Array.isArray(s) || s.length < 4) continue;
+        const code = s[0];
+        const l0 = s[1];
+        const name = s[3];
+        if (code === 0) {
+          putExplicit(l0, name, "type", 3, TINT.TYPE);
+        } else if (code === 1) {
+          putExplicit(l0, name, "fn", 2, TINT.FN);
+        } else if (code === 4) {
+          putExplicit(l0, name, isDag ? "sorry" : "alert", 3, TINT.ALERT);
+        } else {
+          putExplicit(l0, name, "sym", 1, TINT.KEYWORD);
+        }
+      }
+    }
+
+    // Format 3: docDesc.headings — Markdown headings [{ level, text, line }]
+    if (desc && Array.isArray(desc.headings)) {
+      for (let i = 0; i < desc.headings.length; i++) {
+        const h = desc.headings[i];
+        if (!h || typeof h !== "object") continue;
+        const lvl = Math.max(1, Math.round(Number(h.level) || 1));
+        const pri = lvl <= 2 ? 3 : lvl === 3 ? 2 : 1;
+        const tint = lvl <= 2 ? TINT.TYPE : lvl === 3 ? TINT.FN : TINT.KEYWORD;
+        putExplicit(h.line, h.text, `h${lvl}`, pri, tint);
+      }
+    }
+
+    const hasExplicitNear = (ln) =>
+      explicitByLine.has(ln) || explicitByLine.has(ln - 1) || explicitByLine.has(ln + 1);
+
+    const mergedByLine = new Map(explicitByLine);
+
+    // Merge regex-detected landmarks from parsed blocks whenever no extracted symbol exists within ±1 line
+    if (Array.isArray(blocks)) {
+      for (let bi = 0; bi < blocks.length; bi++) {
+        const blk = blocks[bi];
+        if (!blk) continue;
+        if (blk.kind === "h1" || blk.kind === "h2" || blk.kind === "h3") {
+          const ln = Math.max(1, Math.min(maxLn, blk.l0));
+          const name = String(blk.text || "").trim();
+          if (name && !hasExplicitNear(ln) && !mergedByLine.has(ln)) {
+            const pri = blk.kind === "h3" ? 2 : 3;
+            const tint = blk.kind === "h3" ? TINT.FN : TINT.TYPE;
+            mergedByLine.set(ln, { line: ln, name, kind: blk.kind, priority: pri, tint });
+          }
+        } else if ((blk.kind === "code_run" || blk.kind === "data_run") && Array.isArray(blk.lines)) {
+          for (let li = 0; li < blk.lines.length; li++) {
+            const entry = blk.lines[li];
+            if (!entry || !entry[2] || !entry[3]) continue;
+            const ln = Math.max(1, Math.min(maxLn, blk.l0 + li));
+            if (hasExplicitNear(ln) || mergedByLine.has(ln)) continue;
+            const meta = extractCodeLandmarkMeta(entry[3], entry[1]);
+            if (meta && meta.name) {
+              mergedByLine.set(ln, {
+                line: ln,
+                name: meta.name,
+                kind: meta.kind,
+                priority: meta.priority,
+                tint: meta.tint,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    const landmarks = Array.from(mergedByLine.values());
+    landmarks.sort((a, b) => a.line - b.line || b.priority - a.priority);
+    return landmarks;
+  }
+
+  function findEnclosingLandmark(landmarks, line) {
+    if (!Array.isArray(landmarks) || landmarks.length === 0) return null;
+    const ln = Number(line);
+    if (!Number.isFinite(ln) || ln < landmarks[0].line) return null;
+    let lo = 0;
+    let hi = landmarks.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (landmarks[mid].line <= ln) lo = mid;
+      else hi = mid - 1;
+    }
+    return landmarks[lo];
+  }
+
+  function findLandmarkRange(landmarks, l0, l1) {
+    if (!Array.isArray(landmarks) || landmarks.length === 0 || l1 < l0) return [0, -1];
+    const n = landmarks.length;
+    if (l1 < landmarks[0].line || l0 > landmarks[n - 1].line) return [0, -1];
+    let lo = 0;
+    let hi = n - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (landmarks[mid].line < l0) lo = mid + 1;
+      else hi = mid;
+    }
+    const start = lo;
+    if (landmarks[start].line > l1) return [0, -1];
+    lo = start;
+    hi = n - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (landmarks[mid].line <= l1) lo = mid;
+      else hi = mid - 1;
+    }
+    return [start, lo];
+  }
+
   function buildDisplayList(docDesc, rawText, precomputedStamp) {
     const t0 = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
     const desc = docDesc || {};
@@ -1322,6 +1604,7 @@
       blocks.push({ kind: "spacer", l0: 1, l1: totalLines, weight: 0, baseH: 20 });
     }
 
+    const landmarks = extractLandmarks(desc, blocks, totalLines);
     const { prefix: lineIndex, totalBaseH } = buildLineIndex(blocks);
     const parseMs = (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()) - t0;
 
@@ -1346,6 +1629,7 @@
         stats: parsed.stats,
       },
       blocks,
+      landmarks,
       lineIndex,
 
       // O(log B) mapping: 1-based source line -> virtual Y pixel at given zoom
@@ -1353,6 +1637,7 @@
         const z = typeof zoom === "number" && zoom > 0 ? zoom : 1;
         const n = blocks.length;
         if (n === 0) return 0;
+        if (line > totalLines) return totalBaseH * z;
         const ln = Math.max(1, Math.min(totalLines, line));
         let lo = 0;
         let hi = n - 1;
@@ -1992,6 +2277,106 @@
     return String(name || "").replace(/\.(rs|lean|py|ts|tsx|js|jsx|md|json|jsonl|toml|yaml|yml|txt|sh)$/i, "");
   }
 
+  function drawFitStripLandmarks(ctx, dl, T, trackX, trackW, trackY0, trackY1, bgCol) {
+    const landmarks = dl && dl.landmarks;
+    if (!Array.isArray(landmarks) || landmarks.length === 0) return;
+    const trackH = Math.max(1, trackY1 - trackY0);
+    const totalLines = Math.max(1, dl.totalLines);
+    const minGap = 14;
+    const pillH = 11.5;
+    const halfPill = pillH * 0.5;
+
+    const placed = [];
+    const canPlace = (y) => {
+      for (let i = 0; i < placed.length; i++) {
+        if (Math.abs(placed[i].y - y) < minGap) return false;
+      }
+      return true;
+    };
+
+    const tryAdd = (lm) => {
+      const rawY = trackY0 + ((lm.line - 1) / totalLines) * trackH;
+      const y = Math.max(trackY0 + halfPill + 0.5, Math.min(trackY1 - halfPill - 0.5, rawY));
+      if (!canPlace(y)) return;
+      placed.push({ lm, rawY, y });
+    };
+
+    // First pass: priority >= 3 landmarks (alerts first, then classes / types / H1 / H2 by line)
+    for (let i = 0; i < landmarks.length; i++) {
+      if (landmarks[i].tint === TINT.ALERT) tryAdd(landmarks[i]);
+    }
+    for (let i = 0; i < landmarks.length; i++) {
+      if (landmarks[i].priority >= 3 && landmarks[i].tint !== TINT.ALERT) tryAdd(landmarks[i]);
+    }
+    // Second pass: priority === 2 landmarks (functions / defs / methods / H3) filling remaining >= 14px gaps
+    for (let i = 0; i < landmarks.length; i++) {
+      if (landmarks[i].priority === 2) tryAdd(landmarks[i]);
+    }
+    // Fallback for files with only priority === 1 symbols
+    if (placed.length < 3) {
+      for (let i = 0; i < landmarks.length; i++) {
+        if (landmarks[i].priority === 1) tryAdd(landmarks[i]);
+      }
+    }
+    if (placed.length === 0) return;
+
+    placed.sort((a, b) => a.y - b.y);
+
+    const fontPx = 8.5;
+    const font = `${T.weightBold} ${fontPx}px ${T.fontSans}`;
+    const chW = fontPx * (sharedMetrics.ratios.sans || 0.49) * 1.16;
+    const pillX = trackX + 4.5;
+    const maxPillW = Math.max(24, trackW - 6.5);
+    const lmBatch = createDrawBatch();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(trackX - 1, trackY0, trackW + 2, trackH);
+    ctx.clip();
+
+    for (let i = 0; i < placed.length; i++) {
+      const { lm, rawY, y } = placed[i];
+      const tint = lm.tint === TINT.ALERT ? T.statusError : (T.tintColors[lm.tint] || T.accent);
+
+      // Crisp full-width subtle hairline
+      ctx.fillStyle = hexAlpha(tint, T.isDark ? 0.24 : 0.16);
+      ctx.fillRect(trackX, rawY, trackW, 0.75);
+
+      // 3px left kind bar
+      ctx.fillStyle = tint;
+      ctx.fillRect(trackX, y - halfPill, 3, pillH);
+
+      // Compact translucent pill
+      const fullLabel = formatLandmarkLabel(lm, true);
+      let clipped = sharedMetrics.clipMicro(fullLabel, maxPillW - 8, fontPx, "sans");
+      if (clipped.length < fullLabel.length && clipped.length > 2) {
+        clipped = `${clipped.slice(0, clipped.length - 1)}…`;
+      }
+      const pillW = Math.min(maxPillW, Math.max(22, Math.ceil(clipped.length * chW + 8)));
+      const pillY = y - halfPill;
+
+      ctx.fillStyle = hexAlpha(bgCol, T.isDark ? 0.88 : 0.90);
+      ctx.fillRect(pillX, pillY, pillW, pillH);
+      ctx.strokeStyle = hexAlpha(tint, 0.38);
+      ctx.lineWidth = 0.6;
+      ctx.strokeRect(pillX + 0.3, pillY + 0.3, pillW - 0.6, pillH - 0.6);
+
+      lmBatch.push(
+        font,
+        lm.tint === TINT.ALERT ? T.statusError : T.text,
+        1,
+        "middle",
+        "left",
+        clipped,
+        pillX + 4,
+        y
+      );
+    }
+
+    lmBatch.flush(ctx);
+    ctx.restore();
+  }
+
   function drawFitStripDocument(ctx, dl, T, lod, opts) {
     const cssW = opts.cssW;
     const cssH = opts.cssH;
@@ -2325,6 +2710,16 @@
     batch.flush(ctx);
     ctx.restore();
 
+    if (
+      opts.showLandmarks !== false &&
+      cssW >= 150 &&
+      cssH >= 240 &&
+      Array.isArray(dl.landmarks) &&
+      dl.landmarks.length > 0
+    ) {
+      drawFitStripLandmarks(ctx, dl, T, ix, iw, bodyY0, bodyY1, T.surface);
+    }
+
     // Footer metadata line
     ctx.strokeStyle = T.isDark ? "rgba(148,163,184,0.18)" : "rgba(15,23,42,0.10)";
     ctx.lineWidth = 0.6;
@@ -2511,11 +2906,34 @@
       }
     }
 
+    // Prominent extracted symbol landmarks for wide/tall Fit overview rails (keeps small hover cards uncluttered)
+    const drawProminentLandmarks =
+      opts.showLandmarks !== false &&
+      cssW >= 150 &&
+      cssH >= 240 &&
+      Array.isArray(dl.landmarks) &&
+      dl.landmarks.length > 0;
+
     // Optional symbol spine ticks & anti-overlapped right-margin landmarks
     const syms = opts.syms;
     const kindColors = opts.kindColors;
     const isDag = !!opts.isDag;
-    if (Array.isArray(syms) && syms.length > 0) {
+    if (drawProminentLandmarks) {
+      if (Array.isArray(syms) && syms.length > 0) {
+        const maxL = Math.max(totalLines, syms[syms.length - 1][2] || 1, 1);
+        for (let si = 0; si < syms.length; si++) {
+          const [code, sl0, sl1] = syms[si];
+          const sy = trackY0 + ((sl0 - 1) / maxL) * trackH;
+          const sh = Math.max(2.0, ((Math.max(1, sl1 - sl0 + 1)) / maxL) * trackH);
+          const isPrimary = code === 0 || (isDag && (code === 3 || code === 4 || code === 5));
+          ctx.fillStyle = (kindColors && kindColors[code]) || gCol;
+          ctx.globalAlpha = code === 4 && isDag ? 0.95 : isPrimary ? 0.72 : 0.35;
+          ctx.fillRect(codeX - 2, sy, isPrimary ? 2.4 : 1.4, Math.min(sh, trackY1 - sy));
+        }
+        ctx.globalAlpha = 1;
+      }
+      drawFitStripLandmarks(ctx, dl, T, codeX - 1, fullCodeW + 1, trackY0, trackY1, bgCol);
+    } else if (Array.isArray(syms) && syms.length > 0) {
       const maxL = Math.max(totalLines, syms[syms.length - 1][2] || 1, 1);
       const codeW = Math.min(54, Math.max(36, Math.round(pw * 0.42)));
       const annoX = codeX + codeW + 3.5;
@@ -2694,6 +3112,7 @@
     const visualOptsSig = fnv1aHash(
       [
         o.isMinimap ? "1" : "0",
+        o.showLandmarks === false ? "0" : "1",
         o.isSorry ? "1" : "0",
         o.isCycle ? "1" : "0",
         o.isDag ? "1" : "0",
@@ -2802,7 +3221,8 @@
 
     // Archival page background
     const isDoc = displayList.kind === "doc";
-    ctx.fillStyle = isDoc ? (T.isDark ? "#1c222d" : "#fcfdff") : (T.isDark ? "#171a22" : "#ffffff");
+    const tileBg = isDoc ? (T.isDark ? "#1c222d" : "#fcfdff") : (T.isDark ? "#171a22" : "#ffffff");
+    ctx.fillStyle = tileBg;
     ctx.fillRect(0, 0, wCss, hCss);
 
     const accent = o.accentColor || T.accent;
@@ -2812,6 +3232,7 @@
     const blocks = displayList.blocks;
     const lineIndex = displayList.lineIndex;
     const batch = createDrawBatch();
+    const landmarkOverlays = [];
 
     const padX = isDoc ? 10 : 6;
     const gutterW = isDoc ? 0 : Math.max(18, Math.min(34, Math.round(28 * Math.max(0.65, zoom * 1.35))));
@@ -3137,12 +3558,14 @@
         const lines = blk.lines || [];
         const nL = Math.max(1, lines.length || (blk.l1 - blk.l0 + 1));
         const lineH = Math.max(1.4, bh / nL);
+        const landPx = Math.max(8, Math.min(10.5, codePx * 1.65));
+        const landPillH = Math.ceil(landPx + 4);
 
         // Periodic line number marker in left gutter at block boundary
         if (bh >= 5 && gutterW >= 16) {
           const gPx = Math.max(4.5, Math.min(8.5, codePx * 0.92));
           batch.push(
-            `${T.weightMonoBold || 580} ${gPx.toFixed(1)}px ${T.fontMono}`,
+            `${T.weightMonoBold} ${gPx.toFixed(1)}px ${T.fontMono}`,
             T.textMuted,
             0.75,
             "top",
@@ -3153,11 +3576,36 @@
           );
         }
 
-        const font = `${T.weightMonoNormal || 400} ${codePx.toFixed(1)}px ${T.fontMono}`;
-        const boldFont = `${T.weightMonoBold || 580} ${codePx.toFixed(1)}px ${T.fontMono}`;
+        // Binary-search extracted landmarks intersecting [blk.l0, blk.l1]
+        const [lmStart, lmEnd] = findLandmarkRange(displayList.landmarks, blk.l0, blk.l1);
+        let lmByLine = null;
+        if (lmStart <= lmEnd) {
+          lmByLine = new Map();
+          for (let lmi = lmStart; lmi <= lmEnd; lmi++) {
+            const lm = displayList.landmarks[lmi];
+            lmByLine.set(lm.line, lm);
+            const lmOff = lm.line - blk.l0;
+            const ly = by + (lmOff + 0.5) * lineH;
+            if (ly >= -landPillH && ly <= hCss + landPillH) {
+              const lmTint = lm.tint === TINT.ALERT ? T.statusError : (T.tintColors[lm.tint] || accent);
+              const bandH = Math.max(lineH, 3);
+              ctx.fillStyle = hexAlpha(lmTint, T.isDark ? 0.16 : 0.09);
+              ctx.fillRect(ix - 2, ly - bandH * 0.5, iw + 2, bandH);
+              ctx.fillStyle = hexAlpha(lmTint, T.isDark ? 0.28 : 0.20);
+              ctx.fillRect(ix - 2, ly - bandH * 0.5, iw + 2, 0.75);
+              ctx.fillStyle = lmTint;
+              ctx.fillRect(ix - 2, ly - bandH * 0.5, 3, bandH);
+              landmarkOverlays.push({ lm, ly, tint: lmTint, landPx, landPillH });
+            }
+          }
+        }
+
+        const font = `${T.weightMonoNormal} ${codePx.toFixed(1)}px ${T.fontMono}`;
+        const boldFont = `${T.weightMonoBold} ${codePx.toFixed(1)}px ${T.fontMono}`;
 
         if (lines.length > 0) {
           for (let li = 0; li < lines.length; li++) {
+            if (lmByLine && lmByLine.has(blk.l0 + li)) continue;
             const ly = by + (li + 0.5) * lineH;
             if (ly < -4 || ly > hCss + 4) continue;
             const entry = lines[li];
@@ -3247,6 +3695,77 @@
     }
 
     batch.flush(ctx);
+
+    // Draw prominent symbol pills AFTER micro-code text so backdrops stay crisp and collision-free
+    if (landmarkOverlays.length > 0) {
+      const placed = [];
+      const canPlace = (py, pH) => {
+        const minGap = pH + 1.5;
+        for (let i = 0; i < placed.length; i++) {
+          if (Math.abs(placed[i].pillY - py) < minGap) return false;
+        }
+        return true;
+      };
+      const tryPlace = (ov) => {
+        const pillY = Math.max(1, Math.min(hCss - ov.landPillH - 1, ov.ly - ov.landPillH * 0.5));
+        if (!canPlace(pillY, ov.landPillH)) return;
+        placed.push({ ...ov, pillY });
+      };
+
+      for (let i = 0; i < landmarkOverlays.length; i++) {
+        if (landmarkOverlays[i].lm.tint === TINT.ALERT) tryPlace(landmarkOverlays[i]);
+      }
+      for (let i = 0; i < landmarkOverlays.length; i++) {
+        if (landmarkOverlays[i].lm.priority >= 3 && landmarkOverlays[i].lm.tint !== TINT.ALERT) {
+          tryPlace(landmarkOverlays[i]);
+        }
+      }
+      for (let i = 0; i < landmarkOverlays.length; i++) {
+        if (landmarkOverlays[i].lm.priority === 2) tryPlace(landmarkOverlays[i]);
+      }
+      for (let i = 0; i < landmarkOverlays.length; i++) {
+        if (landmarkOverlays[i].lm.priority <= 1) tryPlace(landmarkOverlays[i]);
+      }
+
+      placed.sort((a, b) => a.pillY - b.pillY);
+
+      const pillX = ix + 3;
+      const maxPillW = Math.max(24, iw - 5);
+      const lmBatch = createDrawBatch();
+
+      for (let i = 0; i < placed.length; i++) {
+        const { lm, tint, pillY, landPx, landPillH } = placed[i];
+        const lmFont = `${T.weightMonoBold} ${landPx.toFixed(1)}px ${T.fontMono}`;
+        const chW = landPx * (sharedMetrics.ratios.mono || 0.60) * 1.06;
+        const fullLabel = formatLandmarkLabel(lm, true);
+        let clipped = sharedMetrics.clipMicro(fullLabel, maxPillW - 10, landPx, "mono");
+        if (clipped.length < fullLabel.length && clipped.length > 2) {
+          clipped = `${clipped.slice(0, clipped.length - 1)}…`;
+        }
+        const pillW = Math.min(maxPillW, Math.max(26, Math.ceil(clipped.length * chW + 10)));
+
+        ctx.fillStyle = hexAlpha(tileBg, T.isDark ? 0.88 : 0.90);
+        ctx.fillRect(pillX, pillY, pillW, landPillH);
+        ctx.strokeStyle = hexAlpha(tint, 0.35);
+        ctx.lineWidth = 0.6;
+        ctx.strokeRect(pillX + 0.3, pillY + 0.3, pillW - 0.6, landPillH - 0.6);
+        ctx.fillStyle = tint;
+        ctx.fillRect(pillX, pillY, 2, landPillH);
+
+        lmBatch.push(
+          lmFont,
+          lm.tint === TINT.ALERT ? T.statusError : (lm.priority >= 3 ? T.inkStrong : T.text),
+          1,
+          "middle",
+          "left",
+          clipped,
+          pillX + 5,
+          pillY + landPillH * 0.5
+        );
+      }
+      lmBatch.flush(ctx);
+    }
+
     const rasterMs = (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()) - t0;
     return { surface, bytes: tw * th * 4, rasterMs, wCss, hCss };
   }
@@ -3345,10 +3864,15 @@
     let theme = resolveTheme(o.theme);
     let lodPolicy = o.lodPolicy || createLodPolicy("retina");
     let accentColor = o.accentColor || theme.accent;
-    let zoom = Math.max(0.15, Math.min(0.85, o.initialZoom || 0.34));
+    let zoom = Math.max(0.15, Math.min(0.85, o.initialZoom || 0.20));
+    let fitMode = !!o.initialFitMode;
+    let fitGeom = null;
+    let docVisualOpts = {};
     let lineWindow = { topLine: 1, bottomLine: 40, totalLines: 1 };
     let hoverLine = null;
     let userScrollingUntil = 0;
+    let programmaticScrollTop = null;
+    let programmaticScrollAt = 0;
     let dragging = false;
     let prefetchRaf = null;
     let disposed = false;
@@ -3373,8 +3897,9 @@
     const ctx = canvas.getContext("2d");
 
     function getVirtualHeight() {
+      const viewH = Math.max(160, scroller.clientHeight || 560);
       if (!displayList) return 240;
-      const viewH = Math.max(200, scroller.clientHeight || 560);
+      if (fitMode) return viewH;
       return Math.max(viewH, Math.ceil(displayList.totalBaseH * zoom));
     }
 
@@ -3387,23 +3912,134 @@
       const vh = getVirtualHeight();
       spacerHeightPx = Math.min(MAX_SPACER_PX, vh);
       spacer.style.height = `${spacerHeightPx}px`;
+      if (scroller.style) {
+        scroller.style.overflowY = fitMode ? "hidden" : "";
+      }
     }
 
     function getViewScrollY() {
+      if (fitMode) return 0;
       return scroller.scrollTop * getScrollScale();
     }
 
     function setViewScrollY(virtualY) {
+      if (fitMode) {
+        scroller.scrollTop = 0;
+        return;
+      }
       const scale = getScrollScale();
       const maxS = Math.max(0, spacerHeightPx - (scroller.clientHeight || 0));
-      scroller.scrollTop = Math.max(0, Math.min(maxS, virtualY / scale));
+      const nextTop = Math.max(0, Math.min(maxS, virtualY / scale));
+      if (Math.abs(scroller.scrollTop - nextTop) < 0.25) return;
+      programmaticScrollTop = nextTop;
+      programmaticScrollAt = Date.now();
+      scroller.scrollTop = nextTop;
+    }
+
+    function syncScrollToLineWindow() {
+      if (!displayList || fitMode) return;
+      const docH = displayList.totalBaseH * zoom;
+      const viewH = Math.max(160, scroller.clientHeight || 500);
+      if (docH > viewH) {
+        const rawY0 = displayList.lineToY(lineWindow.topLine, zoom);
+        const rawY1 = displayList.lineToY(lineWindow.bottomLine, zoom);
+        const vh = Math.max(12, Math.min(viewH, rawY1 - rawY0));
+        const maxDocScroll = Math.max(1, docH - vh);
+        const frac = Math.max(0, Math.min(1, rawY0 / maxDocScroll));
+        setViewScrollY(frac * (docH - viewH));
+      } else {
+        setViewScrollY(0);
+      }
+    }
+
+    function cancelPrefetch() {
+      if (prefetchRaf != null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(prefetchRaf);
+      }
+      prefetchRaf = null;
+      dragging = false;
+    }
+
+    function localYToLine(localY, rectH) {
+      if (!displayList) return 1;
+      const total = Math.max(1, displayList.totalLines);
+      if (fitMode) {
+        const cTop = fitGeom ? fitGeom.contentTop : 0;
+        const cBot = fitGeom ? fitGeom.contentBottom : Math.max(1, rectH);
+        const trackH = Math.max(1, cBot - cTop);
+        const frac = Math.max(0, Math.min(1, (localY - cTop) / trackH));
+        return Math.max(1, Math.min(total, 1 + frac * Math.max(0, total - 1)));
+      }
+      return Math.max(1, Math.min(total, displayList.yToLine(getViewScrollY() + localY, zoom)));
     }
 
     function composite(allowPrefetch) {
       if (disposed || !displayList || !ctx) return;
-      const viewW = Math.max(120, Math.floor(scroller.clientWidth || 256));
+      const viewW = Math.max(120, Math.floor(scroller.clientWidth || 212));
       const viewH = Math.max(160, Math.floor(scroller.clientHeight || 560));
       const dpr = resolveDevicePixelRatio(lodPolicy && lodPolicy.dpr);
+      const t0 = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+
+      if (fitMode) {
+        const fitOpts = {
+          width: viewW,
+          height: viewH,
+          dpr,
+          accentColor,
+          registry,
+          surfaceFactory: o.surfaceFactory,
+          isMinimap: true,
+          showLandmarks: true,
+          ftTag: docVisualOpts.ftTag != null ? docVisualOpts.ftTag : o.ftTag,
+          symCount: docVisualOpts.symCount != null ? docVisualOpts.symCount : o.symCount,
+          isDag: docVisualOpts.isDag != null ? docVisualOpts.isDag : o.isDag,
+          isSorry: docVisualOpts.isSorry != null ? docVisualOpts.isSorry : o.isSorry,
+          isCycle: docVisualOpts.isCycle != null ? docVisualOpts.isCycle : o.isCycle,
+          couplingDeg: docVisualOpts.couplingDeg != null ? docVisualOpts.couplingDeg : o.couplingDeg,
+          kindCounts: docVisualOpts.kindCounts != null ? docVisualOpts.kindCounts : o.kindCounts,
+          kindColors: docVisualOpts.kindColors != null ? docVisualOpts.kindColors : o.kindColors,
+          syms: docVisualOpts.syms != null ? docVisualOpts.syms : o.syms,
+        };
+        const geom = renderFitStrip(canvas, displayList, theme, lodPolicy, fitOpts);
+        fitGeom = geom
+          ? { contentTop: geom.contentTop, contentBottom: geom.contentBottom }
+          : { contentTop: 0, contentBottom: viewH };
+        lastVisibleTiles = 0;
+
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const cTop = fitGeom.contentTop;
+        const cBot = fitGeom.contentBottom;
+        const trackH = Math.max(20, cBot - cTop);
+        const total = Math.max(1, displayList.totalLines);
+
+        // Constant-height blue viewport frame strictly inside [contentTop, contentBottom]
+        if (lineWindow && lineWindow.totalLines > 0) {
+          const spanLines = Math.max(1, Math.min(total, (lineWindow.bottomLine - lineWindow.topLine) || 1));
+          const vpH = Math.max(12, Math.min(trackH, (spanLines / total) * trackH));
+          const maxTopLine = Math.max(1, total - spanLines + 1);
+          const frac = maxTopLine > 1 ? Math.max(0, Math.min(1, (lineWindow.topLine - 1) / (maxTopLine - 1))) : 0;
+          const vpTop = cTop + frac * Math.max(0, trackH - vpH);
+          ctx.fillStyle = hexAlpha(theme.accent, theme.isDark ? 0.20 : 0.14);
+          ctx.fillRect(5, vpTop, Math.max(8, viewW - 10), vpH);
+          ctx.strokeStyle = theme.accent;
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(5.5, vpTop + 0.5, Math.max(7, viewW - 11), Math.max(10, vpH - 1));
+        }
+
+        // Hover hairline mapped cleanly across [cTop, cBot]
+        if (hoverLine != null) {
+          const hFrac = total > 1 ? Math.max(0, Math.min(1, (hoverLine - 1) / (total - 1))) : 0;
+          const hy = cTop + hFrac * trackH;
+          if (hy >= cTop && hy <= cBot) {
+            ctx.fillStyle = hexAlpha(theme.text, 0.38);
+            ctx.fillRect(4, hy, Math.max(8, viewW - 8), 1);
+          }
+        }
+
+        lastCompositeMs = (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()) - t0;
+        return;
+      }
+
       const tw = Math.round(viewW * dpr);
       const th = Math.round(viewH * dpr);
       canvas.style.width = `${viewW}px`;
@@ -3413,7 +4049,6 @@
         canvas.height = th;
       }
 
-      const t0 = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.fillStyle = theme.isDark ? "#171a22" : "#fcfdff";
       ctx.fillRect(0, 0, viewW, viewH);
@@ -3442,12 +4077,17 @@
       }
       lastVisibleTiles = drawnTiles;
 
-      // Active Reader LineWindow viewport highlight frame
+      // Active Reader LineWindow constant-height blue viewport frame, strictly clamped inside strip
       if (lineWindow && lineWindow.totalLines > 0) {
-        const vy0 = displayList.lineToY(lineWindow.topLine, zoom) - scrollY;
-        const vy1 = displayList.lineToY(lineWindow.bottomLine, zoom) - scrollY;
-        const vh = Math.max(12, vy1 - vy0);
-        if (vy0 + vh >= 0 && vy0 <= viewH) {
+        const docH = displayList.totalBaseH * zoom;
+        const contentH = Math.min(viewH, docH);
+        const rawY0 = displayList.lineToY(lineWindow.topLine, zoom);
+        const rawY1 = displayList.lineToY(lineWindow.bottomLine, zoom);
+        const vh = Math.max(12, Math.min(contentH, rawY1 - rawY0));
+        const rawVy0 = rawY0 - scrollY;
+        const manualOffscreen = Date.now() <= userScrollingUntil && (rawVy0 + vh < 0 || rawVy0 > viewH);
+        if (!manualOffscreen) {
+          const vy0 = Math.max(0, Math.min(Math.max(0, contentH - vh), rawVy0));
           ctx.fillStyle = hexAlpha(theme.accent, theme.isDark ? 0.18 : 0.14);
           ctx.fillRect(1, vy0, viewW - 2, vh);
           ctx.strokeStyle = theme.accent;
@@ -3472,7 +4112,7 @@
         if (prefetchRaf != null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(prefetchRaf);
         prefetchRaf = requestAnimationFrame(() => {
           prefetchRaf = null;
-          if (disposed || !displayList) return;
+          if (disposed || !displayList || fitMode) return;
           if (firstTile > 0) {
             tileCache.getTile(displayList, firstTile - 1, viewW, bucket, theme, lodPolicy, { dpr, accentColor });
           }
@@ -3487,12 +4127,21 @@
       if (!displayList) return;
       const r = scroller.getBoundingClientRect();
       const localY = Math.max(0, Math.min(r.height, clientY - r.top));
-      const virtualY = getViewScrollY() + localY;
-      const ln = Math.max(1, Math.min(displayList.totalLines, Math.round(displayList.yToLine(virtualY, zoom))));
+      const ln = Math.max(1, Math.min(displayList.totalLines, Math.round(localYToLine(localY, r.height))));
       if (typeof o.onJumpLine === "function") o.onJumpLine(ln);
     }
 
     const onScroll = () => {
+      if (fitMode) return;
+      if (
+        programmaticScrollTop !== null &&
+        Date.now() - programmaticScrollAt < 150 &&
+        Math.abs(scroller.scrollTop - programmaticScrollTop) <= 1.5
+      ) {
+        programmaticScrollTop = null;
+        return;
+      }
+      programmaticScrollTop = null;
       userScrollingUntil = Date.now() + 500;
       composite(true);
     };
@@ -3502,9 +4151,32 @@
       if (!displayList) return;
       const r = scroller.getBoundingClientRect();
       const localY = Math.max(0, Math.min(r.height, ev.clientY - r.top));
+      if (fitMode) {
+        if (ev.deltaY < 0) {
+          const anchorLine = localYToLine(localY, r.height);
+          fitMode = false;
+          zoom = 0.18;
+          syncSpacer();
+          setViewScrollY(displayList.lineToY(anchorLine, zoom) - localY);
+          composite(true);
+          if (typeof o.onFitModeChange === "function") o.onFitModeChange(false);
+          if (typeof o.onZoomChange === "function") o.onZoomChange(zoom);
+        }
+        return;
+      }
       const anchorLine = displayList.yToLine(getViewScrollY() + localY, zoom);
       const factor = ev.deltaY < 0 ? 1.18 : 1 / 1.18;
-      const nextZoom = Math.max(0.15, Math.min(0.85, zoom * factor));
+      const rawNext = zoom * factor;
+      if (ev.deltaY > 0 && rawNext < 0.15) {
+        fitMode = true;
+        cancelPrefetch();
+        scroller.scrollTop = 0;
+        syncSpacer();
+        composite(false);
+        if (typeof o.onFitModeChange === "function") o.onFitModeChange(true);
+        return;
+      }
+      const nextZoom = Math.max(0.15, Math.min(0.85, rawNext));
       if (Math.abs(nextZoom - zoom) < 0.002) return;
       zoom = nextZoom;
       syncSpacer();
@@ -3526,12 +4198,19 @@
         jumpFromClientY(ev.clientY);
       }
       if (localY >= 0 && localY <= r.height && ev.clientX >= r.left && ev.clientX <= r.right) {
-        const ln = Math.max(1, Math.min(displayList.totalLines, Math.round(displayList.yToLine(getViewScrollY() + localY, zoom))));
+        const ln = Math.max(1, Math.min(displayList.totalLines, Math.round(localYToLine(localY, r.height))));
         hoverTag.style.top = `${Math.max(4, Math.min(r.height - 20, localY - 9))}px`;
         if (!hoverTag.classList.contains("is-vis")) hoverTag.classList.add("is-vis");
         if (ln !== hoverLine) {
           hoverLine = ln;
-          hoverTag.textContent = `L${ln.toLocaleString()}`;
+          const enc = findEnclosingLandmark(displayList.landmarks, ln);
+          if (enc) {
+            const rawLbl = formatLandmarkLabel(enc, true);
+            const shortLbl = rawLbl.length > 22 ? `${rawLbl.slice(0, 21)}…` : rawLbl;
+            hoverTag.textContent = `L${ln.toLocaleString()} · ${shortLbl}`;
+          } else {
+            hoverTag.textContent = `L${ln.toLocaleString()}`;
+          }
           composite(false);
         }
       }
@@ -3561,12 +4240,19 @@
         if (disposed) return;
         const sameDoc = displayList && dl && displayList.docId === dl.docId && displayList.contentStamp === dl.contentStamp;
         displayList = dl || null;
-        if (docOpts && docOpts.accentColor) accentColor = docOpts.accentColor;
-        if (docOpts && docOpts.theme) theme = resolveTheme(docOpts.theme);
-        if (docOpts && docOpts.lodPolicy) lodPolicy = docOpts.lodPolicy;
+        if (!sameDoc) docVisualOpts = {};
+        if (docOpts) {
+          if (docOpts.accentColor) accentColor = docOpts.accentColor;
+          if (docOpts.theme) theme = resolveTheme(docOpts.theme);
+          if (docOpts.lodPolicy) lodPolicy = docOpts.lodPolicy;
+          for (const k of ["ftTag", "symCount", "isDag", "isSorry", "isCycle", "couplingDeg", "kindCounts", "kindColors", "syms"]) {
+            if (docOpts[k] !== undefined) docVisualOpts[k] = docOpts[k];
+          }
+        }
         if (!displayList) {
           this.cancelPending();
           hoverLine = null;
+          fitGeom = null;
           hoverTag.classList.remove("is-vis");
           lastVisibleTiles = 0;
           syncSpacer();
@@ -3578,25 +4264,59 @@
           return;
         }
         syncSpacer();
-        if (!sameDoc) scroller.scrollTop = 0;
-        composite(true);
+        if (!sameDoc || fitMode) scroller.scrollTop = 0;
+        composite(!fitMode);
+      },
+
+      setFitMode(nextFit) {
+        if (disposed) return;
+        const next = !!nextFit;
+        const changed = next !== fitMode;
+        fitMode = next;
+        if (fitMode) {
+          cancelPrefetch();
+          scroller.scrollTop = 0;
+        }
+        syncSpacer();
+        if (!fitMode && displayList) {
+          syncScrollToLineWindow();
+        }
+        composite(!fitMode);
+        if (changed && typeof o.onFitModeChange === "function") {
+          o.onFitModeChange(fitMode);
+        }
+      },
+
+      isFitMode() {
+        return fitMode;
       },
 
       setZoom(nextZoom, anchorLine) {
         if (disposed) return;
-        const clamped = Math.max(0.15, Math.min(0.85, nextZoom || 0.34));
+        const wasFit = fitMode;
+        const clamped = Math.max(0.15, Math.min(0.85, nextZoom || 0.20));
         const anchor =
           anchorLine != null
             ? anchorLine
             : displayList
-              ? displayList.yToLine(getViewScrollY() + (scroller.clientHeight || 400) * 0.35, zoom)
+              ? wasFit
+                ? lineWindow.topLine || 1
+                : displayList.yToLine(getViewScrollY() + (scroller.clientHeight || 400) * 0.35, zoom)
               : 1;
+        fitMode = false;
         zoom = clamped;
         syncSpacer();
         if (displayList) {
-          setViewScrollY(displayList.lineToY(anchor, zoom) - (scroller.clientHeight || 400) * 0.35);
+          if (anchorLine != null || !wasFit) {
+            setViewScrollY(displayList.lineToY(anchor, zoom) - (scroller.clientHeight || 400) * 0.35);
+          } else {
+            syncScrollToLineWindow();
+          }
         }
         composite(true);
+        if (wasFit && typeof o.onFitModeChange === "function") {
+          o.onFitModeChange(false);
+        }
       },
 
       getZoom() {
@@ -3606,27 +4326,21 @@
       setLodPolicy(policy) {
         if (disposed) return;
         lodPolicy = policy || createLodPolicy("retina");
-        composite(true);
+        composite(!fitMode);
       },
 
       setTheme(nextTheme, nextAccent) {
         if (disposed) return;
         theme = resolveTheme(nextTheme);
         if (nextAccent) accentColor = nextAccent;
-        composite(true);
+        composite(!fitMode);
       },
 
       setLineWindow(win) {
         if (disposed) return;
         lineWindow = win || lineWindow;
-        if (displayList && Date.now() > userScrollingUntil && !dragging) {
-          const vy0 = displayList.lineToY(lineWindow.topLine, zoom);
-          const vy1 = displayList.lineToY(lineWindow.bottomLine, zoom);
-          const viewH = scroller.clientHeight || 500;
-          const curY = getViewScrollY();
-          if (vy0 < curY + 12 || vy1 > curY + viewH - 12) {
-            setViewScrollY(vy0 - viewH * 0.25);
-          }
+        if (!fitMode && displayList && Date.now() > userScrollingUntil && !dragging) {
+          syncScrollToLineWindow();
         }
         composite(false);
       },
@@ -3634,11 +4348,15 @@
       resize() {
         if (disposed) return;
         syncSpacer();
-        composite(true);
+        if (!fitMode && displayList && Date.now() > userScrollingUntil && !dragging) {
+          syncScrollToLineWindow();
+        }
+        composite(!fitMode);
       },
 
       getTelemetry() {
         return {
+          fitMode,
           zoom,
           zoomBucket: quantizeZoomBucket(zoom),
           visibleTiles: lastVisibleTiles,
@@ -3649,11 +4367,7 @@
       },
 
       cancelPending() {
-        if (prefetchRaf != null && typeof cancelAnimationFrame === "function") {
-          cancelAnimationFrame(prefetchRaf);
-        }
-        prefetchRaf = null;
-        dragging = false;
+        cancelPrefetch();
       },
 
       dispose() {

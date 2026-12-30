@@ -198,7 +198,7 @@
 :is(
   .lens-toggle, .cmdk-trigger, .reading-step, .pkg-chip, .zoom-ctl-group button,
   .bay-back-btn, .doc-thumb-card, .docs-show-all-btn, .dossier-pill, .file-link,
-  .active-filter-chip button, .cmdk-item, .rail-zoom-group button
+  .active-filter-chip button, .cmdk-item, .rail-zoom-group button, .reader-fit-btn
 ) {
   appearance: none;
   cursor: pointer;
@@ -208,7 +208,7 @@
   .dossier-nav-link, .lens-toggle, .cmdk-trigger, .dossier-pill, .reading-step,
   .pkg-chip, .file-link, .strat-leg-item, .zoom-ctl-group button, .bay-back-btn,
   .lod-select, .doc-thumb-card, .docs-show-all-btn, .active-filter-chip button,
-  .cmdk-item, .rail-zoom-group button
+  .cmdk-item, .rail-zoom-group button, .reader-fit-btn
 ):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -220,7 +220,7 @@
   .meta-sep, .reading-step, .pkg-chip, .note-num, .stage-wall, .zoom-ctl-group,
   .bay-back-btn, .lod-select, .doc-thumb-card, .docs-show-all-btn, .dossier-pill,
   .active-filter-chip button, .cmdk-item, .reader-outline-btn, .reader-dep-btn,
-  .rail-zoom-group
+  .rail-zoom-group, .reader-fit-btn
 ) {
   -webkit-user-select: none;
   user-select: none;
@@ -945,12 +945,28 @@
   font-weight: var(--weight-medium);
 }
 
-/* Reader face guarantees, Review Banner, Ribbon Zoom & Nested List Polish */
+/* Reader face guarantees, consistent 228px unified minimap rail, Review Banner, Zoom & Nested List Polish */
 .reader-bg, .reader-card, .reader-head, .reader-body { border-radius: var(--radius-chrome); }
+.reader-body,
+.reader-body.is-ribbon {
+  grid-template-columns: 228px minmax(0, 1fr) 256px;
+}
+@media (max-width: 960px) {
+  .reader-body,
+  .reader-body.is-ribbon {
+    grid-template-columns: minmax(0, 1fr) 250px;
+  }
+}
+@media (max-width: 720px) {
+  .reader-body,
+  .reader-body.is-ribbon {
+    grid-template-columns: 1fr;
+  }
+}
 .reader-main .md-reader { font-family: var(--font-serif); font-variant-numeric: normal; }
 .reader-main .src-table { font-family: var(--font-mono); }
 .reader-side { overflow-x: hidden; }
-.reader-outline-btn, .reader-dep-btn { min-width: 0; overflow: hidden; }
+.reader-outline-btn, .reader-dep-btn { min-width: 0; flex-shrink: 0; overflow: hidden; }
 .reader-outline-btn > .ro-lbl, .reader-dep-btn > .ro-lbl { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reader-outline-btn > .ro-meta, .reader-dep-btn > .ro-meta { flex: 0 0 auto; white-space: nowrap; }
 
@@ -1004,6 +1020,39 @@
   margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-subtle);
 }
 
+.reader-fit-btn {
+  appearance: none;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-btn);
+  background: var(--surface);
+  color: var(--text-sec);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  height: 20px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+.reader-fit-btn:hover {
+  background: var(--hover-bg);
+  color: var(--text);
+}
+.reader-fit-btn:is(.is-active, [aria-pressed="true"]) {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  border-color: var(--accent-border);
+  color: var(--accent);
+  font-weight: var(--weight-bold);
+}
+
 .rail-zoom-group {
   display: inline-flex; align-items: stretch; flex-shrink: 0;
   border: 1px solid var(--border-strong); border-radius: var(--radius-btn);
@@ -1032,14 +1081,16 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 4px 6px;
-  flex-wrap: wrap;
+  gap: 4px;
+  flex-wrap: nowrap;
   min-width: 0;
 }
 .reader-minimap-bar .rail-zpct {
   min-width: 0;
+  margin-left: auto;
   white-space: nowrap;
   flex-shrink: 0;
+  font-size: 10px;
 }
 .reader-ribbon-host[hidden],
 .reader-minimap-wrap[hidden] {
@@ -5906,7 +5957,7 @@ body:has(.workbench-shell) .global-deck-bar:not(:has(> .global-deck-inner)) {
     .global-deck-bar, .deck-select, .playhead-btn, .commits-panel, .pulls-panel,
     .commit-row, .commit-diff-toggle, .commit-diff-file, .commit-diff-path,
     .pr-row, .pr-title, .band-zoom-group button, .band-expand-btn,
-    .reader-rail-toggle button, .reader-rail-toggle .seg-btn,
+    .reader-rail-toggle button, .reader-rail-toggle .seg-btn, .reader-fit-btn,
     .lod-drawer-toggle, .code-load-more-btn,
     .workbench-shell, .atlas-sidebar, .atlas-sidebar-backdrop, .sidebar-toggle-btn,
     .atlas-nav-cat, .atlas-nav-item, .atlas-vis-btn, .view-panel, .view-panel-head,

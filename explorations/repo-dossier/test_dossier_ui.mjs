@@ -168,7 +168,14 @@ function createMockElement(tag, id, doc) {
     set textContent(v) { text = String(v == null ? "" : v); },
     setAttribute(k, v) { attrs.set(k, String(v)); },
     getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
-    appendChild(child) { child.parentNode = el; children.push(child); return child; },
+    appendChild(child) {
+      child.parentNode = el;
+      children.push(child);
+      if (child && child.id && doc && doc._byId && !doc._byId.has(child.id)) {
+        doc._byId.set(child.id, child);
+      }
+      return child;
+    },
     contains(node) {
       if (node === el) return true;
       for (const c of children) if (c && typeof c.contains === "function" && c.contains(node)) return true;
@@ -244,7 +251,7 @@ function createFakeDom() {
     ["div", "plate-modal"],
     ["div", "cmdk-bg"], ["input", "cmdk-input"], ["div", "cmdk-stats"], ["div", "cmdk-results"],
     ["div", "reader-bg"], ["div", "reader-card"], ["div", "reader-head"], ["div", "lod-drawer"], ["div", "reader-body"],
-    ["div", "reader-minimap-bar"], ["div", "reader-rail-toggle"], ["span", "reader-ribbon-meta"], ["div", "reader-ribbon-host"],
+    ["div", "reader-minimap-bar"], ["span", "reader-ribbon-meta"], ["div", "reader-ribbon-host"],
     ["div", "reader-fitstrip-host"], ["canvas", "reader-fitstrip-canvas"], ["div", "reader-fitstrip-vp"],
     ["div", "reader-main"], ["aside", "reader-side"],
   ];
@@ -2601,7 +2608,7 @@ test("Layer 3 (Band 6): CodeRiver 4 axes, Recent Commits collapsible diffs, Open
   }
 });
 
-test("Layer 3 (Upgraded Reader & ⌘K): TileRibbon↔FitStrip toggle, 8-slider LOD/VRAM drawer, 500-line code pager, >200L md-section-cv, and ⌘K commits/PRs", async () => {
+test("Layer 3 (Upgraded Reader & ⌘K): unified Fit toggle, 8-slider LOD/VRAM drawer, incremental code pager, >200L md-section-cv, and ⌘K commits/PRs", async () => {
   const { doc, win } = createFakeDom();
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
@@ -2620,12 +2627,16 @@ test("Layer 3 (Upgraded Reader & ⌘K): TileRibbon↔FitStrip toggle, 8-slider L
     assert.equal(prHit[0].type, "pull");
     assert.equal(prHit[0].number, 41);
 
-    // >256 KiB source falls back cleanly to chunked WebKit-safe <pre>
-    const hugeStr = `${"const line = 1234567890;\n".repeat(12000)}`;
-    assert.ok(hugeStr.length > 262144);
+    // >2 MiB source and >8 KiB single-line minified bundles fall back cleanly to chunked WebKit-safe <pre>
+    const hugeStr = `${"const line = 12345678901234567890123456789012345678901234567890;\n".repeat(36000)}`;
+    assert.ok(hugeStr.length > 2 * 1024 * 1024);
     const hugeHtml = DossierApp.renderSourceHtml(hugeStr, 1, "javascript", { vizDoc: VizDoc });
     assert.ok(hugeHtml.includes("src-large-pre"));
-    assert.ok((hugeHtml.match(/class="src-chunk"/g) || []).length >= 4);
+    assert.ok((hugeHtml.match(/class="src-chunk"/g) || []).length >= 32);
+
+    const minifiedStr = `const bundle="${"a".repeat(9000)}";\n`;
+    const minifiedHtml = DossierApp.renderSourceHtml(minifiedStr, 1, "javascript", { vizDoc: VizDoc });
+    assert.ok(minifiedHtml.includes("src-large-pre"));
 
     const app = DossierApp.mount(dossier, {
       atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
@@ -2690,15 +2701,23 @@ test("Layer 3 (Upgraded Reader & ⌘K): TileRibbon↔FitStrip toggle, 8-slider L
     globalThis.document = doc;
     globalThis.window = win;
 
-    // TileRibbon ↔ FitStrip rail toggle
+    // Unified Minimap Fit toggle routes both modes through #reader-ribbon-host
     assert.equal(app.state.readerRailMode, "ribbon");
     assert.equal(doc.getElementById("reader-body").classList.contains("is-ribbon"), true);
+    const fitBtn = doc.getElementById("reader-fit-btn");
+    assert.ok(fitBtn, "expected #reader-fit-btn in #reader-minimap-bar");
+    assert.equal(fitBtn.getAttribute("aria-pressed"), "false");
+    assert.equal(doc.getElementById("reader-zoom-pct").textContent, "20%");
     app.setReaderRailMode("fit");
     assert.equal(app.state.readerRailMode, "fit");
-    assert.equal(doc.getElementById("reader-body").classList.contains("is-ribbon"), false);
-    assert.equal(doc.getElementById("reader-ribbon-host").hidden, true);
-    assert.equal(doc.getElementById("reader-fitstrip-host").hidden, false);
+    assert.equal(fitBtn.getAttribute("aria-pressed"), "true");
+    assert.equal(doc.getElementById("reader-zoom-pct").textContent, "Fit");
+    assert.equal(doc.getElementById("reader-ribbon-host").hidden, false);
+    assert.equal(doc.getElementById("reader-fitstrip-host").hidden, true);
     app.setReaderRailMode("ribbon");
+    assert.equal(app.state.readerRailMode, "ribbon");
+    assert.equal(fitBtn.getAttribute("aria-pressed"), "false");
+    assert.equal(doc.getElementById("reader-zoom-pct").textContent, "20%");
     assert.equal(doc.getElementById("reader-body").classList.contains("is-ribbon"), true);
 
     // Collapsible 8-slider LOD & VRAM Telemetry Drawer
@@ -3039,7 +3058,7 @@ test("Layer 4 (Band 6 jumpToCommit): handles commit SHA containing quotes/bracke
   }
 });
 
-test("Layer 4 (Reader, Theme aria-label, VRAM & Large-File Jump): SURFACE BUDGET header, theme aria-label sync, FitStrip hides zoom, large-file proportional scroll, and PR stats wrapper", async () => {
+test("Layer 4 (Reader, Theme aria-label, VRAM & Large-File Jump): SURFACE BUDGET header, theme aria-label sync, unified minimap zoom stays visible in Fit, large-file proportional scroll, and PR stats wrapper", async () => {
   const { doc, win } = createFakeDom();
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
@@ -3048,13 +3067,13 @@ test("Layer 4 (Reader, Theme aria-label, VRAM & Large-File Jump): SURFACE BUDGET
 
   try {
     const dossier = makeSyntheticDossierV3({ withGithubPulls: true, withLargeFiles: true });
-    // Add a >256 KiB file to verify proportional scroll without .md-sec-target
+    // Add a >2 MiB file to verify proportional scroll without .md-sec-target
     const rawMap = JSON.parse(zlib.gunzipSync(Buffer.from(dossier.fileContentsGzB64, "base64")).toString("utf-8"));
-    rawMap["typescript/src/huge_bundle.js"] = "const x = 12345678901234567890;\n".repeat(10000);
+    rawMap["typescript/src/huge_bundle.js"] = "const x = 123456789012345678901234567890123456789012345678901234567890;\n".repeat(32000);
     dossier.files.push({
       i: 99, path: "typescript/src/huge_bundle.js", name: "huge_bundle.js", dir: "typescript/src",
       packageId: "typescript", group: "typescript", zone: "web", role: "authored-source", category: "code",
-      family: "javascript", colorLight: "#b87408", colorDark: "#f0b443", loc: 10000, physicalLoc: 10000,
+      family: "javascript", colorLight: "#b87408", colorDark: "#f0b443", loc: 32000, physicalLoc: 32000,
       bytes: rawMap["typescript/src/huge_bundle.js"].length, symbolCount: 0, symbols: [],
       inCode: 0, outCode: 0, inAll: 0, outAll: 0, wsiCode: 0, wsoCode: 0, layerCode: 0, shellCode: "satellite",
       cycCode: 0, tangleIndex: 0, bornTs: 1766600000, modTs: 1766600000, commits: 1, exported: false,
@@ -3099,24 +3118,30 @@ test("Layer 4 (Reader, Theme aria-label, VRAM & Large-File Jump): SURFACE BUDGET
     assert.ok(drawerHtml.includes("Surface Budget"), `expected 'Surface Budget' with space in LOD drawer, got: ${drawerHtml}`);
     assert.equal(drawerHtml.includes("SurfaceBudget"), false);
 
-    // 4. Large >256 KiB file jumped proportionally without slapping .md-sec-target on <pre>
+    // 4. Large >2 MiB file jumped proportionally without slapping .md-sec-target on <pre>
     const mainEl = doc.getElementById("reader-main");
     assert.ok(mainEl.innerHTML.includes("src-large-pre"));
     assert.equal(mainEl.innerHTML.includes("md-sec-target"), false);
     assert.ok(mainEl.scrollTop > 0, `expected proportional scrollTop > 0 for line 5000, got ${mainEl.scrollTop}`);
 
-    // 5. FitStrip hides rail-zoom-group; TileRibbon reveals it
+    // 5. Unified minimap keeps .rail-zoom-group visible in Fit mode and syncs Fit readout & button state
     const minimapBar = doc.getElementById("reader-minimap-bar");
     const zoomGrp = minimapBar.children.find((ch) => ch.classList && ch.classList.contains("rail-zoom-group"));
+    const fitBtn = doc.getElementById("reader-fit-btn");
+    const zoomPct = doc.getElementById("reader-zoom-pct");
     assert.ok(zoomGrp, "expected .rail-zoom-group inside #reader-minimap-bar");
+    assert.ok(fitBtn, "expected #reader-fit-btn inside #reader-minimap-bar");
     assert.equal(zoomGrp.hidden, false);
+    assert.equal(zoomPct.textContent, "20%");
     app.setReaderRailMode("fitstrip");
     assert.equal(app.state.readerRailMode, "fit");
-    assert.equal(zoomGrp.hidden, true);
-    assert.equal(zoomGrp.style.display, "none");
+    assert.equal(zoomGrp.hidden, false);
+    assert.equal(fitBtn.getAttribute("aria-pressed"), "true");
+    assert.equal(zoomPct.textContent, "Fit");
     app.setReaderRailMode("ribbon");
     assert.equal(zoomGrp.hidden, false);
-    assert.equal(zoomGrp.style.display, "");
+    assert.equal(fitBtn.getAttribute("aria-pressed"), "false");
+    assert.equal(zoomPct.textContent, "20%");
 
     app.closeReader();
     app.dispose();
@@ -3364,4 +3389,235 @@ test("dossier_plate*.js Canvas2D typography contract: zero hardcoded numeric fon
     [],
     `Hardcoded numeric Canvas2D font weights found in dossier_plate*.js:\n${offenders.join("\n")}`
   );
+});
+
+test("vz-whj2 regression: 8,282-line Python syntax highlighting, >2MiB/minified fallback, constant-height viewport window across scroll appends, symbol forwarding & unified Fit toggle", async () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    // 1. Build an 8,282-line (~343 KiB) Python source file with decorators, docstrings, comments, strings, numbers, and keywords
+    const pyLines = [
+      '"""Module docstring for large Python worker."""',
+      "@dataclass",
+      "class ProcessRunner:",
+      '    """Execute worker tasks cleanly.',
+      "    Walks steps in order for every batch.",
+      '    Handles retries and telemetry."""',
+      "    @classmethod",
+      "    def create(cls, retries=123):  # inline comment",
+      "        assert retries > 0",
+      "        return cls('default', \"ready\")",
+    ];
+    while (pyLines.length < 8282) {
+      const idx = pyLines.length + 1;
+      if (idx % 40 === 0) {
+        pyLines.push(`def step_${idx}(self, count=${idx}):  # step ${idx}`);
+      } else {
+        pyLines.push(`    value_${idx} = "item_${idx}" if count is not None else ${idx}`);
+      }
+    }
+    const bigPyText = pyLines.join("\n") + "\n";
+    assert.ok(bigPyText.length > 300000 && bigPyText.length < 2 * 1024 * 1024, `expected ~343 KiB file, got ${bigPyText.length} bytes`);
+
+    // Direct renderSourceHtml check: opens in .src-table with line numbers and full token highlighting
+    const bigPyHtml = DossierApp.renderSourceHtml(bigPyText, 1, "py", { vizDoc: VizDoc });
+    assert.ok(bigPyHtml.includes('class="src-table"'), "8,282-line Python file must render in .src-table, not src-large-pre");
+    assert.equal(bigPyHtml.includes("src-large-pre"), false);
+    assert.ok(bigPyHtml.includes('<td class="src-ln">1</td>'));
+    assert.ok(bigPyHtml.includes('<span class="tok-title">@dataclass</span>'));
+    assert.ok(bigPyHtml.includes('<span class="tok-keyword">class</span> <span class="tok-title">ProcessRunner</span>'));
+    assert.ok(bigPyHtml.includes('<span class="tok-keyword">def</span> <span class="tok-title">create</span>'));
+    assert.ok(bigPyHtml.includes('<span class="tok-keyword">cls</span>'));
+    assert.ok(bigPyHtml.includes('<span class="tok-keyword">assert</span>'));
+    assert.ok(bigPyHtml.includes('<span class="tok-comment"># inline comment</span>'));
+    assert.ok(bigPyHtml.includes('<span class="tok-string">&quot;&quot;&quot;Module docstring for large Python worker.&quot;&quot;&quot;</span>'));
+    assert.ok(bigPyHtml.includes('<span class="tok-string">    Walks steps in order for every batch.</span>'), "middle line of multi-line Python docstring must stay tok-string (no tok-keyword on in/for)");
+    assert.ok(bigPyHtml.includes('<span class="tok-string">    Handles retries and telemetry.&quot;&quot;&quot;</span>'));
+    const dossierCssSrc = fs.readFileSync(path.join(__dirname, "dossier.css"), "utf-8");
+    assert.match(dossierCssSrc, /\.reader-outline-btn[^{]*\{[^}]*flex-shrink:\s*0/, ".reader-outline-btn must set flex-shrink: 0 so Symbol Outline rows never squish");
+    assert.ok(bigPyHtml.includes('<span class="tok-number">123</span>'));
+
+    // 2. >2 MiB file AND minified single line >8,192 chars both fall back to chunked <pre class="src-large-pre">
+    const over2Mib = `${"const payload = '0123456789abcdef0123456789abcdef0123456789abcdef';\n".repeat(33000)}`;
+    assert.ok(over2Mib.length > 2 * 1024 * 1024);
+    const over2MibHtml = DossierApp.renderSourceHtml(over2Mib, 1, "js", { vizDoc: VizDoc });
+    assert.ok(over2MibHtml.includes('class="src-large-pre"'));
+    assert.ok((over2MibHtml.match(/class="src-chunk"/g) || []).length >= 32);
+
+    const minifiedSingleLine = `var x="${"z".repeat(8200)}";`;
+    const minifiedHtml = DossierApp.renderSourceHtml(minifiedSingleLine, 1, "js", { vizDoc: VizDoc });
+    assert.ok(minifiedHtml.includes('class="src-large-pre"'));
+
+    // 3. Mounted Reader: verify symbol/heading forwarding, constant-height viewport window across 1,200->2,000->2,800 scroll appends, and unified Fit toggle
+    const dossier = makeSyntheticDossierV3({ withGithubPulls: false, withLargeFiles: true });
+    const rawMap = JSON.parse(zlib.gunzipSync(Buffer.from(dossier.fileContentsGzB64, "base64")).toString("utf-8"));
+    rawMap["python/src/core/worker_8k.py"] = bigPyText;
+    const workerSymbols = [
+      { n: "ProcessRunner", k: "class", l: 3, e: 80 },
+      { n: "create", k: "function", l: 7, e: 12 },
+      { n: "step_40", k: "function", l: 40, e: 79 },
+      { n: "step_2000", k: "function", l: 2000, e: 2039 },
+    ];
+    dossier.files.push({
+      i: 108, path: "python/src/core/worker_8k.py", name: "worker_8k.py", dir: "python/src/core",
+      packageId: "vizz", group: "python", zone: "core", role: "authored-source", category: "code",
+      family: "python", colorLight: "#0285d5", colorDark: "#5caef3", loc: 8282, physicalLoc: 8282,
+      bytes: bigPyText.length, symbolCount: workerSymbols.length, symbols: workerSymbols,
+      inCode: 2, outCode: 1, inAll: 2, outAll: 1, wsiCode: 2, wsoCode: 1, layerCode: 1, shellCode: "core",
+      cycCode: 0, tangleIndex: 0, bornTs: 1766600000, modTs: 1766603600, commits: 4, exported: true,
+      isWrapper: false, isMonolith: true, schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "Large Python worker.",
+    });
+    dossier.fileContentsGzB64 = zlib.gzipSync(Buffer.from(JSON.stringify(rawMap), "utf-8")).toString("base64");
+
+    // Spy wrapper around real VizDoc to inspect docDesc forwarding, setLineWindow spans, and isFitMode() transitions
+    const seenDocDescs = [];
+    const recordedWindows = [];
+    let mountedRibbon = null;
+    const spyVizDoc = Object.assign({}, VizDoc, {
+      createRegistry() {
+        const reg = VizDoc.createRegistry();
+        return Object.assign({}, reg, {
+          getDisplayList(desc, raw) {
+            seenDocDescs.push(desc);
+            return reg.getDisplayList(desc, raw);
+          },
+        });
+      },
+      buildDisplayList(desc, raw) {
+        seenDocDescs.push(desc);
+        return VizDoc.buildDisplayList(desc, raw);
+      },
+      mountTileRibbon(container, opts) {
+        const real = VizDoc.mountTileRibbon(container, opts);
+        mountedRibbon = Object.assign({}, real, {
+          setLineWindow(winArg) {
+            recordedWindows.push(winArg);
+            return real.setLineWindow(winArg);
+          },
+        });
+        return mountedRibbon;
+      },
+    });
+
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: spyVizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+
+    // Configure realistic laid-out .src-table tbody (fixed rowH = 18px, clientHeight = 684px -> exact 38.0 visible lines!)
+    const mainEl = doc.getElementById("reader-main");
+    const ROW_H = 18;
+    const BANNER_H = 120;
+    const VIEW_H = 684; // 684 / 18 === 38.0 visible lines
+    mainEl.clientHeight = VIEW_H;
+    const mockTbody = {
+      get offsetHeight() {
+        const n = (mainEl.innerHTML.match(/<tr data-line="/g) || []).length;
+        return n * ROW_H;
+      },
+      get children() {
+        const n = (mainEl.innerHTML.match(/<tr data-line="/g) || []).length;
+        return { length: n };
+      },
+      getBoundingClientRect() {
+        return { top: BANNER_H - (mainEl.scrollTop || 0), left: 0, width: 800, height: this.offsetHeight };
+      },
+    };
+    const origQuerySelector = mainEl.querySelector.bind(mainEl);
+    mainEl.querySelector = (sel) => (sel === ".src-table tbody" ? mockTbody : origQuerySelector(sel));
+
+    seenDocDescs.length = 0;
+    await app.openReader("python/src/core/worker_8k.py", 1);
+    assert.ok(mainEl.innerHTML.includes('class="src-table"'));
+    assert.ok(mainEl.innerHTML.includes('<span class="tok-keyword">def</span>'));
+    assert.ok(mainEl.innerHTML.includes('<span class="tok-title">ProcessRunner</span>'));
+    assert.equal((mainEl.innerHTML.match(/<tr data-line="/g) || []).length, 1200);
+
+    // Check docDesc forwarded extracted symbols to VizDoc (filter by reader id prefix to distinguish from mnemonic_wall thumbnails)
+    const workerDesc = seenDocDescs.find((d) => d && String(d.id || "").startsWith("dossier:") && d.path === "python/src/core/worker_8k.py");
+    assert.ok(workerDesc && Array.isArray(workerDesc.symbols) && workerDesc.symbols.length === 4, "makeDocDesc must forward symbols[] to VizDoc");
+
+    // Check unified toolbar has Fit + zoom controls and ZERO TileRibbon/FitStrip jargon
+    const minimapBar = doc.getElementById("reader-minimap-bar");
+    const barSnapshot = minimapBar.children.map((c) => `${c.id}:${c.textContent}:${c.innerHTML}`).join(" ");
+    assert.equal(barSnapshot.includes("TileRibbon"), false, "minimap toolbar must not display TileRibbon jargon");
+    assert.equal(barSnapshot.includes("FitStrip"), false, "minimap toolbar must not display FitStrip jargon");
+    const buildPySrc = fs.readFileSync(path.join(__dirname, "build_dossier.py"), "utf-8");
+    assert.equal(buildPySrc.includes(">TileRibbon<"), false, "build_dossier.py must not render TileRibbon button");
+    assert.equal(buildPySrc.includes(">FitStrip<"), false, "build_dossier.py must not render FitStrip button");
+    assert.ok(buildPySrc.includes('id="reader-fit-btn"'), "build_dossier.py must render unified #reader-fit-btn");
+
+    // Long 8,282-line file opens at compact 20% zoomed detail (not Fit)
+    assert.equal(app.state.readerRailMode, "ribbon");
+    assert.ok(mountedRibbon && typeof mountedRibbon.isFitMode === "function");
+    assert.equal(mountedRibbon.isFitMode(), false);
+
+    // Scroll through 1,200 -> 2,000 -> 2,800 infinite-scroll appends and verify span === 38.0 within < 0.05 lines ALWAYS!
+    recordedWindows.length = 0;
+    const scrollPositions = [0, BANNER_H, BANNER_H + 400 * ROW_H, BANNER_H + 1180 * ROW_H];
+    for (const pos of scrollPositions) {
+      mainEl.scrollHeight = BANNER_H + mockTbody.offsetHeight;
+      mainEl.scrollTop = pos;
+      mainEl.dispatchEvent({ type: "scroll" });
+    }
+    assert.equal((mainEl.innerHTML.match(/<tr data-line="/g) || []).length, 2000, "expected infinite-scroll append to 2,000 lines");
+
+    mainEl.scrollHeight = BANNER_H + mockTbody.offsetHeight;
+    mainEl.scrollTop = BANNER_H + 1980 * ROW_H;
+    mainEl.dispatchEvent({ type: "scroll" });
+    assert.equal((mainEl.innerHTML.match(/<tr data-line="/g) || []).length, 2800, "expected infinite-scroll append to 2,800 lines");
+
+    mainEl.scrollHeight = BANNER_H + mockTbody.offsetHeight;
+    mainEl.scrollTop = BANNER_H + 2400 * ROW_H;
+    mainEl.dispatchEvent({ type: "scroll" });
+
+    // Also verify EOF clamping keeps exact constant span [total - 38 + 1, total + 1)
+    mainEl.scrollHeight = BANNER_H + mockTbody.offsetHeight;
+    mainEl.scrollTop = BANNER_H + 9000 * ROW_H;
+    mainEl.dispatchEvent({ type: "scroll" });
+    const eofWin = recordedWindows[recordedWindows.length - 1];
+    assert.ok(Math.abs(eofWin.bottomLine - 8283) < 0.05, `expected EOF bottomLine === 8283, got ${eofWin.bottomLine}`);
+
+    assert.ok(recordedWindows.length >= 7, `expected >= 7 line-window updates, got ${recordedWindows.length}`);
+    for (const w of recordedWindows) {
+      assert.equal(w.totalLines, 8282);
+      const span = w.bottomLine - w.topLine;
+      assert.ok(
+        Math.abs(span - 38.0) < 0.05,
+        `viewport span drifted! expected 38.0 ± 0.05, got ${span.toFixed(4)} (top=${w.topLine}, bot=${w.bottomLine})`
+      );
+    }
+
+    // Unified Fit toggle switches tileRibbon.isFitMode() cleanly, and clicking + exits Fit into detail
+    const fitBtn = doc.getElementById("reader-fit-btn");
+    const zoomInBtn = doc.getElementById("reader-zoom-in");
+    fitBtn.dispatchEvent({ type: "click" });
+    assert.equal(app.state.readerRailMode, "fit");
+    assert.equal(mountedRibbon.isFitMode(), true);
+    assert.equal(fitBtn.getAttribute("aria-pressed"), "true");
+    assert.equal(doc.getElementById("reader-zoom-pct").textContent, "Fit");
+
+    zoomInBtn.dispatchEvent({ type: "click" });
+    assert.equal(app.state.readerRailMode, "ribbon");
+    assert.equal(mountedRibbon.isFitMode(), false);
+    assert.equal(fitBtn.getAttribute("aria-pressed"), "false");
+    assert.equal(doc.getElementById("reader-zoom-pct").textContent, "20%");
+
+    // Markdown file forwards headings[] to VizDoc and short file auto-activates Fit cleanly
+    await app.openReader("docs/guide.md", 1);
+    const mdDesc = seenDocDescs.find((d) => d && String(d.id || "").startsWith("dossier:") && d.path === "docs/guide.md");
+    assert.ok(mdDesc && Array.isArray(mdDesc.headings) && mdDesc.headings.length >= 2, "makeDocDesc must forward headings[] to VizDoc");
+    assert.equal(app.state.readerRailMode, "fit", "short file should auto-activate Fit cleanly");
+    assert.equal(mountedRibbon.isFitMode(), true);
+
+    app.closeReader();
+    app.dispose();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
 });

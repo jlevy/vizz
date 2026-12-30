@@ -339,13 +339,15 @@
     const readerMinimapVp = document.getElementById("reader-minimap-vp");
     const readerRibbonHost = document.getElementById("reader-ribbon-host");
     const railModeFitBtn = document.getElementById("rail-mode-fit");
-    const railModeRibbonBtn = document.getElementById("rail-mode-ribbon");
     const railZoomBar = document.getElementById("rail-zoom-bar");
     const ribbonZOutBtn = document.getElementById("ribbon-z-out");
     const ribbonZInBtn = document.getElementById("ribbon-z-in");
     const ribbonZSlider = document.getElementById("ribbon-z-slider");
     const ribbonZPct = document.getElementById("ribbon-z-pct");
     const readerLodDrawerBtn = document.getElementById("reader-lod-drawer-btn");
+    const DEFAULT_RIBBON_ZOOM = 0.20;
+    const ATLAS_HIGHLIGHT_MAX_BYTES = 2 * 1024 * 1024;
+    const ATLAS_MAX_LINE_CHARS = 8192;
     let readerOpen = false;
     let readerOpenSeq = 0;
     let readerActiveFile = null;
@@ -355,9 +357,27 @@
     let minimapGeom = null;
     let readerDocBlocks = [];
     let readerDocSections = [];
-    let railMode = "fit"; // "fit" (L2 FitStrip) | "ribbon" (L3 TileRibbon)
+    let railMode = "ribbon"; // "ribbon" (zoomed detail) | "fit" (whole-file overview)
     let tileRibbon = null;
-    let ribbonZoom = 0.34;
+    let ribbonZoom = DEFAULT_RIBBON_ZOOM;
+    let activeDisplayList = null;
+
+    const hasUnifiedTileRibbon = () => !!(tileRibbon && typeof tileRibbon.setFitMode === "function");
+
+    function hasOversizedSourceLine(raw, maxLen) {
+      const limit = Number(maxLen) > 0 ? Math.round(Number(maxLen)) : ATLAS_MAX_LINE_CHARS;
+      const s = String(raw == null ? "" : raw);
+      if (s.length <= limit) return false;
+      let start = 0;
+      const n = s.length;
+      while (start < n) {
+        const nl = s.indexOf("\n", start);
+        if (nl < 0) return (n - start) > limit;
+        if (nl - start > limit) return true;
+        start = nl + 1;
+      }
+      return false;
+    }
 
     function escHtml(s) {
       return String(s == null ? "" : s)
@@ -368,58 +388,204 @@
         .replace(/'/g, "&#39;");
     }
 
-    function highlightCodeLine(line, ft) {
+    const ATLAS_BASE_KWS = new Set([
+      "pub", "fn", "struct", "enum", "trait", "impl", "mod", "use", "let", "mut", "const",
+      "type", "where", "match", "if", "else", "for", "while", "return", "async", "await",
+      "def", "class", "import", "from", "export", "function", "interface", "theorem", "lemma",
+      "structure", "inductive", "instance", "abbrev", "axiom", "macro", "syntax", "elab",
+      "namespace", "open", "variable", "by", "have", "calc", "exact", "apply", "simp", "sorry",
+      "try", "finally", "break", "continue", "in", "as", "self", "yield",
+    ]);
+    const ATLAS_PY_EXTRA_KWS = new Set([
+      "elif", "except", "with", "pass", "raise", "lambda", "None", "True", "False",
+      "not", "and", "or", "is", "assert", "cls", "del", "global", "nonlocal", "case",
+    ]);
+    const ATLAS_DECL_KWS = new Set([
+      "fn", "struct", "enum", "trait", "def", "class", "function", "interface",
+      "theorem", "lemma", "structure", "inductive", "instance", "abbrev", "axiom",
+    ]);
+
+    function advancePyTripleState(line, state) {
+      const s = String(line == null ? "" : line);
+      if (!state) return;
+      if (!state.tripleQuote && !s.includes('"""') && !s.includes("'''")) return;
+      let i = 0;
+      const n = s.length;
+      while (i < n) {
+        if (state.tripleQuote) {
+          const closeIdx = s.indexOf(state.tripleQuote, i);
+          if (closeIdx < 0) return;
+          state.tripleQuote = null;
+          i = closeIdx + 3;
+          continue;
+        }
+        const ch = s[i];
+        if (ch === "#") return;
+        if ((ch === '"' || ch === "'") && s.slice(i, i + 3) === ch + ch + ch) {
+          state.tripleQuote = ch + ch + ch;
+          i += 3;
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          i++;
+          while (i < n && s[i] !== ch) {
+            if (s[i] === "\\") i++;
+            i++;
+          }
+          if (i < n) i++;
+          continue;
+        }
+        i++;
+      }
+    }
+
+    function highlightCodeLine(line, ft, lexState) {
       const s = String(line || "");
+      const lang = String(ft || "").trim().toLowerCase();
+      const isPython = lang === "python" || lang === "py" || lang === "pyi" || lang === "python3";
+      if (!s) return "";
+      if (s.length > 2048) {
+        if (isPython && lexState) advancePyTripleState(s, lexState);
+        return escHtml(s);
+      }
+      if (isPython && lexState && lexState.tripleQuote) {
+        const delim = lexState.tripleQuote;
+        const closeIdx = s.indexOf(delim);
+        if (closeIdx < 0) {
+          return `<span class="tok-string">${escHtml(s)}</span>`;
+        }
+        const head = s.slice(0, closeIdx + 3);
+        const tail = s.slice(closeIdx + 3);
+        lexState.tripleQuote = null;
+        return `<span class="tok-string">${escHtml(head)}</span>${tail ? highlightCodeLine(tail, ft, lexState) : ""}`;
+      }
       const trim = s.trimStart();
-      const lang = String(ft || "").toLowerCase();
+      const hasHashComment =
+        isPython ||
+        lang === "shell" || lang === "sh" || lang === "bash" || lang === "zsh" ||
+        lang === "toml" || lang === "yaml" || lang === "yml" ||
+        lang === "make" || lang === "makefile";
       const hasDashComment = lang === "lean" || lang === "lean4" || lang === "sql" || lang === "haskell";
       if (
         trim.startsWith("//") ||
         (hasDashComment && trim.startsWith("--")) ||
-        (trim.startsWith("#") && (lang === "python" || lang === "shell" || lang === "toml" || lang === "yaml" || lang === "make"))
+        (hasHashComment && trim.startsWith("#"))
       ) {
         return `<span class="tok-comment">${escHtml(s)}</span>`;
       }
-      if (lang === "json" || lang === "jsonl" || lang === "yaml" || lang === "toml") {
+      if (lang === "json" || lang === "jsonl" || lang === "yaml" || lang === "yml" || lang === "toml") {
         if (lang === "toml" && /^\s*\[+[^\]]+\]+/.test(s)) {
           return `<span class="tok-title">${escHtml(s)}</span>`;
         }
-        const tokens = [];
-        let out = escHtml(s);
-        out = out.replace(/^(\s*)(&quot;(?:\\.|(?!&quot;).)+&quot;|[A-Za-z0-9_.-]+)(\s*[:=])/, (_, ws, key, sep) => {
-          tokens.push(`<span class="tok-key">${key}</span>`);
-          return `${ws}\x00T${tokens.length - 1}\x00${sep}`;
-        });
-        out = out.replace(/(&quot;(?:\\.|(?!&quot;).)*?&quot;)/g, (m) => {
-          tokens.push(`<span class="tok-string">${m}</span>`);
-          return `\x00T${tokens.length - 1}\x00`;
-        });
-        out = out.replace(/(?<!&#)\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-number">$1</span>');
-        out = out.replace(/\b(true|false|null)\b/g, '<span class="tok-keyword">$1</span>');
-        return out.replace(/\x00T(\d+)\x00/g, (_, idx) => tokens[Number(idx)] || "");
+        let prefix = "";
+        let rest = s;
+        const keyM = /^(\s*)("(?:\\.|[^"\\])*"|[A-Za-z0-9_.-]+)(\s*[:=])(.*)$/.exec(s);
+        if (keyM) {
+          prefix = `${escHtml(keyM[1])}<span class="tok-key">${escHtml(keyM[2])}</span>${escHtml(keyM[3])}`;
+          rest = keyM[4];
+        }
+        const dataRe = hasHashComment
+          ? /(#.*$)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\b(\d+(?:\.\d+)?)\b|\b(true|false|null)\b/g
+          : /("(?:\\.|[^"\\])*")|\b(\d+(?:\.\d+)?)\b|\b(true|false|null)\b/g;
+        let out = prefix, last = 0, dm;
+        while ((dm = dataRe.exec(rest)) !== null) {
+          if (dm.index > last) out += escHtml(rest.slice(last, dm.index));
+          if (hasHashComment) {
+            if (dm[1]) out += `<span class="tok-comment">${escHtml(dm[1])}</span>`;
+            else if (dm[2]) out += `<span class="tok-string">${escHtml(dm[2])}</span>`;
+            else if (dm[3]) out += `<span class="tok-number">${escHtml(dm[3])}</span>`;
+            else if (dm[4]) out += `<span class="tok-keyword">${escHtml(dm[4])}</span>`;
+          } else {
+            if (dm[1]) out += `<span class="tok-string">${escHtml(dm[1])}</span>`;
+            else if (dm[2]) out += `<span class="tok-number">${escHtml(dm[2])}</span>`;
+            else if (dm[3]) out += `<span class="tok-keyword">${escHtml(dm[3])}</span>`;
+          }
+          last = dm.index + dm[0].length;
+        }
+        return last < rest.length ? out + escHtml(rest.slice(last)) : out;
       }
-      const tokens = [];
-      let out = escHtml(s);
-      out = out.replace(/(&quot;(?:\\.|(?!&quot;).)*?&quot;)/g, (m) => {
-        tokens.push(`<span class="tok-string">${m}</span>`);
-        return `\x00T${tokens.length - 1}\x00`;
-      });
-      const commentRe = hasDashComment ? /(\/\/.*|--.*)$/ : /(\/\/.*)$/;
-      out = out.replace(commentRe, (m) => {
-        tokens.push(`<span class="tok-comment">${m}</span>`);
-        return `\x00T${tokens.length - 1}\x00`;
-      });
-      out = out.replace(
-        /\b(pub|fn|struct|enum|trait|impl|mod|use|let|mut|const|type|where|match|if|else|for|while|return|async|await|def|class|import|from|export|function|interface|theorem|lemma|structure|inductive|instance|abbrev|axiom|macro|syntax|elab|namespace|open|variable|by|have|calc|exact|apply|simp|sorry)\b/g,
-        '<span class="tok-keyword">$1</span>'
-      );
-      out = out.replace(
-        /(<span class="tok-keyword">(?:fn|struct|enum|trait|def|class|function|interface|theorem|lemma|structure|inductive|instance|abbrev|axiom)<\/span>\s+)([A-Za-z_](?:[A-Za-z0-9_]|&#39;)*)/g,
-        '$1<span class="tok-title">$2</span>'
-      );
-      out = out.replace(/(?<!&#)\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-number">$1</span>');
-      out = out.replace(/\x00T(\d+)\x00/g, (_, idx) => tokens[Number(idx)] || "");
-      return out;
+
+      const tokenizeSeg = (seg) => {
+        const allowSingleQuote =
+          isPython || lang === "javascript" || lang === "js" || lang === "jsx" ||
+          lang === "typescript" || lang === "ts" || lang === "tsx" ||
+          lang === "shell" || lang === "sh" || lang === "bash" || lang === "zsh" ||
+          lang === "make" || lang === "makefile";
+        const re = isPython
+          ? /(#.*$)|((?:[rRbBuUfF]{1,2})?(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"""[\s\S]*$|'''[\s\S]*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'))|\b(0x[0-9a-fA-F]+|\d+(?:\.\d+)?)\b|\b([A-Za-z_]\w*)\b/g
+          : hasHashComment
+            ? /(#.*$)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\b(0x[0-9a-fA-F]+|\d+(?:\.\d+)?)\b|\b([A-Za-z_]\w*)\b/g
+            : hasDashComment
+              ? /(\/\/.*$|--.*$)|("(?:\\.|[^"\\])*")|\b(0x[0-9a-fA-F]+|\d+(?:\.\d+)?)\b|\b([A-Za-z_][A-Za-z0-9_']*)/g
+              : allowSingleQuote
+                ? /(\/\/.*$|\/\*.*?\*\/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\b(0x[0-9a-fA-F]+|\d+(?:\.\d+)?)\b|\b([A-Za-z_]\w*)\b/g
+                : /(\/\/.*$|\/\*.*?\*\/)|("(?:\\.|[^"\\])*")|\b(0x[0-9a-fA-F]+|\d+(?:\.\d+)?)\b|\b([A-Za-z_]\w*)\b/g;
+        let res = "", last = 0, m, expectDeclName = false;
+        while ((m = re.exec(seg)) !== null) {
+          const gap = seg.slice(last, m.index);
+          if (gap) {
+            res += escHtml(gap);
+            if (gap.trim() !== "") expectDeclName = false;
+          }
+          if (m[1]) {
+            res += `<span class="tok-comment">${escHtml(m[1])}</span>`;
+            expectDeclName = false;
+          } else if (m[2]) {
+            res += `<span class="tok-string">${escHtml(m[2])}</span>`;
+            expectDeclName = false;
+          } else if (m[3]) {
+            res += `<span class="tok-number">${escHtml(m[3])}</span>`;
+            expectDeclName = false;
+          } else if (m[4]) {
+            const ident = m[4];
+            if (expectDeclName) {
+              res += `<span class="tok-title">${escHtml(ident)}</span>`;
+              expectDeclName = false;
+            } else if (ATLAS_BASE_KWS.has(ident) || (isPython && ATLAS_PY_EXTRA_KWS.has(ident))) {
+              res += `<span class="tok-keyword">${escHtml(ident)}</span>`;
+              expectDeclName = ATLAS_DECL_KWS.has(ident);
+            } else {
+              res += escHtml(ident);
+              expectDeclName = false;
+            }
+          }
+          last = m.index + m[0].length;
+        }
+        return last < seg.length ? res + escHtml(seg.slice(last)) : res;
+      };
+
+      if (isPython) {
+        const decM = /^(\s*)(@[A-Za-z_][\w.]*)(.*)$/.exec(s);
+        if (decM) {
+          if (lexState) advancePyTripleState(decM[3], lexState);
+          return `${escHtml(decM[1])}<span class="tok-title">${escHtml(decM[2])}</span>${tokenizeSeg(decM[3])}`;
+        }
+        if (lexState) {
+          const out = tokenizeSeg(s);
+          advancePyTripleState(s, lexState);
+          return out;
+        }
+        const tq = s.includes('"""') ? '"""' : (s.includes("'''") ? "'''" : "");
+        if (tq) {
+          const firstIdx = s.indexOf(tq);
+          const secondIdx = s.indexOf(tq, firstIdx + 3);
+          if (secondIdx < 0) {
+            const before = s.slice(0, firstIdx);
+            const after = s.slice(firstIdx + 3);
+            const beforeTrim = before.trimStart();
+            const looksLikeOpening =
+              !beforeTrim ||
+              beforeTrim.startsWith("#") ||
+              /[=:(,\[\{]\s*(?:[rRbBuUfF]{1,2})?$/.test(before) ||
+              /\b(?:return|yield|raise|assert)\s+(?:[rRbBuUfF]{1,2})?$/.test(before);
+            if (!looksLikeOpening && /^\s*(?:[,)\]}]|#.*)?$/.test(after)) {
+              const leadWs = before.slice(0, before.length - beforeTrim.length);
+              return `${escHtml(leadWs)}<span class="tok-string">${escHtml(beforeTrim + tq)}</span>${tokenizeSeg(after)}`;
+            }
+          }
+        }
+      }
+      return tokenizeSeg(s);
     }
 
     function formatInlineMd(raw) {
@@ -685,17 +851,21 @@
         normalized = lines.join("\n");
       }
 
-      const hiLimit = (VZ && VZ.SYNTAX_HIGHLIGHT_MAX_BYTES) || 262144;
+      const hiLimit = Math.max(ATLAS_HIGHLIGHT_MAX_BYTES, (VZ && Number(VZ.SYNTAX_HIGHLIGHT_MAX_BYTES)) || 0);
       const chunkMax = (VZ && VZ.TEXT_NODE_MAX_LENGTH) || 65536;
+      const isOversizedLine = hasOversizedSourceLine(normalized, ATLAS_MAX_LINE_CHARS);
 
-      // L4 DomReader bound: files past SYNTAX_HIGHLIGHT_MAX_BYTES degrade uniformly to a single-gutter
+      // L4 DomReader bound: files past 2 MiB (or minified lines > 8 KiB) degrade cleanly to a single-gutter
       // natural-line <pre> surface populated with WebKit-safe <=65,536-char TextChunks (zero <span> explosion,
       // zero quadratic CSS wrapping, and ALL lines immediately searchable via ⌘F!).
-      if (normalized.length > hiLimit && !forceHighlight) {
+      if ((normalized.length > hiLimit || isOversizedLine) && !forceHighlight) {
         const kb = Math.round(normalized.length / 1024);
+        const capReason = isOversizedLine
+          ? `minified line &gt; ${Math.round(ATLAS_MAX_LINE_CHARS / 1024)} KiB`
+          : `${kb.toLocaleString()} KiB &gt; ${Math.round(hiLimit / (1024 * 1024))} MiB syntax cap`;
         readerMain.innerHTML =
           `<div class="src-notice-bar">` +
-          `<span><strong>VizDoc L4 Bounded Plain Surface</strong> · ${lines.length.toLocaleString()} lines (${kb.toLocaleString()} KiB &gt; 256 KiB syntax cap) · WebKit-bounded 64 KiB text nodes · Full file searchable with ⌘F</span>` +
+          `<span><strong>VizDoc L4 Bounded Plain Surface</strong> · ${lines.length.toLocaleString()} lines (${capReason}) · WebKit-bounded 64 KiB text nodes · Full file searchable with ⌘F</span>` +
           `<button type="button" class="btn" id="src-force-hi-btn">Highlight 500-line chunks</button>` +
           `</div>` +
           `<div class="src-plain-shell"><pre class="src-plain-gutter" id="reader-plain-gutter"></pre><pre class="src-plain-code" id="reader-plain-code"></pre></div>`;
@@ -734,6 +904,8 @@
 
       const CHUNK = 500;
       let renderedCount = 0;
+      const ftLow = String(f.ft || "").trim().toLowerCase();
+      const pyLexState = (ftLow === "python" || ftLow === "py" || ftLow === "pyi" || ftLow === "python3") ? { tripleQuote: null } : null;
 
       readerMain.innerHTML = `<div class="src-table-wrap"><table class="src-table"><tbody id="reader-src-tbody"></tbody></table></div><div class="src-more-bar" id="reader-src-more" style="display:none"><span id="reader-src-status"></span><button type="button" class="btn" id="reader-src-loadall">Load all ${lines.length.toLocaleString()} lines</button></div>`;
       const tbody = document.getElementById("reader-src-tbody");
@@ -749,7 +921,7 @@
           const ln = i + 1;
           const text = lines[i];
           const isSorry = ds.isDag && /\bsorry\b/.test(text);
-          rowsHtml.push(`<tr id="L${ln}"${isSorry ? ' class="src-row-sorry"' : ""}><td class="src-ln">${ln}</td><td class="src-code">${highlightCodeLine(text, f.ft)}</td></tr>`);
+          rowsHtml.push(`<tr id="L${ln}"${isSorry ? ' class="src-row-sorry"' : ""}><td class="src-ln">${ln}</td><td class="src-code">${highlightCodeLine(text, f.ft, pyLexState)}</td></tr>`);
         }
         tbody.insertAdjacentHTML("beforeend", rowsHtml.join(""));
         renderedCount = end;
@@ -795,13 +967,16 @@
       const viewH = Math.max(1, readerMain.clientHeight);
       const scrollBot = scrollTop + viewH;
 
-      // 1a. Bounded plain <pre> surface (>256 KiB): exact single-surface line height ratio
+      // 1a. Bounded plain <pre> surface (>2 MiB or oversized minified line): exact constant-span line height ratio
       if (activeCodePager && activeCodePager.mode === "plain" && activeCodePager.codeEl) {
         const codeEl = activeCodePager.codeEl;
         const avgRowH = Math.max(12, codeEl.scrollHeight / Math.max(1, total));
         const topOff = relTopInReader(codeEl);
-        const topLn = Math.max(1, Math.min(total, 1 + Math.max(0, scrollTop - topOff) / avgRowH));
-        const botLn = Math.max(topLn + 1, Math.min(total, 1 + Math.max(0, scrollBot - topOff) / avgRowH));
+        const visibleLines = Math.min(total, Math.max(1, viewH / avgRowH));
+        const maxTopLn = Math.max(1, total - visibleLines + 1);
+        const rawTopLn = 1 + Math.max(0, scrollTop - topOff) / avgRowH;
+        const topLn = Math.max(1, Math.min(maxTopLn, rawTopLn));
+        const botLn = topLn + visibleLines;
         return { topLn, botLn, total };
       }
 
@@ -810,10 +985,13 @@
         const tbody = document.getElementById("reader-src-tbody");
         const nRendered = tbody ? tbody.children.length : 0;
         if (tbody && nRendered > 0) {
-          const avgRowH = Math.max(12, tbody.offsetHeight / nRendered);
+          const avgRowH = Math.max(12, Math.min(48, tbody.offsetHeight / nRendered));
           const tableTop = relTopInReader(tbody);
-          const topLn = Math.max(1, Math.min(total, 1 + Math.max(0, scrollTop - tableTop) / avgRowH));
-          const botLn = Math.max(topLn + 1, Math.min(total, 1 + Math.max(0, scrollBot - tableTop) / avgRowH));
+          const visibleLines = Math.min(total, Math.max(1, viewH / avgRowH));
+          const maxTopLn = Math.max(1, total - visibleLines + 1);
+          const rawTopLn = 1 + Math.max(0, scrollTop - tableTop) / avgRowH;
+          const topLn = Math.max(1, Math.min(maxTopLn, rawTopLn));
+          const botLn = topLn + visibleLines;
           return { topLn, botLn, total };
         }
       }
@@ -865,8 +1043,11 @@
       }
 
       const sh = Math.max(1, readerMain.scrollHeight);
-      const topLn = 1 + (scrollTop / sh) * (total - 1);
-      const botLn = Math.min(total, 1 + (scrollBot / sh) * (total - 1));
+      const avgRowH = Math.max(1, sh / Math.max(1, total));
+      const visibleLines = Math.min(total, Math.max(1, viewH / avgRowH));
+      const maxTopLn = Math.max(1, total - visibleLines + 1);
+      const topLn = Math.max(1, Math.min(maxTopLn, 1 + Math.max(0, scrollTop) / avgRowH));
+      const botLn = topLn + visibleLines;
       return { topLn, botLn, total };
     }
 
@@ -905,7 +1086,7 @@
       if (!readerOpen) return;
       const { topLn, botLn, total } = computeVisibleLineSpan();
 
-      if (railMode === "ribbon" && tileRibbon) {
+      if (tileRibbon && (railMode === "ribbon" || hasUnifiedTileRibbon())) {
         tileRibbon.setLineWindow({ topLine: topLn, bottomLine: botLn, totalLines: total });
         return;
       }
@@ -917,9 +1098,8 @@
       const cH = Math.max(20, cBot - cTop);
 
       const fTop = Math.max(0, Math.min(1, (topLn - 1) / Math.max(1, total)));
-      const fBot = Math.max(fTop, Math.min(1, botLn / Math.max(1, total)));
-      const rawH = (fBot - fTop) * cH;
-      const vpH = Math.max(14, Math.min(cH, rawH));
+      const rawH = (Math.max(1, botLn - topLn) / Math.max(1, total)) * cH;
+      const vpH = Math.max(12, Math.min(cH, rawH));
       const maxTop = Math.max(cTop, cBot - vpH);
       const vpTop = Math.max(cTop, Math.min(maxTop, cTop + fTop * cH));
 
@@ -927,10 +1107,21 @@
       readerMinimapVp.style.top = `${Math.round(vpTop)}px`;
     }
 
+    function fileFitsAtZoom(dl, z) {
+      if (!dl || !(Number(dl.totalBaseH) > 0)) return false;
+      const hostH = Math.max(240, (readerRibbonHost && readerRibbonHost.clientHeight) || 560);
+      return dl.totalBaseH * z <= hostH;
+    }
+
     function syncRibbonZoomUI(z) {
       const pct = Math.round((z || ribbonZoom) * 100);
       if (ribbonZSlider && Number(ribbonZSlider.value) !== pct) ribbonZSlider.value = String(pct);
-      if (ribbonZPct) ribbonZPct.textContent = `${pct}%`;
+      if (ribbonZPct) ribbonZPct.textContent = railMode === "fit" ? "Fit" : `${pct}%`;
+      if (railModeFitBtn) {
+        const isFit = railMode === "fit";
+        railModeFitBtn.classList.toggle("is-active", isFit);
+        railModeFitBtn.setAttribute("aria-pressed", String(isFit));
+      }
     }
 
     function getDisplayListForFile(f, ds, rawText) {
@@ -958,17 +1149,24 @@
       );
     }
 
-    function renderReaderMinimap(f, ds, rawText) {
+    function renderReaderMinimap(f, ds, rawText, renderOpts) {
       if (!f) return;
       const pal = getPalette();
       const txt = typeof rawText === "string" ? rawText : getCachedFullFileText(f);
 
-      if (railMode === "ribbon" && VZ && readerRibbonHost) {
+      if (VZ && VZ.mountTileRibbon && readerRibbonHost) {
         const dl = getDisplayListForFile(f, ds, txt);
         if (dl) {
+          activeDisplayList = dl;
+          if (renderOpts && renderOpts.autoFit) {
+            ribbonZoom = DEFAULT_RIBBON_ZOOM;
+            railMode = fileFitsAtZoom(dl, DEFAULT_RIBBON_ZOOM) ? "fit" : "ribbon";
+          }
           minimapGeom = { contentTop: 0, contentBottom: readerRibbonHost.clientHeight || 600, totalLines: dl.totalLines };
           const famEntry = ds && ds.ftPalette && ds.ftPalette[f.fam];
           const accent = famEntry ? (isDark ? famEntry.dark : famEntry.light) : pal.accent;
+          const ftTag = String(f.ft || f.fam || f.cat || "code").slice(0, 4).toUpperCase();
+          const symCount = Number(f.sc || (Array.isArray(f.syms) ? f.syms.length : 0)) || 0;
           if (!tileRibbon) {
             tileRibbon = VZ.mountTileRibbon(readerRibbonHost, {
               registry: global.AtlasViews._vizRegistry,
@@ -976,23 +1174,46 @@
               lodPolicy: activeLodPolicy,
               accentColor: accent,
               initialZoom: ribbonZoom,
+              initialFitMode: railMode === "fit",
               onJumpLine: (ln) => scrollReaderToLine(ln),
               onZoomChange: (nextZ) => {
-                ribbonZoom = nextZ;
-                syncRibbonZoomUI(nextZ);
+                if (Number.isFinite(nextZ) && nextZ > 0) ribbonZoom = nextZ;
+                syncRibbonZoomUI(ribbonZoom);
+                refreshVizDocTelemetry();
+              },
+              onFitModeChange: (isFit) => {
+                railMode = isFit ? "fit" : "ribbon";
+                syncRibbonZoomUI(ribbonZoom);
                 refreshVizDocTelemetry();
               },
             });
           }
-          tileRibbon.setDoc(dl, { theme: pal, lodPolicy: activeLodPolicy, accentColor: accent });
-          syncRibbonZoomUI(tileRibbon.getZoom());
-          syncMinimapViewport();
-          refreshVizDocTelemetry();
-          return;
+          if (hasUnifiedTileRibbon() || railMode === "ribbon") {
+            if (readerBody) readerBody.classList.add("is-ribbon");
+            if (readerRibbonHost) readerRibbonHost.style.display = "block";
+            if (readerMinimapWrap) readerMinimapWrap.style.display = "none";
+            if (railZoomBar) railZoomBar.style.display = "flex";
+            tileRibbon.setDoc(dl, { theme: pal, lodPolicy: activeLodPolicy, accentColor: accent, ftTag, symCount });
+            if (hasUnifiedTileRibbon()) {
+              tileRibbon.setFitMode(railMode === "fit");
+              if (railMode !== "fit") tileRibbon.setZoom(ribbonZoom);
+            }
+            tileRibbon.resize();
+            if (typeof tileRibbon.getZoom === "function") {
+              const actualZ = tileRibbon.getZoom();
+              if (Number.isFinite(actualZ) && actualZ > 0) ribbonZoom = actualZ;
+            }
+            syncRibbonZoomUI(ribbonZoom);
+            syncMinimapViewport();
+            refreshVizDocTelemetry();
+            return;
+          }
         }
       }
 
       if (!readerMinimapCanvas || !readerMinimapWrap || !global.AtlasViews.drawLongThumbnail) return;
+      if (readerRibbonHost) readerRibbonHost.style.display = "none";
+      if (readerMinimapWrap) readerMinimapWrap.style.display = "block";
       const h = Math.max(240, readerMinimapWrap.clientHeight || 620);
       minimapGeom = global.AtlasViews.drawLongThumbnail(readerMinimapCanvas, f, ds, pal, {
         width: 166,
@@ -1002,19 +1223,35 @@
         lodPolicy: activeLodPolicy,
         isMinimap: true,
       });
+      syncRibbonZoomUI(ribbonZoom);
       syncMinimapViewport();
       refreshVizDocTelemetry();
     }
 
     function setRailMode(nextMode) {
-      railMode = nextMode === "ribbon" ? "ribbon" : "fit";
-      const isRib = railMode === "ribbon";
+      railMode = nextMode === "fit" ? "fit" : "ribbon";
+      const isFit = railMode === "fit";
+      if (hasUnifiedTileRibbon()) {
+        if (readerBody) readerBody.classList.add("is-ribbon");
+        if (railZoomBar) railZoomBar.style.display = "flex";
+        if (readerMinimapWrap) readerMinimapWrap.style.display = "none";
+        if (readerRibbonHost) readerRibbonHost.style.display = "block";
+        tileRibbon.setFitMode(isFit);
+        if (!isFit) {
+          tileRibbon.setZoom(ribbonZoom);
+          tileRibbon.resize();
+        }
+        syncRibbonZoomUI(ribbonZoom);
+        syncMinimapViewport();
+        refreshVizDocTelemetry();
+        return;
+      }
+      const isRib = !isFit;
       if (readerBody) readerBody.classList.toggle("is-ribbon", isRib);
-      if (railModeFitBtn) railModeFitBtn.classList.toggle("is-active", !isRib);
-      if (railModeRibbonBtn) railModeRibbonBtn.classList.toggle("is-active", isRib);
       if (railZoomBar) railZoomBar.style.display = isRib ? "flex" : "none";
       if (readerMinimapWrap) readerMinimapWrap.style.display = isRib ? "none" : "block";
       if (readerRibbonHost) readerRibbonHost.style.display = isRib ? "block" : "none";
+      syncRibbonZoomUI(ribbonZoom);
 
       if (readerOpen && readerActiveFile) {
         requestAnimationFrame(() => {
@@ -1024,21 +1261,26 @@
       }
     }
 
-    if (railModeFitBtn) railModeFitBtn.addEventListener("click", () => setRailMode("fit"));
-    if (railModeRibbonBtn) railModeRibbonBtn.addEventListener("click", () => setRailMode("ribbon"));
+    if (railModeFitBtn) {
+      railModeFitBtn.addEventListener("click", () => setRailMode(railMode === "fit" ? "ribbon" : "fit"));
+    }
     if (ribbonZSlider) {
       ribbonZSlider.addEventListener("input", () => {
         const nextZ = Math.max(0.15, Math.min(0.85, Number(ribbonZSlider.value) / 100));
         ribbonZoom = nextZ;
-        syncRibbonZoomUI(nextZ);
-        if (tileRibbon) {
-          tileRibbon.setZoom(nextZ);
-          refreshVizDocTelemetry();
+        if (railMode === "fit") setRailMode("ribbon");
+        else {
+          syncRibbonZoomUI(nextZ);
+          if (tileRibbon) {
+            tileRibbon.setZoom(nextZ);
+            refreshVizDocTelemetry();
+          }
         }
       });
     }
     if (ribbonZOutBtn) {
       ribbonZOutBtn.addEventListener("click", () => {
+        if (railMode === "fit") return;
         ribbonZoom = Math.max(0.15, ribbonZoom / 1.2);
         syncRibbonZoomUI(ribbonZoom);
         if (tileRibbon) { tileRibbon.setZoom(ribbonZoom); refreshVizDocTelemetry(); }
@@ -1046,6 +1288,13 @@
     }
     if (ribbonZInBtn) {
       ribbonZInBtn.addEventListener("click", () => {
+        if (railMode === "fit") {
+          ribbonZoom = fileFitsAtZoom(activeDisplayList, DEFAULT_RIBBON_ZOOM)
+            ? Math.min(0.85, Math.max(DEFAULT_RIBBON_ZOOM, ribbonZoom) * 1.25)
+            : Math.max(DEFAULT_RIBBON_ZOOM, ribbonZoom);
+          setRailMode("ribbon");
+          return;
+        }
         ribbonZoom = Math.min(0.85, ribbonZoom * 1.2);
         syncRibbonZoomUI(ribbonZoom);
         if (tileRibbon) { tileRibbon.setZoom(ribbonZoom); refreshVizDocTelemetry(); }
@@ -1226,7 +1475,7 @@
       readerMain.scrollTop = 0;
 
       // Render left-hand synchronized minimap from the ACTUAL full rawText!
-      requestAnimationFrame(() => renderReaderMinimap(f, ds, rawText));
+      requestAnimationFrame(() => renderReaderMinimap(f, ds, rawText, { autoFit: true }));
 
       // Build Right Sidebar: Clickable Outline / TOC + Clickable Inbound/Outbound Dependencies
       const adj = global.AtlasViews._util.buildAdjacency(ds);
@@ -1297,6 +1546,7 @@
       if (!readerBg || !readerOpen) return;
       readerOpen = false;
       readerActiveFile = null;
+      activeDisplayList = null;
       activeCodePager = null;
       if (tileRibbon) {
         tileRibbon.dispose();
@@ -2143,7 +2393,7 @@
           lastThumbKey = null;
           redrawAll(false);
           if (readerOpen && readerActiveFile) {
-            if (railMode === "ribbon" && tileRibbon) {
+            if (tileRibbon && (railMode === "ribbon" || hasUnifiedTileRibbon())) {
               tileRibbon.setLodPolicy(activeLodPolicy);
             } else {
               renderReaderMinimap(readerActiveFile, DATASETS[activeDsKey], readerActiveRawText);
@@ -2185,7 +2435,7 @@
       lastThumbKey = null;
       redrawAll(false);
       if (readerOpen && readerActiveFile) {
-        if (railMode === "ribbon" && tileRibbon) {
+        if (tileRibbon && (railMode === "ribbon" || hasUnifiedTileRibbon())) {
           tileRibbon.setLodPolicy(activeLodPolicy);
         } else {
           renderReaderMinimap(readerActiveFile, DATASETS[activeDsKey], readerActiveRawText);

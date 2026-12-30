@@ -194,9 +194,9 @@ def render_dossier_html(
     <div class="reader-body is-ribbon" id="reader-body">
       <aside class="reader-minimap-col" aria-label="Synchronized VizDoc minimap">
         <div class="reader-minimap-bar" id="reader-minimap-bar">
-          <div class="reader-rail-toggle" id="reader-rail-toggle" role="group" aria-label="Minimap mode">
-            <button type="button" class="seg-btn is-active" data-reader-rail="ribbon" aria-pressed="true">TileRibbon</button>
-            <button type="button" class="seg-btn" data-reader-rail="fit" aria-pressed="false">FitStrip</button>
+          <button type="button" class="reader-fit-btn" id="reader-fit-btn" data-reader-rail="fit" aria-pressed="false" title="Toggle whole-file Fit overview">Fit</button>
+          <div class="rail-zoom-group" id="reader-zoom-group" role="group" aria-label="Minimap zoom">
+            <button type="button" id="reader-zoom-out" aria-label="Zoom out minimap">&minus;</button><span id="reader-zoom-pct">20%</span><button type="button" id="reader-zoom-in" aria-label="Zoom in minimap">+</button>
           </div>
           <span class="rail-zpct" id="reader-ribbon-meta"></span>
         </div>

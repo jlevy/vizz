@@ -1184,17 +1184,17 @@ code {
   line-height: 1.48;
 }
 
-/* 3-Column Continuity: Synchronized VizDoc Rail (L2 FitStrip / L3 TileRibbon) | L4 DomReader | Outline & Deps */
+/* 3-Column Continuity: Synchronized VizDoc Rail (Unified Fit ↔ Zoom Minimap) | L4 DomReader | Outline & Deps */
 .reader-body {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 188px minmax(0, 1fr) 272px;
+  grid-template-columns: 228px minmax(0, 1fr) 264px;
   transition: grid-template-columns var(--motion-reveal);
 }
 
 .reader-body.is-ribbon {
-  grid-template-columns: 304px minmax(0, 1fr) 256px;
+  grid-template-columns: 228px minmax(0, 1fr) 264px;
 }
 
 @media (max-width: 960px) {
@@ -1317,8 +1317,8 @@ code {
 .reader-minimap-wrap {
   position: relative;
   flex: 1;
-  width: 166px;
-  align-self: center;
+  width: 100%;
+  align-self: stretch;
   min-height: 0;
   cursor: ns-resize;
   overflow: hidden;
@@ -1362,6 +1362,10 @@ code {
   top: 4px;
   z-index: 4;
   pointer-events: none;
+  max-width: calc(100% - 12px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--font-mono);
   font-size: 10px;
   font-weight: var(--weight-bold);
@@ -1570,6 +1574,7 @@ code {
   border: 0;
   background: transparent;
   width: 100%;
+  flex-shrink: 0;
   text-align: left;
   padding: 3px 5px;
   cursor: pointer;
@@ -1595,6 +1600,7 @@ code {
   appearance: none;
   text-align: left;
   width: 100%;
+  flex-shrink: 0;
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
