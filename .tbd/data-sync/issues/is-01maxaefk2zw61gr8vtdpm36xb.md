@@ -5,7 +5,7 @@ title: Unified 7-Band God-View Repository Orientation Dossier (MetaBrowser + Ful
 kind: epic
 status: in_progress
 priority: 1
-version: 6
+version: 7
 delegate: antigravity-c080debd@spud10.local
 labels: []
 dependencies: []
@@ -14,9 +14,10 @@ child_order_hints:
   - is-01maxaeg5sy89cxrmpnt0gwhf0
   - is-01maxaegg0ayvtqvg2szx44asf
   - is-01maxaegwrfx55qpxkt14ss03d
+  - is-01mb2jqc9tg3pymxxbdyxepk5a
 hold: null
 hold_until: null
 created_at: 2026-12-28T03:17:32.385Z
-updated_at: 2026-12-28T03:17:35.018Z
+updated_at: 2026-12-30T04:18:24.697Z
 started_at: 2026-12-28T03:17:35.017Z
 ---

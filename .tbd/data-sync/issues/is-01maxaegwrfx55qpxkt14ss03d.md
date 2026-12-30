@@ -5,15 +5,17 @@ title: Multi-repo browser visual QA, independent Design Critic & Code Review pol
 kind: task
 status: in_progress
 priority: 1
-version: 3
+version: 4
 delegate: antigravity-c080debd@spud10.local
 labels: []
-dependencies: []
+dependencies:
+  - type: blocks
+    target: is-01mb2jqc9tg3pymxxbdyxepk5a
 parent_id: is-01maxaefk2zw61gr8vtdpm36xb
 hold: null
 hold_until: null
 created_at: 2026-12-28T03:17:33.720Z
-updated_at: 2026-12-28T06:45:33.316Z
+updated_at: 2026-12-30T04:18:25.303Z
 started_at: 2026-12-28T06:02:55.742Z
 ---
 
