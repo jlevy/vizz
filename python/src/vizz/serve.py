@@ -1,6 +1,6 @@
 """Local HTTP server for interactive vizz visualizations with on-demand file loading.
 
-Serves the 13-plate Deep Code & Lean Visualization Atlas (`mode="atlas"`) or the
+Serves the 14-plate Deep Code & Lean Visualization Atlas (`mode="atlas"`) or the
 6-plate Mathlib4 Code River Atlas (`mode="mathlib"`) directly over loopback HTTP
 using Python's standard library (`http.server.ThreadingHTTPServer`), loading full
 repository file contents on demand via `/api/file?path=<relpath>` instead of
@@ -68,6 +68,7 @@ ATLAS_JS_FILES: tuple[str, ...] = (
     "tooltip_dock.js",
     "canvas_motion.js",
     "atlas_shell.js",
+    "code_river.js",
     "atlas_views_a.js",
     "atlas_views_b.js",
     "atlas_views_c.js",
@@ -620,7 +621,7 @@ def _render_live_atlas_html(
     fontset: str | Path | None = None,
     font_cache: Path | None = None,
 ) -> str:
-    """Render the live 13-plate atlas HTML referencing /assets/* and /api/fonts/*."""
+    """Render the live 14-plate atlas HTML referencing /assets/* and /api/fonts/*."""
     entry = fonts.resolve_fontset(fontset, cache_dir=font_cache)
     use_legacy_inline = (
         entry.status == "not_cached"

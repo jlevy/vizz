@@ -181,6 +181,14 @@ ROLE_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("fixture", "Test Fixtures", "#00999c", "#00c6ca"),
     ("generated-harness", "Generated Harness", "#6d767e", "#a4acb7"),
 )
+RIVER_CATEGORY_SPECS: tuple[tuple[str, str, str, str], ...] = (
+    ("code", "Authored Code", "#0285d5", "#5caef3"),
+    ("test", "Tests", "#9055ce", "#b386ec"),
+    ("doc", "Docs", "#0070b6", "#2c98eb"),
+    ("data", "Data", "#00999c", "#00c6ca"),
+    ("config", "Config & CI", "#cc5121", "#ed845f"),
+    ("other", "Other", "#6d767e", "#a4acb7"),
+)
 HARNESS_DIRS = frozenset({".agents", ".claude", ".codex"})
 FIXTURE_DIRS = frozenset({"fixtures", "testdata"})
 TEST_DIRS = frozenset({"tests", "__tests__", "test"})
@@ -942,6 +950,36 @@ def _collect_recent_commits(repo_root: Path, prefix: str) -> list[dict[str, Any]
     return results[:MAX_RECENT_COMMITS]
 
 
+def _classify_river_category(rel: str) -> str:
+    """Classify a git-log path deterministically into a semantic CodeRiver category."""
+    role = _classify_role(rel, "")
+    fam = _classify_file_family(rel)
+    mb_grp = metabrowser_palette.MB_FAMILIES.get(fam, metabrowser_palette.MB_FAMILIES["other"])[
+        "grp"
+    ]
+    if role == "test":
+        return "test"
+    if role == "doc":
+        return "doc"
+    if role == "config-ci":
+        return "config"
+    if role == "fixture":
+        low = rel.lower()
+        ext = posixpath.splitext(low)[1]
+        if mb_grp == "data" or ext in DATA_ARTIFACT_EXTS or low.endswith(_DATA_TEXT_DUMP_SUFFIXES):
+            return "data"
+        return "test"
+    if role == "generated-harness":
+        return "other"
+    if mb_grp == "code":
+        return "code"
+    if mb_grp == "docs":
+        return "doc"
+    if mb_grp == "data":
+        return "data"
+    return "other"
+
+
 def _collect_git_data(
     repo_root: Path, taxonomy: profiles.ResolvedTaxonomy
 ) -> tuple[
@@ -962,6 +1000,7 @@ def _collect_git_data(
             "labels": [],
             "series": [],
             "deltaSeries": [],
+            "categorySeries": [],
             "bucketCommits": [],
             "prKindSeries": [],
         },
@@ -1012,6 +1051,7 @@ def _collect_git_data(
     commits: list[
         tuple[str, int, str, list[str], str, dict[str, int], dict[str, int], int, int, int]
     ] = []
+    commit_cat_deltas: list[dict[str, int]] = []
     author_counts: Counter[str] = Counter()
     born: dict[str, int] = {}
     mod: dict[str, int] = {}
@@ -1020,6 +1060,7 @@ def _collect_git_data(
     cur_hdr: tuple[str, int, str, list[str], str] | None = None
     cur_deltas: defaultdict[str, int] = defaultdict(int)
     cur_churn: defaultdict[str, int] = defaultdict(int)
+    cur_cat_deltas: defaultdict[str, int] = defaultdict(int)
     cur_files = 0
     cur_ins = 0
     cur_del = 0
@@ -1034,7 +1075,12 @@ def _collect_git_data(
                 commits.append(
                     (*cur_hdr, dict(cur_deltas), dict(cur_churn), cur_files, cur_ins, cur_del)
                 )
-            cur_deltas, cur_churn = defaultdict(int), defaultdict(int)
+                commit_cat_deltas.append(dict(cur_cat_deltas))
+            cur_deltas, cur_churn, cur_cat_deltas = (
+                defaultdict(int),
+                defaultdict(int),
+                defaultdict(int),
+            )
             cur_files = cur_ins = cur_del = 0
             parts = tokens[i + 1].split("\x1f", 5)
             if len(parts) == 6:
@@ -1070,9 +1116,12 @@ def _collect_git_data(
                         grp = taxonomy.classify_path(rel)
                         cur_deltas[grp] += add_n - del_n
                         cur_churn[grp] += add_n + del_n
+                        cat = _classify_river_category(rel)
+                        cur_cat_deltas[cat] += add_n - del_n
         i += 1
     if cur_hdr is not None:
         commits.append((*cur_hdr, dict(cur_deltas), dict(cur_churn), cur_files, cur_ins, cur_del))
+        commit_cat_deltas.append(dict(cur_cat_deltas))
     if not (total := len(commits)):
         return (empty, {}, meta, [], [])
 
@@ -1094,36 +1143,55 @@ def _collect_git_data(
                 iso = dt.isocalendar()
                 key = f"{iso.year}-W{iso.week:02d}"
             elif unit == "day":
-                key = dt.strftime("%m-%d")
+                key = dt.strftime("%Y-%m-%d") if span >= 270 * 86400 else dt.strftime("%m-%d")
             else:
                 key = datetime.fromtimestamp((c[1] // step) * step, tz=UTC).strftime("%m-%d %H:00")
             buckets.setdefault(key, []).append(idx)
         return (list(buckets), list(buckets.values()))
 
-    if span >= 90 * 86400:
-        unit, labels, b_idxs = "month", *_time_buckets("month")
-    elif span >= 14 * 86400:
-        unit, labels, b_idxs = "week", *_time_buckets("week")
-    elif span >= 7 * 86400:
-        unit, labels, b_idxs = "day", *_time_buckets("day")
-    else:
+    def _fallback_fine_buckets() -> tuple[str, list[str], list[list[int]]]:
         l4, i4 = _time_buckets("4h", 4 * 3600)
         l2, i2 = _time_buckets("2h", 2 * 3600)
         if 8 <= len(l4) <= 20:
-            unit, labels, b_idxs = "4h", l4, i4
-        elif 8 <= len(l2) <= 20:
-            unit, labels, b_idxs = "2h", l2, i2
+            return ("4h", l4, i4)
+        if 8 <= len(l2) <= 20:
+            return ("2h", l2, i2)
+        target = min(14, max(8, total)) if total >= 8 else max(1, total)
+        bsz = max(1, (total + target - 1) // target)
+        f_unit = "batch" if bsz > 1 else "commit"
+        f_labels: list[str] = []
+        f_idxs: list[list[int]] = []
+        for st in range(0, total, bsz):
+            en = min(total, st + bsz)
+            tm = datetime.fromtimestamp(commits[en - 1][1], tz=UTC).strftime("%H:%M")
+            f_labels.append(f"#{st + 1}-{en} · {tm}" if bsz > 1 else f"#{st + 1} · {tm}")
+            f_idxs.append(list(range(st, en)))
+        return (f_unit, f_labels, f_idxs)
+
+    if span >= 270 * 86400:
+        lm, im = _time_buckets("month")
+        if len(lm) >= 8:
+            unit, labels, b_idxs = "month", lm, im
         else:
-            target = min(14, max(8, total)) if total >= 8 else max(1, total)
-            bsz = max(1, (total + target - 1) // target)
-            unit = "batch" if bsz > 1 else "commit"
-            labels: list[str] = []
-            b_idxs: list[list[int]] = []
-            for st in range(0, total, bsz):
-                en = min(total, st + bsz)
-                tm = datetime.fromtimestamp(commits[en - 1][1], tz=UTC).strftime("%H:%M")
-                labels.append(f"#{st + 1}-{en} · {tm}" if bsz > 1 else f"#{st + 1} · {tm}")
-                b_idxs.append(list(range(st, en)))
+            unit, labels, b_idxs = "week", *_time_buckets("week")
+    elif span >= 28 * 86400:
+        lw, iw = _time_buckets("week")
+        if len(lw) >= 7:
+            unit, labels, b_idxs = "week", lw, iw
+        else:
+            ld, idxs_d = _time_buckets("day")
+            if len(ld) > len(lw) and len(ld) <= 42:
+                unit, labels, b_idxs = "day", ld, idxs_d
+            else:
+                unit, labels, b_idxs = "week", lw, iw
+    elif span >= 5 * 86400:
+        ld, idxs_d = _time_buckets("day")
+        if len(ld) >= 7:
+            unit, labels, b_idxs = "day", ld, idxs_d
+        else:
+            unit, labels, b_idxs = _fallback_fine_buckets()
+    else:
+        unit, labels, b_idxs = _fallback_fine_buckets()
 
     commit_to_bucket: dict[int, int] = {}
     for bi, idxs in enumerate(b_idxs):
@@ -1150,6 +1218,9 @@ def _collect_git_data(
     peak: Counter[str] = Counter()
     snaps: list[dict[str, int]] = []
     churn_snaps: list[dict[str, int]] = []
+    cat_running: Counter[str] = Counter()
+    cat_peak: Counter[str] = Counter()
+    cat_snaps: list[dict[str, int]] = []
     kind_snaps: list[Counter[str]] = []
     kind_totals: Counter[str] = Counter()
     for idxs in b_idxs:
@@ -1161,11 +1232,15 @@ def _collect_git_data(
                 peak[grp] = max(peak[grp], running[grp])
             for grp, churn in commits[ci][6].items():
                 b_churn[grp] += churn
+            for cat, c_delta in commit_cat_deltas[ci].items():
+                cat_running[cat] = max(0, cat_running[cat] + c_delta)
+                cat_peak[cat] = max(cat_peak[cat], cat_running[cat])
             _, c_kind = _classify_commit_kind(commits[ci][4])
             b_kinds[c_kind] += 1
             kind_totals[c_kind] += 1
         snaps.append(dict(running))
         churn_snaps.append(dict(b_churn))
+        cat_snaps.append(dict(cat_running))
         kind_snaps.append(b_kinds)
 
     chosen_groups = [(gid, pk) for gid, pk in peak.most_common(8) if pk > 0]
@@ -1194,6 +1269,18 @@ def _collect_git_data(
                 "values": [cs.get(gid, 0) for cs in churn_snaps],
             }
         )
+
+    category_series: list[dict[str, Any]] = [
+        {
+            "id": cid,
+            "name": cname,
+            "colorLight": ccl,
+            "colorDark": ccd,
+            "values": [cs.get(cid, 0) for cs in cat_snaps],
+        }
+        for cid, cname, ccl, ccd in RIVER_CATEGORY_SPECS
+        if cat_peak.get(cid, 0) > 0
+    ]
 
     pr_kind_series: list[dict[str, Any]] = [
         {
@@ -1240,6 +1327,7 @@ def _collect_git_data(
                 "labels": labels,
                 "series": series,
                 "deltaSeries": delta_series,
+                "categorySeries": category_series,
                 "bucketCommits": bucket_commits,
                 "prKindSeries": pr_kind_series,
             },

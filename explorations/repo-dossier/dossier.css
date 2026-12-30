@@ -198,7 +198,8 @@
 :is(
   .lens-toggle, .cmdk-trigger, .reading-step, .pkg-chip, .zoom-ctl-group button,
   .bay-back-btn, .doc-thumb-card, .docs-show-all-btn, .dossier-pill, .file-link,
-  .active-filter-chip button, .cmdk-item, .rail-zoom-group button, .reader-fit-btn
+  .active-filter-chip button, .cmdk-item, .rail-zoom-group button, .reader-fit-btn,
+  .river-jump-link
 ) {
   appearance: none;
   cursor: pointer;
@@ -208,7 +209,7 @@
   .dossier-nav-link, .lens-toggle, .cmdk-trigger, .dossier-pill, .reading-step,
   .pkg-chip, .file-link, .strat-leg-item, .zoom-ctl-group button, .bay-back-btn,
   .lod-select, .doc-thumb-card, .docs-show-all-btn, .active-filter-chip button,
-  .cmdk-item, .rail-zoom-group button, .reader-fit-btn
+  .cmdk-item, .rail-zoom-group button, .reader-fit-btn, .river-jump-link
 ):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -220,7 +221,7 @@
   .meta-sep, .reading-step, .pkg-chip, .note-num, .stage-wall, .zoom-ctl-group,
   .bay-back-btn, .lod-select, .doc-thumb-card, .docs-show-all-btn, .dossier-pill,
   .active-filter-chip button, .cmdk-item, .reader-outline-btn, .reader-dep-btn,
-  .rail-zoom-group, .reader-fit-btn
+  .rail-zoom-group, .reader-fit-btn, .river-jump-link
 ) {
   -webkit-user-select: none;
   user-select: none;
@@ -703,6 +704,9 @@
 .bay-back-btn:hover { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
 
 .axis-pills, .layer-pill-row, .river-mode-row, .river-metric-row { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.river-bucket-meta { font-size: 11.5px; color: var(--text-muted); white-space: nowrap; }
+.river-jump-link { font-size: 11.5px; padding: 3px 9px; text-decoration: none; color: var(--text-sec); }
+.river-jump-link:hover { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
 
 .scc-pill {
   display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px;

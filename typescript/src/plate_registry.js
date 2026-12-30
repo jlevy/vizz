@@ -182,15 +182,28 @@
     return JSON.stringify(pairs);
   }
 
-  // ── Built-In Default Plate Metadata Catalog (13 Atlas + 6 Mathlib4) ───────
+  // ── Built-In Default Plate Metadata Catalog (14 Atlas + 6 Mathlib4) ───────
 
   const DEFAULT_PLATE_DESCRIPTORS = Object.freeze(
     [
-      // 13 Deep Code & Lean Atlas plates (universal across repo profiles)
+      // 14 Deep Code & Lean Atlas plates (universal across repo profiles)
       {
-        id: "genome",
+        id: "code_river",
         num: "01",
         order: 1,
+        surface: "atlas",
+        title: "Living CodeRiver — Repository Evolution & Composition Streamgraph",
+        category: "temporal",
+        maturity: "core",
+        badge: "CodeRiver",
+        description:
+          "Multi-axis repository evolution ThemeRiver across categories, subsystems, languages, and parsed entities with velocity bars, click-to-solo, and live timeline scrubbing.",
+        supportedProfiles: ["*"],
+      },
+      {
+        id: "genome",
+        num: "02",
+        order: 2,
         surface: "atlas",
         title: "Genome & Chromosome Synteny Browser",
         category: "anatomy",
@@ -202,8 +215,8 @@
       },
       {
         id: "blueprint_wall",
-        num: "02",
-        order: 2,
+        num: "03",
+        order: 3,
         surface: "atlas",
         title: "Whole-Repo Object-Mnemonic Contact Sheet & Pinboard Wall",
         category: "mnemonics",
@@ -215,8 +228,8 @@
       },
       {
         id: "boundary_blueprint",
-        num: "03",
-        order: 3,
+        num: "04",
+        order: 4,
         surface: "atlas",
         title: "Logical System-Boundary & Abstraction-Layer Blueprint",
         category: "architecture",
@@ -228,8 +241,8 @@
       },
       {
         id: "bowtie",
-        num: "04",
-        order: 4,
+        num: "05",
+        order: 5,
         surface: "atlas",
         title: "Bow-Tie / Onion Core-Periphery Gravity Well",
         category: "topology",
@@ -241,8 +254,8 @@
       },
       {
         id: "tectonics",
-        num: "05",
-        order: 5,
+        num: "06",
+        order: 6,
         surface: "atlas",
         title: "Geological Tectonics & Stratigraphic Cross-Section",
         category: "topology",
@@ -254,8 +267,8 @@
       },
       {
         id: "pcb",
-        num: "06",
-        order: 6,
+        num: "07",
+        order: 7,
         surface: "atlas",
         title: "PCB / VLSI Architectural Backplane & Bus Routing",
         category: "architecture",
@@ -267,8 +280,8 @@
       },
       {
         id: "watershed",
-        num: "07",
-        order: 7,
+        num: "08",
+        order: 8,
         surface: "atlas",
         title: "Hydrological Watershed & Transitive Impact River Basin",
         category: "topology",
@@ -280,8 +293,8 @@
       },
       {
         id: "small_multiples",
-        num: "08",
-        order: 8,
+        num: "09",
+        order: 9,
         surface: "atlas",
         title: "Tufte Small-Multiples Architectural X-Ray Atlas",
         category: "comparison",
@@ -293,8 +306,8 @@
       },
       {
         id: "chronicle_strata",
-        num: "09",
-        order: 9,
+        num: "10",
+        order: 10,
         surface: "atlas",
         title: "Temporal Evolution Chronicle & Growth Streamgraph",
         category: "temporal",
@@ -306,8 +319,8 @@
       },
       {
         id: "scatter_terrain",
-        num: "10",
-        order: 10,
+        num: "11",
+        order: 11,
         surface: "atlas",
         title: "Size × Coupling × Churn Terrain with Category Glyphs",
         category: "metrics",
@@ -319,8 +332,8 @@
       },
       {
         id: "spine_ribs",
-        num: "11",
-        order: 11,
+        num: "12",
+        order: 12,
         surface: "atlas",
         title: "Architectural Vertebral Spine & Category Ribs",
         category: "anatomy",
@@ -332,8 +345,8 @@
       },
       {
         id: "hive_loom",
-        num: "12",
-        order: 12,
+        num: "13",
+        order: 13,
         surface: "atlas",
         title: "Radial 4-Axis Hive Plot & Cross-Boundary Loom",
         category: "topology",
@@ -345,8 +358,8 @@
       },
       {
         id: "itol_mandala",
-        num: "13",
-        order: 13,
+        num: "14",
+        order: 14,
         surface: "atlas",
         title: "iTOL Radial Tree-of-Code with 5 Concentric Trait Rings",
         category: "hierarchy",
@@ -361,7 +374,7 @@
       {
         id: "living_river",
         num: "M1",
-        order: 14,
+        order: 15,
         surface: "mathlib4",
         title: "Living Code River & Layered PR/Entity Storyline",
         category: "temporal",
@@ -374,7 +387,7 @@
       {
         id: "multi_granularity",
         num: "M2",
-        order: 15,
+        order: 16,
         surface: "mathlib4",
         title: "Multi-Granularity Mathematical Universe",
         category: "architecture",
@@ -387,7 +400,7 @@
       {
         id: "axiomatic_backbone",
         num: "M3",
-        order: 16,
+        order: 17,
         surface: "mathlib4",
         title: "Axiomatic & Typeclass Backbone",
         category: "topology",
@@ -400,7 +413,7 @@
       {
         id: "domain_multiples",
         num: "M4",
-        order: 17,
+        order: 18,
         surface: "mathlib4",
         title: "Mathematical Domain X-Ray Small Multiples",
         category: "comparison",
@@ -413,7 +426,7 @@
       {
         id: "pr_terrain",
         num: "M5",
-        order: 18,
+        order: 19,
         surface: "mathlib4",
         title: "PR Pulse × Import Depth × Complexity Terrain",
         category: "metrics",
@@ -426,7 +439,7 @@
       {
         id: "phylo_mandala",
         num: "M6",
-        order: 19,
+        order: 20,
         surface: "mathlib4",
         title: "Concentric Phylogenetic Wheel",
         category: "hierarchy",
@@ -721,8 +734,8 @@
   }
 
   /**
-   * Populate an existing registry (or create a fresh one when omitted) with all 19 built-in
-   * plate metadata descriptors (13 Deep Code & Lean Atlas + 6 Mathlib4 plates).
+   * Populate an existing registry (or create a fresh one when omitted) with all 20 built-in
+   * plate metadata descriptors (14 Deep Code & Lean Atlas + 6 Mathlib4 plates).
    * Supports both `registerDefaultDescriptors(registry, opts)` and single-argument
    * `registerDefaultDescriptors(opts)`.
    */

@@ -688,6 +688,7 @@ class TestCodeVizAtlas(unittest.TestCase):
             self.assertIn("hoverFill", html)
             self.assertIn("openFileReader", html)
             self.assertIn("renderDistBar", html)
+            self.assertIn("renderRiver", html)
             self.assertIn("vizdoc-ir/1", html)
 
             match = re.search(

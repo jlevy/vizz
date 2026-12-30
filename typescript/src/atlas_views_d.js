@@ -1,4 +1,5 @@
 // Deep Code & Lean Visualization Atlas — Experimental Temporal & Scientific Plates
+// 0. code_river       : Living CodeRiver — Repository Evolution & Composition Streamgraph
 // 1. chronicle_strata : Temporal Evolution Chronicle & Synchronized ThemeRiver Streamgraph
 // 2. spine_ribs       : Architectural Vertebral Spine & Category Ribs ("Skeleton of the Codebase")
 // 3. hive_loom        : Krzywinski 4-Axis Radial Hive Plot & Cross-Boundary Loom
@@ -2684,6 +2685,954 @@
       onClick(hit) {
         if (hit && hit.idx != null) {
           state.selFile = hit.idx;
+          return true;
+        }
+        return false;
+      },
+    };
+  };
+
+  // ===========================================================================
+  // PLATE 01: LIVING CODERIVER — REPOSITORY EVOLUTION & COMPOSITION STREAMGRAPH
+  // Standalone ThemeRiver / Streamgraph storyline powered by window.CodeRiver:
+  //   - 4 storytelling axes: Categories | Subsystems | Languages | Entities
+  //   - 3 layout modes: Silhouette (ThemeRiver) | Wiggle (Streamgraph) | Stacked
+  //   - Bottom activity velocity bars (file births + edits per bucket)
+  //   - Deconflicted peak-burst & frontier milestones
+  //   - Click any stream or legend swatch to solo/unsolo; drag anywhere to scrub
+  //     the global TIMELINE playhead across all 14 Atlas plates!
+  // ===========================================================================
+  const RIVER_FALLBACK_COLORS = [
+    ["#db7837", "#fda774"],
+    ["#0285d5", "#5caef3"],
+    ["#3a8870", "#5bb99c"],
+    ["#8367f2", "#a89bff"],
+    ["#d58239", "#ee9b57"],
+    ["#00999c", "#00c6ca"],
+    ["#9b5bb7", "#bf89d7"],
+    ["#6d767e", "#a4acb7"],
+  ];
+
+  const DEFAULT_CAT_COLORS_LIGHT = {
+    code: "#3a8870",
+    test: "#695eba",
+    doc: "#0070b6",
+    data: "#d58239",
+    other: "#6d767e",
+  };
+  const DEFAULT_CAT_COLORS_DARK = {
+    code: "#5bb99c",
+    test: "#9e96f8",
+    doc: "#2c98eb",
+    data: "#ee9b57",
+    other: "#a4acb7",
+  };
+  const DEFAULT_ENTITY_LABELS = [
+    "Types / Classes",
+    "Functions / Defs",
+    "Methods / Fields",
+    "Imports / Modules",
+    "Theorems / Sorrys",
+    "Axioms",
+  ];
+  const DEFAULT_ENTITY_COLORS_LIGHT = [
+    "#6b35b6",
+    "#b92733",
+    "#245d8f",
+    "#a1550b",
+    "#267842",
+    "#626a71",
+  ];
+  const DEFAULT_ENTITY_COLORS_DARK = [
+    "#b99ff5",
+    "#f1807d",
+    "#81bbf2",
+    "#f7ac77",
+    "#85da9a",
+    "#a4acb7",
+  ];
+
+  function resolveCodeRiver() {
+    if (global && global.CodeRiver && typeof global.CodeRiver.renderRiver === "function") {
+      return global.CodeRiver;
+    }
+    if (typeof window !== "undefined" && window && window.CodeRiver && typeof window.CodeRiver.renderRiver === "function") {
+      return window.CodeRiver;
+    }
+    if (typeof globalThis !== "undefined" && globalThis && globalThis.CodeRiver && typeof globalThis.CodeRiver.renderRiver === "function") {
+      return globalThis.CodeRiver;
+    }
+    if (typeof require === "function") {
+      try {
+        const cr = require("./code_river.js");
+        if (cr && typeof cr.renderRiver === "function") return cr;
+      } catch (_err) {
+        // Standalone fallback when code_river.js is unavailable
+      }
+    }
+    return null;
+  }
+
+  function isRiverCatActive(f, state) {
+    const ac = state && (state.activeCats || state.cats);
+    if (!ac) return true;
+    if (ac instanceof Set) return ac.has(f.cat);
+    if (Array.isArray(ac)) return ac.includes(f.cat);
+    if (typeof ac === "object") return f.cat in ac ? !!ac[f.cat] : true;
+    return true;
+  }
+
+  function getRiverPlayheadT(state) {
+    if (state && state.timeCutoff != null && Number.isFinite(Number(state.timeCutoff))) {
+      return clamp01(Number(state.timeCutoff));
+    }
+    return getTimeT(state);
+  }
+
+  function fmtRiverBucketLabel(tk, minTs, spanSec) {
+    const ts = minTs + clamp01(tk) * Math.max(1, spanSec);
+    const d = new Date(ts * 1000);
+    if (Number.isNaN(d.getTime())) return `${Math.round(tk * 100)}%`;
+    const m = MONTHS[d.getUTCMonth()];
+    const day = d.getUTCDate();
+    const yr = d.getUTCFullYear();
+    const spanDays = spanSec / 86400;
+    if (spanDays > 365) {
+      return `${m} '${String(yr).slice(-2)}`;
+    }
+    if (spanDays > 14) {
+      const startYr = new Date(minTs * 1000).getUTCFullYear();
+      const endYr = new Date((minTs + spanSec) * 1000).getUTCFullYear();
+      return startYr !== endYr ? `${m} ${day} '${String(yr).slice(-2)}` : `${m} ${day}`;
+    }
+    const hh = String(d.getUTCHours()).padStart(2, "0");
+    const mm = String(d.getUTCMinutes()).padStart(2, "0");
+    if (spanDays > 1) return `${m} ${day} ${hh}h`;
+    return `${hh}:${mm}`;
+  }
+
+  function countDocHeadings(f) {
+    if (!f || !Array.isArray(f.doc) || f.doc.length === 0) return 0;
+    let explicitHeadings = 0;
+    let hasTypedBlocks = false;
+    for (let i = 0; i < f.doc.length; i++) {
+      const blk = f.doc[i];
+      if (Array.isArray(blk) && typeof blk[0] === "number") {
+        hasTypedBlocks = true;
+        if (blk[0] === 0 || blk[0] === 1 || blk[0] === 2) explicitHeadings++;
+      }
+    }
+    if (explicitHeadings > 0) return explicitHeadings;
+    return hasTypedBlocks ? Math.max(1, Math.round(f.doc.length * 0.25)) : f.doc.length;
+  }
+
+  function tallyFileEntityKinds(f, maxKinds) {
+    const out = new Array(maxKinds).fill(0);
+    let hasKc = false;
+    if (Array.isArray(f.kc)) {
+      for (let c = 0; c < f.kc.length && c < maxKinds; c++) {
+        const v = Number(f.kc[c]) || 0;
+        if (v > 0) {
+          out[c] = v;
+          hasKc = true;
+        }
+      }
+    }
+    if (!hasKc && Array.isArray(f.syms) && f.syms.length > 0) {
+      for (let i = 0; i < f.syms.length; i++) {
+        const sym = f.syms[i];
+        const code = Array.isArray(sym) ? Math.floor(Number(sym[0]) || 0) : 0;
+        const clamped = Math.max(0, Math.min(maxKinds - 1, code));
+        out[clamped] += 1;
+      }
+      hasKc = true;
+    }
+    if (!hasKc && (Number(f.sc) || 0) > 0) {
+      const targetIdx = Math.min(2, maxKinds - 1);
+      out[targetIdx] = Number(f.sc) || 0;
+    }
+    return out;
+  }
+
+  function renderCodeRiverFallback(ctx, rect, cfg) {
+    const pal = cfg.pal || {};
+    const series = cfg.series || [];
+    const labels = cfg.labels || [];
+    const N = labels.length;
+    const S = series.length;
+    const padL = 14;
+    const padR = 14;
+    const padT = 18;
+    const padB = 26;
+    const rx = rect.x + padL;
+    const ry = rect.y + padT;
+    const rw = Math.max(1, rect.w - padL - padR);
+    const rh = Math.max(1, rect.h - padT - padB);
+    const scrubRect = { x: rx, y: ry, w: rw, h: rh };
+
+    if (S === 0 || N === 0) {
+      return { layout: { S: 0, N: 0 }, plotRect: scrubRect, scrubRect, hitTest: () => null };
+    }
+
+    const totals = new Float64Array(N);
+    let maxTot = 1;
+    for (let t = 0; t < N; t++) {
+      let sum = 0;
+      for (let s = 0; s < S; s++) sum += Math.max(0, Number(series[s].values[t]) || 0);
+      totals[t] = sum;
+      if (sum > maxTot) maxTot = sum;
+    }
+
+    const mode = cfg.mode || "silhouette";
+    const xs = new Float64Array(N);
+    for (let t = 0; t < N; t++) xs[t] = N === 1 ? rx + rw * 0.5 : rx + (t / (N - 1)) * rw;
+
+    const screenY0 = [];
+    const screenY1 = [];
+    for (let s = 0; s < S; s++) {
+      screenY0.push(new Float64Array(N));
+      screenY1.push(new Float64Array(N));
+    }
+    for (let t = 0; t < N; t++) {
+      const totH = (totals[t] / maxTot) * (rh * 0.9);
+      let cy = mode === "stacked" ? ry + rh : ry + rh * 0.5 + totH * 0.5;
+      for (let s = 0; s < S; s++) {
+        const v = Math.max(0, Number(series[s].values[t]) || 0);
+        const sh = (v / maxTot) * (rh * 0.9);
+        screenY0[s][t] = cy;
+        cy -= sh;
+        screenY1[s][t] = cy;
+      }
+    }
+
+    for (let s = 0; s < S; s++) {
+      const sr = series[s];
+      const isSolo = cfg.soloId != null && sr.id === cfg.soloId;
+      const isDim = (cfg.soloId != null && !isSolo) || (cfg.soloId == null && cfg.hoverSeries != null && cfg.hoverSeries !== s);
+      const col = pal.isDark && sr.dark ? sr.dark : sr.color;
+      ctx.beginPath();
+      ctx.moveTo(xs[0], screenY1[s][0]);
+      for (let t = 1; t < N; t++) ctx.lineTo(xs[t], screenY1[s][t]);
+      for (let t = N - 1; t >= 0; t--) ctx.lineTo(xs[t], screenY0[s][t]);
+      ctx.closePath();
+      ctx.fillStyle = hexA(col, isDim ? 0.16 : isSolo || cfg.hoverSeries === s ? 0.92 : 0.78);
+      ctx.fill();
+      ctx.strokeStyle = pal.surface || "#ffffff";
+      ctx.lineWidth = 0.7;
+      ctx.stroke();
+    }
+
+    if (typeof cfg.playheadT === "number" && cfg.playheadT >= 0 && cfg.playheadT <= 1) {
+      const px = rx + cfg.playheadT * rw;
+      ctx.strokeStyle = pal.accent || "#1474b8";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(px, ry);
+      ctx.lineTo(px, ry + rh);
+      ctx.stroke();
+    }
+
+    ctx.font = `${pal.weightMonoBold || 580} 9px ${pal.fontMono}`;
+    ctx.fillStyle = pal.textMuted;
+    ctx.textBaseline = "top";
+    ctx.textAlign = "left";
+    ctx.fillText(String(labels[0] || ""), rx, ry + rh + 6);
+    if (N > 1) {
+      ctx.textAlign = "right";
+      ctx.fillText(String(labels[N - 1] || ""), rx + rw, ry + rh + 6);
+    }
+
+    return {
+      layout: { S, N, mode },
+      plotRect: scrubRect,
+      scrubRect,
+      hitTest(mx, my) {
+        if (mx < rx - 6 || mx > rx + rw + 6 || my < ry - 6 || my > ry + rh + 6) return null;
+        const frac = clamp01((mx - rx) / Math.max(1, rw));
+        const t = Math.min(N - 1, Math.max(0, Math.round(frac * (N - 1))));
+        let hitS = null;
+        for (let s = 0; s < S; s++) {
+          if (my >= screenY1[s][t] - 1 && my <= screenY0[s][t] + 1) {
+            hitS = s;
+            break;
+          }
+        }
+        const tot = totals[t] || 0;
+        const rows = series
+          .map((sr, si) => ({
+            id: sr.id,
+            label: sr.label,
+            color: pal.isDark && sr.dark ? sr.dark : sr.color,
+            value: Math.max(0, Number(sr.values[t]) || 0),
+            pct: tot > 0 ? Number((((Math.max(0, Number(sr.values[t]) || 0)) / tot) * 100).toFixed(1)) : 0,
+            isHovered: si === hitS,
+          }))
+          .filter((r) => r.value > 0)
+          .sort((a, b) => b.value - a.value);
+        const label = String(labels[t] || `Slice #${t + 1}`);
+        return {
+          id: `atlas-code-river:t:${t}:s:${hitS != null ? hitS : -1}`,
+          bucketIdx: t,
+          seriesIdx: hitS,
+          seriesId: hitS != null ? series[hitS].id : null,
+          scrubT: N > 1 ? t / (N - 1) : 1,
+          anchor: { x: xs[t] - 6, y: ry, w: 12, h: rh },
+          structuredTip: { bucketIdx: t, label, total: tot, rows, prValue: null, shockwave: null },
+          tip: {
+            title: `${label}${hitS != null ? ` · ${series[hitS].label}` : ""}`,
+            path: `Total: ${tot.toLocaleString()}${cfg.unit ? " " + cfg.unit : ""} · Click a stream to solo, drag to scrub`,
+            html: rows
+              .map(
+                (r) =>
+                  `<div><span style="color:${escHtml(r.color)}">■</span> ${escHtml(r.label)}: <b>${r.value.toLocaleString()}</b> (${r.pct.toFixed(1)}%)</div>`
+              )
+              .join(""),
+          },
+        };
+      },
+    };
+  }
+
+  A.code_river = function renderAtlasCodeRiver(ctx, w, h, ds, state, pal) {
+    const st = state || {};
+    const axis =
+      st.riverAxis === "subsystems" ||
+      st.riverAxis === "languages" ||
+      st.riverAxis === "entities"
+        ? st.riverAxis
+        : "categories";
+    const mode =
+      st.riverMode === "wiggle" || st.riverMode === "stacked" || st.riverMode === "normalized"
+        ? st.riverMode
+        : "silhouette";
+    const playheadT = getRiverPlayheadT(st);
+    const soloId = st.riverSoloId || null;
+
+    ctx.fillStyle = pal.surface;
+    ctx.fillRect(0, 0, w, h);
+
+    const allFiles = Array.isArray(ds && ds.files) ? ds.files : [];
+    const activeFiles = [];
+    for (let i = 0; i < allFiles.length; i++) {
+      if (isRiverCatActive(allFiles[i], st)) activeFiles.push(allFiles[i]);
+    }
+
+    if (activeFiles.length === 0) {
+      drawEmptyNotice(
+        ctx,
+        w,
+        h,
+        pal,
+        "No files match the active category filter — enable a category to inspect the Living CodeRiver."
+      );
+      return {
+        hitTest: () => null,
+        scrubToX: () => playheadT,
+        onClick: () => false,
+        onDrag: () => false,
+        scrubRect: { x: 0, y: 0, w: Math.max(1, w), h: Math.max(1, h) },
+      };
+    }
+
+    // 1. Chronological bucketing (N = 14..22) with graceful degenerate 0-span distribution
+    const span = (ds && ds.timeSpan) || { minTs: 0, maxTs: 0 };
+    const minTs = Number(span.minTs) || 0;
+    const maxTs = Number(span.maxTs) || 0;
+    const spanSec = Math.max(0, maxTs - minTs);
+
+    const normTime = (raw, fb) => {
+      const v = Number(raw);
+      if (!Number.isFinite(v)) return fb;
+      if (v >= 0 && v <= 1.0001) return clamp01(v);
+      if (spanSec > 0 && v >= minTs - 1 && v <= maxTs + 1) return clamp01((v - minTs) / spanSec);
+      return clamp01(v);
+    };
+
+    let minBt = Infinity;
+    let maxBt = -Infinity;
+    let minL = Infinity;
+    let maxL = -Infinity;
+    for (let i = 0; i < activeFiles.length; i++) {
+      const f = activeFiles[i];
+      const bt = normTime(f.bt, 0);
+      if (bt < minBt) minBt = bt;
+      if (bt > maxBt) maxBt = bt;
+      const lv = Number(f.l) || 0;
+      if (lv < minL) minL = lv;
+      if (lv > maxL) maxL = lv;
+    }
+
+    const hasTimeSpread = spanSec > 60 && maxBt - minBt > 1e-4;
+    const hasDepthSpread = maxL > minL;
+    const N = Math.max(
+      14,
+      Math.min(22, activeFiles.length >= 240 ? 20 : activeFiles.length >= 60 ? 18 : 16)
+    );
+
+    const records = new Array(activeFiles.length);
+    if (hasTimeSpread) {
+      for (let i = 0; i < activeFiles.length; i++) {
+        const f = activeFiles[i];
+        const bt = normTime(f.bt, 0);
+        const mt = Math.max(bt, normTime(f.mt, bt));
+        records[i] = { f, bt, mt };
+      }
+    } else {
+      // Degenerate 0-span repo: distribute smoothly across topological depth or deterministic file order
+      const ordered = activeFiles.slice().sort((a, b) => {
+        if (hasDepthSpread && (Number(a.l) || 0) !== (Number(b.l) || 0)) {
+          return (Number(a.l) || 0) - (Number(b.l) || 0);
+        }
+        const ga = String(a.g || a.sub || "");
+        const gb = String(b.g || b.sub || "");
+        if (ga !== gb) return ga < gb ? -1 : 1;
+        const pa = String(a.p || a.n || "");
+        const pb = String(b.p || b.n || "");
+        return pa < pb ? -1 : pa > pb ? 1 : 0;
+      });
+      const denom = Math.max(1, ordered.length - 1);
+      for (let i = 0; i < ordered.length; i++) {
+        const pos = ordered.length === 1 ? 0 : i / denom;
+        records[i] = { f: ordered[i], bt: pos, mt: Math.min(1, pos + 0.08) };
+      }
+    }
+
+    records.sort((a, b) => a.bt - b.bt);
+
+    const labels = new Array(N);
+    for (let k = 0; k < N; k++) {
+      const tk = N > 1 ? k / (N - 1) : 1;
+      if (hasTimeSpread) {
+        labels[k] = fmtRiverBucketLabel(tk, minTs, spanSec);
+      } else if (hasDepthSpread) {
+        const sampleIdx = Math.min(records.length - 1, Math.round(tk * (records.length - 1)));
+        labels[k] = `L${Number(records[sampleIdx].f.l) || 0}`;
+      } else {
+        labels[k] = `${Math.round(tk * 100)}%`;
+      }
+    }
+
+    // 2. Build Series & Activity Velocity Bars for the selected axis
+    const activityBars = new Array(N).fill(0);
+    const cumFiles = new Array(N).fill(0);
+    for (let i = 0; i < records.length; i++) {
+      const r = records[i];
+      const bi = Math.min(N - 1, Math.max(0, Math.round(r.bt * (N - 1))));
+      const mi = Math.min(N - 1, Math.max(0, Math.round(r.mt * (N - 1))));
+      activityBars[bi] += 1;
+      if (mi !== bi || (Number(r.f.cm) || 0) > 1) {
+        activityBars[mi] += 1;
+      }
+    }
+    {
+      let ptr = 0;
+      for (let k = 0; k < N; k++) {
+        const tk = N > 1 ? k / (N - 1) : 1;
+        while (ptr < records.length && records[ptr].bt <= tk + 1e-6) ptr++;
+        cumFiles[k] = ptr;
+      }
+    }
+
+    let series = [];
+    let unit = "LOC";
+
+    const buildCumulativeFromBuckets = (entries) => {
+      for (let e = 0; e < entries.length; e++) {
+        const item = entries[e];
+        const sorted = item.recs.slice().sort((a, b) => a.bt - b.bt);
+        const vals = new Array(N);
+        let ptr = 0;
+        let acc = 0;
+        for (let k = 0; k < N; k++) {
+          const tk = N > 1 ? k / (N - 1) : 1;
+          while (ptr < sorted.length && sorted[ptr].bt <= tk + 1e-6) {
+            acc += sorted[ptr].weight;
+            ptr++;
+          }
+          vals[k] = acc;
+        }
+        item.values = vals;
+      }
+      return entries.map((item) => ({
+        id: item.id,
+        label: item.label,
+        short: item.short || item.label,
+        color: item.color,
+        dark: item.dark,
+        values: item.values,
+      }));
+    };
+
+    if (axis === "categories") {
+      unit = "LOC";
+      const catMeta = (ds && ds.catMeta) || {};
+      const byCat = new Map();
+      for (const c of CAT_ORDER) byCat.set(c, []);
+      for (let i = 0; i < records.length; i++) {
+        const r = records[i];
+        const cat = byCat.has(r.f.cat) ? r.f.cat : "other";
+        byCat.get(cat).push({ bt: r.bt, weight: Math.max(1, Number(r.f.loc) || 1) });
+      }
+      const entries = [];
+      for (const cat of CAT_ORDER) {
+        const list = byCat.get(cat);
+        if (!list || list.length === 0) continue;
+        const meta = catMeta[cat] || {};
+        const lightCol =
+          (ds && ds.catColors && ds.catColors[cat]) ||
+          meta.color ||
+          DEFAULT_CAT_COLORS_LIGHT[cat] ||
+          "#6d767e";
+        const darkCol =
+          (ds && ds.catColorsDark && ds.catColorsDark[cat]) ||
+          meta.dark ||
+          DEFAULT_CAT_COLORS_DARK[cat] ||
+          lightCol;
+        entries.push({
+          id: `cat:${cat}`,
+          label: meta.label || CAT_LABELS[cat] || cat,
+          short: meta.short || CAT_LABELS[cat] || cat,
+          color: lightCol,
+          dark: darkCol,
+          recs: list,
+        });
+      }
+      series = buildCumulativeFromBuckets(entries);
+    } else if (axis === "subsystems") {
+      unit = "LOC";
+      const groupMap = (ds && (ds.groups || ds.subsystems)) || {};
+      const bySub = new Map();
+      for (let i = 0; i < records.length; i++) {
+        const r = records[i];
+        const key = String(r.f.g || r.f.sub || "root");
+        let bucket = bySub.get(key);
+        if (!bucket) {
+          bucket = { key, total: 0, recs: [] };
+          bySub.set(key, bucket);
+        }
+        const loc = Math.max(1, Number(r.f.loc) || 1);
+        bucket.total += loc;
+        bucket.recs.push({ bt: r.bt, weight: loc });
+      }
+      const ranked = Array.from(bySub.values()).sort(
+        (a, b) => b.total - a.total || (a.key < b.key ? -1 : 1)
+      );
+      const top = ranked.slice(0, 7);
+      const tail = ranked.slice(7);
+      const entries = top.map((b, idx) => {
+        const gm = groupMap[b.key] || {};
+        const pair = RIVER_FALLBACK_COLORS[idx % RIVER_FALLBACK_COLORS.length];
+        const col = gm.color || pair[0];
+        const darkCol = gm.dark || gm.color || pair[1];
+        const lbl = shortGroupLabel(gm.label || b.key);
+        return {
+          id: `sub:${b.key}`,
+          label: lbl,
+          short: lbl.slice(0, 14),
+          color: col,
+          dark: darkCol,
+          recs: b.recs,
+        };
+      });
+      if (tail.length > 0) {
+        const restRecs = [];
+        for (let i = 0; i < tail.length; i++) {
+          for (let j = 0; j < tail[i].recs.length; j++) restRecs.push(tail[i].recs[j]);
+        }
+        entries.push({
+          id: "sub:_other",
+          label: "Other",
+          short: "Other",
+          color: "#6d767e",
+          dark: "#a4acb7",
+          recs: restRecs,
+        });
+      }
+      series = buildCumulativeFromBuckets(entries);
+    } else if (axis === "languages") {
+      unit = "LOC";
+      const ftPal = (ds && ds.ftPalette) || {};
+      const byFam = new Map();
+      for (let i = 0; i < records.length; i++) {
+        const r = records[i];
+        const key = String(r.f.fam || r.f.ft || "other");
+        let bucket = byFam.get(key);
+        if (!bucket) {
+          bucket = { key, total: 0, recs: [] };
+          byFam.set(key, bucket);
+        }
+        const loc = Math.max(1, Number(r.f.loc) || 1);
+        bucket.total += loc;
+        bucket.recs.push({ bt: r.bt, weight: loc });
+      }
+      const ranked = Array.from(byFam.values()).sort(
+        (a, b) => b.total - a.total || (a.key < b.key ? -1 : 1)
+      );
+      const top = ranked.slice(0, 7);
+      const tail = ranked.slice(7);
+      const entries = top.map((b, idx) => {
+        const fm = ftPal[b.key] || {};
+        const pair = RIVER_FALLBACK_COLORS[idx % RIVER_FALLBACK_COLORS.length];
+        const lightCol = fm.light || fm.color || pair[0];
+        const darkCol = fm.dark || lightCol || pair[1];
+        const lbl = fm.label || b.key;
+        return {
+          id: `lang:${b.key}`,
+          label: lbl,
+          short: lbl.slice(0, 14),
+          color: lightCol,
+          dark: darkCol,
+          recs: b.recs,
+        };
+      });
+      if (tail.length > 0) {
+        const restRecs = [];
+        for (let i = 0; i < tail.length; i++) {
+          for (let j = 0; j < tail[i].recs.length; j++) restRecs.push(tail[i].recs[j]);
+        }
+        entries.push({
+          id: "lang:_other",
+          label: "Other",
+          short: "Other",
+          color: "#6d767e",
+          dark: "#a4acb7",
+          recs: restRecs,
+        });
+      }
+      series = buildCumulativeFromBuckets(entries);
+    } else {
+      // axis === "entities": parsed symbol kinds (f.kc / f.syms) + f.doc headings
+      unit = "entities";
+      const kLabels =
+        Array.isArray(ds && ds.kindLabels) && ds.kindLabels.length > 0
+          ? ds.kindLabels
+          : DEFAULT_ENTITY_LABELS;
+      const kLight =
+        Array.isArray(ds && ds.kindColors) && ds.kindColors.length > 0
+          ? ds.kindColors
+          : DEFAULT_ENTITY_COLORS_LIGHT;
+      const kDark =
+        Array.isArray(ds && ds.kindColorsDark) && ds.kindColorsDark.length > 0
+          ? ds.kindColorsDark
+          : DEFAULT_ENTITY_COLORS_DARK;
+      const numKinds = Math.max(5, kLabels.length);
+      const kindRecs = Array.from({ length: numKinds }, () => []);
+      const docRecs = [];
+
+      for (let i = 0; i < records.length; i++) {
+        const r = records[i];
+        const counts = tallyFileEntityKinds(r.f, numKinds);
+        for (let c = 0; c < numKinds; c++) {
+          if (counts[c] > 0) kindRecs[c].push({ bt: r.bt, weight: counts[c] });
+        }
+        const dh = countDocHeadings(r.f);
+        if (dh > 0) docRecs.push({ bt: r.bt, weight: dh });
+      }
+
+      const entries = [];
+      for (let c = 0; c < numKinds; c++) {
+        if (kindRecs[c].length === 0) continue;
+        const lbl = kLabels[c] || DEFAULT_ENTITY_LABELS[c] || `Kind ${c}`;
+        const lightCol = kLight[c] || DEFAULT_ENTITY_COLORS_LIGHT[c % DEFAULT_ENTITY_COLORS_LIGHT.length];
+        const darkCol = kDark[c] || lightCol;
+        entries.push({
+          id: `ent:${c}`,
+          label: lbl,
+          short: lbl.split("/")[0].trim().slice(0, 14),
+          color: lightCol,
+          dark: darkCol,
+          recs: kindRecs[c],
+        });
+      }
+      if (docRecs.length > 0) {
+        const docLight = (ds && ds.catColors && ds.catColors.doc) || DEFAULT_CAT_COLORS_LIGHT.doc;
+        const docDark = (ds && ds.catColorsDark && ds.catColorsDark.doc) || DEFAULT_CAT_COLORS_DARK.doc;
+        entries.push({
+          id: "ent:doc_headings",
+          label: "Doc Headings",
+          short: "Doc Headings",
+          color: docLight,
+          dark: docDark,
+          recs: docRecs,
+        });
+      }
+      if (entries.length === 0) {
+        // Fallback when a repo has zero extracted symbols/headings: count files so river never renders empty
+        unit = "files";
+        entries.push({
+          id: "ent:files",
+          label: "Files",
+          short: "Files",
+          color: (ds && ds.catColors && ds.catColors.code) || DEFAULT_CAT_COLORS_LIGHT.code,
+          dark: (ds && ds.catColorsDark && ds.catColorsDark.code) || DEFAULT_CAT_COLORS_DARK.code,
+          recs: records.map((r) => ({ bt: r.bt, weight: 1 })),
+        });
+      }
+      series = buildCumulativeFromBuckets(entries);
+    }
+
+    // 3. Data-driven deconflicted milestones (up to 2 crisp pins)
+    const milestones = [];
+    if (N >= 6) {
+      let peakIdx = -1;
+      let peakVal = 0;
+      for (let k = 1; k < N; k++) {
+        if (activityBars[k] > peakVal) {
+          peakVal = activityBars[k];
+          peakIdx = k;
+        }
+      }
+      if (peakIdx > 0 && peakVal >= 2) {
+        milestones.push({ idx: peakIdx, label: `Peak Burst (${peakVal}f)`, kind: "peak" });
+      }
+      if (ds && ds.isDag) {
+        let sorryIdx = -1;
+        for (let i = 0; i < records.length; i++) {
+          if (records[i].f.st === "sorry") {
+            const bi = Math.min(N - 1, Math.max(0, Math.round(records[i].bt * (N - 1))));
+            if (sorryIdx < 0 || bi < sorryIdx) sorryIdx = bi;
+          }
+        }
+        if (sorryIdx >= 0 && sorryIdx !== peakIdx) {
+          milestones.push({ idx: sorryIdx, label: "Sorry Frontier", kind: "port" });
+        }
+      } else {
+        const halfTarget = Math.ceil(records.length * 0.5);
+        let halfIdx = -1;
+        for (let k = 1; k < N - 1; k++) {
+          if (cumFiles[k] >= halfTarget) {
+            halfIdx = k;
+            break;
+          }
+        }
+        if (halfIdx > 0 && Math.abs(halfIdx - peakIdx) >= 2) {
+          milestones.push({ idx: halfIdx, label: "50% Repo Mass", kind: "milestone" });
+        }
+      }
+    }
+
+    // 4. Top Live KPI Header Strip (0..24px) & Interactive Legend Strip (24..46px)
+    const hudH = 24;
+    const legH = 22;
+    const padX = 14;
+
+    ctx.fillStyle = pal.bandB;
+    ctx.fillRect(0, 0, w, hudH);
+    ctx.strokeStyle = pal.borderSubtle;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, hudH);
+    ctx.lineTo(w, hudH);
+    ctx.stroke();
+
+    const pIdx = Math.min(N - 1, Math.max(0, Math.round(playheadT * (N - 1))));
+    let totAtPlayhead = 0;
+    for (let s = 0; s < series.length; s++) {
+      totAtPlayhead += Number(series[s].values[pIdx]) || 0;
+    }
+    const axisName =
+      axis === "categories"
+        ? "CATEGORIES"
+        : axis === "subsystems"
+          ? "SUBSYSTEMS"
+          : axis === "languages"
+            ? "LANGUAGES"
+            : "ENTITIES";
+    const rightTag = hasTimeSpread
+      ? `${axisName} · ${mode.toUpperCase()}`
+      : hasDepthSpread
+        ? `${axisName} · DEPTH ORDER`
+        : `${axisName} · SNAPSHOT ORDER`;
+
+    ctx.font = `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`;
+    const rightTagW = ctx.measureText(rightTag).width;
+    ctx.fillStyle = pal.textMuted;
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    ctx.fillText(rightTag, w - padX, hudH * 0.5);
+
+    const soloSeries = soloId ? series.find((sr) => sr.id === soloId) : null;
+    const dateTag = hasTimeSpread ? fmtDateAt(playheadT, ds, false) : labels[pIdx] || "100%";
+    const leftHud =
+      `LIVING CODERIVER · ${dateTag} (${Math.round(playheadT * 100)}%)  ·  ` +
+      `${cumFiles[pIdx].toLocaleString()}/${activeFiles.length.toLocaleString()} files  ·  ` +
+      `${fmtK(totAtPlayhead)} ${unit}` +
+      (soloSeries ? `  ·  SOLO: ${soloSeries.label}` : "");
+    ctx.fillStyle = soloSeries ? pal.accent : pal.text;
+    ctx.textAlign = "left";
+    ctx.fillText(fitText(ctx, leftHud, Math.max(120, w - padX * 2 - rightTagW - 14)), padX, hudH * 0.5);
+
+    // Interactive stream legend swatches (click to solo/unsolo!)
+    let clearSoloHit = null;
+    let maxLegRight = w - padX;
+    if (soloSeries) {
+      const clearTxt = "✕ Clear Solo";
+      ctx.font = `${pal.weightMonoBold || 580} 9px ${pal.fontMono}`;
+      const cw = ctx.measureText(clearTxt).width + 12;
+      const cx = w - padX - cw;
+      const cy = hudH + 3;
+      const ch = 16;
+      rrect(ctx, cx, cy, cw, ch, 2);
+      ctx.fillStyle = pal.accentSoft;
+      ctx.fill();
+      ctx.strokeStyle = pal.accent;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = pal.accent;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(clearTxt, cx + cw * 0.5, cy + ch * 0.5);
+      clearSoloHit = { x: cx, y: cy, w: cw, h: ch };
+      maxLegRight = cx - 8;
+    }
+
+    const legHits = [];
+    let lx = padX;
+    const ly = hudH + legH * 0.5;
+    for (let s = 0; s < series.length; s++) {
+      const sr = series[s];
+      const isSolo = soloId != null && sr.id === soloId;
+      const isHov = st.hoverSeries === s;
+      const wt = isSolo || isHov ? (pal.weightBold || 700) : (pal.weightMedium || 550);
+      ctx.font = `${wt} 10px ${pal.fontSans}`;
+      const lbl = sr.short || sr.label;
+      const tw = ctx.measureText(lbl).width + 18;
+      if (lx + tw > maxLegRight) break;
+      const col = pal.isDark && sr.dark ? sr.dark : sr.color;
+      if (isSolo || isHov) {
+        ctx.fillStyle = isSolo ? pal.accentSoft : pal.bandA;
+        ctx.fillRect(lx - 3, hudH + 2, tw + 2, 18);
+        ctx.strokeStyle = isSolo ? pal.accent : pal.borderStrong;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(lx - 3, hudH + 2, tw + 2, 18);
+      }
+      ctx.fillStyle = col;
+      ctx.fillRect(lx, ly - 4, 8, 8);
+      ctx.fillStyle = isSolo ? pal.text : pal.textMeta;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(lbl, lx + 12, ly);
+      legHits.push({ x: lx - 3, y: hudH + 2, w: tw + 2, h: 18, seriesIdx: s, seriesId: sr.id, sr });
+      lx += tw + 8;
+    }
+
+    // 5. Render Main CodeRiver Engine (with clean fallback if CodeRiver is absent)
+    const riverRect = {
+      x: 4,
+      y: hudH + legH + 2,
+      w: Math.max(40, w - 8),
+      h: Math.max(120, h - hudH - legH - 6),
+    };
+    const riverConfig = {
+      labels,
+      series,
+      mode,
+      labelValueMode: "last",
+      unit,
+      pal,
+      soloId,
+      hoverBucket: st.hoverBucket != null ? st.hoverBucket : null,
+      hoverSeries: st.hoverSeries != null ? st.hoverSeries : null,
+      playheadT,
+      enclosingId: "atlas-code-river",
+      overlays: {
+        prBars: {
+          values: activityBars,
+          label: hasTimeSpread ? "File Births + Edits" : "Files / Slice",
+          color: pal.accent,
+        },
+        milestones: milestones.length > 0 ? milestones : null,
+      },
+    };
+
+    const CR = resolveCodeRiver();
+    const ctrl = CR
+      ? CR.renderRiver(ctx, riverRect, riverConfig)
+      : renderCodeRiverFallback(ctx, riverRect, riverConfig);
+
+    const scrubRect = ctrl.scrubRect || ctrl.plotRect || riverRect;
+    const scrubToX = (x) => {
+      const nextT = clamp01((x - scrubRect.x) / Math.max(1, scrubRect.w));
+      if (state) {
+        state.timeT = nextT;
+        if ("timeCutoff" in state) state.timeCutoff = nextT;
+      }
+      return nextT;
+    };
+
+    return {
+      layout: ctrl.layout,
+      plotRect: ctrl.plotRect || scrubRect,
+      scrubRect,
+      scrubToX,
+      hitTest(mx, my) {
+        if (
+          clearSoloHit &&
+          mx >= clearSoloHit.x &&
+          mx <= clearSoloHit.x + clearSoloHit.w &&
+          my >= clearSoloHit.y &&
+          my <= clearSoloHit.y + clearSoloHit.h
+        ) {
+          return {
+            id: "atlas-code-river:clear-solo",
+            isClearSolo: true,
+            anchor: { ...clearSoloHit },
+            tip: {
+              title: "Clear Solo Stream",
+              path: "Restore all CodeRiver streams",
+              html: `Currently isolating <b>${escHtml(soloSeries ? soloSeries.label : "")}</b>. Click to show every stream.`,
+            },
+          };
+        }
+        for (let i = 0; i < legHits.length; i++) {
+          const lh = legHits[i];
+          if (mx >= lh.x && mx <= lh.x + lh.w && my >= lh.y && my <= lh.y + lh.h) {
+            const latestVal = Number(lh.sr.values[N - 1]) || 0;
+            const atPlayheadVal = Number(lh.sr.values[pIdx]) || 0;
+            const isSolo = soloId === lh.seriesId;
+            return {
+              id: `atlas-code-river:leg:${lh.seriesId}`,
+              bucketIdx: null,
+              seriesIdx: lh.seriesIdx,
+              seriesId: lh.seriesId,
+              isLegend: true,
+              anchor: { x: lh.x, y: lh.y, w: lh.w, h: lh.h },
+              tip: {
+                title: lh.sr.label,
+                path: isSolo ? "Click to unsolo and show all streams" : "Click to solo this stream",
+                html:
+                  `At playhead (${escHtml(dateTag)}): <b>${atPlayheadVal.toLocaleString()}</b> ${escHtml(unit)}<br/>` +
+                  `Latest total: <b>${latestVal.toLocaleString()}</b> ${escHtml(unit)}`,
+              },
+            };
+          }
+        }
+        return ctrl.hitTest(mx, my);
+      },
+      onClick(hit) {
+        if (!state) return false;
+        if (hit && hit.isClearSolo) {
+          state.riverSoloId = null;
+          return true;
+        }
+        if (hit && hit.seriesId) {
+          state.riverSoloId = state.riverSoloId === hit.seriesId ? null : hit.seriesId;
+          return true;
+        }
+        if (state.riverSoloId != null) {
+          state.riverSoloId = null;
+          return true;
+        }
+        return false;
+      },
+      onDrag(mx, my) {
+        if (
+          mx >= scrubRect.x - 10 &&
+          mx <= scrubRect.x + scrubRect.w + 10 &&
+          my >= scrubRect.y - 16 &&
+          my <= scrubRect.y + scrubRect.h + 16
+        ) {
+          scrubToX(mx);
           return true;
         }
         return false;
