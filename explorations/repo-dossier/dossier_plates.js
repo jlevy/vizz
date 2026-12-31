@@ -1,11 +1,20 @@
-// Dossier Canvas2D Plates Facade — unites VizzDossierPlatesArch (Bands 2-3)
-// and VizzDossierPlatesCode (Bands 4-5) into one UMD entrypoint (`window.VizzDossierPlates`).
+// Dossier Canvas2D Plates Facade — unites VizzDossierPlateTreemap (Band 1),
+// VizzDossierPlatesArch (Bands 2-3), and VizzDossierPlatesCode (Bands 4-5)
+// into one UMD entrypoint (`window.VizzDossierPlates`).
 (function () {
   "use strict";
 
   const hasReq = typeof require === "function" && typeof module !== "undefined" && !!module.exports;
   const Arch = (hasReq && require("./dossier_plates_arch.js")) || (typeof window !== "undefined" && window.VizzDossierPlatesArch) || null;
   const Code = (hasReq && require("./dossier_plates_code.js")) || (typeof window !== "undefined" && window.VizzDossierPlatesCode) || null;
+  let Treemap = (typeof window !== "undefined" && window.VizzDossierPlateTreemap) || null;
+  if (!Treemap && hasReq) {
+    try {
+      Treemap = require("./dossier_plate_treemap.js");
+    } catch (_err) {
+      Treemap = null;
+    }
+  }
 
   const POSTURE_COLORS = (Arch && Arch.POSTURE_COLORS) || Object.freeze({
     light: Object.freeze({ "essential-core": "#157a4c", "clean-piercing": "#007e8c", "possible-accidental": "#c45d14", "boundary-friction": "#c93b2b", "transitional-overlap": "#6b57c7", "verification-gap": "#a66d08", "structural-note": "#4e647a" }),
@@ -66,16 +75,40 @@
     if (!VC) throw new Error("registerDossierPlates requires VizCanvas dependency");
     const archMod = d.Arch || Arch || (typeof window !== "undefined" ? window.VizzDossierPlatesArch : null);
     const codeMod = d.Code || Code || (typeof window !== "undefined" ? window.VizzDossierPlatesCode : null);
+    const treemapMod = d.Treemap !== undefined
+      ? d.Treemap
+      : (Treemap || (typeof window !== "undefined" ? window.VizzDossierPlateTreemap : null));
     if (!archMod || !codeMod) throw new Error("registerDossierPlates requires VizzDossierPlatesArch and VizzDossierPlatesCode");
-    return [
+    const plates = [
       archMod.makeArchBlueprintPlate(VC),
       archMod.makeComplexityTerrainPlate(VC),
       codeMod.makeMnemonicWallPlate(VC, VD),
       codeMod.makeBowTieLoomPlate(VC),
-    ].map((p) => registry.register(p, { replace: true }));
+    ];
+    if (
+      treemapMod &&
+      typeof treemapMod.makeCompactTreemapPlate === "function" &&
+      typeof treemapMod.makeFullTreemapPlate === "function"
+    ) {
+      plates.push(
+        treemapMod.makeCompactTreemapPlate(VC),
+        treemapMod.makeFullTreemapPlate(VC)
+      );
+    }
+    return plates.map((p) => registry.register(p, { replace: true }));
   }
 
-  const VizzDossierPlates = Object.freeze({ POSTURE_COLORS, MATURITY_COLORS, SEAM_COLORS, resolveFileColor, registerDossierPlates });
+  const VizzDossierPlates = Object.freeze({
+    POSTURE_COLORS,
+    MATURITY_COLORS,
+    SEAM_COLORS,
+    resolveFileColor,
+    registerDossierPlates,
+    squarify: Treemap ? Treemap.squarify : null,
+    findDirNode: Treemap ? Treemap.findDirNode : null,
+    makeCompactTreemapPlate: Treemap ? Treemap.makeCompactTreemapPlate : null,
+    makeFullTreemapPlate: Treemap ? Treemap.makeFullTreemapPlate : null,
+  });
   if (typeof module !== "undefined" && module.exports) module.exports = VizzDossierPlates;
   if (typeof window !== "undefined") window.VizzDossierPlates = VizzDossierPlates;
 })();

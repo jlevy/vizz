@@ -121,6 +121,28 @@ function createMockElement(tag, id, doc) {
           doc._byId.set(nestedId, createMockElement(nestedTag, nestedId, doc));
         }
       }
+      if (inner.includes("pop-ignored-check")) {
+        const chk = doc._byId.get("pop-ignored-check");
+        if (chk) chk.checked = /id="pop-ignored-check"[^>]*\bchecked\b/.test(inner);
+      }
+      if (inner.includes("data-family=")) {
+        const famEls = [];
+        const fRe = /<(span|button|tr)\b([^>]*\bdata-family="([^"]*)"[^>]*)>/g;
+        let fm;
+        while ((fm = fRe.exec(inner)) !== null) {
+          const [, fTag, fAttrs, fVal] = fm;
+          const fel = createMockElement(fTag, "", doc);
+          const clsM = /\bclass="([^"]*)"/.exec(fAttrs);
+          if (clsM) fel.className = clsM[1];
+          fel.setAttribute("data-family", fVal);
+          const scM = /\bdata-pop-scope="([^"]*)"/.exec(fAttrs);
+          if (scM) fel.setAttribute("data-pop-scope", scM[1]);
+          famEls.push(fel);
+        }
+        doc._familyElsByHost.set(el.id || "__anon__", famEls);
+      } else if (doc._familyElsByHost && el.id) {
+        doc._familyElsByHost.delete(el.id);
+      }
       if (inner.includes("doc-thumb-canvas")) {
         const canvases = [];
         const cvRe = /<canvas\b[^>]*class="[^"]*\bdoc-thumb-canvas\b[^"]*"[^>]*>/g;
@@ -171,6 +193,11 @@ function createMockElement(tag, id, doc) {
       if (sel === "canvas.doc-thumb-canvas" && el.id === "docs-contact-strip") {
         return Array.isArray(doc._docThumbCanvases) ? doc._docThumbCanvases : [];
       }
+      if (el.id === "pop-section" && sel.includes("data-family") && doc._familyElsByHost) {
+        const out = [];
+        for (const list of doc._familyElsByHost.values()) out.push(...list);
+        return out;
+      }
       return [];
     },
     closest() { return null; },
@@ -187,6 +214,7 @@ function createFakeDom() {
   const countMap = (m) => Array.from(m.values()).reduce((a, arr) => a + arr.length, 0);
   const doc = {
     _byId: new Map(),
+    _familyElsByHost: new Map(),
     _docListeners: docListeners,
     _winListeners: winListeners,
     _countGlobalListeners: () => countMap(docListeners) + countMap(winListeners),
@@ -207,6 +235,7 @@ function createFakeDom() {
     ["header", "dossier-deck"], ["main", "dossier-page"],
     ["section", "band-overview"], ["section", "band-architecture"], ["section", "band-complexity"],
     ["section", "band-anatomy"], ["section", "band-dependencies"], ["section", "band-evolution"],
+    ["section", "band-docs"],
     ["footer", "dossier-footer"],
     ["div", "hover-panel"], ["div", "ht-thumb-col"], ["canvas", "ht-thumb-canvas"],
     ["div", "ht-thumb-cap"], ["div", "ht-title"], ["div", "ht-path"], ["div", "ht-meta"],
@@ -402,16 +431,16 @@ function makeSyntheticDossier({ withOverlay = true, injectXss = false } = {}) {
 
 // ── 1. dossier_plates.js Contract Tests ───────────────────────────────────
 
-test("dossier_plates: registerDossierPlates validates arguments and registers all 4 Layer-3 plates", () => {
+test("dossier_plates: registerDossierPlates validates arguments and registers all 6 dossier plates", () => {
   assert.throws(() => DossierPlates.registerDossierPlates(null), TypeError);
   const reg = PlateRegistry.createPlateRegistry();
   const registered = DossierPlates.registerDossierPlates(reg, { VizCanvas, VizDoc });
-  assert.equal(registered.length, 4);
+  assert.equal(registered.length, 6);
   assert.deepEqual(
     registered.map((p) => p.id),
-    ["arch_blueprint", "complexity_terrain", "mnemonic_wall", "bowtie_loom"]
+    ["arch_blueprint", "complexity_terrain", "mnemonic_wall", "bowtie_loom", "treemap_compact", "treemap_full"]
   );
-  for (const id of ["arch_blueprint", "complexity_terrain", "mnemonic_wall", "bowtie_loom"]) {
+  for (const id of ["arch_blueprint", "complexity_terrain", "mnemonic_wall", "bowtie_loom", "treemap_compact", "treemap_full"]) {
     const def = reg.get(id);
     assert.ok(def, `missing plate ${id}`);
     assert.equal(typeof def.computeLayout, "function");
@@ -670,7 +699,7 @@ test("dossier_app: end-to-end mount populates all bands safely (overlay & overla
 
       for (const id of [
         "dossier-deck", "band-overview", "band-architecture", "band-complexity",
-        "band-anatomy", "band-dependencies", "band-evolution", "dossier-footer",
+        "band-anatomy", "band-dependencies", "band-evolution", "band-docs", "dossier-footer",
       ]) {
         const html = doc.getElementById(id).innerHTML;
         assert.ok(html.length > 40, `expected populated band #${id}`);
@@ -733,11 +762,13 @@ test("dossier_app: end-to-end mount populates all bands safely (overlay & overla
       // Band 2 doc package chip displays docLoc instead of 0 LOC
       assert.ok(doc.getElementById("band-architecture").innerHTML.includes("84 LOC"));
 
-      // Band 6 river metric toggle & inline drift badge (no dog-ear tick)
+      // Band 6 river metric toggle & Band 7 inline drift badge (no dog-ear tick)
       const band6Html = doc.getElementById("band-evolution").innerHTML;
+      const band7Html = doc.getElementById("band-docs").innerHTML;
       assert.ok(band6Html.includes("river-metric-row"));
-      assert.ok(band6Html.includes("doc-drift-badge"));
-      assert.equal(band6Html.includes("doc-drift-tick"), false);
+      assert.equal(band6Html.includes("docs-contact-strip"), false);
+      assert.ok(band7Html.includes("doc-drift-badge"));
+      assert.equal(band7Html.includes("doc-drift-tick"), false);
 
       app.closeReader();
       assert.equal(doc.getElementById("reader-bg").classList.contains("is-open"), false);
@@ -941,7 +972,7 @@ test("H6: initial Light-mode theme button shows '☾ Dark', toggles to '☀ Ligh
   }
 });
 
-test("H4: Band 6 docs contact strip caps initial thumbnails at 32 and renders .docs-show-all-btn", () => {
+test("H4: Band 7 docs contact strip caps initial thumbnails at 32 and renders .docs-show-all-btn", () => {
   const { doc, win } = createFakeDom();
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
@@ -959,7 +990,7 @@ test("H4: Band 6 docs contact strip caps initial thumbnails at 32 and renders .d
       atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
       plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
     });
-    const stripHtml = doc.getElementById("band-evolution").innerHTML;
+    const stripHtml = doc.getElementById("band-docs").innerHTML;
     const cardMatches = stripHtml.match(/class="doc-thumb-card/g) || [];
     assert.equal(cardMatches.length, 32, `expected 32 capped doc cards, got ${cardMatches.length}`);
     assert.ok(stripHtml.includes("docs-show-all-btn"));
@@ -1370,6 +1401,748 @@ test("Layer 5B (Band 6): fallback doc thumbnail preserves real physicalLoc (not 
     assert.ok(readoutHtml.includes("+2 others"), `expected '+2 others' in Band 6 Authors summary, got: ${readoutHtml}`);
     assert.equal(readoutHtml.includes("Eve Tester"), false);
 
+    app.dispose();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+
+// ── 6. Layer 2 (vz-kyvx): Treemap Plates, Band 1 MetaBrowser Overview & Band 7 Docs/README ──
+
+function makeSyntheticDossierV2({
+  withOverlay = true,
+  injectXss = false,
+  withCollections = true,
+  withIgnored = true,
+  withReadme = true,
+} = {}) {
+  const base = makeSyntheticDossier({ withOverlay, injectXss });
+  base.schema = "vizz.dossier/2";
+  const xss = injectXss ? `<img src=x onerror="alert(1)"><script>boom()</script>` : "";
+
+  const m = (tf, tb, tl, igf = 0, igb = 0, igl = 0) => ({
+    tracked: { files: tf, bytes: tb, loc: tl },
+    ignored: { files: igf, bytes: igb, loc: igl },
+    total: { files: tf + igf, bytes: tb + igb, loc: tl + igl },
+  });
+
+  const ignJsF = withIgnored ? 40 : 0;
+  const ignJsB = withIgnored ? 240000 : 0;
+  const ignArcF = withIgnored ? 5 : 0;
+  const ignArcB = withIgnored ? 180000 : 0;
+  const ignTotF = ignJsF + ignArcF;
+  const ignTotB = ignJsB + ignArcB;
+
+  const trFiles = 10;
+  const trBytes = 132300;
+  const trLoc = 3958;
+
+  const mkLegend = (measure, scope) => {
+    const tot =
+      scope === "tracked"
+        ? (measure === "bytes" ? trBytes : measure === "files" ? trFiles : trLoc)
+        : (measure === "bytes" ? trBytes + ignTotB : measure === "files" ? trFiles + ignTotF : trLoc);
+    const items = [
+      {
+        id: "javascript",
+        label: injectXss ? `JavaScript${xss}` : "JavaScript",
+        colorLight: "#b87408",
+        colorDark: "#f0b443",
+        value: measure === "bytes" ? 99000 + (scope === "total" ? ignJsB : 0) : measure === "files" ? 3 + (scope === "total" ? ignJsF : 0) : 2806,
+      },
+      {
+        id: "python",
+        label: "Python",
+        colorLight: "#0285d5",
+        colorDark: "#5caef3",
+        value: measure === "bytes" ? 22400 : measure === "files" ? 3 : 750,
+      },
+      {
+        id: "archives",
+        label: "Archives",
+        colorLight: "#7c54c7",
+        colorDark: "#b493f5",
+        value: measure === "bytes" ? (scope === "total" ? ignArcB : 0) : measure === "files" ? (scope === "total" ? ignArcF : 0) : 0,
+      },
+      {
+        id: "markdown",
+        label: "Markdown",
+        colorLight: "#0070b6",
+        colorDark: "#2c98eb",
+        value: measure === "bytes" ? 3000 : measure === "files" ? 2 : 84,
+      },
+    ].filter((x) => x.value > 0 && tot > 0 && (x.value / tot) * 100 >= 1.0);
+    items.sort((a, b) => b.value - a.value);
+    const named = items.map((x) => ({ ...x, pct: Number(((x.value / tot) * 100).toFixed(1)) }));
+    const namedSum = named.reduce((a, x) => a + x.value, 0);
+    const otherVal = Math.max(0, tot - namedSum);
+    return {
+      total: tot,
+      named,
+      other: { value: otherVal, pct: tot > 0 ? Number(((otherVal / tot) * 100).toFixed(1)) : 0 },
+    };
+  };
+
+  base.population = {
+    metrics: {
+      tracked: { files: trFiles, bytes: trBytes, loc: trLoc },
+      ignored: { files: ignTotF, bytes: ignTotB, loc: 0 },
+      total: { files: trFiles + ignTotF, bytes: trBytes + ignTotB, loc: trLoc },
+      truncated: false,
+      scannedEntries: trFiles + ignTotF,
+    },
+    breakdown: {
+      groups: [
+        {
+          id: "docs",
+          label: "Documentation",
+          metrics: m(2, 3000, 84),
+          families: [
+            {
+              id: "markdown",
+              label: "Markdown",
+              colorLight: "#0070b6",
+              colorDark: "#2c98eb",
+              metrics: m(2, 3000, 84),
+              extensions: [{ ext: ".md", metrics: m(2, 3000, 84) }],
+            },
+          ],
+        },
+        {
+          id: "code",
+          label: "Code",
+          metrics: m(7, 125300, 3874, ignJsF, ignJsB, 0),
+          families: [
+            {
+              id: "javascript",
+              label: injectXss ? `JavaScript${xss}` : "JavaScript",
+              colorLight: "#b87408",
+              colorDark: "#f0b443",
+              metrics: m(3, 99000, 2806, ignJsF, ignJsB, 0),
+              extensions: [
+                { ext: ".js", metrics: m(3, 99000, 2806, ignJsF, ignJsB, 0) },
+              ],
+            },
+            {
+              id: "python",
+              label: "Python",
+              colorLight: "#0285d5",
+              colorDark: "#5caef3",
+              metrics: m(3, 22400, 750),
+              extensions: [{ ext: ".py", metrics: m(3, 22400, 750) }],
+            },
+            {
+              id: "rust",
+              label: "Rust",
+              colorLight: "#00999c",
+              colorDark: "#00c6ca",
+              metrics: m(1, 3900, 138),
+              extensions: [{ ext: ".rs", metrics: m(1, 3900, 138) }],
+            },
+            {
+              id: "shell",
+              label: "Shell",
+              colorLight: "#6d767e",
+              colorDark: "#a4acb7",
+              metrics: m(0, 0, 180),
+              extensions: [{ ext: ".sh", metrics: m(0, 0, 180) }],
+            },
+          ],
+        },
+        ...(withIgnored
+          ? [
+              {
+                id: "archives",
+                label: "Archives",
+                metrics: m(0, 0, 0, ignArcF, ignArcB, 0),
+                families: [
+                  {
+                    id: "archives",
+                    label: "Archives",
+                    colorLight: "#7c54c7",
+                    colorDark: "#b493f5",
+                    metrics: m(0, 0, 0, ignArcF, ignArcB, 0),
+                    extensions: [{ ext: ".whl", metrics: m(0, 0, 0, ignArcF, ignArcB, 0) }],
+                  },
+                ],
+              },
+            ]
+          : []),
+      ],
+      noExtension: {
+        metrics: m(1, 4000, 0),
+        filenames: [{ name: "Makefile", metrics: m(1, 4000, 0) }],
+        others: null,
+      },
+      remainingTypes: {
+        metrics: m(0, 0, 0),
+        extensions: [],
+        others: null,
+      },
+    },
+    legend: {
+      limit: 9,
+      minSharePct: 1.0,
+      bytes: { total: mkLegend("bytes", "total"), tracked: mkLegend("bytes", "tracked") },
+      files: { total: mkLegend("files", "total"), tracked: mkLegend("files", "tracked") },
+      loc: { total: mkLegend("loc", "total"), tracked: mkLegend("loc", "tracked") },
+    },
+  };
+
+  const ignoredDirNode = {
+    name: "node_modules",
+    path: "node_modules",
+    files: ignTotF,
+    bytes: ignTotB,
+    loc: 0,
+    trackedFiles: 0,
+    trackedBytes: 0,
+    trackedLoc: 0,
+    ignoredFiles: ignTotF,
+    ignoredBytes: ignTotB,
+    mtime: 1766616000,
+    gitignored: true,
+    dominantFamily: "javascript",
+    colorLight: "#b87408",
+    colorDark: "#f0b443",
+    children: [],
+    topFiles: [
+      {
+        name: "bundle.js",
+        path: "node_modules/bundle.js",
+        bytes: ignJsB,
+        loc: 0,
+        family: "javascript",
+        colorLight: "#b87408",
+        colorDark: "#f0b443",
+        mtime: 1766616000,
+        gitignored: true,
+        fileIndex: null,
+      },
+      {
+        name: "pkg.whl",
+        path: "node_modules/pkg.whl",
+        bytes: ignArcB,
+        loc: 0,
+        family: "archives",
+        colorLight: "#7c54c7",
+        colorDark: "#b493f5",
+        mtime: 1766616000,
+        gitignored: true,
+        fileIndex: null,
+      },
+    ],
+    rest: null,
+  };
+
+  base.dirTree = {
+    name: "demo-repo",
+    path: "",
+    files: trFiles + ignTotF,
+    bytes: trBytes + ignTotB,
+    loc: trLoc,
+    trackedFiles: trFiles,
+    trackedBytes: trBytes,
+    trackedLoc: trLoc,
+    ignoredFiles: ignTotF,
+    ignoredBytes: ignTotB,
+    mtime: 1766616200,
+    gitignored: false,
+    dominantFamily: "javascript",
+    colorLight: "#b87408",
+    colorDark: "#f0b443",
+    children: [
+      {
+        name: "typescript",
+        path: "typescript",
+        files: 3,
+        bytes: 99000,
+        loc: 2806,
+        trackedFiles: 3,
+        trackedBytes: 99000,
+        trackedLoc: 2806,
+        ignoredFiles: 0,
+        ignoredBytes: 0,
+        mtime: 1766614400,
+        gitignored: false,
+        dominantFamily: "javascript",
+        colorLight: "#b87408",
+        colorDark: "#f0b443",
+        children: [],
+        topFiles: [
+          { name: "viz.js", path: "typescript/src/viz.js", bytes: 42000, loc: 1250, family: "javascript", colorLight: "#b87408", colorDark: "#f0b443", mtime: 1766610800, gitignored: false, fileIndex: 2 },
+          { name: "plate_registry.js", path: "typescript/src/plate_registry.js", bytes: 36000, loc: 916, family: "javascript", colorLight: "#b87408", colorDark: "#f0b443", mtime: 1766612000, gitignored: false, fileIndex: 3 },
+          { name: "app.js", path: "typescript/src/app.js", bytes: 21000, loc: 640, family: "javascript", colorLight: "#b87408", colorDark: "#f0b443", mtime: 1766614400, gitignored: false, fileIndex: 4 },
+        ],
+        rest: null,
+      },
+      {
+        name: "python",
+        path: "python",
+        files: 3,
+        bytes: 19900,
+        loc: 678,
+        trackedFiles: 3,
+        trackedBytes: 19900,
+        trackedLoc: 678,
+        ignoredFiles: 0,
+        ignoredBytes: 0,
+        mtime: 1766607200,
+        gitignored: false,
+        dominantFamily: "python",
+        colorLight: "#0285d5",
+        colorDark: "#5caef3",
+        children: [
+          {
+            name: "core",
+            path: "python/core",
+            files: 2,
+            bytes: 16000,
+            loc: 540,
+            trackedFiles: 2,
+            trackedBytes: 16000,
+            trackedLoc: 540,
+            ignoredFiles: 0,
+            ignoredBytes: 0,
+            mtime: 1766607200,
+            gitignored: false,
+            dominantFamily: "python",
+            colorLight: "#0285d5",
+            colorDark: "#5caef3",
+            children: [],
+            topFiles: [
+              { name: "serve.py", path: "python/src/core/serve.py", bytes: 12800, loc: 420, family: "python", colorLight: "#0285d5", colorDark: "#5caef3", mtime: 1766607200, gitignored: false, fileIndex: 1 },
+              { name: "engine.py", path: "python/src/core/engine.py", bytes: 3200, loc: 120, family: "python", colorLight: "#0285d5", colorDark: "#5caef3", mtime: 1766603600, gitignored: false, fileIndex: 0 },
+            ],
+            rest: null,
+          },
+        ],
+        topFiles: [
+          { name: "sample.rs", path: "python/tests/fixtures/sample.rs", bytes: 3900, loc: 138, family: "rust", colorLight: "#00999c", colorDark: "#00c6ca", mtime: 1766601200, gitignored: false, fileIndex: 9 },
+        ],
+        rest: null,
+      },
+      ...(withIgnored ? [ignoredDirNode] : []),
+    ],
+    topFiles: [
+      { name: "README.md", path: "README.md", bytes: 1800, loc: 48, family: "markdown", colorLight: "#0070b6", colorDark: "#2c98eb", mtime: 1766616000, gitignored: false, fileIndex: 6 },
+    ],
+    rest: { dirs: 2, files: 3, bytes: 11600, loc: 426, trackedFiles: 3, trackedBytes: 11600, trackedLoc: 426 },
+  };
+
+  base.recency = {
+    nowTs: 1766616240,
+    tiers: [
+      { id: "live", label: "Live (≤90s)", trackedFiles: 1, trackedBytes: 1200, totalFiles: 1, totalBytes: 1200 },
+      { id: "hour", label: "Last hour", trackedFiles: 2, trackedBytes: 22800, totalFiles: 2, totalBytes: 22800 },
+      { id: "day", label: "Last 24h", trackedFiles: 3, trackedBytes: 78000, totalFiles: 3 + ignTotF, totalBytes: 78000 + ignTotB },
+      { id: "week", label: "Last 7d", trackedFiles: 2, trackedBytes: 16000, totalFiles: 2, totalBytes: 16000 },
+      { id: "month", label: "Last 30d", trackedFiles: 1, trackedBytes: 10200, totalFiles: 1, totalBytes: 10200 },
+      { id: "older", label: "Older (>30d)", trackedFiles: 1, trackedBytes: 4100, totalFiles: 1, totalBytes: 4100 },
+      { id: "undated", label: "Undated", trackedFiles: 0, trackedBytes: 0, totalFiles: 0, totalBytes: 0 },
+    ],
+    recentFiles: [
+      {
+        path: "docs/guide.md",
+        name: injectXss ? `guide${xss}.md` : "guide.md",
+        dir: injectXss ? `docs/${xss}` : "docs",
+        mtime: 1766616200,
+        ageSec: 40,
+        tier: "live",
+        bytes: 1200,
+        loc: 36,
+        family: "markdown",
+        colorLight: "#0070b6",
+        colorDark: "#2c98eb",
+        fileIndex: 7,
+      },
+      {
+        path: "README.md",
+        name: "README.md",
+        dir: "",
+        mtime: 1766616000,
+        ageSec: 240,
+        tier: "hour",
+        bytes: 1800,
+        loc: 48,
+        family: "markdown",
+        colorLight: "#0070b6",
+        colorDark: "#2c98eb",
+        fileIndex: 6,
+      },
+    ],
+  };
+
+  base.readme = withReadme
+    ? {
+        path: "README.md",
+        name: injectXss ? `README${xss}.md` : "README.md",
+        fileIndex: 6,
+        wordCount: 120,
+        physicalLoc: 58,
+        headings: [
+          { level: 1, text: injectXss ? `Demo Repo ${xss}` : "Demo Repo", line: 4 },
+        ],
+      }
+    : null;
+
+  base.collections = withCollections
+    ? {
+        softschema: {
+          count: 2,
+          contracts: [
+            {
+              id: injectXss ? `softschema.spec/1${xss}` : "softschema.spec/1",
+              count: 2,
+              files: ["README.md", "docs/guide.md"],
+            },
+          ],
+        },
+        lean: { files: 3, loc: 420, declarations: 19, sorries: 1, axioms: 2 },
+        agents: {
+          files: 6,
+          bytes: 18400,
+          dirs: [
+            { name: injectXss ? `.claude${xss}` : ".claude", files: 4, bytes: 12000 },
+            { name: ".tbd", files: 2, bytes: 6400 },
+          ],
+        },
+      }
+    : {};
+
+  return base;
+}
+
+test("Layer 2 (Treemap Plates): treemap_compact & treemap_full layout, paintBase, paintOverlay, hitTest, showIgnored, drilling & baseHits >= 2", () => {
+  const reg = PlateRegistry.createPlateRegistry();
+  DossierPlates.registerDossierPlates(reg, { VizCanvas, VizDoc });
+  const dossier = makeSyntheticDossierV2({ withIgnored: true });
+  const dims = { w: 920, h: 420, dpr: 2 };
+  const palettes = [AtlasShell.DEFAULT_PALETTES.light, AtlasShell.DEFAULT_PALETTES.dark];
+
+  for (const plateId of ["treemap_compact", "treemap_full"]) {
+    const def = reg.get(plateId);
+    const renderer = PlateRegistry.createPlateRenderer(def, { surfaceFactory: createMockSurface });
+
+    // With showIgnored: true, gitignored node_modules appears
+    const stWithIgn = { measure: "bytes", showIgnored: true, treemapPath: "" };
+    const ctx1 = createMockCtx();
+    const res1 = renderer.render(ctx1, dossier, stWithIgn, dims, palettes[0], null);
+    assert.equal(ctx1.getSaveDepth(), 0);
+    assert.ok(res1.layout.cells.some((c) => c.path === "node_modules" && c.gitignored));
+
+    // Hit test a real cell and test Stage-2 paintOverlay (both hoveredFamilyId and direct treemap-cell hover)
+    const leaf = res1.layout.cells.find((c) => !c.isRoot && !c.isDir && !c.isRest && c.w >= 10 && c.h >= 10);
+    assert.ok(leaf, `${plateId}: expected a hittable leaf cell`);
+    const hit = renderer.hitTest(leaf.x + leaf.w * 0.5, leaf.y + leaf.h * 0.5, stWithIgn);
+    assert.ok(hit && hit.type === "treemap-cell");
+    assert.equal(hit.path, leaf.path);
+
+    // Stage-2 hover memoization check: baseHits >= 2, baseMisses === 1
+    const ctxH1 = createMockCtx();
+    renderer.render(ctxH1, dossier, stWithIgn, dims, palettes[0], { hoveredFamilyId: "python" });
+    assert.equal(ctxH1.getSaveDepth(), 0);
+    const ctxH2 = createMockCtx();
+    renderer.render(ctxH2, dossier, stWithIgn, dims, palettes[0], Object.assign({}, hit, { hoveredFamilyId: hit.family }));
+    assert.equal(ctxH2.getSaveDepth(), 0);
+    const stats = renderer.getStats();
+    assert.ok(stats.baseHits >= 2, `${plateId}: expected baseHits >= 2, got ${stats.baseHits}`);
+    assert.equal(stats.baseMisses, 1, `${plateId}: expected baseMisses === 1 across hover transitions`);
+
+    // With showIgnored: false, gitignored node_modules is excluded completely
+    const stNoIgn = { measure: "bytes", showIgnored: false, treemapPath: "" };
+    const resNoIgn = renderer.render(createMockCtx(), dossier, stNoIgn, dims, palettes[1], null);
+    assert.equal(resNoIgn.layout.cells.some((c) => c.gitignored), false);
+    assert.equal(resNoIgn.layout.totalValue, dossier.population.metrics.tracked.bytes);
+
+    // Folder drilling via treemapPath resolves into python/core cleanly
+    const stDrill = { measure: "loc", showIgnored: false, treemapPath: "python/core" };
+    const ctxDrill = createMockCtx();
+    const resDrill = renderer.render(ctxDrill, dossier, stDrill, dims, palettes[0], null);
+    assert.equal(ctxDrill.getSaveDepth(), 0);
+    assert.equal(resDrill.layout.resolvedPath, "python/core");
+    assert.ok(resDrill.layout.cells.some((c) => c.path === "python/src/core/serve.py"));
+
+    renderer.dispose();
+  }
+});
+
+test("Layer 2 (Band 1): MetaBrowser population table, measure & ignored toggles, Details drilldown, and lens switcher", () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dossier = makeSyntheticDossierV2({ withIgnored: true });
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+
+    // Default state: Bytes measure, showIgnored=true, Summary lens, Details collapsed
+    assert.equal(app.state.measure, "bytes");
+    assert.equal(app.state.showIgnored, true);
+    assert.equal(app.state.band1Lens, "summary");
+    assert.equal(app.state.detailsOpen, false);
+
+    // 7-band top-rail navigation includes Docs & README
+    const deckHtml = doc.getElementById("dossier-deck").innerHTML;
+    assert.ok(deckHtml.includes('href="#band-docs"'));
+    assert.ok(deckHtml.includes("Docs &amp; README"));
+
+    // 3-row Population Totals Table (Tracked, Ignored, Total) + Ignored badge + Docked Legend
+    const totalsHtml = doc.getElementById("pop-totals-host").innerHTML;
+    assert.ok(totalsHtml.includes("pop-totals-table"));
+    assert.ok(totalsHtml.includes(">Tracked<"));
+    assert.ok(totalsHtml.includes(">Ignored<"));
+    assert.ok(totalsHtml.includes(">Total<"));
+    assert.ok(doc.getElementById("band-overview").innerHTML.includes("pop-ignored-badge"));
+    const legHtml = doc.getElementById("pop-legend-rail").innerHTML;
+    assert.ok(legHtml.includes("ft-legend-item"));
+    assert.ok(legHtml.includes("JavaScript"));
+    assert.ok(legHtml.includes("File Types (BYTES)"));
+
+    // Switch measures: Bytes -> Files -> LOC
+    app.setMeasure("files");
+    assert.equal(app.state.measure, "files");
+    assert.ok(doc.getElementById("pop-totals-host").innerHTML.includes("55 files"));
+    assert.ok(doc.getElementById("pop-legend-rail").innerHTML.includes("File Types (FILES)"));
+
+    app.setMeasure("loc");
+    assert.equal(app.state.measure, "loc");
+    assert.ok(doc.getElementById("pop-totals-host").innerHTML.includes("3,958 LOC"));
+    assert.ok(doc.getElementById("pop-legend-rail").innerHTML.includes("File Types (LOC)"));
+
+    app.setMeasure("bytes");
+
+    // Toggle Show ignored off -> Ignored and Total rows vanish, leaving single truthful Tracked row
+    app.setShowIgnored(false);
+    const trackedOnlyHtml = doc.getElementById("pop-totals-host").innerHTML;
+    assert.ok(trackedOnlyHtml.includes(">Tracked<"));
+    assert.equal(trackedOnlyHtml.includes(">Ignored<"), false);
+    assert.equal(trackedOnlyHtml.includes(">Total<"), false);
+    app.setShowIgnored(true);
+    assert.ok(doc.getElementById("pop-totals-host").innerHTML.includes(">Total<"));
+
+    // Details starts collapsed; clicking #ft-details-toggle expands 6-group table + family extension drilldown
+    assert.equal(doc.getElementById("pop-details-host").innerHTML.includes("ft-table"), false);
+    const popSec = doc.getElementById("pop-section");
+    const fakeToggle = doc.createElement("button");
+    fakeToggle.closest = (sel) => (sel === "#ft-details-toggle" ? fakeToggle : null);
+    popSec.dispatchEvent({ type: "click", target: fakeToggle });
+    assert.equal(app.state.detailsOpen, true);
+    const detHtml = doc.getElementById("pop-details-host").innerHTML;
+    assert.ok(detHtml.includes("ft-table"));
+    assert.ok(detHtml.includes("Documentation"));
+    assert.ok(detHtml.includes("Code"));
+    assert.ok(detHtml.includes("No extension"));
+
+    // Expand Python family row -> exact .py extension child row renders
+    const fakeFamBtn = doc.createElement("button");
+    fakeFamBtn.setAttribute("data-ft-family-toggle", "python");
+    fakeFamBtn.closest = (sel) => (sel === "[data-ft-family-toggle]" ? fakeFamBtn : null);
+    popSec.dispatchEvent({ type: "click", target: fakeFamBtn });
+    assert.ok(app.state.expandedFamilies.has("python"));
+    assert.ok(doc.getElementById("pop-details-host").innerHTML.includes("ft-ext-row"));
+    assert.ok(doc.getElementById("pop-details-host").innerHTML.includes(".py"));
+
+    // Lens switch: Summary -> Full Treemap (with folder drilling + ↑ Parent) -> File Age & Recent
+    app.setBand1Lens("treemap");
+    assert.equal(app.state.band1Lens, "treemap");
+    assert.equal(doc.getElementById("pop-pane-summary").hidden, true);
+    assert.equal(doc.getElementById("pop-pane-treemap").hidden, false);
+    app.setTreemapPath("python/core");
+    assert.equal(app.state.treemapPath, "python/core");
+    const crumbHtml = doc.getElementById("treemap-crumb-bar").innerHTML;
+    assert.ok(crumbHtml.includes("python"));
+    assert.ok(crumbHtml.includes("core"));
+    const fakeParentBtn = doc.createElement("button");
+    fakeParentBtn.closest = (sel) => (sel === "#treemap-parent-btn" ? fakeParentBtn : null);
+    popSec.dispatchEvent({ type: "click", target: fakeParentBtn });
+    assert.equal(app.state.treemapPath, "python");
+
+    app.setBand1Lens("age");
+    assert.equal(app.state.band1Lens, "age");
+    assert.equal(doc.getElementById("pop-pane-age").hidden, false);
+    const ageHtml = doc.getElementById("pop-age-panel").innerHTML;
+    assert.ok(ageHtml.includes("age-bar-row"));
+    assert.ok(ageHtml.includes('data-age-tier="live"'));
+    assert.ok(ageHtml.includes("recent-files-list"));
+    assert.ok(ageHtml.includes("guide.md"));
+
+    app.dispose();
+
+    // When ignored.files === 0, .pop-ignored-toggle is omitted cleanly
+    const { doc: docNoIgn, win: winNoIgn } = createFakeDom();
+    globalThis.document = docNoIgn;
+    globalThis.window = winNoIgn;
+    const dNoIgn = makeSyntheticDossierV2({ withIgnored: false });
+    const appNoIgn = DossierApp.mount(dNoIgn, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+    assert.equal(docNoIgn.getElementById("band-overview").innerHTML.includes("pop-ignored-toggle"), false);
+    assert.equal(docNoIgn.getElementById("pop-totals-host").innerHTML.includes(">Ignored<"), false);
+    appNoIgn.dispose();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("Layer 2 (Linked DistributionHover): hovering family applies .is-family-active synchronously across .pop-seg and .ft-legend-item", () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dossier = makeSyntheticDossierV2({ withIgnored: true });
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+
+    const popSec = doc.getElementById("pop-section");
+    const totalsEls = doc._familyElsByHost.get("pop-totals-host") || [];
+    const legendEls = doc._familyElsByHost.get("pop-legend-rail") || [];
+    assert.ok(totalsEls.some((el) => el.getAttribute("data-family") === "python"));
+    assert.ok(legendEls.some((el) => el.getAttribute("data-family") === "python"));
+
+    // Dispatch mouseover on legend item for "python"
+    const pyLegendTrig = legendEls.find((el) => el.getAttribute("data-family") === "python");
+    pyLegendTrig.closest = (sel) => (sel.includes("ft-legend-item") ? pyLegendTrig : null);
+    popSec.dispatchEvent({ type: "mouseover", target: pyLegendTrig, clientX: 600, clientY: 220 });
+
+    assert.equal(app.state.hoveredFamilyId, "python");
+    for (const el of [...totalsEls, ...legendEls]) {
+      const isPy = el.getAttribute("data-family") === "python";
+      assert.equal(
+        el.classList.contains("is-family-active"),
+        isPy,
+        `expected is-family-active=${isPy} for ${el.className} data-family=${el.getAttribute("data-family")}`
+      );
+    }
+
+    // Hovering a second family ("javascript") shifts highlights cleanly & keeps treemap_compact base memoized
+    app.setHoveredFamily("javascript");
+    assert.equal(app.state.hoveredFamilyId, "javascript");
+    assert.ok(totalsEls.filter((el) => el.getAttribute("data-family") === "javascript").every((el) => el.classList.contains("is-family-active")));
+    assert.ok(totalsEls.filter((el) => el.getAttribute("data-family") === "python").every((el) => !el.classList.contains("is-family-active")));
+
+    const stats = app.getPlateStats();
+    assert.ok(stats.treemap_compact && stats.treemap_compact.baseHits >= 2, `expected treemap_compact baseHits >= 2, got ${stats.treemap_compact && stats.treemap_compact.baseHits}`);
+
+    // Neutral "other" answers no linked hover
+    app.setHoveredFamily("other");
+    assert.equal(app.state.hoveredFamilyId, null);
+    assert.ok([...totalsEls, ...legendEls].every((el) => !el.classList.contains("is-family-active")));
+
+    app.dispose();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("Layer 2 (Band 7): #band-docs renders collapsible KPress README + TOC + Docs Contact Strip + Conditional Collections", async () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    // 1. Populated readme + collections
+    const dossier = makeSyntheticDossierV2({ withCollections: true, withReadme: true });
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+    await new Promise((r) => setTimeout(r, 30));
+
+    const docsBand = doc.getElementById("band-docs");
+    const docsHtml = docsBand.innerHTML;
+    assert.ok(docsHtml.includes("readme-panel"));
+    assert.ok(docsHtml.includes("readme-toc-rail"));
+    assert.ok(docsHtml.includes('data-readme-target="readme-h-4"'));
+    assert.ok(docsHtml.includes("docs-contact-strip"));
+    assert.ok(docsHtml.includes("domain-collections"));
+    assert.ok(docsHtml.includes("domain-card is-softschema"));
+    assert.ok(docsHtml.includes("softschema.spec/1"));
+    assert.ok(docsHtml.includes("domain-card is-lean"));
+    assert.ok(docsHtml.includes("420"));
+    assert.ok(docsHtml.includes("Agent &amp; Workflow Tooling"));
+    assert.ok(docsHtml.includes(".claude/"));
+
+    // README body rendered asynchronously with deterministic heading ID matching TOC
+    const readmeBodyHtml = doc.getElementById("readme-body").innerHTML;
+    assert.ok(readmeBodyHtml.includes('id="readme-h-4"'), `expected id="readme-h-4" in readme body, got: ${readmeBodyHtml}`);
+    assert.ok(readmeBodyHtml.includes("Demo Repo"));
+    assert.equal(readmeBodyHtml.includes("md-ln-tag"), false, "Band 7 KPress README should omit IDE line tags");
+
+    // Toggle README collapse/expand cleanly
+    assert.equal(app.state.readmeExpanded, true);
+    const fakeReadmeToggle = doc.createElement("button");
+    fakeReadmeToggle.closest = (sel) => (sel === "#readme-toggle-btn" ? fakeReadmeToggle : null);
+    docsBand.dispatchEvent({ type: "click", target: fakeReadmeToggle });
+    assert.equal(app.state.readmeExpanded, false);
+    assert.equal(doc.getElementById("readme-panel").classList.contains("is-collapsed"), true);
+    assert.equal(doc.getElementById("readme-layout").hidden, true);
+    app.dispose();
+
+    // 2. Empty collections & no readme: both panels omitted cleanly
+    const { doc: docEmpty, win: winEmpty } = createFakeDom();
+    globalThis.document = docEmpty;
+    globalThis.window = winEmpty;
+    const dEmpty = makeSyntheticDossierV2({ withCollections: false, withReadme: false });
+    const appEmpty = DossierApp.mount(dEmpty, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+    const emptyHtml = docEmpty.getElementById("band-docs").innerHTML;
+    assert.equal(emptyHtml.includes("readme-panel"), false);
+    assert.equal(emptyHtml.includes("domain-collections"), false);
+    assert.ok(emptyHtml.includes("docs-contact-strip"));
+    appEmpty.dispose();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("Layer 2 (XSS Safety): strictly escapes hostile payloads in readme headings, recentFiles, population, and collections", async () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dossier = makeSyntheticDossierV2({ injectXss: true, withCollections: true, withReadme: true });
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+    app.setDetailsOpen(true);
+    app.setBand1Lens("age");
+    await new Promise((r) => setTimeout(r, 30));
+
+    for (const id of [
+      "band-overview", "pop-totals-host", "pop-details-host", "pop-legend-rail",
+      "pop-age-panel", "band-docs", "readme-body",
+    ]) {
+      const html = doc.getElementById(id).innerHTML;
+      assert.equal(html.includes("<script>"), false, `XSS <script> leaked in #${id}`);
+      assert.equal(html.includes("<img src=x"), false, `XSS <img> leaked in #${id}`);
+    }
+    assert.ok(doc.getElementById("band-docs").innerHTML.includes("&lt;script&gt;boom()&lt;/script&gt;"));
+    assert.ok(doc.getElementById("pop-age-panel").innerHTML.includes("&lt;script&gt;boom()&lt;/script&gt;"));
     app.dispose();
   } finally {
     if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
