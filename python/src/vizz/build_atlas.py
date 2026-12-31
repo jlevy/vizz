@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble the 14-plate Deep Code & Lean Visualization Atlas into a single
+"""Assemble the 14-plate Repository Visualization Atlas into a single
 self-contained, zero-dependency standalone HTML file."""
 
 from __future__ import annotations
@@ -217,7 +217,7 @@ HTML_TEMPLATE = """<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Deep Code &amp; Lean Visualization Atlas · 14 High-Density Multi-Axis Plates</title>
+<title>An Atlas of High-Density Repository Visualizations</title>
 <style>
 __CSS__
 </style>
@@ -228,10 +228,10 @@ __CSS__
   <div class="deck-row">
     <div class="brand">
       <span class="brand-badge">14</span>
-      <span>Deep Code &amp; Lean Viz Atlas</span>
+      <span>Repository Visualization Atlas</span>
     </div>
 
-    <div class="seg" role="group" aria-label="Switch full-scale dataset">
+    <div class="seg" role="group" aria-label="Switch dataset">
       <button type="button" class="seg-btn is-active" data-ds="fdu_full">
         <span class="dot" style="background:var(--mb-rust)"></span>
         <span>fdu Full Repo (__FDU_FULL_BADGE__)</span>
@@ -250,19 +250,19 @@ __CSS__
       <span class="ctl-lbl">Color Axis</span>
       <select class="select" id="sel-color">
         <option value="group" selected>Subsystem / Domain</option>
-        <option value="filetype">File Type (Metabrowser OKLCH)</option>
-        <option value="cat">Category (Code / Docs / Data)</option>
-        <option value="heat">Coupling Heat (Fan-In/Out)</option>
-        <option value="time">Git Recency (Metabrowser File Age)</option>
-        <option value="status">Cycles / Sorry Status</option>
+        <option value="filetype">File Type (OKLCH)</option>
+        <option value="cat">Category (Code, Docs, Data)</option>
+        <option value="heat">Coupling (Fan-In / Fan-Out)</option>
+        <option value="time">Git Recency (File Age)</option>
+        <option value="status">Cycles and Sorry Status</option>
       </select>
       <span class="ctl-lbl">Text LOD</span>
-      <select class="select" id="sel-lod" title="Customize resolution threshold for rendering micro-text vs sketch lines on thumbnails and minimaps">
+      <select class="select" id="sel-lod" title="Resolution threshold for micro-text versus sketch lines on thumbnails and minimaps">
         <option value="retina" selected>Retina Text</option>
         <option value="ultra">Ultra Micro</option>
         <option value="sketch">Editorial Sketch</option>
       </select>
-      <button type="button" class="btn" id="btn-vizdoc-lod" title="Open VizDoc per-element physical-pixel LOD &amp; VRAM telemetry inspector">⚙ VizDoc LOD</button>
+      <button type="button" class="btn" id="btn-vizdoc-lod" title="Open per-element VizDoc LOD and VRAM telemetry inspector">⚙ VizDoc LOD</button>
       <button type="button" class="btn" id="btn-theme">☾ Dark</button>
     </div>
   </div>
@@ -288,23 +288,22 @@ __CSS__
 
 <main class="page">
   <section class="hero">
-    <div class="eyebrow">Beyond Generic Charts · Full-Scale Multi-Axis Visual Exploration</div>
-    <h1>14 High-Density Visual Paradigms That Reveal the Natural Detail of Whole Repositories</h1>
+    <div class="eyebrow">14 Plates · Code Graphs, Documents, Data, and Git History</div>
+    <h1>An Atlas of High-Density Repository Visualizations</h1>
     <p>
-      Instead of toy 40-node diagrams or blank pastel rectangles, every full-width plate below operates on
-      <strong>all __FDU_FULL_FILES__ real files and __FDU_FULL_SYMS__ real symbols of <code>fdu</code></strong> (with real git timestamps,
-      parsed Markdown page skeletons, and JSON/TOML data schemas) as well as a <strong>__LEAN_FILES__-file / __LEAN_DECLS__-declaration Lean 4
-      formalization repository</strong>. Hover <em>any file object</em> across any plate to inspect its
-      <strong>Tall Long-Thumbnail Preview</strong> (typeset document page, data schema ledger, or line-ordered code outline).
+      Each plate plots all __FDU_FULL_FILES__ files and __FDU_FULL_SYMS__ symbols in the repository
+      (with git timestamps, parsed Markdown outlines, and JSON/TOML schemas), alongside a
+      __LEAN_FILES__-file, __LEAN_DECLS__-declaration Lean 4 repository.
+      Hover a file on any plate to preview its document page, schema summary, or symbol outline, and click to open the full reader.
     </p>
 
     <div class="axis-ribbon">
-      <div class="axis-card"><strong>1. Size &amp; Complexity</strong><span>Relative LOC, byte mass, symbol density &amp; proof depth encoded across every file.</span></div>
-      <div class="axis-card"><strong>2. Code · Docs · Data</strong><span>Live category pills + distinct visual mnemonics per object type across all plates.</span></div>
-      <div class="axis-card"><strong>3. Object Thumbnails</strong><span>Real Markdown page rhythm, JSON/TOML schema cards &amp; tall hover scroll-strips.</span></div>
-      <div class="axis-card"><strong>4. Multi-Scale Coupling</strong><span>Switch cleanly from System Zones → Subsystems → Files &amp; transitive watersheds.</span></div>
-      <div class="axis-card"><strong>5. Timestamps &amp; Motion</strong><span>Real git birth/edit timestamps &amp; churn powering Play History + Streamgraph scrubbing.</span></div>
-      <div class="axis-card"><strong>6. Logical Boundaries</strong><span>Inferred &amp; annotated architectural zones, interface ports, SCC nuclei &amp; sorry faults.</span></div>
+      <div class="axis-card"><strong>1. Size and Complexity</strong><span>Line counts, byte size, symbol density, and proof depth across every file.</span></div>
+      <div class="axis-card"><strong>2. Code, Docs, and Data</strong><span>Category filters and distinct visual encodings for source code, prose, and structured data.</span></div>
+      <div class="axis-card"><strong>3. File Previews</strong><span>Markdown page outlines, JSON/TOML schema cards, and scrollable code previews on hover.</span></div>
+      <div class="axis-card"><strong>4. Multi-Scale Coupling</strong><span>Switch between system zones, subsystems, files, and transitive dependency reach.</span></div>
+      <div class="axis-card"><strong>5. Timestamps and History</strong><span>Git creation and edit timestamps driving timeline playback and streamgraph scrubbing.</span></div>
+      <div class="axis-card"><strong>6. System Boundaries</strong><span>Architectural zones, interface ports, strongly connected components, and unproven Lean lemmas.</span></div>
     </div>
 
     <div class="dist-box" id="dist-box" aria-label="Active dataset file-type distribution">
@@ -318,12 +317,12 @@ __CSS__
   <div class="plates-stack" id="plates-stack"></div>
 </main>
 
-<!-- Signature Stable-Anchored Tall Long-Thumbnail + Click-to-Expand Hover Panel -->
+<!-- Anchored file preview and click-to-open hover panel -->
 <div class="hover-panel" id="hover-panel">
-  <div class="hover-thumb-col is-empty" id="hover-thumb-col" role="button" tabindex="0" title="Click thumbnail to expand full document or source file">
+  <div class="hover-thumb-col is-empty" id="hover-thumb-col" role="button" tabindex="0" title="Click thumbnail to open full file reader">
     <div class="hover-thumb-frame">
       <canvas id="hover-thumb-canvas" width="148" height="250"></canvas>
-      <div class="hover-thumb-overlay">⊕ Expand Full</div>
+      <div class="hover-thumb-overlay">⊕ Open Reader</div>
     </div>
     <div class="hover-thumb-cap" id="hover-thumb-cap"></div>
     <div class="hover-thumb-zoom-cta" id="hover-thumb-cta">Click thumbnail to read</div>
@@ -339,7 +338,7 @@ __CSS__
     <div class="ht-path" id="ht-path"></div>
     <div class="ht-meta" id="ht-meta"></div>
     <div class="ht-actions" id="ht-actions">
-      <button type="button" class="btn ht-zoom-btn" id="ht-zoom-btn">⊕ Expand Full Document</button>
+      <button type="button" class="btn ht-zoom-btn" id="ht-zoom-btn">⊕ Open Full File</button>
     </div>
   </div>
 </div>
@@ -531,14 +530,14 @@ def build_atlas(
         else "outline-only"
     )
     print(
-        f"Deep Viz Atlas built: {out_path} ({len(html.encode('utf-8')) / 1024:.1f} KiB raw, {content_note}, {font_note})"
+        f"Atlas built: {out_path} ({len(html.encode('utf-8')) / 1024:.1f} KiB raw, {content_note}, {font_note})"
     )
     return out_path
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Build the 14-plate Deep Code & Lean Visualization Atlas."
+        description="Build the 14-plate Repository Visualization Atlas."
     )
     parser.add_argument(
         "--out", type=Path, default=DEFAULT_OUT_PATH, help="Output standalone HTML path."

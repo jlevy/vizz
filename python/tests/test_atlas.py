@@ -1,4 +1,4 @@
-"""End-to-end smoke tests for the standalone Deep Code & Lean Visualization Atlas."""
+"""End-to-end smoke tests for the standalone Repository Visualization Atlas."""
 
 from __future__ import annotations
 
@@ -690,6 +690,8 @@ class TestCodeVizAtlas(unittest.TestCase):
             self.assertIn("renderDistBar", html)
             self.assertIn("renderRiver", html)
             self.assertIn("vizdoc-ir/1", html)
+            self.assertIn("<title>An Atlas of High-Density Repository Visualizations</title>", html)
+            self.assertIn("<h1>An Atlas of High-Density Repository Visualizations</h1>", html)
 
             match = re.search(
                 r'<script id="atlas-data" type="application/json">(.*?)</script>',
