@@ -1,0 +1,44 @@
+{
+  "contract": "metabrowser.fonts:Fontset/v1",
+  "default_fontset_id": "public",
+  "builtin_order": [
+    "kpress",
+    "public",
+    "hanken",
+    "hyperlegible",
+    "noto",
+    "plex",
+    "system"
+  ],
+  "upstream_schema_sha256": "983781dc155deebe123b1af49251ed5aa9c7af812eac771e00a41ae31599c5e1",
+  "files": {
+    "kpress.fontset.json": {
+      "sha256": "32d9123ebe786411e25c5bdf59bc143022ca9b2062a632ab17b6579e4982d4b3",
+      "sources_digest": "621f10bc189b87d39cf4f74c743c5bc5bf3af88f9f97c22d52cff4c07610dcf7"
+    },
+    "public.fontset.json": {
+      "sha256": "2a27799e97a4f50df66d19d86fb63973dcf8e9a46944e62c377868f4e8ec30a4",
+      "sources_digest": "79e383aabd75e8cad76d4937257cd3449a9fe6c5d0b3e644d2fc60d40151e324"
+    },
+    "hanken.fontset.json": {
+      "sha256": "006b509b2e8f99d1a9bdd8f7bad3debff7b18a30417bccc2edea3fe043629662",
+      "sources_digest": "c282de4059ac1363750a896e03ebd1d422bf16af8b502457c51d8dd65ae040b4"
+    },
+    "hyperlegible.fontset.json": {
+      "sha256": "29bb4e52ae1e2dd5a170a0794296bb21e64b987434cfe035cf70739f972be508",
+      "sources_digest": "0a696f5179fc41ae7b6ff1f1658182d6f79bfb6a9e850359d48a425994dd6921"
+    },
+    "noto.fontset.json": {
+      "sha256": "4e7c0fc64fbf9a1805e88535e173fb8dd08c76fceda46198e1e5600e16474015",
+      "sources_digest": "68f66f838ca0953dd3e7767e38f5f5b5e75413f54b53db5e455836704d6a0ab3"
+    },
+    "plex.fontset.json": {
+      "sha256": "8c27ada6ba4e9bbb172950ef70a93a3a02671b1fa113365563d53ad8734a99de",
+      "sources_digest": "5f2b4cbc792dbb3e4d7f580eeef4f0fbd8ae4105170f7bc1e9db987cc2eb0c2c"
+    },
+    "system.fontset.json": {
+      "sha256": "e7799bb1c39e8dc956728a67f4fdd5beaad9345c3a1501ce7e552e8d8368eb65",
+      "sources_digest": "4368315867818eaa234925333151dc7cf3216cebd22cdf63179bdab814eb31ed"
+    }
+  }
+}
