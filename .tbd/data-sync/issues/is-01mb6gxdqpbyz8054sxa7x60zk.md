@@ -1,11 +1,11 @@
 ---
 type: is
 id: is-01mb6gxdqpbyz8054sxa7x60zk
-title: Cross-ecosystem dependency graph extraction, caching, and visualization (Rust, Python, Node)
+title: Cross-ecosystem dependency graph extraction, caching, and visualization (Rust, Python, Node, Lean 4)
 kind: epic
 status: in_progress
 priority: 2
-version: 9
+version: 10
 spec_path: docs/specs/plan-2026-12-31-cross-ecosystem-dependency-visualization.md
 delegate: antigravity-c080debd@spud10
 labels: []
@@ -21,6 +21,10 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-31T17:03:43.345Z
-updated_at: 2026-12-31T17:56:08.628Z
+updated_at: 2026-12-31T19:47:16.560Z
 started_at: 2026-12-31T17:03:58.612Z
 ---
+
+## Notes
+
+Formal GitHub stack #55 (PRs #48-#54) submitted and 49/49 CI checks green (7/7 per layer). Full local verification passed (672/672 tests: 436 pytest + 236 Node UI; make verify-package green). Holding for user merge confirmation (github-merge: confirm-session).

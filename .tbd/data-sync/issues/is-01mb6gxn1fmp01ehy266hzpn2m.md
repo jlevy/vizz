@@ -5,7 +5,7 @@ title: "Phase 2: Interactive Dependency Tree, Canvas2D plate adapters, and stand
 kind: feature
 status: in_progress
 priority: 2
-version: 4
+version: 5
 spec_path: docs/specs/plan-2026-12-31-cross-ecosystem-dependency-visualization.md
 delegate: antigravity-c080debd@spud10
 labels: []
@@ -16,10 +16,10 @@ parent_id: is-01mb6gxdqpbyz8054sxa7x60zk
 hold: null
 hold_until: null
 created_at: 2026-12-31T17:03:50.830Z
-updated_at: 2026-12-31T17:49:45.954Z
+updated_at: 2026-12-31T19:47:17.665Z
 started_at: 2026-12-31T17:30:37.603Z
 ---
 
 ## Notes
 
-Phase 2 committed on Layer 4 branch feat/vz-q4us-deps-tree-workbench (228/228 Node tests, 32/32 Python tests green).
+Layer 4 of formal stack #55: PR #51 (https://github.com/jlevy/vizz/pull/51), 7/7 CI checks green. Interactive Dependency Tree workbench, 6 Canvas2D plates, vizz deps build/serve, and CI-wired test_deps_ui.mjs.

@@ -5,7 +5,7 @@ title: Author cross-ecosystem dependency visualization plan spec
 kind: task
 status: in_progress
 priority: 2
-version: 4
+version: 5
 spec_path: docs/specs/plan-2026-12-31-cross-ecosystem-dependency-visualization.md
 delegate: antigravity-c080debd@spud10
 labels: []
@@ -16,10 +16,10 @@ parent_id: is-01mb6gxdqpbyz8054sxa7x60zk
 hold: null
 hold_until: null
 created_at: 2026-12-31T17:03:47.581Z
-updated_at: 2026-12-31T17:05:33.076Z
+updated_at: 2026-12-31T19:47:17.115Z
 started_at: 2026-12-31T17:04:00.311Z
 ---
 
 ## Notes
 
-Plan spec committed on stack Layer 2 branch plan/vz-deps-plan-spec.
+Layer 2 of formal stack #55: PR #49 (https://github.com/jlevy/vizz/pull/49), 7/7 CI checks green. 5-phase plan spec docs/specs/plan-2026-12-31-cross-ecosystem-dependency-visualization.md.
