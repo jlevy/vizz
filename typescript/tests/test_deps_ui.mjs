@@ -1,0 +1,1254 @@
+// Browserless Node --test contract suite for deps.css, deps_plates.js, and deps_app.js.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+
+const require = createRequire(import.meta.url);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SRC_DIR = path.resolve(__dirname, "..", "src");
+
+const VizCanvas = require(path.join(SRC_DIR, "viz_canvas.js"));
+const TooltipDock = require(path.join(SRC_DIR, "tooltip_dock.js"));
+const AtlasShell = require(path.join(SRC_DIR, "atlas_shell.js"));
+const PlateRegistry = require(path.join(SRC_DIR, "plate_registry.js"));
+const DepsPlates = require(path.join(SRC_DIR, "deps_plates.js"));
+const DepsApp = require(path.join(SRC_DIR, "deps_app.js"));
+
+// ── Mock Canvas2D Context & Lightweight Mock DOM ─────────────────────────
+
+function createMockCtx() {
+  const ops = [];
+  let saveDepth = 0;
+  return {
+    ops,
+    globalAlpha: 1,
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    lineCap: "butt",
+    lineJoin: "miter",
+    font: "12px sans-serif",
+    textAlign: "left",
+    textBaseline: "alphabetic",
+    getSaveDepth: () => saveDepth,
+    save() {
+      saveDepth += 1;
+      ops.push("save");
+    },
+    restore() {
+      saveDepth -= 1;
+      if (saveDepth < 0) throw new Error("Unbalanced ctx.restore()");
+      ops.push("restore");
+    },
+    setTransform(...args) { ops.push(["setTransform", ...args]); },
+    resetTransform() { ops.push("resetTransform"); },
+    scale(x, y) { ops.push(["scale", x, y]); },
+    translate(x, y) { ops.push(["translate", x, y]); },
+    rotate(a) { ops.push(["rotate", a]); },
+    clearRect(x, y, w, h) { ops.push(["clearRect", x, y, w, h]); },
+    fillRect(x, y, w, h) { ops.push(["fillRect", x, y, w, h]); },
+    strokeRect(x, y, w, h) { ops.push(["strokeRect", x, y, w, h]); },
+    beginPath() { ops.push("beginPath"); },
+    closePath() { ops.push("closePath"); },
+    moveTo(x, y) { ops.push(["moveTo", x, y]); },
+    lineTo(x, y) { ops.push(["lineTo", x, y]); },
+    quadraticCurveTo(a, b, x, y) { ops.push(["quadraticCurveTo", a, b, x, y]); },
+    bezierCurveTo(a, b, c, d, x, y) { ops.push(["bezierCurveTo", a, b, c, d, x, y]); },
+    arc(x, y, r, s, e) { ops.push(["arc", x, y, r, s, e]); },
+    rect(x, y, w, h) { ops.push(["rect", x, y, w, h]); },
+    clip() { ops.push("clip"); },
+    fill() { ops.push("fill"); },
+    stroke() { ops.push("stroke"); },
+    setLineDash(d) { ops.push(["setLineDash", d]); },
+    fillText(t, x, y) { ops.push(["fillText", t, x, y]); },
+    strokeText(t, x, y) { ops.push(["strokeText", t, x, y]); },
+    measureText(t) { return { width: String(t || "").length * 6.2 }; },
+    drawImage(src, x, y, w, h) { ops.push(["drawImage", !!src, x, y, w, h]); },
+  };
+}
+
+function createMockSurface(w, h) {
+  const ctx = createMockCtx();
+  return { width: w, height: h, ctx, getContext: (k) => (k === "2d" ? ctx : null) };
+}
+
+function createMockElement(tag, id, doc) {
+  const listeners = new Map();
+  const attrs = new Map();
+  const classes = new Set();
+  const children = [];
+  let inner = "";
+  let text = "";
+  const el = {
+    tagName: tag.toUpperCase(),
+    id: id || "",
+    value: "",
+    disabled: false,
+    selected: false,
+    hidden: false,
+    width: 720,
+    height: 400,
+    clientWidth: 720,
+    clientHeight: 400,
+    style: {},
+    children,
+    parentNode: null,
+    ownerDocument: doc,
+    classList: {
+      add(...cs) { cs.forEach((c) => classes.add(c)); },
+      remove(...cs) { cs.forEach((c) => classes.delete(c)); },
+      toggle(c, force) {
+        const on = force !== undefined ? !!force : !classes.has(c);
+        on ? classes.add(c) : classes.delete(c);
+        return on;
+      },
+      contains(c) { return classes.has(c); },
+    },
+    get className() { return Array.from(classes).join(" "); },
+    set className(v) {
+      classes.clear();
+      String(v || "").split(/\s+/).filter(Boolean).forEach((c) => classes.add(c));
+    },
+    get innerHTML() { return inner; },
+    set innerHTML(v) {
+      inner = String(v == null ? "" : v);
+      const idRe = /<([a-z0-9-]+)\b[^>]*\bid="([^"]+)"/gi;
+      let m;
+      while ((m = idRe.exec(inner)) !== null) {
+        const nestedTag = m[1].toLowerCase();
+        const nestedId = m[2];
+        const nested = createMockElement(nestedTag, nestedId, doc);
+        doc._byId.set(nestedId, nested);
+      }
+    },
+    get textContent() { return text; },
+    set textContent(v) { text = String(v == null ? "" : v); },
+    setAttribute(k, v) {
+      attrs.set(k, String(v));
+      if (k === "id") {
+        el.id = String(v);
+        doc._byId.set(el.id, el);
+      }
+    },
+    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    removeAttribute(k) { attrs.delete(k); },
+    appendChild(child) {
+      child.parentNode = el;
+      children.push(child);
+      if (child.id) doc._byId.set(child.id, child);
+      return child;
+    },
+    removeChild(child) {
+      const idx = children.indexOf(child);
+      if (idx >= 0) children.splice(idx, 1);
+      if (child) child.parentNode = null;
+      return child;
+    },
+    contains(node) {
+      if (node === el) return true;
+      return children.some((c) => c && typeof c.contains === "function" && c.contains(node));
+    },
+    addEventListener(ev, fn) {
+      if (!listeners.has(ev)) listeners.set(ev, []);
+      listeners.get(ev).push(fn);
+    },
+    removeEventListener(ev, fn) {
+      const list = listeners.get(ev);
+      if (list) listeners.set(ev, list.filter((f) => f !== fn));
+    },
+    dispatchEvent(ev) {
+      const list = listeners.get(ev.type) || [];
+      for (const fn of list.slice()) fn(ev);
+    },
+    getBoundingClientRect() {
+      return { left: 0, top: 0, right: el.clientWidth, bottom: el.clientHeight, width: el.clientWidth, height: el.clientHeight };
+    },
+    getContext(kind) {
+      return kind === "2d" ? (el._ctx || (el._ctx = createMockCtx())) : null;
+    },
+    querySelector(sel) {
+      if (sel && sel.startsWith("#")) return doc._byId.get(sel.slice(1)) || null;
+      return null;
+    },
+    closest(sel) {
+      if (!sel) return null;
+      const parts = sel.split(",").map((s) => s.trim());
+      for (const p of parts) {
+        const m = /^\[([a-z0-9-]+)\]$/.exec(p);
+        if (m && attrs.has(m[1])) return el;
+      }
+      return null;
+    },
+    focus() {},
+  };
+  return el;
+}
+
+function createMockDoc() {
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const byId = new Map();
+  const doc = {
+    _byId: byId,
+    documentElement: null,
+    body: null,
+    defaultView: null,
+    getElementById(id) { return byId.get(id) || null; },
+    createElement(tag) { return createMockElement(tag, "", doc); },
+    addEventListener(ev, fn) {
+      if (!docListeners.has(ev)) docListeners.set(ev, []);
+      docListeners.get(ev).push(fn);
+    },
+    removeEventListener(ev, fn) {
+      const list = docListeners.get(ev);
+      if (list) docListeners.set(ev, list.filter((f) => f !== fn));
+    },
+    dispatchEvent(ev) {
+      const list = docListeners.get(ev.type) || [];
+      for (const fn of list.slice()) fn(ev);
+    },
+  };
+  doc.documentElement = createMockElement("html", "", doc);
+  doc.documentElement.setAttribute("data-theme", "light");
+  doc.body = createMockElement("body", "", doc);
+  const win = {
+    devicePixelRatio: 2,
+    innerWidth: 1280,
+    innerHeight: 800,
+    addEventListener(ev, fn) {
+      if (!winListeners.has(ev)) winListeners.set(ev, []);
+      winListeners.get(ev).push(fn);
+    },
+    removeEventListener(ev, fn) {
+      const list = winListeners.get(ev);
+      if (list) winListeners.set(ev, list.filter((f) => f !== fn));
+    },
+    dispatchEvent(ev) {
+      const list = winListeners.get(ev.type) || [];
+      for (const fn of list.slice()) fn(ev);
+    },
+    getComputedStyle() {
+      return { getPropertyValue: () => "" };
+    },
+  };
+  doc.defaultView = win;
+  return { doc, win };
+}
+
+// ── Rich Polyglot vizz.deps/1 Fixture ────────────────────────────────────
+
+function buildPolyglotFixture() {
+  const nodes = {
+    "pkg:cargo/app-core@0.1.0": {
+      purl: "pkg:cargo/app-core@0.1.0",
+      ecosystem: "cargo",
+      name: "app-core",
+      version: "0.1.0",
+      isRoot: true,
+      isWorkspace: true,
+      depth: 0,
+      runtimeReachable: true,
+      scopes: [],
+      inDegree: 0,
+      outDegree: 4,
+      exclusiveSubtreeNodes: 0,
+      exclusiveSubtreeBytes: 0,
+      activePlatform: true,
+      licenses: ["MIT"],
+      advisoryIds: [],
+    },
+    "pkg:cargo/serde@1.0.210": {
+      purl: "pkg:cargo/serde@1.0.210",
+      ecosystem: "cargo",
+      name: "serde",
+      version: "1.0.210",
+      latestVersion: "1.0.217",
+      isRoot: false,
+      isWorkspace: false,
+      depth: 1,
+      runtimeReachable: true,
+      scopes: ["runtime"],
+      inDegree: 2,
+      outDegree: 2,
+      exclusiveSubtreeNodes: 3,
+      exclusiveSubtreeBytes: 420000,
+      artifactBytes: 120000,
+      activePlatformBytes: 120000,
+      activePlatform: true,
+      releaseAgeDays: 42,
+      licenses: ["MIT OR Apache-2.0"],
+      scorecardScore: 8.1,
+      attestationsVerified: 2,
+      sourceRepo: "https://github.com/serde-rs/serde",
+      advisoryIds: [],
+    },
+    "pkg:cargo/serde_derive@1.0.210": {
+      purl: "pkg:cargo/serde_derive@1.0.210",
+      ecosystem: "cargo",
+      name: "serde_derive",
+      version: "1.0.210",
+      depth: 2,
+      runtimeReachable: true,
+      scopes: ["runtime", "build"],
+      inDegree: 1,
+      outDegree: 1,
+      exclusiveSubtreeNodes: 2,
+      exclusiveSubtreeBytes: 300000,
+      artifactBytes: 90000,
+      activePlatformBytes: 90000,
+      activePlatform: true,
+      procMacro: true,
+      releaseAgeDays: 42,
+      licenses: ["MIT OR Apache-2.0"],
+      scorecardScore: 8.1,
+      advisoryIds: [],
+    },
+    "pkg:cargo/syn@2.0.79": {
+      purl: "pkg:cargo/syn@2.0.79",
+      ecosystem: "cargo",
+      name: "syn",
+      version: "2.0.79",
+      depth: 3,
+      runtimeReachable: true,
+      scopes: ["runtime", "build"],
+      inDegree: 2,
+      outDegree: 1,
+      exclusiveSubtreeNodes: 1,
+      exclusiveSubtreeBytes: 210000,
+      artifactBytes: 210000,
+      activePlatformBytes: 210000,
+      activePlatform: true,
+      releaseAgeDays: 120,
+      licenses: ["MIT OR Apache-2.0"],
+      scorecardScore: 7.4,
+      advisoryIds: [],
+    },
+    "pkg:cargo/syn@1.0.109": {
+      purl: "pkg:cargo/syn@1.0.109",
+      ecosystem: "cargo",
+      name: "syn",
+      version: "1.0.109",
+      depth: 2,
+      runtimeReachable: false,
+      scopes: ["build"],
+      inDegree: 1,
+      outDegree: 0,
+      exclusiveSubtreeNodes: 1,
+      exclusiveSubtreeBytes: 185000,
+      artifactBytes: 185000,
+      activePlatformBytes: 185000,
+      activePlatform: true,
+      customBuild: true,
+      releaseAgeDays: 450,
+      licenses: ["MIT OR Apache-2.0"],
+      scorecardScore: 6.2,
+      advisoryIds: [],
+    },
+    "pkg:cargo/cc@1.1.30": {
+      purl: "pkg:cargo/cc@1.1.30",
+      ecosystem: "cargo",
+      name: "cc",
+      version: "1.1.30",
+      depth: 1,
+      runtimeReachable: false,
+      scopes: ["build"],
+      inDegree: 1,
+      outDegree: 1,
+      exclusiveSubtreeNodes: 2,
+      exclusiveSubtreeBytes: 250000,
+      artifactBytes: 65000,
+      activePlatformBytes: 65000,
+      activePlatform: true,
+      customBuild: true,
+      releaseAgeDays: 5.5,
+      licenses: ["MIT OR Apache-2.0"],
+      scorecardScore: 7.9,
+      advisoryIds: [],
+    },
+    "pkg:cargo/vuln-leaf@0.4.1": {
+      purl: "pkg:cargo/vuln-leaf@0.4.1",
+      ecosystem: "cargo",
+      name: "vuln-leaf",
+      version: "0.4.1",
+      latestVersion: "0.5.0",
+      depth: 3,
+      runtimeReachable: true,
+      scopes: ["runtime"],
+      inDegree: 2,
+      outDegree: 0,
+      exclusiveSubtreeNodes: 1,
+      exclusiveSubtreeBytes: 48000,
+      artifactBytes: 48000,
+      activePlatformBytes: 48000,
+      activePlatform: true,
+      releaseAgeDays: 210,
+      licenses: ["GPL-3.0-only"],
+      yanked: true,
+      scorecardScore: 2.8,
+      advisoryIds: ["RUSTSEC-2026-0042"],
+    },
+    "pkg:cargo/insta@1.40.0": {
+      purl: "pkg:cargo/insta@1.40.0",
+      ecosystem: "cargo",
+      name: "insta",
+      version: "1.40.0",
+      depth: 1,
+      runtimeReachable: false,
+      scopes: ["dev"],
+      inDegree: 1,
+      outDegree: 1,
+      exclusiveSubtreeNodes: 1,
+      exclusiveSubtreeBytes: 98000,
+      artifactBytes: 98000,
+      activePlatformBytes: 98000,
+      activePlatform: true,
+      releaseAgeDays: 30,
+      licenses: ["Apache-2.0"],
+      scorecardScore: 6.5,
+      advisoryIds: [],
+    },
+    "pkg:pypi/web-app@1.0.0": {
+      purl: "pkg:pypi/web-app@1.0.0",
+      ecosystem: "pypi",
+      name: "web-app",
+      version: "1.0.0",
+      isRoot: true,
+      isWorkspace: true,
+      depth: 0,
+      runtimeReachable: true,
+      scopes: [],
+      inDegree: 0,
+      outDegree: 2,
+      activePlatform: true,
+      licenses: ["MIT"],
+      advisoryIds: [],
+    },
+    "pkg:pypi/requests@2.32.3": {
+      purl: "pkg:pypi/requests@2.32.3",
+      ecosystem: "pypi",
+      name: "requests",
+      version: "2.32.3",
+      depth: 1,
+      runtimeReachable: true,
+      scopes: ["runtime", "optional"],
+      inDegree: 1,
+      outDegree: 1,
+      exclusiveSubtreeNodes: 2,
+      exclusiveSubtreeBytes: 310000,
+      artifactBytes: 150000,
+      activePlatformBytes: 150000,
+      activePlatform: true,
+      releaseAgeDays: 95,
+      licenses: ["Apache-2.0"],
+      scorecardScore: 8.6,
+      attestationsVerified: 1,
+      advisoryIds: [],
+    },
+    "pkg:pypi/urllib3@2.2.2": {
+      purl: "pkg:pypi/urllib3@2.2.2",
+      ecosystem: "pypi",
+      name: "urllib3",
+      version: "2.2.2",
+      latestVersion: "2.3.0",
+      depth: 2,
+      runtimeReachable: true,
+      scopes: ["runtime"],
+      inDegree: 1,
+      outDegree: 0,
+      exclusiveSubtreeNodes: 1,
+      exclusiveSubtreeBytes: 160000,
+      artifactBytes: 160000,
+      activePlatformBytes: 160000,
+      activePlatform: true,
+      releaseAgeDays: 3.2,
+      licenses: ["MIT"],
+      scorecardScore: 7.7,
+      advisoryIds: ["GHSA-crit-0001"],
+    },
+    "pkg:pypi/pytest@8.3.2": {
+      purl: "pkg:pypi/pytest@8.3.2",
+      ecosystem: "pypi",
+      name: "pytest",
+      version: "8.3.2",
+      depth: 1,
+      runtimeReachable: false,
+      scopes: ["dev"],
+      inDegree: 1,
+      outDegree: 0,
+      exclusiveSubtreeNodes: 1,
+      exclusiveSubtreeBytes: 360000,
+      artifactBytes: 360000,
+      activePlatformBytes: 360000,
+      activePlatform: true,
+      releaseAgeDays: 60,
+      licenses: ["MIT"],
+      scorecardScore: 8.0,
+      advisoryIds: [],
+    },
+    "pkg:npm/ui-kit@1.0.0": {
+      purl: "pkg:npm/ui-kit@1.0.0",
+      ecosystem: "npm",
+      name: "ui-kit",
+      version: "1.0.0",
+      isRoot: true,
+      isWorkspace: true,
+      depth: 0,
+      runtimeReachable: true,
+      scopes: [],
+      inDegree: 0,
+      outDegree: 4,
+      activePlatform: true,
+      licenses: ["MIT"],
+      advisoryIds: [],
+    },
+    "pkg:npm/commander@12.1.0": {
+      purl: "pkg:npm/commander@12.1.0",
+      ecosystem: "npm",
+      name: "commander",
+      version: "12.1.0",
+      depth: 1,
+      runtimeReachable: true,
+      scopes: ["runtime"],
+      inDegree: 1,
+      outDegree: 0,
+      exclusiveSubtreeNodes: 1,
+      exclusiveSubtreeBytes: 72000,
+      artifactBytes: 72000,
+      activePlatformBytes: 72000,
+      activePlatform: true,
+      releaseAgeDays: 80,
+      licenses: ["MIT"],
+      scorecardScore: 7.2,
+      advisoryIds: [],
+    },
+    "pkg:npm/commander@10.0.1": {
+      purl: "pkg:npm/commander@10.0.1",
+      ecosystem: "npm",
+      name: "commander",
+      version: "10.0.1",
+      depth: 1,
+      runtimeReachable: true,
+      scopes: ["peer"],
+      inDegree: 1,
+      outDegree: 0,
+      exclusiveSubtreeNodes: 1,
+      exclusiveSubtreeBytes: 68000,
+      artifactBytes: 68000,
+      activePlatformBytes: 68000,
+      activePlatform: true,
+      deprecated: true,
+      deprecatedReason: "Upgrade to commander 12",
+      releaseAgeDays: 500,
+      licenses: ["MPL-2.0"],
+      scorecardScore: 4.1,
+      advisoryIds: [],
+    },
+    "pkg:npm/cyc-a@1.0.0": {
+      purl: "pkg:npm/cyc-a@1.0.0",
+      ecosystem: "npm",
+      name: "cyc-a",
+      version: "1.0.0",
+      depth: 1,
+      runtimeReachable: true,
+      scopes: ["runtime"],
+      inDegree: 2,
+      outDegree: 1,
+      exclusiveSubtreeNodes: 2,
+      exclusiveSubtreeBytes: 24000,
+      artifactBytes: 12000,
+      activePlatformBytes: 12000,
+      activePlatform: true,
+      hasInstallScript: true,
+      releaseAgeDays: 140,
+      licenses: ["ISC"],
+      scorecardScore: 5.0,
+      advisoryIds: [],
+    },
+    "pkg:npm/cyc-b@1.0.0": {
+      purl: "pkg:npm/cyc-b@1.0.0",
+      ecosystem: "npm",
+      name: "cyc-b",
+      version: "1.0.0",
+      depth: 2,
+      runtimeReachable: true,
+      scopes: ["runtime"],
+      inDegree: 1,
+      outDegree: 1,
+      exclusiveSubtreeNodes: 1,
+      exclusiveSubtreeBytes: 12000,
+      artifactBytes: 12000,
+      activePlatformBytes: 12000,
+      activePlatform: true,
+      releaseAgeDays: 140,
+      licenses: ["ISC"],
+      scorecardScore: 5.0,
+      advisoryIds: [],
+    },
+    "pkg:npm/esbuild-linux-arm64@0.24.0": {
+      purl: "pkg:npm/esbuild-linux-arm64@0.24.0",
+      ecosystem: "npm",
+      name: "esbuild-linux-arm64",
+      version: "0.24.0",
+      depth: 1,
+      runtimeReachable: false,
+      scopes: ["optional"],
+      inDegree: 1,
+      outDegree: 0,
+      exclusiveSubtreeNodes: 1,
+      exclusiveSubtreeBytes: 0,
+      artifactBytes: 4200000,
+      activePlatformBytes: 0,
+      activePlatform: false,
+      releaseAgeDays: 50,
+      licenses: ["MIT"],
+      scorecardScore: 7.8,
+      advisoryIds: [],
+    },
+  };
+
+  const edges = [
+    { source: "pkg:cargo/app-core@0.1.0", target: "pkg:cargo/serde@1.0.210", scope: "runtime", requirement: "^1.0" },
+    { source: "pkg:cargo/app-core@0.1.0", target: "pkg:cargo/cc@1.1.30", scope: "build", requirement: "^1.1" },
+    { source: "pkg:cargo/app-core@0.1.0", target: "pkg:cargo/insta@1.40.0", scope: "dev", requirement: "^1.40" },
+    { source: "pkg:cargo/serde@1.0.210", target: "pkg:cargo/serde_derive@1.0.210", scope: "runtime", requirement: "=1.0.210" },
+    { source: "pkg:cargo/serde@1.0.210", target: "pkg:cargo/vuln-leaf@0.4.1", scope: "runtime", requirement: "^0.4" },
+    { source: "pkg:cargo/serde_derive@1.0.210", target: "pkg:cargo/syn@2.0.79", scope: "runtime", requirement: "^2.0" },
+    { source: "pkg:cargo/syn@2.0.79", target: "pkg:cargo/vuln-leaf@0.4.1", scope: "runtime", requirement: "^0.4" },
+    { source: "pkg:cargo/insta@1.40.0", target: "pkg:cargo/serde@1.0.210", scope: "runtime", requirement: "^1.0" },
+    { source: "pkg:cargo/cc@1.1.30", target: "pkg:cargo/syn@1.0.109", scope: "build", requirement: "^1.0" },
+    { source: "pkg:cargo/cc@1.1.30", target: "pkg:cargo/syn@2.0.79", scope: "build", requirement: "^2.0" },
+    { source: "pkg:pypi/web-app@1.0.0", target: "pkg:pypi/requests@2.32.3", scope: "runtime", requirement: ">=2.32" },
+    { source: "pkg:pypi/web-app@1.0.0", target: "pkg:pypi/pytest@8.3.2", scope: "dev", requirement: ">=8.0" },
+    { source: "pkg:pypi/requests@2.32.3", target: "pkg:pypi/urllib3@2.2.2", scope: "runtime", requirement: ">=2.0" },
+    { source: "pkg:npm/ui-kit@1.0.0", target: "pkg:npm/commander@12.1.0", scope: "runtime", requirement: "^12.0" },
+    { source: "pkg:npm/ui-kit@1.0.0", target: "pkg:npm/commander@10.0.1", scope: "peer", requirement: "^10.0" },
+    { source: "pkg:npm/ui-kit@1.0.0", target: "pkg:npm/cyc-a@1.0.0", scope: "runtime", requirement: "^1.0" },
+    { source: "pkg:npm/ui-kit@1.0.0", target: "pkg:npm/esbuild-linux-arm64@0.24.0", scope: "optional", requirement: "0.24.0" },
+    { source: "pkg:npm/cyc-a@1.0.0", target: "pkg:npm/cyc-b@1.0.0", scope: "runtime", requirement: "^1.0" },
+    { source: "pkg:npm/cyc-b@1.0.0", target: "pkg:npm/cyc-a@1.0.0", scope: "runtime", requirement: "^1.0" },
+  ];
+
+  const advisories = {
+    "GHSA-crit-0001": {
+      id: "GHSA-crit-0001",
+      aliases: ["CVE-2026-0001"],
+      summary: "Critical redirect header leak in urllib3",
+      severity: "CRITICAL",
+      cvssScore: 9.4,
+      fixedVersions: ["2.3.0"],
+    },
+    "RUSTSEC-2026-0042": {
+      id: "RUSTSEC-2026-0042",
+      aliases: ["CVE-2026-0042"],
+      summary: "Out-of-bounds slice read in vuln-leaf",
+      severity: "HIGH",
+      cvssScore: 8.1,
+      fixedVersions: ["0.5.0"],
+    },
+  };
+
+  return {
+    schema: "vizz.deps/1",
+    generatedAt: "2026-12-31T17:00:00.000000Z",
+    repoName: "example-polyglot-repo",
+    ecosystems: ["cargo", "npm", "pypi"],
+    lockfiles: ["Cargo.lock", "uv.lock", "pnpm-lock.yaml"],
+    roots: [
+      "pkg:cargo/app-core@0.1.0",
+      "pkg:pypi/web-app@1.0.0",
+      "pkg:npm/ui-kit@1.0.0",
+    ],
+    nodes,
+    edges,
+    advisories,
+    metrics: {
+      totalNodes: Object.keys(nodes).length,
+      externalNodes: 15,
+      workspaceNodes: 3,
+      totalEdges: edges.length,
+      runtimeNodes: 9,
+      devOnlyNodes: 2,
+      buildOnlyNodes: 2,
+      duplicateVersionsCount: 2,
+      peerSplitsCount: 0,
+      coolOffWindowDays: 14,
+      coolOffViolationsCount: 2,
+      cyclesCount: 1,
+      cycles: [["pkg:npm/cyc-a@1.0.0", "pkg:npm/cyc-b@1.0.0"]],
+      licenseDistribution: {
+        "MIT OR Apache-2.0": 5,
+        MIT: 4,
+        "Apache-2.0": 2,
+        ISC: 2,
+        "GPL-3.0-only": 1,
+        "MPL-2.0": 1,
+      },
+      cveSummary: {
+        uniqueAdvisories: 2,
+        affectedPackagesTotal: 2,
+        affectedPackagesRuntime: 2,
+        affectedPackagesDevOnly: 0,
+        bySeverity: { CRITICAL: 1, HIGH: 1, MODERATE: 0, LOW: 0, UNKNOWN: 0 },
+      },
+      totalActivePlatformBytes: 2050000,
+      totalLockfileBytes: 6250000,
+    },
+  };
+}
+
+// ── 1. Design-System CSS & Canvas2D Typography Contract Tests ────────────
+
+test("deps.css satisfies strict design-system invariants (zero #hex, zero numeric font-weight, zero webkit-font-smoothing, joined .seg-group)", () => {
+  const css = fs.readFileSync(path.join(SRC_DIR, "deps.css"), "utf8");
+  const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
+
+  assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(css), false, "deps.css must contain zero raw #hex literals");
+  assert.equal(/\brgba?\s*\(/.test(clean), false, "deps.css must contain zero rgb()/rgba() literals");
+  assert.equal(/\bhsla?\s*\(/.test(clean), false, "deps.css must contain zero hsl()/hsla() literals");
+  assert.equal(/font-weight\s*:\s*\d+/.test(clean), false, "deps.css must contain zero hardcoded numeric font-weight literals");
+  assert.equal(/-webkit-font-smoothing/i.test(css), false, "deps.css must contain zero -webkit-font-smoothing declarations");
+
+  assert.match(clean, /\.seg-group\s*\{[^}]*gap:\s*0;[^}]*padding:\s*0;[^}]*border-radius:\s*var\(--radius-pill\)/);
+  assert.match(clean, /\.seg-group \.seg-btn\s*\{[^}]*font-weight:\s*var\(--weight-medium\)/);
+  assert.match(clean, /\.seg-group \.seg-btn:is\(\.is-active[^}]*font-weight:\s*var\(--weight-medium\)/);
+  assert.match(clean, /\.seg-group > \.seg-btn:not\(\[hidden\]\) ~ \.seg-btn:not\(\[hidden\]\)/);
+  assert.match(clean, /tabular-nums/);
+  assert.match(clean, /@supports not selector\(::-webkit-scrollbar\)/);
+  assert.match(clean, /@media \(forced-colors: active\)/);
+  assert.match(clean, /@media \(prefers-reduced-motion: reduce\)/);
+});
+
+test("deps_plates.js and deps_app.js satisfy Canvas2D typography, hygiene, and no-native-title contracts", () => {
+  const directWeightRe =
+    /`(?:italic\s+)?[3-8]00\s+(?:\d+(?:\.\d+)?|\$\{[^}`]+\})px\s+\$\{[^}`]*(?:\.(?:fontSans|fontSerif|fontMono)|(?:serif|sans|mono)Font|font(?:Sans|Serif|Mono))\}`/g;
+  const ternaryWeightRe =
+    /`(?:italic\s+)?\$\{[^}`]*(?:\?\s*["']?[3-8]00["']?\s*:|:\s*["']?[3-8]00["']?\s*\})[^}`]*\}\s+(?:\d+(?:\.\d+)?|\$\{[^}`]+\})px\s+\$\{[^}`]*(?:\.(?:fontSans|fontSerif|fontMono)|(?:serif|sans|mono)Font|font(?:Sans|Serif|Mono))\}`/g;
+  const quotedWeightRe = /\b(?:ctx|c)\.font\s*=\s*["'](?:italic\s+)?[3-8]00\s+\d+(?:\.\d+)?px\b/g;
+
+  for (const fname of ["deps_plates.js", "deps_app.js"]) {
+    const src = fs.readFileSync(path.join(SRC_DIR, fname), "utf8");
+    for (const re of [directWeightRe, ternaryWeightRe, quotedWeightRe]) {
+      re.lastIndex = 0;
+      assert.equal(re.test(src), false, `Hardcoded numeric Canvas2D font weight found in ${fname}`);
+    }
+    assert.equal(/\/Users\//.test(src), false, `Local filesystem path leaked in ${fname}`);
+  }
+  const appSrc = fs.readFileSync(path.join(SRC_DIR, "deps_app.js"), "utf8");
+  assert.equal(/\stitle="/.test(appSrc), false, "deps_app.js must omit native HTML title attributes");
+});
+
+// ── 2. Color Resolvers & Six PlateRegistry Plates Lifecycle ──────────────
+
+test("resolveDepNodeColor resolves all 6 axes in light and dark themes cleanly", () => {
+  const fx = buildPolyglotFixture();
+  const vulnNode = fx.nodes["pkg:cargo/vuln-leaf@0.4.1"];
+  const coolNode = fx.nodes["pkg:pypi/urllib3@2.2.2"];
+  const healthyNode = fx.nodes["pkg:cargo/serde@1.0.210"];
+
+  for (const isDark of [false, true]) {
+    for (const axis of ["ecosystem", "scope", "risk", "license", "age", "scorecard"]) {
+      const c1 = DepsPlates.resolveDepNodeColor(vulnNode, axis, isDark, fx);
+      const c2 = DepsPlates.resolveDepNodeColor(coolNode, axis, isDark, fx);
+      const c3 = DepsPlates.resolveDepNodeColor(healthyNode, axis, isDark, fx);
+      assert.match(c1, /^#[0-9a-fA-F]{6}$/);
+      assert.match(c2, /^#[0-9a-fA-F]{6}$/);
+      assert.match(c3, /^#[0-9a-fA-F]{6}$/);
+    }
+  }
+  assert.equal(DepsPlates.classifyLicenseFamily(["MIT OR Apache-2.0"]), "permissive");
+  assert.equal(DepsPlates.classifyLicenseFamily(["MPL-2.0"]), "weak-copyleft");
+  assert.equal(DepsPlates.classifyLicenseFamily(["GPL-3.0-only"]), "strong-copyleft");
+  assert.equal(DepsPlates.classifyLicenseFamily([]), "unknown");
+});
+
+test("registerDepsPlates registers all 6 plates and executes full PlateRegistry lifecycle on polyglot fixture", () => {
+  const fx = buildPolyglotFixture();
+  const registry = PlateRegistry.createPlateRegistry();
+  const registered = DepsPlates.registerDepsPlates(registry, { VizCanvas });
+
+  const expectedIds = [
+    "deps_treemap",
+    "deps_bowtie",
+    "deps_radial",
+    "deps_watershed",
+    "deps_matrix",
+    "deps_terrain",
+  ];
+  assert.deepEqual(registered.map((p) => p.id), expectedIds);
+
+  const dims = { w: 720, h: 420, dpr: 2 };
+  const palLight = AtlasShell.DEFAULT_PALETTES.light;
+  const palDark = AtlasShell.DEFAULT_PALETTES.dark;
+
+  const variants = [
+    { id: "deps_treemap", state: { measure: "exclusiveNodes", colorAxis: "ecosystem" } },
+    { id: "deps_treemap", state: { measure: "activeBytes", colorAxis: "risk", drillEcosystem: "cargo" } },
+    { id: "deps_treemap", state: { measure: "lockfileBytes", colorAxis: "license", drillEcosystem: "cargo", drillOwner: "__shared__" } },
+    { id: "deps_bowtie", state: { scopes: ["runtime", "build", "dev", "optional", "peer"] } },
+    { id: "deps_bowtie", state: { scopes: ["runtime"] } },
+    { id: "deps_radial", state: { ecosystem: "all" } },
+    { id: "deps_watershed", state: { mode: "watershed", measure: "exclusiveNodes" } },
+    { id: "deps_watershed", state: { mode: "watershed", measure: "activeBytes" } },
+    { id: "deps_watershed", state: { mode: "hive" } },
+    { id: "deps_matrix", state: { metric: "reach" } },
+    { id: "deps_matrix", state: { metric: "hops" } },
+    { id: "deps_terrain", state: { xAxis: "fanIn", yAxis: "riskScore" } },
+    { id: "deps_terrain", state: { xAxis: "depth", yAxis: "exclusiveBytes" } },
+    { id: "deps_terrain", state: { xAxis: "fanIn", yAxis: "releaseAge" } },
+  ];
+
+  for (const v of variants) {
+    const def = registry.get(v.id);
+    assert.ok(def, `plate ${v.id} registered`);
+    const renderer = PlateRegistry.createPlateRenderer(def, {
+      surfaceFactory: (pw, ph) => createMockSurface(pw, ph),
+    });
+
+    const ctx = createMockCtx();
+    const resLight = renderer.render(ctx, fx, v.state, dims, palLight, null);
+    assert.ok(resLight && resLight.layout, `${v.id} produced layout`);
+    assert.equal(ctx.getSaveDepth(), 0, `${v.id} balanced save/restore in light mode`);
+    assert.ok(ctx.ops.length > 0, `${v.id} issued Canvas2D draw ops`);
+
+    // Pick a real hit point from layout and verify hitTest -> paintOverlay -> onClick
+    let probePt = null;
+    if (v.id === "deps_treemap" && resLight.layout.cells.length > 0) {
+      const c = resLight.layout.cells[0];
+      probePt = { x: c.x + c.w * 0.5, y: c.y + c.h * 0.5 };
+    } else if (v.id === "deps_bowtie" && resLight.layout.items.length > 0) {
+      const it = resLight.layout.items.find((i) => i.purl === "pkg:cargo/serde@1.0.210") || resLight.layout.items[0];
+      probePt = { x: it.cx, y: it.cy };
+    } else if (v.id === "deps_radial" && resLight.layout.treeNodes.length > 0) {
+      const tn = resLight.layout.treeNodes[0];
+      probePt = { x: tn.x, y: tn.y };
+    } else if (v.id === "deps_watershed") {
+      if (v.state.mode === "hive" && resLight.layout.hiveNodes.length > 0) {
+        probePt = { x: resLight.layout.hiveNodes[0].x, y: resLight.layout.hiveNodes[0].y };
+      } else if (resLight.layout.basins.length > 0) {
+        const b = resLight.layout.basins[0];
+        probePt = { x: b.x + 30, y: b.cy };
+      }
+    } else if (v.id === "deps_matrix" && resLight.layout.cells.length > 0) {
+      const mc = resLight.layout.cells[0];
+      probePt = { x: mc.x + mc.w * 0.5, y: mc.y + mc.h * 0.5 };
+    } else if (v.id === "deps_terrain" && resLight.layout.points.length > 0) {
+      probePt = { x: resLight.layout.points[0].x, y: resLight.layout.points[0].y };
+    }
+
+    assert.ok(probePt && Number.isFinite(probePt.x) && Number.isFinite(probePt.y), `${v.id} valid probe point`);
+    const hit = renderer.hitTest(probePt.x, probePt.y, v.state);
+    assert.ok(hit && hit.purl, `${v.id} hitTest located painted target`);
+    assert.equal(renderer.hitTest(-999, -999, v.state), null, `${v.id} hitTest returns null out of bounds`);
+
+    const clickRes = renderer.onClick(hit, v.state);
+    assert.ok(clickRes && clickRes.action, `${v.id} onClick returned action`);
+    if (v.id === "deps_bowtie" && hit.purl === "pkg:cargo/serde@1.0.210") {
+      assert.ok(clickRes.dropSavings.nodes >= 1, "bowtie drop-savings computed");
+      assert.ok(Array.isArray(clickRes.cvePath) && clickRes.cvePath.includes("pkg:cargo/vuln-leaf@0.4.1"), "bowtie shortest CVE path computed");
+    }
+
+    // Repaint overlay + dark theme
+    const ctxDark = createMockCtx();
+    renderer.render(ctxDark, fx, v.state, dims, palDark, { purl: hit.purl, hit });
+    assert.equal(ctxDark.getSaveDepth(), 0, `${v.id} balanced save/restore in dark mode overlay`);
+
+    // Specific structural assertions per plate
+    if (v.id === "deps_radial") {
+      assert.ok(resLight.layout.sectors.length >= 10, "radial sectors populated");
+      assert.ok(resLight.layout.dupChords.length >= 2, "radial duplicate-version chords populated (syn + commander)");
+    }
+    if (v.id === "deps_matrix") {
+      assert.ok(resLight.layout.splitBrackets.length >= 1, "matrix detects multi-version split brackets");
+    }
+    if (v.id === "deps_treemap" && !v.state.drillEcosystem) {
+      assert.ok(resLight.layout.cells.some((c) => c.devOnly), "treemap tags dev-only tiles for diagonal hatch");
+      const ecoGroup = resLight.layout.groups.find((g) => g.level === "ecosystem");
+      const drillRes = renderer.onClick(ecoGroup, v.state);
+      assert.equal(drillRes.action, "drill");
+      assert.equal(drillRes.drillEcosystem, ecoGroup.ecosystem);
+    }
+
+    renderer.dispose();
+  }
+});
+
+test("all 6 plates handle empty dependency graphs gracefully without throwing", () => {
+  const empty = { schema: "vizz.deps/1", nodes: {}, edges: [], roots: [], advisories: {}, metrics: {} };
+  const registry = PlateRegistry.createPlateRegistry();
+  DepsPlates.registerDepsPlates(registry, { VizCanvas });
+  const dims = { w: 600, h: 360, dpr: 1 };
+  const pal = AtlasShell.DEFAULT_PALETTES.light;
+
+  const modes = [
+    ["deps_treemap", {}],
+    ["deps_bowtie", {}],
+    ["deps_radial", {}],
+    ["deps_watershed", { mode: "watershed" }],
+    ["deps_watershed", { mode: "hive" }],
+    ["deps_matrix", {}],
+    ["deps_terrain", {}],
+  ];
+
+  for (const [id, st] of modes) {
+    const def = registry.get(id);
+    const renderer = PlateRegistry.createPlateRenderer(def, {
+      surfaceFactory: (pw, ph) => createMockSurface(pw, ph),
+    });
+    const ctx = createMockCtx();
+    const res = renderer.render(ctx, empty, st, dims, pal, null);
+    assert.ok(res && res.layout);
+    assert.equal(ctx.getSaveDepth(), 0);
+    assert.equal(renderer.hitTest(100, 100, st), null);
+    renderer.dispose();
+  }
+});
+
+// ── 3. buildTreeModel & findReversePathsToRoots Tests ────────────────────
+
+test("buildTreeModel groups scopes, terminates DAG cycles, annotates diamond sharedCount & duplicate versions, and filters accurately", () => {
+  const fx = buildPolyglotFixture();
+  const model = DepsApp.buildTreeModel(fx);
+
+  assert.equal(model.totalExternalNodes, 15);
+  assert.deepEqual(model.duplicateMap["cargo:syn"], ["1.0.109", "2.0.79"]);
+  assert.deepEqual(model.duplicateMap["npm:commander"], ["10.0.1", "12.1.0"]);
+
+  const byBand = Object.fromEntries(model.bands.map((b) => [b.id, b]));
+  assert.ok(byBand.runtime.rows.length >= 4, "runtime band populated");
+  assert.ok(byBand.optional_peer.rows.length >= 2, "optional/peer band populated");
+  assert.ok(byBand.build.rows.length >= 1, "build band populated");
+  assert.ok(byBand.dev.rows.length >= 2, "dev band populated");
+
+  // Verify cycle termination (cyc-a -> cyc-b -> cyc-a stops with isCycleRef: true)
+  const cycARow = byBand.runtime.rows.find((r) => r.purl === "pkg:npm/cyc-a@1.0.0");
+  assert.ok(cycARow, "cyc-a present in runtime band");
+  assert.equal(cycARow.children.length, 1);
+  const cycBRow = cycARow.children[0];
+  assert.equal(cycBRow.purl, "pkg:npm/cyc-b@1.0.0");
+  assert.equal(cycBRow.children.length, 1);
+  assert.equal(cycBRow.children[0].isCycleRef, true);
+  assert.equal(cycBRow.children[0].children.length, 0);
+
+  // Verify diamond sharedCount and duplicate-version metadata
+  const serdeRow = byBand.runtime.rows.find((r) => r.purl === "pkg:cargo/serde@1.0.210");
+  assert.ok(serdeRow);
+  assert.ok(serdeRow.sharedCount >= 2, "serde has >=2 parents (app-core + insta)");
+  const synRow = serdeRow.children
+    .find((c) => c.purl === "pkg:cargo/serde_derive@1.0.210")
+    .children.find((c) => c.purl === "pkg:cargo/syn@2.0.79");
+  assert.ok(synRow);
+  assert.equal(synRow.hasDuplicate, true);
+  assert.deepEqual(synRow.duplicateVersions, ["1.0.109", "2.0.79"]);
+
+  // Filtering: ecosystem
+  const pypiOnly = DepsApp.buildTreeModel(fx, { ecosystem: "pypi" });
+  assert.equal(pypiOnly.totalMatchedNodes, 3);
+
+  // Filtering: risk = cve
+  const cveOnly = DepsApp.buildTreeModel(fx, { risk: "cve" });
+  assert.equal(cveOnly.totalMatchedNodes, 2);
+
+  // Filtering: risk = cooloff
+  const coolOnly = DepsApp.buildTreeModel(fx, { risk: "cooloff" });
+  assert.equal(coolOnly.totalMatchedNodes, 2);
+
+  // Filtering: risk = duplicates
+  const dupOnly = DepsApp.buildTreeModel(fx, { risk: "duplicates" });
+  assert.equal(dupOnly.totalMatchedNodes, 4);
+
+  // Filtering: query
+  const qRes = DepsApp.buildTreeModel(fx, { query: "GHSA-crit-0001" });
+  assert.equal(qRes.totalMatchedNodes, 1);
+});
+
+test("findReversePathsToRoots computes exact shortest paths from workspace roots to vulnerable transitive leaf", () => {
+  const fx = buildPolyglotFixture();
+
+  // vuln-leaf is reachable via:
+  //   1. app-core -> serde -> vuln-leaf (2 hops)
+  //   2. app-core -> insta -> serde -> vuln-leaf (3 hops)
+  //   3. app-core -> cc -> syn@2.0.79 -> vuln-leaf (3 hops)
+  //   4. app-core -> serde -> serde_derive -> syn@2.0.79 -> vuln-leaf (4 hops)
+  const paths = DepsApp.findReversePathsToRoots(fx, "pkg:cargo/vuln-leaf@0.4.1", 6);
+  assert.ok(paths.length >= 3, `expected >=3 paths, got ${paths.length}`);
+  assert.equal(paths[0].hops, 2);
+  assert.deepEqual(paths[0].purls, [
+    "pkg:cargo/app-core@0.1.0",
+    "pkg:cargo/serde@1.0.210",
+    "pkg:cargo/vuln-leaf@0.4.1",
+  ]);
+  assert.deepEqual(paths[0].scopes, ["runtime", "runtime"]);
+
+  // Cycle target still finds shortest path without looping
+  const cycPaths = DepsApp.findReversePathsToRoots(fx, "pkg:npm/cyc-b@1.0.0", 4);
+  assert.equal(cycPaths.length, 1);
+  assert.deepEqual(cycPaths[0].purls, [
+    "pkg:npm/ui-kit@1.0.0",
+    "pkg:npm/cyc-a@1.0.0",
+    "pkg:npm/cyc-b@1.0.0",
+  ]);
+
+  // Root target returns 0-hop self path; unknown returns []
+  const rootPaths = DepsApp.findReversePathsToRoots(fx, "pkg:pypi/web-app@1.0.0");
+  assert.equal(rootPaths.length, 1);
+  assert.equal(rootPaths[0].hops, 0);
+  assert.deepEqual(DepsApp.findReversePathsToRoots(fx, "pkg:cargo/does-not-exist@0.0.0"), []);
+});
+
+// ── 4. TooltipSpec & Search Index XSS Hardening ──────────────────────────
+
+test("buildPackageTooltipSpec and buildDepsSearchIndex strictly escape XSS payloads and reject javascript: repo URLs", () => {
+  const xssPayload = {
+    schema: "vizz.deps/1",
+    nodes: {
+      "pkg:npm/evil@1.0.0": {
+        purl: "pkg:npm/evil@1.0.0",
+        ecosystem: "npm",
+        name: '<script>alert(1)</script><img src=x onerror="evil()">',
+        version: '1.0.0"><svg onload=alert(1)>',
+        latestVersion: "2.0.0",
+        depth: 1,
+        runtimeReachable: true,
+        scopes: ["runtime"],
+        inDegree: 3,
+        exclusiveSubtreeNodes: 5,
+        exclusiveSubtreeBytes: 64000,
+        activePlatformBytes: 64000,
+        activePlatform: true,
+        releaseAgeDays: 2,
+        licenses: ["MIT<script>x</script>"],
+        scorecardScore: 6.4,
+        attestationsVerified: 1,
+        sourceRepo: "javascript:alert(document.cookie)",
+        advisoryIds: ["GHSA-xss-1"],
+      },
+      "pkg:cargo/good@1.0.0": {
+        purl: "pkg:cargo/good@1.0.0",
+        ecosystem: "cargo",
+        name: "good",
+        version: "1.0.0",
+        depth: 1,
+        runtimeReachable: true,
+        scopes: ["runtime"],
+        licenses: ["MIT"],
+        sourceRepo: "https://github.com/example/good",
+        advisoryIds: [],
+      },
+    },
+    edges: [],
+    roots: [],
+    advisories: {
+      "GHSA-xss-1": {
+        id: "GHSA-xss-1",
+        severity: "CRITICAL",
+        summary: '<img src=x onerror=alert("xss")> bad parser',
+        fixedVersions: ["2.0.0<script>"],
+      },
+    },
+    metrics: { coolOffWindowDays: 14, licenseDistribution: { "MIT<script>x</script>": 1, MIT: 1 } },
+  };
+
+  const evilSpec = DepsApp.buildPackageTooltipSpec(xssPayload.nodes["pkg:npm/evil@1.0.0"], xssPayload);
+  assert.equal(evilSpec.safeRepoUrl, null, "javascript: URL must be rejected");
+  assert.equal(evilSpec.html.includes("<script"), false, "no raw <script in tooltip HTML");
+  assert.equal(evilSpec.html.includes("<img"), false, "no raw <img in tooltip HTML");
+  assert.equal(evilSpec.html.includes("javascript:"), false, "no javascript: href in tooltip HTML");
+  assert.equal(evilSpec.cardHtml.includes("<script"), false, "no raw <script in cardHtml");
+  assert.ok(evilSpec.html.includes("&lt;script&gt;"), "angle brackets are entity-escaped");
+
+  const goodSpec = DepsApp.buildPackageTooltipSpec(xssPayload.nodes["pkg:cargo/good@1.0.0"], xssPayload);
+  assert.equal(goodSpec.safeRepoUrl, "https://github.com/example/good");
+  assert.ok(goodSpec.html.includes('href="https://github.com/example/good"'));
+  assert.ok(goodSpec.html.includes('rel="noopener noreferrer"'));
+
+  const index = DepsApp.buildDepsSearchIndex(xssPayload);
+  assert.ok(index.some((i) => i.type === "package"));
+  assert.ok(index.some((i) => i.type === "advisory"));
+  assert.ok(index.some((i) => i.type === "license"));
+
+  const renderedAll = index.map((it) => DepsApp.renderSearchItemHtml(it, VizCanvas)).join("\n");
+  assert.equal(renderedAll.includes("<script"), false, "search item HTML escapes <script>");
+  assert.equal(renderedAll.includes("<img"), false, "search item HTML escapes <img>");
+  assert.ok(DepsApp.searchDepsIndex(index, "GHSA-xss-1").length >= 1);
+  assert.ok(DepsApp.searchDepsIndex(index, "MIT").length >= 1);
+});
+
+// ── 5. mountDepsWorkbench & bootStandaloneDepsApp Mock-DOM Lifecycle ─────
+
+test("mountDepsWorkbench supports mount, selectPackage, updatePayload, live advisory refresh, and clean dispose", async () => {
+  const fx = buildPolyglotFixture();
+  const { doc, win } = createMockDoc();
+  const container = createMockElement("div", "band-supply-chain", doc);
+  doc.body.appendChild(container);
+
+  let fetchCalls = 0;
+  const mockFetch = async (url, init) => {
+    fetchCalls += 1;
+    assert.equal(url, "/api/deps/refresh-advisories");
+    assert.equal(init.method, "POST");
+    const updated = structuredClone(fx);
+    updated.metrics.cveSummary.uniqueAdvisories = 3;
+    return { ok: true, status: 200, json: async () => updated };
+  };
+
+  const handle = DepsApp.mountDepsWorkbench(container, fx, {
+    doc,
+    win,
+    liveApi: "/api",
+    fetchFn: mockFetch,
+    VizCanvas,
+    PlateRegistry,
+    TooltipDock,
+    AtlasShell,
+    DepsPlates,
+  });
+
+  assert.equal(handle.getState().disposed, false);
+  assert.ok(container.innerHTML.includes("Interactive Transitive Dependency Tree"));
+
+  // Check KPIs, Tree, and Reverse Path Drawer on selectPackage
+  handle.selectPackage("pkg:cargo/vuln-leaf@0.4.1");
+  assert.equal(handle.getState().selectedPurl, "pkg:cargo/vuln-leaf@0.4.1");
+  const drawer = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-drawer"));
+  assert.ok(drawer && drawer.hidden === false, "reverse drawer opened");
+  assert.ok(drawer.innerHTML.includes("RUSTSEC-2026-0042"), "drawer displays advisory");
+  assert.ok(drawer.innerHTML.includes("app-core@0.1.0"), "drawer displays shortest root path");
+
+  // Search and Cycle Inspector modals
+  handle.openSearch();
+  const cmdk = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-cmdk"));
+  assert.ok(cmdk && cmdk.classList.contains("is-open"));
+  handle.openCycles();
+  const cycPop = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-cycles"));
+  assert.ok(cycPop && cycPop.classList.contains("is-open"));
+  assert.ok(cycPop.innerHTML.includes("cyc-a@1.0.0"));
+
+  // Trigger live Refresh Advisories button
+  const refreshBtn = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-refresh-btn"));
+  assert.ok(refreshBtn, "live refresh button rendered when liveApi is set");
+  refreshBtn.dispatchEvent({ type: "click" });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fetchCalls, 1);
+
+  // updatePayload
+  const nextFx = structuredClone(fx);
+  nextFx.repoName = "updated-repo-name";
+  handle.updatePayload(nextFx);
+  const deck = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-deck"));
+  assert.ok(deck && deck.innerHTML.includes("updated-repo-name"));
+
+  // Dispose
+  handle.dispose();
+  assert.equal(handle.getState().disposed, true);
+  // Idempotent second dispose
+  handle.dispose();
+});
+
+test("bootStandaloneDepsApp auto-reads #vizz-deps-data, wires theme controller, and mounts live fontset selector", async () => {
+  const fx = buildPolyglotFixture();
+  const { doc, win } = createMockDoc();
+
+  const pageEl = createMockElement("div", "deps-page", doc);
+  pageEl.setAttribute("data-live", "1");
+  const dataEl = createMockElement("script", "vizz-deps-data", doc);
+  dataEl.textContent = JSON.stringify(fx);
+  doc._byId.set("deps-page", pageEl);
+  doc._byId.set("vizz-deps-data", dataEl);
+
+  const fontFetch = async (url) => {
+    if (url.endsWith("/fonts/fontsets")) {
+      return {
+        ok: true,
+        json: async () => ({
+          active: "public",
+          fontsets: [
+            { id: "public", label: "Public", status: "cached", cssUrl: "/api/fonts/fontsets/public.css" },
+            { id: "plex", label: "Plex", status: "cached", cssUrl: "/api/fonts/fontsets/plex.css" },
+          ],
+        }),
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+
+  const handle = DepsApp.bootStandaloneDepsApp({
+    doc,
+    win,
+    fetchFn: fontFetch,
+    VizCanvas,
+    PlateRegistry,
+    TooltipDock,
+    AtlasShell,
+    DepsPlates,
+  });
+
+  assert.ok(handle, "bootStandaloneDepsApp returned workbench handle");
+  await new Promise((r) => setTimeout(r, 15));
+  const slot = doc.getElementById("deps-fontset-slot");
+  assert.ok(slot && slot.hidden === false, "live fontset selector revealed");
+  assert.ok(doc.getElementById("deps-sel-fontset"), "fontset <select> mounted");
+
+  handle.dispose();
+  assert.equal(handle.getState().disposed, true);
+});
+
+test("bootStandaloneDepsApp integrates seamlessly with build_deps.py shell IDs and reports advisory refresh errors cleanly", async () => {
+  const fx = buildPolyglotFixture();
+  const { doc, win } = createMockDoc();
+  doc.documentElement.setAttribute("data-live", "1");
+
+  const deckEl = createMockElement("header", "deps-deck", doc);
+  const pageEl = createMockElement("main", "deps-page", doc);
+  const hoverEl = createMockElement("div", "deps-hover-panel", doc);
+  hoverEl.innerHTML =
+    '<div id="deps-ht-title"></div><div id="deps-ht-path"></div>' +
+    '<button id="deps-ht-pin-btn"></button><button id="deps-ht-unpin-btn"></button>' +
+    '<div id="deps-ht-meta"></div>';
+  const cmdkEl = createMockElement("div", "deps-cmdk-bg", doc);
+  cmdkEl.innerHTML =
+    '<input id="deps-cmdk-input"><div id="deps-cmdk-stats"></div><div id="deps-cmdk-results"></div>';
+  const modalEl = createMockElement("div", "deps-plate-modal", doc);
+  const dataEl = createMockElement("script", "vizz-deps-data", doc);
+  dataEl.textContent = JSON.stringify(fx);
+
+  for (const el of [deckEl, pageEl, hoverEl, cmdkEl, modalEl, dataEl]) {
+    doc._byId.set(el.id, el);
+  }
+
+  const failingFetch = async (url) => {
+    if (url.endsWith("/deps/refresh-advisories")) {
+      return { ok: false, status: 503, json: async () => ({}) };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+
+  const handle = DepsApp.bootStandaloneDepsApp({
+    doc,
+    win,
+    fetchFn: failingFetch,
+    VizCanvas,
+    PlateRegistry,
+    TooltipDock,
+    AtlasShell,
+    DepsPlates,
+  });
+
+  assert.ok(handle);
+  assert.ok(deckEl.innerHTML.includes("example-polyglot-repo"), "deck mounted into external #deps-deck");
+  handle.openSearch();
+  assert.equal(cmdkEl.classList.contains("is-open"), true, "reused external #deps-cmdk-bg");
+  assert.ok(doc.getElementById("deps-cmdk-results").innerHTML.includes("GHSA-crit-0001"));
+
+  const refreshBtn = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-refresh-btn"));
+  assert.ok(refreshBtn, "live refresh button rendered when <html data-live='1'>");
+  refreshBtn.dispatchEvent({ type: "click" });
+  await new Promise((r) => setTimeout(r, 10));
+  const banner = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-banner"));
+  assert.ok(banner && banner.hidden === false, "error banner shown on failed refresh");
+  assert.match(banner.textContent, /^Could not\b/, "error copy follows design-system 'Could not' convention");
+
+  handle.dispose();
+});

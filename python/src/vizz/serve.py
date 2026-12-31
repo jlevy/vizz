@@ -1,10 +1,11 @@
 """Local HTTP server for interactive vizz visualizations with on-demand file loading.
 
 Serves the 22-view God-View Repository Orientation Dossier (`mode="dossier"`,
-default) or the 6-plate Mathlib4 Code River Atlas (`mode="mathlib"`) directly
-over loopback HTTP using Python's standard library
-(`http.server.ThreadingHTTPServer`), loading full repository file contents on
-demand via `/api/file?path=<relpath>` instead of gzipping the repository upfront.
+default), the 6-plate Mathlib4 Code River Atlas (`mode="mathlib"`), or the
+Cross-Ecosystem Dependency Graph Workbench (`mode="deps"`) directly over loopback
+HTTP using Python's standard library (`http.server.ThreadingHTTPServer`), loading
+full repository file contents on demand via `/api/file?path=<relpath>` instead of
+gzipping the repository upfront.
 """
 
 from __future__ import annotations
@@ -22,8 +23,8 @@ import tempfile
 import threading
 import urllib.parse
 import webbrowser
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -34,11 +35,19 @@ import fdu
 
 from vizz import (
     build_mathlib4_atlas,
+    deps,
     extract_mathlib4,
     fonts,
     html_assets,
 )
 from vizz._assets import __version__, web_dir
+from vizz.build_deps import (
+    DEPS_UI_SCRIPTS,
+    DEPS_WEB_KIT_SCRIPTS,
+    load_deps_json,
+    render_live_deps_html,
+    validate_deps_payload,
+)
 from vizz.build_dossier import (
     DOSSIER_SCRIPTS,
     WEB_KIT_SCRIPTS,
@@ -46,12 +55,14 @@ from vizz.build_dossier import (
 )
 from vizz.extract_dossier import _is_secret_path, extract_dossier
 
-ServeMode = Literal["dossier", "mathlib"]
+ServeMode = Literal["dossier", "mathlib", "deps"]
+DepsRefresher = Callable[[Path, deps.DepsOptions], deps.DepsGraph | dict[str, Any]]
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 0
 MAX_FILE_BYTES = 2 * 1024 * 1024  # 2 MiB ceiling for on-demand /api/file reads
 MAX_ASSET_BYTES = 4 * 1024 * 1024  # 4 MiB ceiling for static /assets/* reads
+MAX_POST_BODY_BYTES = 64 * 1024  # 64 KiB ceiling for POST API bodies
 MAX_CONCURRENT_REQUESTS = 32  # Bounded handler concurrency on ThreadingHTTPServer
 MAX_KEEPALIVE_REQUESTS = 100  # Bounded requests per persistent HTTP/1.1 connection
 DEFAULT_MATHLIB_EMBED_FILES = 180  # Preserves flagship .lean reader archive on Layer 2
@@ -68,6 +79,16 @@ ASSET_MIME_TYPES: dict[str, str] = {
 DOSSIER_JS_FILES: tuple[str, ...] = (
     *WEB_KIT_SCRIPTS,
     *DOSSIER_SCRIPTS,
+)
+
+DEPS_JS_FILES: tuple[str, ...] = (
+    *DEPS_WEB_KIT_SCRIPTS,
+    *DEPS_UI_SCRIPTS,
+)
+
+DEPS_CSS_FILES: tuple[str, ...] = (
+    "atlas.css",
+    "deps.css",
 )
 
 MATHLIB_JS_FILES: tuple[str, ...] = (
@@ -106,6 +127,7 @@ _SUPPORTS_POSIX_DIR_FD = (
 )
 
 _LIVE_API_BRIDGE_JS = """window.__VIZZ_LIVE_API__ = "/api";
+window.__VIZZ_DEPS_LIVE_API__ = "/api";
 (function () {
   const MAX_CACHE_ENTRIES = 256;
   const MAX_CACHE_BYTES = 16 * 1024 * 1024;
@@ -369,7 +391,10 @@ _LIVE_API_BRIDGE_JS = """window.__VIZZ_LIVE_API__ = "/api";
           (f) => f && (f.status === "cached" || f.status === "stale" || f.status === "system")
         );
         if (usable.length < 2) return;
-        const targetHost = document.querySelector(".deck .ctl-group") || document.querySelector(".deck-row");
+        const targetHost =
+          document.querySelector(".deck .ctl-group") ||
+          document.querySelector(".deps-deck .ctl-group") ||
+          document.querySelector(".deck-row");
         if (targetHost && !document.getElementById("sel-fontset")) {
           const lbl = document.createElement("span");
           lbl.className = "ctl-lbl";
@@ -465,6 +490,8 @@ class _DatasetSnapshot:
     html_bytes: bytes
     allowed_files: frozenset[str]
     synthetic_files: Mapping[str, bytes]
+    deps_payload: dict[str, Any] | None = None
+    deps_bytes: bytes | None = None
 
 
 class _InFlightRefresh:
@@ -1175,6 +1202,9 @@ class _ServerState:
         font_cache: Path | None = None,
         fonts_dir: Path | None,
         web_root: Path,
+        deps_options: deps.DepsOptions | None = None,
+        deps_json: Path | None = None,
+        deps_refresher: DepsRefresher | None = None,
     ) -> None:
         self.repo_root = repo_root
         self.mode: ServeMode = mode
@@ -1186,13 +1216,86 @@ class _ServerState:
         self.font_cache = font_cache
         self.fonts_dir = fonts_dir
         self.web_root = web_root
+        self.deps_options = deps_options
+        self.deps_json = deps_json
+        self.deps_refresher = deps_refresher
         self._state_lock = threading.Lock()
         self._refresh_lock = threading.Lock()
         self._in_flight_refresh: _InFlightRefresh | None = None
+        self._advisory_refresh_lock = threading.Lock()
+        self._in_flight_advisory_refresh: _InFlightRefresh | None = None
         self._snapshot = self._build_snapshot()
+
+    @property
+    def deps_offline(self) -> bool:
+        return bool(self.deps_options.offline) if self.deps_options is not None else False
+
+    def _render_deps_live_html(self, payload: dict[str, Any]) -> str:
+        entry = fonts.resolve_fontset(self.fontset, cache_dir=self.font_cache)
+        use_legacy_inline = (
+            entry.status == "not_cached"
+            and self.fonts_dir is not None
+            and html_assets.discover_fonts_dir(self.fonts_dir) is not None
+        )
+        inline_font_css: str | None = None
+        if use_legacy_inline:
+            inline_font_css, _font_desc = html_assets.resolve_embedded_font_css(
+                fontset=self.fontset,
+                font_cache=self.font_cache,
+                fonts_dir=self.fonts_dir,
+            )
+        return render_live_deps_html(
+            payload,
+            fontset_id=entry.id,
+            fontset_etag=entry.etag,
+            inline_font_css=inline_font_css,
+        )
+
+    def _build_deps_snapshot(self, payload: dict[str, Any]) -> _DatasetSnapshot:
+        validated = validate_deps_payload(payload)
+        fdu_version = str(getattr(fdu, "__version__", "unknown"))
+        nodes_raw = validated.get("nodes")
+        node_count = len(cast(dict[str, Any], nodes_raw)) if isinstance(nodes_raw, dict) else 0
+        meta: dict[str, Any] = {
+            "name": self.repo_root.name or "Repository",
+            "mode": "deps",
+            "vizzVersion": __version__,
+            "fduVersion": fdu_version,
+            "datasets": ["deps"],
+            "fileCount": 0,
+            "nodeCount": node_count,
+            "offline": self.deps_offline,
+        }
+        dataset_bytes = json.dumps(validated, separators=(",", ":"), ensure_ascii=False).encode(
+            "utf-8"
+        )
+        meta_bytes = json.dumps(meta, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        html_bytes = self._render_deps_live_html(validated).encode("utf-8")
+        empty_deps_synthetic: dict[str, bytes] = {}
+        return _DatasetSnapshot(
+            dataset=validated,
+            dataset_bytes=dataset_bytes,
+            meta=meta,
+            meta_bytes=meta_bytes,
+            html_bytes=html_bytes,
+            allowed_files=frozenset(),
+            synthetic_files=MappingProxyType(empty_deps_synthetic),
+            deps_payload=validated,
+            deps_bytes=dataset_bytes,
+        )
 
     def _build_snapshot(self) -> _DatasetSnapshot:
         fdu_version = str(getattr(fdu, "__version__", "unknown"))
+        if self.mode == "deps":
+            if self.deps_json is not None:
+                payload = load_deps_json(self.deps_json)
+            else:
+                payload = deps.extract_deps(
+                    self.repo_root,
+                    options=self.deps_options,
+                ).to_dict()
+            return self._build_deps_snapshot(payload)
+
         if self.mode == "dossier":
             dataset = extract_dossier(
                 self.repo_root,
@@ -1329,6 +1432,77 @@ class _ServerState:
             with self._refresh_lock:
                 if self._in_flight_refresh is flight:
                     self._in_flight_refresh = None
+            flight.done.set()
+
+    def refresh_advisories(self) -> _DatasetSnapshot:
+        """Run a single-flight OSV advisory refresh and swap the active deps payload atomically."""
+        current = self.get_snapshot()
+        if self.mode != "deps" and current.deps_payload is None:
+            raise _HttpError(HTTPStatus.NOT_FOUND, "No dependency graph is loaded")
+        if self.deps_offline:
+            raise _HttpError(
+                HTTPStatus.CONFLICT,
+                "Advisory refresh is disabled in --offline mode",
+            )
+
+        with self._advisory_refresh_lock:
+            flight = self._in_flight_advisory_refresh
+            if flight is None:
+                flight = _InFlightRefresh()
+                self._in_flight_advisory_refresh = flight
+                is_leader = True
+            else:
+                is_leader = False
+
+        if not is_leader:
+            flight.done.wait()
+            if flight.error is not None:
+                raise flight.error
+            if flight.snapshot is None:
+                raise RuntimeError("Coalesced advisory refresh completed without a snapshot")
+            return flight.snapshot
+
+        try:
+            base_opts = self.deps_options if self.deps_options is not None else deps.DepsOptions()
+            refresh_opts = replace(base_opts, offline=False, refresh_advisories=True)
+            if self.deps_refresher is not None:
+                raw_result = self.deps_refresher(self.repo_root, refresh_opts)
+                refreshed_payload = (
+                    raw_result.to_dict()
+                    if isinstance(raw_result, deps.DepsGraph)
+                    else validate_deps_payload(raw_result, source="deps_refresher")
+                )
+            else:
+                refreshed_payload = deps.extract_deps(
+                    self.repo_root,
+                    options=refresh_opts,
+                ).to_dict()
+
+            if self.mode == "deps":
+                fresh = self._build_deps_snapshot(refreshed_payload)
+                with self._state_lock:
+                    self._snapshot = fresh
+            else:
+                refreshed_bytes = json.dumps(
+                    refreshed_payload, separators=(",", ":"), ensure_ascii=False
+                ).encode("utf-8")
+                with self._state_lock:
+                    prev = self._snapshot
+                    fresh = replace(
+                        prev,
+                        deps_payload=refreshed_payload,
+                        deps_bytes=refreshed_bytes,
+                    )
+                    self._snapshot = fresh
+            flight.snapshot = fresh
+            return fresh
+        except BaseException as exc:
+            flight.error = exc
+            raise
+        finally:
+            with self._advisory_refresh_lock:
+                if self._in_flight_advisory_refresh is flight:
+                    self._in_flight_advisory_refresh = None
             flight.done.set()
 
 
@@ -1585,6 +1759,8 @@ class _VizzRequestHandler(BaseHTTPRequestHandler):
                 self.do_GET()
             elif self.command == "HEAD":
                 self.do_HEAD()
+            elif self.command == "POST":
+                self.do_POST()
             else:
                 self._reject_method()
 
@@ -1646,6 +1822,29 @@ class _VizzRequestHandler(BaseHTTPRequestHandler):
                     "application/json; charset=utf-8",
                     snap.dataset_bytes,
                     send_body=send_body,
+                )
+                return
+
+            if raw_path == "/api/deps":
+                self._check_same_origin_api_request()
+                snap = state.get_snapshot()
+                if snap.deps_bytes is None:
+                    raise _HttpError(HTTPStatus.NOT_FOUND, "No dependency graph is loaded")
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    "application/json; charset=utf-8",
+                    snap.deps_bytes,
+                    send_body=send_body,
+                )
+                return
+
+            if raw_path == "/api/deps/refresh-advisories":
+                self.close_connection = True
+                self._send_json_error(
+                    HTTPStatus.METHOD_NOT_ALLOWED,
+                    "Method not allowed",
+                    send_body=send_body,
+                    extra_headers={"Allow": "POST"},
                 )
                 return
 
@@ -1810,8 +2009,67 @@ class _VizzRequestHandler(BaseHTTPRequestHandler):
             extra_headers={"Allow": "GET, HEAD"},
         )
 
+    def _drain_bounded_post_body(self) -> None:
+        """Validate Content-Length and drain a bounded POST body (<= 64 KiB)."""
+        if "Transfer-Encoding" in self.headers:
+            self.close_connection = True
+            raise _HttpError(
+                HTTPStatus.LENGTH_REQUIRED,
+                "Transfer-Encoding is not supported; send an explicit Content-Length",
+            )
+        cl_headers = self.headers.get_all("Content-Length")
+        if not cl_headers:
+            return
+        if len(cl_headers) != 1:
+            self.close_connection = True
+            raise _HttpError(HTTPStatus.BAD_REQUEST, "Invalid Content-Length header")
+        raw_cl = cl_headers[0].strip()
+        if not raw_cl:
+            return
+        if not raw_cl.isascii() or not raw_cl.isdigit():
+            self.close_connection = True
+            raise _HttpError(HTTPStatus.BAD_REQUEST, "Invalid Content-Length header")
+        content_length = int(raw_cl)
+        if content_length > MAX_POST_BODY_BYTES:
+            self.close_connection = True
+            raise _HttpError(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                f"Request body exceeds maximum size of {MAX_POST_BODY_BYTES} bytes",
+            )
+        if content_length > 0:
+            body = self.rfile.read(content_length)
+            if len(body) != content_length:
+                self.close_connection = True
+                raise _HttpError(HTTPStatus.BAD_REQUEST, "Incomplete request body")
+
     def do_POST(self) -> None:
-        self._reject_method()
+        if not self._check_host_header(send_body=True):
+            return
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path != "/api/deps/refresh-advisories":
+            self._reject_method()
+            return
+        try:
+            self._check_same_origin_api_request()
+            self._drain_bounded_post_body()
+            state = self._vizz_server.vizz_state
+            snap = state.refresh_advisories()
+            if snap.deps_bytes is None:
+                raise _HttpError(HTTPStatus.NOT_FOUND, "No dependency graph is loaded")
+            self._send_bytes(
+                HTTPStatus.OK,
+                "application/json; charset=utf-8",
+                snap.deps_bytes,
+                send_body=True,
+            )
+        except _HttpError as err:
+            self._send_json_error(err.status, err.message, send_body=True)
+        except Exception:
+            self._send_json_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                "Internal server error",
+                send_body=True,
+            )
 
     def do_PUT(self) -> None:
         self._reject_method()
@@ -1865,6 +2123,13 @@ class VizzServer:
     def refresh(self) -> dict[str, Any]:
         """Trigger a thread-safe rescan/rebuild and return the updated dataset."""
         return self._httpd.vizz_state.refresh().dataset
+
+    def refresh_advisories(self) -> dict[str, Any]:
+        """Trigger a thread-safe OSV advisory refresh and return the updated vizz.deps/1 payload."""
+        snap = self._httpd.vizz_state.refresh_advisories()
+        if snap.deps_payload is None:
+            raise RuntimeError("No dependency graph payload is loaded")
+        return snap.deps_payload
 
     def _run_background_serve(self) -> None:
         try:
@@ -1955,6 +2220,10 @@ def create_server(
     fontset: str | Path | None = None,
     font_cache: Path | None = None,
     fonts_dir: Path | None = None,
+    deps_options: deps.DepsOptions | None = None,
+    deps_json: Path | None = None,
+    deps_refresher: DepsRefresher | None = None,
+    assets_dir: Path | None = None,
     quiet: bool = True,
 ) -> VizzServer:
     """Create and bind a local VizzServer without blocking or calling sys.exit."""
@@ -1963,8 +2232,10 @@ def create_server(
         serve_mode = "dossier"
     elif mode == "mathlib":
         serve_mode = "mathlib"
+    elif mode == "deps":
+        serve_mode = "deps"
     else:
-        raise ValueError(f"Invalid mode {mode!r}; expected 'dossier' or 'mathlib'")
+        raise ValueError(f"Invalid mode {mode!r}; expected 'dossier', 'mathlib', or 'deps'")
     if not (0 <= port <= 65535):
         raise ValueError(f"Invalid port {port}; expected 0..65535")
 
@@ -1994,7 +2265,19 @@ def create_server(
         if not resolved_overlay_path.is_file():
             raise FileNotFoundError(f"Overlay JSON file not found: {resolved_overlay_path}")
 
-    web_root = web_dir().resolve(strict=True)
+    resolved_deps_json: Path | None = None
+    if deps_json is not None:
+        if mode != "deps":
+            raise ValueError("deps_json is only supported when mode='deps'")
+        resolved_deps_json = Path(deps_json).resolve()
+        if not resolved_deps_json.is_file():
+            raise FileNotFoundError(f"Deps JSON file not found: {resolved_deps_json}")
+
+    web_root = (
+        Path(assets_dir).resolve(strict=True)
+        if assets_dir is not None
+        else web_dir().resolve(strict=True)
+    )
     state = _ServerState(
         repo_root=resolved_root,
         mode=serve_mode,
@@ -2006,6 +2289,9 @@ def create_server(
         font_cache=font_cache,
         fonts_dir=fonts_dir,
         web_root=web_root,
+        deps_options=deps_options,
+        deps_json=resolved_deps_json,
+        deps_refresher=deps_refresher,
     )
 
     httpd = _VizzHTTPServer(
@@ -2045,6 +2331,10 @@ def serve_repository(
     fontset: str | Path | None = None,
     font_cache: Path | None = None,
     fonts_dir: Path | None = None,
+    deps_options: deps.DepsOptions | None = None,
+    deps_json: Path | None = None,
+    deps_refresher: DepsRefresher | None = None,
+    assets_dir: Path | None = None,
     open_browser: bool = True,
     quiet: bool = True,
 ) -> int:
@@ -2061,6 +2351,10 @@ def serve_repository(
         fontset=fontset,
         font_cache=font_cache,
         fonts_dir=fonts_dir,
+        deps_options=deps_options,
+        deps_json=deps_json,
+        deps_refresher=deps_refresher,
+        assets_dir=assets_dir,
         quiet=quiet,
     )
     try:

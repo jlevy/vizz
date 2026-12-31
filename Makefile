@@ -136,7 +136,8 @@ ts-test:
 		$(TS_DIR)/tests/test_code_river.mjs \
 		$(TS_DIR)/tests/test_tooltip_dock.mjs \
 		$(TS_DIR)/tests/test_canvas_motion.mjs \
-		$(TS_DIR)/tests/test_dossier_ui.mjs
+		$(TS_DIR)/tests/test_dossier_ui.mjs \
+		$(TS_DIR)/tests/test_deps_ui.mjs
 
 clean:
 	rm -rf $(DIST_DIR) fixtures \
