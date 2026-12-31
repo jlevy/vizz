@@ -321,7 +321,7 @@ __CSS__
 <div class="hover-panel" id="hover-panel">
   <div class="hover-thumb-col is-empty" id="hover-thumb-col" role="button" tabindex="0" title="Click thumbnail to open full file reader">
     <div class="hover-thumb-frame">
-      <canvas id="hover-thumb-canvas" width="148" height="250"></canvas>
+      <canvas id="hover-thumb-canvas" width="164" height="250"></canvas>
       <div class="hover-thumb-overlay">⊕ Open Reader</div>
     </div>
     <div class="hover-thumb-cap" id="hover-thumb-cap"></div>

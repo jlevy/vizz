@@ -1275,7 +1275,7 @@
         table: { sketchPhysPx: 2.0, textPhysPx: 4.2 },
         diagram: { sketchPhysPx: 4.0, textPhysPx: 4.6 },
         prose: { sketchPhysPx: 1.6, textPhysPx: 4.4 },
-        code: { sketchPhysPx: 1.6, textPhysPx: 4.4 },
+        code: { sketchPhysPx: 1.6, textPhysPx: 7.6 },
       };
       const out = {};
       for (const spec of LOD_ELEMENT_SPECS) {
@@ -1831,14 +1831,32 @@
         return false;
       }
       htThumbCol.classList.remove("is-empty");
-      const cached = contentLoader ? contentLoader.getCached(f.path) : null, key = `${f.i}:${isDark()}:${cached !== null ? 1 : 0}`;
+      const cached = contentLoader ? contentLoader.getCached(f.path) : null;
+      const lodHash = activeLodPolicy && typeof activeLodPolicy.hash === "function" ? activeLodPolicy.hash() : "";
+      const key = `${f.i}:${isDark()}:${lodHash}:${cached !== null ? 1 : 0}`;
       const tag = shortFamilyTag(f.family || f.role || "code");
       if (key !== lastThumbKey) {
         lastThumbKey = key;
         const normCached = trimTrailingNl(cached);
         const dl = vizRegistry ? vizRegistry.getDisplayList(makeDocDesc(f), normCached) : VZ.buildDisplayList(makeDocDesc(f), normCached);
-        VZ.renderFitStrip(htThumbCanvas, dl, getPal(), activeLodPolicy, { width: 128, height: 200, accentColor: fileAccent(f), registry: vizRegistry, ftTag: tag, symCount: f.symbolCount || 0 });
-        if (htThumbCap) htThumbCap.textContent = `${tag} · ${fmtNum(displayLines(f))}L`;
+        VZ.renderFitStrip(htThumbCanvas, dl, getPal(), activeLodPolicy, {
+          width: 156,
+          height: 232,
+          mode: "symbolMap",
+          accentColor: fileAccent(f),
+          registry: vizRegistry,
+          ftTag: tag,
+          symCount: f.symbolCount || 0,
+          couplingDeg: (f.inCode || 0) + (f.outCode || 0),
+          bar: Array.isArray(f.bar) ? f.bar : null,
+        });
+        const isDoc = f.role === "doc" || f.category === "doc";
+        const symCount = Number(f.symbolCount || 0) || (Array.isArray(f.symbols) ? f.symbols.length : 0);
+        if (htThumbCap) {
+          htThumbCap.textContent = !isDoc && symCount > 0
+            ? `${tag} SYMBOL MAP · ${fmtNum(symCount)} SYM`
+            : `${tag} · ${fmtNum(displayLines(f))}L`;
+        }
       }
       if (cached === null && contentLoader) {
         contentLoader.getText(f.path).then((txt) => {

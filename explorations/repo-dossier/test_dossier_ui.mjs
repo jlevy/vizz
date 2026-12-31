@@ -4587,3 +4587,212 @@ test("vz-yh13 UI chrome contract: zero forbidden meta-commentary, algorithm jarg
     if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
   }
 });
+
+test("vz-d92v Card-Wall Non-Degradation: mnemonic_wall 120x92 code card with cached rawText renders >= 3 native >= 7.5px symbols at >= 4.5:1 contrast", () => {
+  function parseFontPx(fontStr) {
+    const m = String(fontStr || "").match(/(\d+(?:\.\d+)?)px/);
+    return m ? Number(m[1]) : 0;
+  }
+  function parseRgba(str) {
+    const s = String(str || "").trim();
+    if (s.startsWith("#")) {
+      const h = s.slice(1);
+      if (h.length === 3) {
+        return [parseInt(h[0] + h[0], 16), parseInt(h[1] + h[1], 16), parseInt(h[2] + h[2], 16), 1];
+      }
+      if (h.length === 6) {
+        return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), 1];
+      }
+    }
+    const m = s.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i);
+    if (m) return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] !== undefined ? Number(m[4]) : 1];
+    throw new Error(`Unparseable color: ${str}`);
+  }
+  function relLum(r, g, b) {
+    const lin = (v) => {
+      const c = v / 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  }
+  function wcagContrast(fgStr, globalAlpha, bgHex) {
+    const fg = parseRgba(fgStr);
+    const bg = parseRgba(bgHex);
+    const a = Math.max(0, Math.min(1, fg[3] * (globalAlpha == null ? 1 : globalAlpha)));
+    const cr = fg[0] * a + bg[0] * (1 - a);
+    const cg = fg[1] * a + bg[1] * (1 - a);
+    const cb = fg[2] * a + bg[2] * (1 - a);
+    const l1 = relLum(cr, cg, cb);
+    const l2 = relLum(bg[0], bg[1], bg[2]);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  }
+
+  function createDetailedCtx() {
+    const texts = [];
+    let drawImageCalls = 0;
+    let saveDepth = 0;
+    return {
+      texts,
+      get drawImageCalls() { return drawImageCalls; },
+      getSaveDepth: () => saveDepth,
+      globalAlpha: 1,
+      fillStyle: "#000000",
+      strokeStyle: "",
+      lineWidth: 1,
+      font: "12px sans-serif",
+      textAlign: "left",
+      textBaseline: "alphabetic",
+      save() { saveDepth += 1; },
+      restore() {
+        saveDepth -= 1;
+        if (saveDepth < 0) throw new Error("Unbalanced ctx.restore()");
+      },
+      setTransform() {},
+      resetTransform() {},
+      scale() {},
+      translate() {},
+      clearRect() {},
+      fillRect() {},
+      strokeRect() {},
+      beginPath() {},
+      closePath() {},
+      moveTo() {},
+      lineTo() {},
+      quadraticCurveTo() {},
+      bezierCurveTo() {},
+      arc() {},
+      rect() {},
+      clip() {},
+      fill() {},
+      stroke() {},
+      setLineDash() {},
+      measureText(t) {
+        const px = parseFontPx(this.font) || 8;
+        return { width: String(t || "").length * px * (/mono/i.test(this.font) ? 0.60 : 0.50) };
+      },
+      fillText(t, x, y) {
+        texts.push({
+          text: String(t),
+          x,
+          y,
+          font: this.font,
+          px: parseFontPx(this.font),
+          fillStyle: this.fillStyle,
+          globalAlpha: this.globalAlpha,
+        });
+      },
+      drawImage() { drawImageCalls += 1; },
+    };
+  }
+
+  const reg = PlateRegistry.createPlateRegistry();
+  DossierPlates.registerDossierPlates(reg, { VizCanvas, VizDoc });
+  const wallDef = reg.get("mnemonic_wall");
+
+  const rawText = [
+    "pub struct ScoreEngine {",
+    "    pub limit: usize,",
+    "}",
+    "pub fn build_index(limit: usize) -> ScoreEngine {",
+    "    ScoreEngine { limit }",
+    "}",
+    "pub fn compute_score(engine: &ScoreEngine) -> usize {",
+    "    engine.limit * 2",
+    "}",
+    "pub fn format_summary(score: usize) -> String {",
+    "    format!(\"{score}\")",
+    "}",
+  ].join("\n");
+
+  const codeFile = {
+    i: 1,
+    path: "crates/core/src/score_engine.rs",
+    name: "score_engine.rs",
+    dir: "crates/core/src",
+    packageId: "core",
+    group: "core",
+    zone: "core",
+    role: "authored-source",
+    category: "code",
+    family: "rust",
+    colorLight: "#0285d5",
+    colorDark: "#5caef3",
+    loc: 160,
+    physicalLoc: 160,
+    bytes: 4800,
+    symbolCount: 4,
+    symbols: [
+      { n: "ScoreEngine", k: "struct", l: 1, e: 3 },
+      { n: "build_index", k: "function", l: 4, e: 6 },
+      { n: "compute_score", k: "function", l: 7, e: 9 },
+      { n: "format_summary", k: "function", l: 10, e: 12 },
+    ],
+    inCode: 3,
+    outCode: 1,
+    inAll: 3,
+    outAll: 1,
+    wsiCode: 3,
+    wsoCode: 1,
+    layerCode: 0,
+    shellCode: "core",
+    cycCode: 0,
+    tangleIndex: 2,
+    bornTs: 1766600000,
+    modTs: 1766600000,
+    commits: 5,
+    exported: true,
+    isWrapper: false,
+    isMonolith: false,
+    schemaKeys: [],
+    maturity: "production",
+    complexityBalance: null,
+    lead: "Scoring engine",
+  };
+
+  const dossier = {
+    packages: [{ id: "core", name: "Core", dir: "crates/core", maturity: "production" }],
+    roles: [{ id: "authored-source", colorLight: "#0285d5", colorDark: "#5caef3" }],
+    docsCatalog: [],
+    annotations: [],
+    edges: { code: [], doc: [] },
+    files: [codeFile],
+  };
+  const contentCache = new Map([[codeFile.path, rawText]]);
+  const data = { dossier, contentCache, vizDocBudget: VizDoc.createSurfaceBudget() };
+  const st = { colorAxis: "family", lodMode: "retina", viewZoom: 1, panX: 0, panY: 0, includeHarness: false, includeFixtures: false, showReviewLens: false };
+  const layout = wallDef.computeLayout(data, st, { w: 420, h: 240, dpr: 1 });
+  const card = layout.cards.find((c) => c.file.path === codeFile.path);
+  assert.ok(card && card.kind === "code", "expected code specimen card");
+  // Pin card geometry to exact 120x92 to verify non-degradation on standard specimen size with cached rawText
+  card.w = 120;
+  card.h = 92;
+
+  for (const [modeName, pal, surfaceBg] of [
+    ["light", AtlasShell.DEFAULT_PALETTES.light, "#ffffff"],
+    ["dark", AtlasShell.DEFAULT_PALETTES.dark, "#1d2530"],
+  ]) {
+    const ctx = createDetailedCtx();
+    wallDef.paintBase(ctx, layout, pal);
+    assert.equal(ctx.getSaveDepth(), 0);
+    assert.equal(ctx.drawImageCalls, 0, `${modeName}: code specimen card must render natively (zero downscaled drawImage FitStrip dust)`);
+
+    const bodyTexts = ctx.texts.filter(
+      (t) =>
+        t.x >= card.x &&
+        t.x <= card.x + card.w &&
+        t.y >= card.y + 16 &&
+        t.y <= card.y + card.h
+    );
+    const expectedSyms = ["ScoreEngine", "build_index", "compute_score", "format_summary"];
+    const matchedSyms = bodyTexts.filter((t) => expectedSyms.some((nm) => t.text.startsWith(nm.slice(0, 6))));
+    assert.ok(
+      matchedSyms.length >= 3,
+      `${modeName}: expected >= 3 native symbol labels on 120x92 card, got ${matchedSyms.length}: ${bodyTexts.map((t) => t.text).join(", ")}`
+    );
+    for (const sym of matchedSyms) {
+      assert.ok(sym.px >= 7.5, `${modeName}: symbol "${sym.text}" font size ${sym.px}px < 7.5px`);
+      const cr = wcagContrast(sym.fillStyle, sym.globalAlpha, surfaceBg);
+      assert.ok(cr >= 4.5, `${modeName}: symbol "${sym.text}" contrast ${cr.toFixed(2)}:1 < 4.5:1`);
+    }
+  }
+});

@@ -403,6 +403,8 @@
         kind: kind === "doc" ? "doc" : kind === "schema" ? "data" : "code",
         loc: Math.max(1, Number(file.loc) || 1),
         lead: file.lead || "",
+        symbols: Array.isArray(file.symbols) ? file.symbols : [],
+        headings: docMeta && Array.isArray(docMeta.headings) ? docMeta.headings : [],
       };
       const reg = resolveVizRegistry(data, VD);
       let dl = null;
@@ -582,7 +584,42 @@
     }
 
     function drawDnaRailAndOutline(ctx, f, x, y, w, h, pal, col, useLive, L) {
-      const railW = useLive ? 5 : 3.5, syms = Array.isArray(f.symbols) ? f.symbols : [];
+      const railW = useLive ? 5 : 3.5;
+      let syms = Array.isArray(f.symbols) ? f.symbols : [];
+      // If pre-extracted symbols are empty, derive landmarks from cached rawText via VizDoc (native 1:1 outline, never downscaled FitStrip!)
+      if (syms.length === 0 && VD && typeof VD.buildDisplayList === "function") {
+        const cc = L && L.data && L.data.contentCache;
+        const raw = cc ? (typeof cc.get === "function" ? cc.get(f.path) : cc[f.path]) : null;
+        if (typeof raw === "string" && raw.length > 0) {
+          const ext = String(f.name || "").split(".").pop() || "";
+          const docDesc = {
+            id: f.path || f.name || String(f.i || 0),
+            name: f.name || "",
+            path: f.path || "",
+            ft: ext,
+            kind: "code",
+            loc: Math.max(1, Number(f.loc) || 1),
+            symbols: [],
+          };
+          const reg = resolveVizRegistry(L.data, VD);
+          let dl = null;
+          if (reg && typeof reg.getDisplayList === "function") {
+            dl = reg.getDisplayList(docDesc, raw);
+          } else {
+            const stamp = `raw:${raw.length}`;
+            let entry = _dlCache.get(f);
+            if (!entry || entry.stamp !== stamp) {
+              entry = { stamp, dl: VD.buildDisplayList(docDesc, raw) };
+              _dlCache.set(f, entry);
+            }
+            dl = entry.dl;
+          }
+          if (dl && Array.isArray(dl.landmarks) && dl.landmarks.length > 0) {
+            syms = dl.landmarks.map((lm) => ({ n: lm.name, k: lm.kind, l: lm.line }));
+          }
+        }
+      }
+
       ctx.save();
       ctx.fillStyle = pal.isDark ? "rgba(148,163,184,0.10)" : "rgba(15,23,42,0.055)";
       ctx.fillRect(x, y, railW, h);
@@ -595,25 +632,51 @@
           ctx.fillStyle = symKindColor(s.k, pal.isDark);
           ctx.fillRect(x + 0.5, sy, Math.max(1.5, railW - 1), clamp(((l1 - l0 + 1) / maxL) * h, 1.8, Math.max(2, h - (sy - y))));
         }
+      } else if (Array.isArray(f.bar) && f.bar.some((b) => b >= 0) && h > 4) {
+        const stepH = h / f.bar.length;
+        for (let bi = 0; bi < f.bar.length; bi++) {
+          if (f.bar[bi] < 0) continue;
+          ctx.fillStyle = col;
+          ctx.fillRect(x + 0.5, y + bi * stepH, Math.max(1.5, railW - 1), Math.max(1.5, stepH - 0.8));
+        }
       } else if (h > 4) {
         ctx.fillStyle = VC.hexWithAlpha(col, pal.isDark ? 0.45 : 0.35);
         ctx.fillRect(x + 1, y + 2, Math.max(1, railW - 2), Math.max(2, h - 4));
       }
       ctx.restore();
 
-      const bx = x + railW + 2.5, bw = Math.max(8, w - railW - 2.5);
-      if (useLive && renderVizDocBody(ctx, f, "code", { x: bx, y, w: bw, h }, L.data, pal, VD, col, L.lodMode, L.viewZoom, null, L._onAtlasDirty)) return;
-      if (syms.length > 0 && h >= 10) {
+      // Render code card outline natively at 1:1 CSS size (>= 7.5px, WCAG AA contrast, zero downscaled dust!)
+      const bx = x + railW + 3, bw = Math.max(8, w - railW - 3);
+      if (syms.length > 0 && h >= 12) {
+        const fontPx = useLive || h >= 44 ? 8.0 : 7.5;
+        const minRowPitch = fontPx + 3.5;
+        const maxRows = Math.max(2, Math.min(6, Math.floor(h / minRowPitch)));
         const top = syms.slice().sort((a, b) =>
-          ((RE_TYPE.test(a.k || "") ? 0 : RE_FN.test(a.k || "") ? 1 : 2) + (String(a.n || "").startsWith("_") ? 4 : 0)) -
-          ((RE_TYPE.test(b.k || "") ? 0 : RE_FN.test(b.k || "") ? 1 : 2) + (String(b.n || "").startsWith("_") ? 4 : 0)) || (Number(a.l) || 0) - (Number(b.l) || 0)
-        ).slice(0, 4);
-        const rowH = Math.min(11, Math.max(7.5, h / Math.max(1, top.length)));
+          ((RE_TYPE.test(a.k || "") ? 0 : RE_FN.test(a.k || "") ? 1 : RE_METHOD.test(a.k || "") ? 2 : 3) + (String(a.n || "").startsWith("_") ? 4 : 0)) -
+          ((RE_TYPE.test(b.k || "") ? 0 : RE_FN.test(b.k || "") ? 1 : RE_METHOD.test(b.k || "") ? 2 : 3) + (String(b.n || "").startsWith("_") ? 4 : 0)) ||
+          (Number(a.l) || 0) - (Number(b.l) || 0)
+        ).slice(0, maxRows).sort((a, b) => (Number(a.l) || 0) - (Number(b.l) || 0));
+        const rowH = Math.min(14, Math.max(minRowPitch, h / Math.max(1, top.length)));
         for (let i = 0; i < top.length; i++) {
-          const ry = y + i * rowH; if (ry + 5.5 > y + h) break;
-          ctx.fillStyle = symKindColor(top[i] && top[i].k, pal.isDark);
-          ctx.fillRect(bx, ry + 2, 2, Math.max(3, rowH - 4));
-          drawTxt(VC, ctx, (top[i] && top[i].n) || "", bx + 4, ry + rowH * 0.5, bw - 5, `${pal.weightMonoNormal || 400} 7px ${pal.fontMono}`, pal.textMeta, "left", "middle");
+          const item = top[i];
+          const ry = y + i * rowH;
+          if (ry + fontPx > y + h + 1) break;
+          const midY = ry + rowH * 0.5;
+          const isType = RE_TYPE.test((item && item.k) || "");
+          ctx.fillStyle = symKindColor(item && item.k, pal.isDark);
+          ctx.fillRect(bx, midY - fontPx * 0.45, 2.4, Math.max(5.5, fontPx * 0.9));
+          drawTxt(
+            VC,
+            ctx,
+            (item && item.n) || "",
+            bx + 5,
+            midY,
+            bw - 6,
+            `${isType ? (pal.weightMonoBold || 580) : (pal.weightMonoNormal || 400)} ${fontPx}px ${pal.fontMono}`,
+            pal.text,
+            "left",
+            "middle"
+          );
         }
         return;
       }

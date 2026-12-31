@@ -93,7 +93,7 @@
         table:        Object.freeze({ sketchPhysPx: 2.0, textPhysPx: 4.2 }),
         diagram:      Object.freeze({ sketchPhysPx: 4.0, textPhysPx: 4.6 }),
         prose:        Object.freeze({ sketchPhysPx: 1.6, textPhysPx: 4.4 }),
-        code:         Object.freeze({ sketchPhysPx: 1.6, textPhysPx: 4.4 }),
+        code:         Object.freeze({ sketchPhysPx: 1.6, textPhysPx: 7.6 }),
       }),
     }),
     ultra: Object.freeze({
@@ -727,6 +727,13 @@
     return lang === "lean" || lang === "lean4";
   }
 
+  const JS_TS_LANGS = new Set(["javascript", "typescript", "js", "ts", "jsx", "tsx", "mjs", "cjs"]);
+  const NON_METHOD_KEYWORDS = new Set([
+    "if", "for", "while", "switch", "catch", "with", "return", "throw", "new",
+    "typeof", "delete", "void", "await", "else", "do", "try", "finally", "case",
+    "default", "super", "function", "class",
+  ]);
+
   function classifyCodeLine(raw, ft, leanState) {
     const trimmed = raw.trimStart();
     if (!trimmed) return [0, TINT.PLAIN, false, ""];
@@ -742,11 +749,34 @@
     ) {
       return [indent, TINT.COMMENT, false, trimmed];
     }
-    if (/^(pub(\([^)]*\))?\s+)?(struct|enum|trait|class|interface|type|structure|inductive)\b/.test(trimmed)) {
+    if (
+      /^(?:(?:pub(?:\([^)]*\))?|export(?:\s+default)?|declare|abstract|public|private|protected|unsafe)\s+)*(struct|enum|trait|class|interface|type|structure|inductive)\b/.test(
+        trimmed
+      )
+    ) {
       return [indent, TINT.TYPE, true, trimmed];
     }
-    if (/^(pub(\([^)]*\))?\s+)?(async\s+)?(fn|def|function|theorem|lemma|axiom)\b/.test(trimmed)) {
+    if (/^(?:unsafe\s+)?impl(?:\s*<[^>]*>)?\s+[A-Za-z_]/.test(trimmed)) {
+      return [indent, TINT.TYPE, true, trimmed];
+    }
+    if (
+      /^(?:(?:pub(?:\([^)]*\))?|export(?:\s+default)?|declare|public|private|protected|static|override|unsafe|extern(?:\s+"[^"]*")?|const)\s+)*(?:async\s+)?(fn|def|function|theorem|lemma|axiom)\b/.test(
+        trimmed
+      )
+    ) {
       return [indent, TINT.FN, true, trimmed];
+    }
+    if (/^export(?:\s+default)?\s+(?:const|let|var)\s+[A-Za-z_$][A-Za-z0-9_$]*/.test(trimmed)) {
+      const isArrowFn = /=>/.test(trimmed);
+      return [indent, isArrowFn ? TINT.FN : TINT.KEYWORD, true, trimmed];
+    }
+    if (indent > 0 && JS_TS_LANGS.has(lang)) {
+      const methodMatch = trimmed.match(
+        /^(?:(?:public|private|protected|static|readonly|override|async|get|set)\s+)*([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::\s*[^={;]+)?\s*\{/
+      );
+      if (methodMatch && !NON_METHOD_KEYWORDS.has(methodMatch[1])) {
+        return [indent, TINT.FN, true, trimmed];
+      }
     }
     if (/^(impl|mod|use|import|from|export|namespace)\b/.test(trimmed)) {
       return [indent, TINT.KEYWORD, false, trimmed];
@@ -1161,6 +1191,87 @@
     return { blocks, metaFields, stats };
   }
 
+  const MATHLIB_TUPLE_KINDS = Object.freeze([
+    "theorem", "lemma", "def", "structure", "class", "instance", "macro", "docstring",
+  ]);
+
+  function decodeSymTuple(tuple, isDag, isLeanDoc) {
+    if (!Array.isArray(tuple) || tuple.length < 3) return null;
+    // Mathlib4 compact 3-tuple format: [entityKindIdx, line, name]
+    if (tuple.length === 3) {
+      const ki = Number(tuple[0]);
+      const l0 = Number(tuple[1]);
+      const name = String(tuple[2] || "").trim();
+      if (!name || !Number.isFinite(l0) || l0 < 1) return null;
+      const rawKind = MATHLIB_TUPLE_KINDS[ki] || "def";
+      const cls = classifyLandmarkKind(rawKind);
+      return {
+        code: ki,
+        l0,
+        l1: l0,
+        name,
+        kind: cls.kind,
+        priority: cls.priority,
+        tint: cls.tint,
+      };
+    }
+    // Atlas 4-tuple format: [code, l0, l1, name]
+    const code = Number(tuple[0]);
+    const l0 = Number(tuple[1]);
+    const l1 = Number(tuple[2]);
+    const name = String(tuple[3] || "").trim();
+    if (!name || !Number.isFinite(l0) || l0 < 1) return null;
+    const endLine = Number.isFinite(l1) && l1 >= l0 ? l1 : l0;
+    if (isDag || isLeanDoc) {
+      if (code === 0) {
+        return { code, l0, l1: endLine, name, kind: isLeanDoc ? "def" : "type", priority: 3, tint: TINT.TYPE };
+      }
+      if (code === 1) {
+        return { code, l0, l1: endLine, name, kind: isLeanDoc ? "instance" : "fn", priority: 2, tint: TINT.FN };
+      }
+      if (code === 3) {
+        return { code, l0, l1: endLine, name, kind: "theorem", priority: 3, tint: TINT.TYPE };
+      }
+      if (code === 4) {
+        return {
+          code,
+          l0,
+          l1: endLine,
+          name,
+          kind: isLeanDoc ? "sorry" : "alert",
+          priority: 3,
+          tint: TINT.ALERT,
+        };
+      }
+      if (code === 5) {
+        return { code, l0, l1: endLine, name, kind: "axiom", priority: 3, tint: TINT.TYPE };
+      }
+      return { code, l0, l1: endLine, name, kind: isLeanDoc ? "lemma" : "sym", priority: 1, tint: TINT.KEYWORD };
+    }
+    // Standard CODE_KIND_MAP (atlas_data.py):
+    // 0: type/struct/enum/trait/interface/class, 1: impl/mod/namespace, 2: fn/method,
+    // 3: const/static/field, 4: test_* fn (never TINT.ALERT), 5: explicit alert.
+    if (code === 0) {
+      return { code, l0, l1: endLine, name, kind: "type", priority: 3, tint: TINT.TYPE };
+    }
+    if (code === 1) {
+      return { code, l0, l1: endLine, name, kind: "mod", priority: 2, tint: TINT.KEYWORD };
+    }
+    if (code === 2) {
+      return { code, l0, l1: endLine, name, kind: "fn", priority: 2, tint: TINT.FN };
+    }
+    if (code === 3) {
+      return { code, l0, l1: endLine, name, kind: "const", priority: 1, tint: TINT.KEY };
+    }
+    if (code === 4) {
+      return { code, l0, l1: endLine, name, kind: "test", priority: 1, tint: TINT.FN };
+    }
+    if (code === 5) {
+      return { code, l0, l1: endLine, name, kind: "alert", priority: 3, tint: TINT.ALERT };
+    }
+    return { code, l0, l1: endLine, name, kind: "sym", priority: 1, tint: TINT.KEYWORD };
+  }
+
   function buildCoarseFallbackBlocks(docDesc, kind) {
     const totalLines = Math.max(1, (docDesc && docDesc.loc) || 1);
     const blocks = [];
@@ -1218,17 +1329,24 @@
         });
       }
     } else if (docDesc && Array.isArray(docDesc.syms) && docDesc.syms.length > 0) {
-      const sorted = docDesc.syms.slice().sort((a, b) => a[1] - b[1]);
       const isLeanDoc = isLeanFt(docDesc.ft);
+      const isDag = !!docDesc.isDag;
+      const decoded = [];
+      for (let i = 0; i < docDesc.syms.length; i++) {
+        const d = decodeSymTuple(docDesc.syms[i], isDag, isLeanDoc);
+        if (d) decoded.push(d);
+      }
+      decoded.sort((a, b) => a.l0 - b.l0 || b.priority - a.priority);
+      stats.symbols = Math.max(stats.symbols, decoded.length);
       let cursor = 1;
-      for (let i = 0; i < sorted.length; i++) {
+      for (let i = 0; i < decoded.length; i++) {
         if (cursor > totalLines) break;
-        const [code, rawL0, rawL1, name] = sorted[i];
-        const l0 = Math.max(cursor, Math.min(totalLines, rawL0 || cursor));
-        const l1 = Math.max(l0, Math.min(totalLines, rawL1 || l0));
+        const d = decoded[i];
+        const l0 = Math.max(cursor, Math.min(totalLines, Math.round(d.l0) || cursor));
+        const l1 = Math.max(l0, Math.min(totalLines, Math.round(d.l1) || l0));
         if (l0 > cursor) {
           blocks.push({
-            kind: "code_run",
+            kind: kind === "data" ? "data_run" : "code_run",
             l0: cursor,
             l1: l0 - 1,
             weight: 2,
@@ -1238,15 +1356,16 @@
             baseH: (l0 - cursor) * 12.5,
           });
         }
-        const isAlertSym = code === 4 && (isLeanDoc || !!docDesc.isDag);
+        const isAlertSym = d.tint === TINT.ALERT;
+        if (isAlertSym) stats.alerts++;
         blocks.push({
-          kind: "code_run",
+          kind: kind === "data" ? "data_run" : "code_run",
           l0,
           l1,
-          weight: code === 0 || isAlertSym ? 8 : 5,
+          weight: isAlertSym ? 10 : d.priority >= 3 ? 8 : d.priority === 2 ? 6 : 4,
           lines: [],
-          text: name || "",
-          symCode: code,
+          text: d.name,
+          symCode: d.code,
           hasLandmark: true,
           hasAlert: isAlertSym,
           baseH: Math.max(14, (l1 - l0 + 1) * 12.5),
@@ -1255,7 +1374,72 @@
       }
       if (cursor <= totalLines) {
         blocks.push({
-          kind: "code_run",
+          kind: kind === "data" ? "data_run" : "code_run",
+          l0: cursor,
+          l1: totalLines,
+          weight: 2,
+          lines: [],
+          text: "",
+          hasLandmark: false,
+          baseH: (totalLines - cursor + 1) * 12.5,
+        });
+      }
+    } else if (docDesc && Array.isArray(docDesc.symbols) && docDesc.symbols.length > 0) {
+      const normalized = [];
+      for (let i = 0; i < docDesc.symbols.length; i++) {
+        const s = docDesc.symbols[i];
+        if (!s || typeof s !== "object") continue;
+        const name = String(s.n != null ? s.n : s.name || "").trim();
+        const rawL0 = Number(s.l != null ? s.l : s.line);
+        if (!name || !Number.isFinite(rawL0) || rawL0 < 1) continue;
+        const rawL1 = Number(s.e != null ? s.e : s.endLine);
+        const cls = classifyLandmarkKind(s.k != null ? s.k : s.kind);
+        normalized.push({
+          name,
+          l0: rawL0,
+          l1: Number.isFinite(rawL1) && rawL1 >= rawL0 ? rawL1 : rawL0,
+          priority: cls.priority,
+          tint: cls.tint,
+        });
+      }
+      normalized.sort((a, b) => a.l0 - b.l0 || b.priority - a.priority);
+      stats.symbols = Math.max(stats.symbols, normalized.length);
+      let cursor = 1;
+      for (let i = 0; i < normalized.length; i++) {
+        if (cursor > totalLines) break;
+        const s = normalized[i];
+        const l0 = Math.max(cursor, Math.min(totalLines, Math.round(s.l0)));
+        const l1 = Math.max(l0, Math.min(totalLines, Math.round(s.l1)));
+        if (l0 > cursor) {
+          blocks.push({
+            kind: kind === "data" ? "data_run" : "code_run",
+            l0: cursor,
+            l1: l0 - 1,
+            weight: 2,
+            lines: [],
+            text: "",
+            hasLandmark: false,
+            baseH: (l0 - cursor) * 12.5,
+          });
+        }
+        const isAlertSym = s.tint === TINT.ALERT;
+        if (isAlertSym) stats.alerts++;
+        blocks.push({
+          kind: kind === "data" ? "data_run" : "code_run",
+          l0,
+          l1,
+          weight: isAlertSym ? 10 : s.priority >= 3 ? 8 : s.priority === 2 ? 6 : 4,
+          lines: [],
+          text: s.name,
+          hasLandmark: true,
+          hasAlert: isAlertSym,
+          baseH: Math.max(14, (l1 - l0 + 1) * 12.5),
+        });
+        cursor = l1 + 1;
+      }
+      if (cursor <= totalLines) {
+        blocks.push({
+          kind: kind === "data" ? "data_run" : "code_run",
           l0: cursor,
           l1: totalLines,
           weight: 2,
@@ -1333,6 +1517,8 @@
     method: "def",
     macro: "mac",
     instance: "inst",
+    const: "const",
+    test: "test",
     h1: "H1",
     h2: "H2",
     h3: "H3",
@@ -1421,8 +1607,29 @@
       if (endIdx < 0) break;
       head = head.slice(endIdx + 1).trimStart();
     }
+    const implMatch = head.match(/^(?:unsafe\s+)?impl(?:\s*<[^>]*>)?\s+(?:([A-Za-z0-9_:]+)(?:<[^>]*>)?\s+for\s+)?([A-Za-z0-9_:]+)/);
+    if (implMatch) {
+      const traitName = implMatch[1] || "";
+      const targetName = implMatch[2] || "";
+      return {
+        kind: "mod",
+        name: traitName ? `${traitName} for ${targetName}` : targetName || head.slice(0, 40).trim(),
+        priority: 2,
+        tint: TINT.KEYWORD,
+      };
+    }
+    const constMatch = raw.match(/^export(?:\s+default)?\s+(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)/);
+    if (constMatch) {
+      const isArrow = /=>/.test(raw);
+      return {
+        kind: isArrow ? "fn" : "const",
+        name: constMatch[1],
+        priority: isArrow ? 2 : 1,
+        tint: isArrow ? TINT.FN : TINT.KEYWORD,
+      };
+    }
     head = head.replace(
-      /^(?:(?:pub(?:\([^)]*\))?|export|default|declare|private|protected|public|noncomputable|unsafe|partial|scoped|local|meta|abstract|static|async)\s+)+/,
+      /^(?:(?:pub(?:\([^)]*\))?|export|default|declare|private|protected|public|noncomputable|unsafe|partial|scoped|local|meta|abstract|static|override|readonly|async|const|extern(?:\s+"[^"]*")?)\s+)+/,
       ""
     );
     const m = head.match(
@@ -1439,6 +1646,15 @@
         tint: cls.tint,
       };
     }
+    const methodMatch = head.match(/^(?:(?:get|set)\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::\s*[^={;]+)?\s*\{/);
+    if (methodMatch && !NON_METHOD_KEYWORDS.has(methodMatch[1])) {
+      return {
+        kind: "method",
+        name: methodMatch[1],
+        priority: 2,
+        tint: TINT.FN,
+      };
+    }
     const cls = classifyLandmarkKind("", tint);
     return {
       kind: cls.kind,
@@ -1452,14 +1668,16 @@
     const maxLn = Math.max(1, totalLines || 1);
     const explicitByLine = new Map();
 
-    function putExplicit(rawLine, rawName, kind, priority, tint) {
+    function putExplicit(rawLine, rawName, kind, priority, tint, symCode) {
       const name = String(rawName || "").trim();
       const lnNum = Number(rawLine);
       if (!name || !Number.isFinite(lnNum) || lnNum < 1) return;
       const line = Math.max(1, Math.min(maxLn, Math.round(lnNum)));
       const prev = explicitByLine.get(line);
       if (!prev || priority > prev.priority) {
-        explicitByLine.set(line, { line, name, kind, priority, tint });
+        const entry = { line, name, kind, priority, tint };
+        if (symCode != null) entry.symCode = symCode;
+        explicitByLine.set(line, entry);
       }
     }
 
@@ -1476,30 +1694,14 @@
       }
     }
 
-    // Format 2: docDesc.syms — atlas format [[code, l0, l1, name]]
+    // Format 2: docDesc.syms — atlas 4-tuple [[code, l0, l1, name]] or mathlib4 3-tuple [[ki, ln, name]]
     if (desc && Array.isArray(desc.syms)) {
       const isLeanDoc = isLeanFt(desc.ft);
+      const isDag = !!desc.isDag;
       for (let i = 0; i < desc.syms.length; i++) {
-        const s = desc.syms[i];
-        if (!Array.isArray(s) || s.length < 4) continue;
-        const code = s[0];
-        const l0 = s[1];
-        const name = s[3];
-        if (code === 0) {
-          putExplicit(l0, name, "type", 3, TINT.TYPE);
-        } else if (code === 1) {
-          putExplicit(l0, name, "fn", 2, TINT.FN);
-        } else if (code === 4) {
-          if (isLeanDoc) {
-            putExplicit(l0, name, "sorry", 3, TINT.ALERT);
-          } else if (desc.isDag) {
-            putExplicit(l0, name, "alert", 3, TINT.ALERT);
-          } else {
-            putExplicit(l0, name, "fn", 2, TINT.FN);
-          }
-        } else {
-          putExplicit(l0, name, "sym", 1, TINT.KEYWORD);
-        }
+        const decoded = decodeSymTuple(desc.syms[i], isDag, isLeanDoc);
+        if (!decoded) continue;
+        putExplicit(decoded.l0, decoded.name, decoded.kind, decoded.priority, decoded.tint, decoded.code);
       }
     }
 
@@ -1628,6 +1830,7 @@
     const landmarks = extractLandmarks(desc, blocks, totalLines);
     const { prefix: lineIndex, totalBaseH } = buildLineIndex(blocks);
     const parseMs = (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()) - t0;
+    const alertCount = parsed.stats.alerts || 0;
 
     const dl = {
       schema: SCHEMA_VERSION,
@@ -1639,6 +1842,7 @@
       totalLines,
       totalBaseH,
       parseMs,
+      alertCount,
       meta: {
         name: desc.name || desc.n || "",
         path: desc.path || desc.p || "",
@@ -1904,6 +2108,103 @@
     return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
   }
 
+  function parseColorRgba(colorStr) {
+    const s = String(colorStr || "").trim();
+    if (s.startsWith("#")) {
+      const h = s.slice(1);
+      if (h.length === 3 || h.length === 4) {
+        const r = parseInt(h[0] + h[0], 16);
+        const g = parseInt(h[1] + h[1], 16);
+        const b = parseInt(h[2] + h[2], 16);
+        const a = h.length === 4 ? parseInt(h[3] + h[3], 16) / 255 : 1;
+        if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+          return [r, g, b, Number.isNaN(a) ? 1 : a];
+        }
+      } else if (h.length === 6 || h.length === 8) {
+        const r = parseInt(h.slice(0, 2), 16);
+        const g = parseInt(h.slice(2, 4), 16);
+        const b = parseInt(h.slice(4, 6), 16);
+        const a = h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1;
+        if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+          return [r, g, b, Number.isNaN(a) ? 1 : a];
+        }
+      }
+    }
+    const m = s.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i);
+    if (m) {
+      return [
+        Math.max(0, Math.min(255, Number(m[1]))),
+        Math.max(0, Math.min(255, Number(m[2]))),
+        Math.max(0, Math.min(255, Number(m[3]))),
+        m[4] !== undefined ? Math.max(0, Math.min(1, Number(m[4]))) : 1,
+      ];
+    }
+    return null;
+  }
+
+  function srgbChannelLum(v255) {
+    const c = v255 / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  }
+
+  function relativeLuminance(r, g, b) {
+    return 0.2126 * srgbChannelLum(r) + 0.7152 * srgbChannelLum(g) + 0.0722 * srgbChannelLum(b);
+  }
+
+  function contrastRatioRgb(fgRgba, bgRgb, globalAlpha) {
+    const effA = Math.max(
+      0,
+      Math.min(1, (fgRgba[3] != null ? fgRgba[3] : 1) * (globalAlpha != null ? globalAlpha : 1))
+    );
+    const r = fgRgba[0] * effA + bgRgb[0] * (1 - effA);
+    const g = fgRgba[1] * effA + bgRgb[1] * (1 - effA);
+    const b = fgRgba[2] * effA + bgRgb[2] * (1 - effA);
+    const l1 = relativeLuminance(r, g, b);
+    const l2 = relativeLuminance(bgRgb[0], bgRgb[1], bgRgb[2]);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  }
+
+  function ensureContrastInk(color, bgHex, minRatio, fallbackHex) {
+    const bg = parseColorRgba(bgHex) || [255, 255, 255, 1];
+    const fg = parseColorRgba(color);
+    if (fg && contrastRatioRgb(fg, bg, 1) >= minRatio) return color;
+    return fallbackHex;
+  }
+
+  function measureTextWidth(ctx, str, fontPx, familyKind) {
+    if (!str) return 0;
+    if (ctx && typeof ctx.measureText === "function") {
+      try {
+        const m = ctx.measureText(str);
+        if (m && typeof m.width === "number" && Number.isFinite(m.width) && m.width > 0) {
+          return m.width;
+        }
+      } catch (_err) {
+        // Fall back to calibrated average character advance
+      }
+    }
+    const r = sharedMetrics.ratios[familyKind] || DEFAULT_CHAR_RATIO.sans;
+    return str.length * fontPx * r;
+  }
+
+  function truncateWithEllipsis(ctx, text, maxW, fontPx, familyKind) {
+    const str = String(text || "").trim();
+    if (!str || maxW <= 4) return "";
+    if (measureTextWidth(ctx, str, fontPx, familyKind) <= maxW) return str;
+    const ell = "…";
+    const ellW = measureTextWidth(ctx, ell, fontPx, familyKind);
+    if (ellW >= maxW) return ell;
+    let lo = 1;
+    let hi = str.length;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      const cand = str.slice(0, mid) + ell;
+      if (measureTextWidth(ctx, cand, fontPx, familyKind) <= maxW) lo = mid;
+      else hi = mid - 1;
+    }
+    return str.slice(0, Math.max(1, lo)) + ell;
+  }
+
   function resolveTheme(pal) {
     const isDark = !!(pal && pal.isDark);
     const resolved = {
@@ -1927,6 +2228,7 @@
       weightMonoNormal: (pal && Number.isFinite(pal.weightMonoNormal) && pal.weightMonoNormal) || 400,
       weightMonoBold: (pal && Number.isFinite(pal.weightMonoBold) && pal.weightMonoBold) || 580,
       fontEpoch: (pal && Number.isFinite(pal.fontEpoch) && pal.fontEpoch) || 0,
+      paper: isDark ? "#1b1e27" : "#ffffff",
       surface: (pal && pal.surface) || (isDark ? "#1f232d" : "#ffffff"),
       bg: (pal && pal.bg) || (isDark ? "#15171e" : "#f8fafc"),
       border: (pal && pal.border) || (isDark ? "#373d48" : "#cbd5e1"),
@@ -2352,9 +2654,14 @@
 
     const fontPx = 8.5;
     const font = `${T.weightBold} ${fontPx}px ${T.fontSans}`;
-    const chW = fontPx * (sharedMetrics.ratios.sans || 0.49) * 1.16;
+    const lineFontPx = 7.0;
+    const lineFont = `${T.weightMonoNormal} ${lineFontPx}px ${T.fontMono}`;
+    const primaryInk = ensureContrastInk(T.text, bgCol, 10.0, T.isDark ? "#f1f5f9" : "#111827");
+    const secondaryInk = ensureContrastInk(T.textMeta, bgCol, 5.2, T.isDark ? "#a8b3c2" : "#475569");
+    const alertInk = ensureContrastInk(T.statusError, bgCol, 4.8, T.isDark ? "#ff7a70" : "#b91c1c");
     const pillX = trackX + 4.5;
     const maxPillW = Math.max(24, trackW - 6.5);
+    const showLineNumbers = maxPillW >= 80;
     const lmBatch = createDrawBatch();
 
     ctx.save();
@@ -2364,7 +2671,7 @@
 
     for (let i = 0; i < placed.length; i++) {
       const { lm, rawY, y } = placed[i];
-      const tint = lm.tint === TINT.ALERT ? T.statusError : (T.tintColors[lm.tint] || T.accent);
+      const tint = lm.tint === TINT.ALERT ? alertInk : (T.tintColors[lm.tint] || T.accent);
 
       // Crisp full-width subtle hairline
       ctx.fillStyle = hexAlpha(tint, T.isDark ? 0.24 : 0.16);
@@ -2374,24 +2681,31 @@
       ctx.fillStyle = tint;
       ctx.fillRect(trackX, y - halfPill, 3, pillH);
 
-      // Compact translucent pill
-      const fullLabel = formatLandmarkLabel(lm, true);
-      let clipped = sharedMetrics.clipMicro(fullLabel, maxPillW - 8, fontPx, "sans");
-      if (clipped.length < fullLabel.length && clipped.length > 2) {
-        clipped = `${clipped.slice(0, clipped.length - 1)}…`;
+      const lineLabel = showLineNumbers ? `L${lm.line}` : "";
+      let lineW = 0;
+      if (showLineNumbers) {
+        ctx.font = lineFont;
+        lineW = Math.ceil(measureTextWidth(ctx, lineLabel, lineFontPx, "mono")) + 5;
       }
-      const pillW = Math.min(maxPillW, Math.max(22, Math.ceil(clipped.length * chW + 8)));
+
+      // Compact high-contrast pill
+      const fullLabel = formatLandmarkLabel(lm, true);
+      ctx.font = font;
+      const availLabelW = Math.max(16, maxPillW - 8 - lineW);
+      const clipped = truncateWithEllipsis(ctx, fullLabel, availLabelW, fontPx, "sans");
+      const labelW = Math.ceil(measureTextWidth(ctx, clipped, fontPx, "sans"));
+      const pillW = Math.min(maxPillW, Math.max(24, labelW + lineW + 8));
       const pillY = y - halfPill;
 
-      ctx.fillStyle = hexAlpha(bgCol, T.isDark ? 0.88 : 0.90);
+      ctx.fillStyle = hexAlpha(bgCol, T.isDark ? 0.94 : 0.95);
       ctx.fillRect(pillX, pillY, pillW, pillH);
-      ctx.strokeStyle = hexAlpha(tint, 0.38);
+      ctx.strokeStyle = hexAlpha(tint, 0.42);
       ctx.lineWidth = 0.6;
       ctx.strokeRect(pillX + 0.3, pillY + 0.3, pillW - 0.6, pillH - 0.6);
 
       lmBatch.push(
         font,
-        lm.tint === TINT.ALERT ? T.statusError : T.text,
+        lm.tint === TINT.ALERT ? alertInk : primaryInk,
         1,
         "middle",
         "left",
@@ -2399,6 +2713,18 @@
         pillX + 4,
         y
       );
+      if (showLineNumbers) {
+        lmBatch.push(
+          lineFont,
+          secondaryInk,
+          1,
+          "middle",
+          "right",
+          lineLabel,
+          pillX + pillW - 3.5,
+          y
+        );
+      }
     }
 
     lmBatch.flush(ctx);
@@ -2767,20 +3093,455 @@
     return { contentTop: bodyY0, contentBottom: bodyY1, totalLines };
   }
 
+  function resolveSymbolMapKindColor(lm, T, opts, fallbackAccent, alertInk) {
+    if (!lm) return fallbackAccent;
+    if (lm.tint === TINT.ALERT) return alertInk;
+    if (Array.isArray(opts.kindColors) && lm.symCode != null && opts.kindColors[lm.symCode]) {
+      return opts.kindColors[lm.symCode];
+    }
+    const k = String(lm.kind || "").toLowerCase();
+    if (k === "test") return T.isDark ? "#85da9a" : "#267842";
+    if (k === "const") return T.isDark ? "#f7ac77" : "#a1550b";
+    if (k === "mod" || k === "module") return T.isDark ? "#f1807d" : "#b92733";
+    return T.tintColors[lm.tint] || fallbackAccent;
+  }
+
+  function collectSymbolMapCandidates(dl, opts) {
+    const raw = [];
+    const seen = new Set();
+    const pushItem = (item) => {
+      if (!item || !item.name) return;
+      const key = `${item.line}|${item.name}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      raw.push(item);
+    };
+    if (dl && Array.isArray(dl.landmarks)) {
+      for (let i = 0; i < dl.landmarks.length; i++) {
+        pushItem(dl.landmarks[i]);
+      }
+    }
+    if (raw.length === 0 && opts && Array.isArray(opts.syms) && opts.syms.length > 0) {
+      const isLeanDoc = isLeanFt(dl && dl.ft);
+      const isDag = !!opts.isDag;
+      for (let i = 0; i < opts.syms.length; i++) {
+        const d = decodeSymTuple(opts.syms[i], isDag, isLeanDoc);
+        if (!d) continue;
+        pushItem({
+          line: Math.max(1, Math.min(Math.max(1, (dl && dl.totalLines) || 1), Math.round(d.l0))),
+          endLine: d.l1,
+          name: d.name,
+          kind: d.kind,
+          priority: d.priority,
+          tint: d.tint,
+          symCode: d.code,
+        });
+      }
+    }
+    raw.sort((a, b) => a.line - b.line || b.priority - a.priority);
+    return raw;
+  }
+
+  function selectPrioritizedSymbolMapRows(candidates, maxRows) {
+    if (candidates.length <= maxRows) return candidates.slice();
+    const buckets = [[], [], [], []];
+    for (let i = 0; i < candidates.length; i++) {
+      const c = candidates[i];
+      if (c.tint === TINT.ALERT) buckets[0].push(c);
+      else if (c.priority >= 3) buckets[1].push(c);
+      else if (c.priority === 2) buckets[2].push(c);
+      else buckets[3].push(c);
+    }
+    const picked = [];
+    for (let bi = 0; bi < buckets.length && picked.length < maxRows; bi++) {
+      const bucket = buckets[bi];
+      if (bucket.length === 0) continue;
+      const slots = maxRows - picked.length;
+      if (bucket.length <= slots) {
+        for (let i = 0; i < bucket.length; i++) picked.push(bucket[i]);
+      } else {
+        // Prefer public (non-underscore) symbols when bucket exceeds remaining slots, spread evenly across file
+        const pub = bucket.filter((item) => !String(item.name || "").startsWith("_"));
+        const pool = pub.length >= slots ? pub : bucket;
+        const usedIdx = new Set();
+        for (let s = 0; s < slots; s++) {
+          let idx = Math.floor((s * pool.length) / slots);
+          while (usedIdx.has(idx) && idx + 1 < pool.length) idx++;
+          usedIdx.add(idx);
+          picked.push(pool[idx]);
+        }
+      }
+    }
+    // Preserve document top-to-bottom flow
+    picked.sort((a, b) => a.line - b.line || b.priority - a.priority);
+    return picked;
+  }
+
+  function collectFallbackSummaryLines(dl, ftTag, totalLines, maxRows) {
+    const out = [];
+    if (dl && dl.complete && Array.isArray(dl.blocks)) {
+      const structural = [];
+      for (let bi = 0; bi < dl.blocks.length; bi++) {
+        const blk = dl.blocks[bi];
+        if (!blk || !Array.isArray(blk.lines)) continue;
+        for (let li = 0; li < blk.lines.length; li++) {
+          const entry = blk.lines[li];
+          if (!entry || !entry[3]) continue;
+          const txt = String(entry[3]).trim();
+          if (!txt || /^[{}\[\](),;]+$/.test(txt)) continue;
+          const pri = entry[1] === TINT.KEY || entry[1] === TINT.TYPE ? 3 : entry[1] === TINT.KEYWORD ? 2 : entry[1] === TINT.COMMENT ? 0 : 1;
+          structural.push({ line: blk.l0 + li, text: txt, pri, tint: entry[1] });
+        }
+      }
+      if (structural.length > 0) {
+        const chosen = [];
+        const step = structural.length > maxRows ? structural.length / maxRows : 1;
+        for (let i = 0; i < Math.min(maxRows, structural.length); i++) {
+          chosen.push(structural[Math.min(structural.length - 1, Math.floor(i * step))]);
+        }
+        return chosen;
+      }
+    }
+    if (dl && dl.meta && Array.isArray(dl.meta.fields) && dl.meta.fields.length > 0) {
+      for (let i = 0; i < Math.min(maxRows, dl.meta.fields.length); i++) {
+        const fld = dl.meta.fields[i];
+        out.push({ line: i + 1, text: `${fld.key}: ${fld.value}`, tint: TINT.KEY });
+      }
+      return out;
+    }
+    if (dl && Array.isArray(dl.blocks)) {
+      for (let i = 0; i < dl.blocks.length && out.length < maxRows; i++) {
+        const txt = String((dl.blocks[i] && dl.blocks[i].text) || "").trim();
+        if (txt) out.push({ line: dl.blocks[i].l0 || 1, text: txt, tint: TINT.PLAIN });
+      }
+      if (out.length > 0) return out;
+    }
+    const baseName = shortTitle((dl && dl.meta && dl.meta.name) || "") || ftTag;
+    out.push({ line: 1, text: baseName, tint: TINT.TYPE });
+    out.push({ line: totalLines, text: `${ftTag} · ${formatCompact(totalLines)} lines`, tint: TINT.PLAIN });
+    if (dl && dl.meta && dl.meta.byteLen) {
+      out.push({ line: totalLines, text: `${formatCompact(dl.meta.byteLen)} bytes`, tint: TINT.PLAIN });
+    }
+    return out;
+  }
+
+  function drawFitStripSymbolMap(ctx, dl, T, opts) {
+    const cssW = opts.cssW;
+    const cssH = opts.cssH;
+    const accent = opts.accentColor || T.accent;
+    const dlAlerts = (dl && (dl.alertCount || (dl.meta && dl.meta.stats && dl.meta.stats.alerts))) || 0;
+    const hasAlert = !!(opts.hasAlert || opts.isSorry || dlAlerts > 0);
+    const hasCycle = !!opts.isCycle;
+
+    const px = 4;
+    const py = 4;
+    const pw = cssW - 8;
+    const ph = cssH - 8;
+    const paperBg = T.paper || (T.isDark ? "#1b1e27" : "#ffffff");
+    const gutterBg = T.isDark ? "#15171e" : "#f4f6f9";
+
+    const primaryInk = ensureContrastInk(T.text, paperBg, 10.0, T.isDark ? "#f1f5f9" : "#111827");
+    const secondaryInk = ensureContrastInk(T.textMeta, paperBg, 5.2, T.isDark ? "#a8b3c2" : "#475569");
+    const alertInk = ensureContrastInk(T.statusError, paperBg, 4.8, T.isDark ? "#ff7a70" : "#b91c1c");
+    const gCol = hasAlert ? alertInk : accent;
+
+    // Crisp outer paper card
+    ctx.save();
+    ctx.shadowColor = T.isDark ? "rgba(0,0,0,0.55)" : "rgba(15,23,42,0.14)";
+    ctx.shadowBlur = 6;
+    ctx.shadowOffsetY = 2;
+    ctx.fillStyle = paperBg;
+    ctx.fillRect(px, py, pw, ph);
+    ctx.restore();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(px, py, pw, ph);
+    ctx.clip();
+
+    // Header (~20px tall)
+    const headH = 20;
+    ctx.fillStyle = hexAlpha(gCol, T.isDark ? 0.16 : 0.08);
+    ctx.fillRect(px, py, pw, headH);
+    ctx.fillStyle = gCol;
+    ctx.fillRect(px, py, pw, 2.5);
+    ctx.strokeStyle = T.border;
+    ctx.lineWidth = 0.75;
+    ctx.beginPath();
+    ctx.moveTo(px, py + headH);
+    ctx.lineTo(px + pw, py + headH);
+    ctx.stroke();
+
+    const ftTag = String(opts.ftTag || dl.ft || "CODE").toUpperCase().slice(0, 6);
+    const totalLines = Math.max(1, dl.totalLines);
+    const candidates = collectSymbolMapCandidates(dl, opts);
+    const symTotal = Math.max(
+      candidates.length,
+      opts.symCount != null ? Number(opts.symCount) || 0 : (dl.meta && dl.meta.stats && dl.meta.stats.symbols) || 0
+    );
+
+    const hdrLeftFont = `${T.weightBold} 8px ${T.fontMono}`;
+    const hdrRightFont = `${T.weightMonoBold} 7.5px ${T.fontMono}`;
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = primaryInk;
+    ctx.font = hdrLeftFont;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(ftTag, px + 6, py + 11.5);
+
+    ctx.font = hdrRightFont;
+    ctx.textAlign = "right";
+    if (hasAlert) {
+      ctx.fillStyle = alertInk;
+      const alertText =
+        (opts.alertLabel != null && String(opts.alertLabel).trim()) ||
+        (dl.meta && dl.meta.alertLabel != null && String(dl.meta.alertLabel).trim()) ||
+        (isLeanFt(dl.ft) ? "★ SORRY" : "ALERT");
+      ctx.fillText(alertText, cssW - 6, py + 11.5);
+    } else if (hasCycle) {
+      ctx.fillStyle = alertInk;
+      ctx.fillText("↻ CYCLE", cssW - 6, py + 11.5);
+    } else {
+      ctx.fillStyle = secondaryInk;
+      const rightLabel = symTotal > 0 ? `${formatCompact(symTotal)} SYM` : `${formatCompact(totalLines)}L`;
+      ctx.fillText(rightLabel, cssW - 6, py + 11.5);
+    }
+
+    // Body layout: left 16px proportional Code-Anatomy Gutter + right prioritized Symbol Outline
+    const footerH = 16;
+    const trackY0 = py + headH + 4;
+    const trackY1 = py + ph - footerH - 3;
+    const trackH = Math.max(20, trackY1 - trackY0);
+    const gutterW = 16;
+    const gutterRight = px + gutterW;
+
+    // Left 16px proportional vertical Code-Anatomy Gutter (1..totalLines)
+    ctx.fillStyle = gutterBg;
+    ctx.fillRect(px, py + headH, gutterW, trackH + 7);
+    ctx.fillStyle = heatColor(opts.couplingDeg || 0, T);
+    ctx.fillRect(px, py + headH, 2.5, trackH + 7);
+    ctx.strokeStyle = T.border;
+    ctx.lineWidth = 0.75;
+    ctx.beginPath();
+    ctx.moveTo(gutterRight, py + headH);
+    ctx.lineTo(gutterRight, py + ph - footerH);
+    ctx.stroke();
+
+    const innerGutterX = px + 4;
+    const innerGutterW = Math.max(4, gutterW - 6);
+
+    // Subtle proportional indent/density silhouette inside the left gutter (rects only, zero micro-text)
+    if (dl.complete && Array.isArray(dl.blocks) && dl.blocks.length > 0) {
+      const nBands = Math.max(8, Math.min(48, Math.floor(trackH / 3.5)));
+      const bandH = trackH / nBands;
+      let bPtr = 0;
+      ctx.fillStyle = T.isDark ? "rgba(148,163,184,0.22)" : "rgba(15,23,42,0.12)";
+      for (let b = 0; b < nBands; b++) {
+        const l0 = 1 + Math.floor((b / nBands) * totalLines);
+        while (bPtr < dl.blocks.length && dl.blocks[bPtr].l1 < l0) bPtr++;
+        const blk = dl.blocks[bPtr];
+        if (!blk || !Array.isArray(blk.lines) || blk.lines.length === 0) continue;
+        const entry = blk.lines[Math.min(blk.lines.length - 1, Math.max(0, l0 - blk.l0))];
+        if (!entry || !entry[3]) continue;
+        const indFrac = Math.min(0.45, (entry[0] || 0) / 24);
+        const lenFrac = Math.min(1 - indFrac, Math.max(0.2, entry[3].length / 64));
+        ctx.fillRect(
+          innerGutterX + innerGutterW * indFrac,
+          trackY0 + b * bandH,
+          Math.max(1.5, innerGutterW * lenFrac),
+          Math.max(1.1, bandH * 0.48)
+        );
+      }
+    }
+
+    // Semantic kind ticks/spans for every symbol (or 20-bin opts.bar fallback)
+    if (candidates.length > 0) {
+      for (let i = 0; i < candidates.length; i++) {
+        const c = candidates[i];
+        const sy = trackY0 + ((c.line - 1) / totalLines) * trackH;
+        const spanLines = c.endLine && c.endLine > c.line ? c.endLine - c.line + 1 : 1;
+        const sh = Math.max(2.0, Math.min(10, (spanLines / totalLines) * trackH));
+        ctx.fillStyle = resolveSymbolMapKindColor(c, T, opts, accent, alertInk);
+        ctx.fillRect(innerGutterX, sy, innerGutterW, Math.min(sh, Math.max(1.5, trackY1 - sy)));
+      }
+    } else if (Array.isArray(opts.bar) && opts.bar.some((v) => v >= 0)) {
+      const bins = opts.bar;
+      const stepH = trackH / bins.length;
+      for (let bi = 0; bi < bins.length; bi++) {
+        const code = bins[bi];
+        if (code < 0) continue;
+        ctx.fillStyle = (Array.isArray(opts.kindColors) && opts.kindColors[code]) || accent;
+        ctx.fillRect(innerGutterX, trackY0 + bi * stepH, innerGutterW, Math.max(1.8, stepH - 1.2));
+      }
+    }
+
+    // Right Prioritized Symbol Outline (gutterRight + 6 to cssW - 6)
+    const listX = gutterRight + 6;
+    const listRight = cssW - 6;
+    const listW = Math.max(24, listRight - listX);
+    const minRowPitch = 14.5;
+    const maxRows = Math.min(13, Math.max(1, Math.floor(trackH / minRowPitch)));
+    const picked = selectPrioritizedSymbolMapRows(candidates, maxRows);
+    const hiddenCount = Math.max(0, candidates.length - picked.length);
+
+    if (picked.length > 0) {
+      const rowPitch = Math.max(minRowPitch, Math.min(18.0, trackH / picked.length));
+      const nameFontPx = 8.5;
+      const lineFontPx = 7.0;
+      const boldNameFont = `${T.weightBold} ${nameFontPx}px ${T.fontSans}`;
+      const medNameFont = `${T.weightMedium} ${nameFontPx}px ${T.fontSans}`;
+      const lineFont = `${T.weightMonoNormal} ${lineFontPx}px ${T.fontMono}`;
+      const batch = createDrawBatch();
+
+      for (let i = 0; i < picked.length; i++) {
+        const lm = picked[i];
+        const rowY = trackY0 + rowPitch * 0.5 + i * rowPitch;
+        if (rowY + 4 > trackY1 + 1) break;
+
+        const kindCol = resolveSymbolMapKindColor(lm, T, opts, accent, alertInk);
+
+        // Anchor tick on right edge of gutter at true proportional line Y
+        const rawY = trackY0 + ((lm.line - 1) / totalLines) * trackH;
+        ctx.fillStyle = kindCol;
+        ctx.fillRect(gutterRight - 2, Math.max(trackY0, Math.min(trackY1 - 2, rawY)), 2, 2);
+
+        // Clean 3px x 9px semantic kind indicator bar
+        ctx.fillStyle = kindCol;
+        ctx.fillRect(listX, rowY - 4.5, 3, 9);
+
+        // Right-aligned L<n> line number (>= 7.0px, AA-compliant secondary ink)
+        const lineLabel = `L${lm.line}`;
+        ctx.font = lineFont;
+        const lineW = Math.ceil(measureTextWidth(ctx, lineLabel, lineFontPx, "mono"));
+        batch.push(lineFont, secondaryInk, 1, "middle", "right", lineLabel, listRight, rowY);
+
+        // Symbol name at 8.5px in full-contrast primary ink (>= 10:1), ellipsized via measureText
+        const nameX = listX + 6;
+        const maxNameW = Math.max(12, listRight - lineW - 5 - nameX);
+        const nameFont = lm.priority >= 3 || lm.tint === TINT.ALERT ? boldNameFont : medNameFont;
+        ctx.font = nameFont;
+        const label = truncateWithEllipsis(ctx, lm.name, maxNameW, nameFontPx, "sans");
+        batch.push(
+          nameFont,
+          lm.tint === TINT.ALERT ? alertInk : primaryInk,
+          1,
+          "middle",
+          "left",
+          label,
+          nameX,
+          rowY
+        );
+      }
+      batch.flush(ctx);
+    } else {
+      // Zero-symbol code/data fallback: clean >= 8.0px readable structural lines / summary (zero micro-dust!)
+      const summaryRows = collectFallbackSummaryLines(dl, ftTag, totalLines, maxRows);
+      const rowPitch = Math.max(minRowPitch, Math.min(18.0, trackH / Math.max(1, summaryRows.length)));
+      const sumFontPx = 8.0;
+      const sumFont = `${T.weightMonoNormal} ${sumFontPx}px ${T.fontMono}`;
+      const batch = createDrawBatch();
+      for (let i = 0; i < summaryRows.length; i++) {
+        const row = summaryRows[i];
+        const rowY = trackY0 + rowPitch * 0.5 + i * rowPitch;
+        if (rowY + 4 > trackY1 + 1) break;
+        ctx.fillStyle = T.tintColors[row.tint] || accent;
+        ctx.fillRect(listX, rowY - 3.5, 2.5, 7);
+        ctx.font = sumFont;
+        const clipped = truncateWithEllipsis(ctx, row.text, Math.max(12, listW - 6), sumFontPx, "mono");
+        batch.push(sumFont, i === 0 ? primaryInk : secondaryInk, 1, "middle", "left", clipped, listX + 5.5, rowY);
+      }
+      batch.flush(ctx);
+    }
+
+    // Crisp footer (>= 7.5px, >= 4.5:1 AA contrast)
+    const fy = py + ph - footerH;
+    ctx.fillStyle = gutterBg;
+    ctx.fillRect(px, fy, pw, footerH);
+    ctx.strokeStyle = T.border;
+    ctx.lineWidth = 0.6;
+    ctx.beginPath();
+    ctx.moveTo(px, fy);
+    ctx.lineTo(px + pw, fy);
+    ctx.stroke();
+
+    const kc = opts.kindCounts;
+    const kSum = Array.isArray(kc) ? kc.reduce((a, b) => a + b, 0) : 0;
+    if (kSum > 0) {
+      let kx = px + 4;
+      const kw = pw - 8;
+      for (let k = 0; k < kc.length; k++) {
+        if (!kc[k]) continue;
+        const sw = (kc[k] / kSum) * kw;
+        ctx.fillStyle = (opts.kindColors && opts.kindColors[k]) || gCol;
+        ctx.fillRect(kx, fy + 1.5, Math.max(1, sw), 2.2);
+        kx += sw;
+      }
+    }
+
+    const footFontPx = 7.5;
+    const footFont = `${T.weightMonoBold} ${footFontPx}px ${T.fontMono}`;
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = secondaryInk;
+    ctx.font = footFont;
+    ctx.textBaseline = "bottom";
+    const footY = py + ph - 2.5;
+    if (hiddenCount > 0) {
+      const rightMeta = `${formatCompact(totalLines)}L`;
+      const rightMetaW = Math.ceil(measureTextWidth(ctx, rightMeta, footFontPx, "mono"));
+      const fullMore = `+${hiddenCount} more symbols`;
+      const shortMore = `+${hiddenCount} more`;
+      const availLeft = Math.max(24, listRight - listX - rightMetaW - 6);
+      const moreText =
+        measureTextWidth(ctx, fullMore, footFontPx, "mono") <= availLeft
+          ? fullMore
+          : truncateWithEllipsis(ctx, shortMore, availLeft, footFontPx, "mono");
+      ctx.textAlign = "left";
+      ctx.fillText(moreText, listX, footY);
+      ctx.textAlign = "right";
+      ctx.fillText(rightMeta, listRight, footY);
+    } else {
+      const fLeft = String(opts.footerLeft || `${formatCompact(totalLines)}L`);
+      const fRight = String(
+        opts.footerRight || (dl.meta && dl.meta.byteLen ? `${formatCompact(dl.meta.byteLen)}B` : "")
+      );
+      ctx.textAlign = "left";
+      ctx.fillText(fLeft, listX, footY);
+      if (fRight) {
+        const lW = measureTextWidth(ctx, fLeft, footFontPx, "mono");
+        const rW = measureTextWidth(ctx, fRight, footFontPx, "mono");
+        if (listX + lW + rW + 6 <= listRight) {
+          ctx.textAlign = "right";
+          ctx.fillText(fRight, listRight, footY);
+        }
+      }
+    }
+
+    ctx.restore();
+
+    ctx.strokeStyle = hasAlert ? alertInk : T.borderStrong;
+    ctx.lineWidth = hasAlert ? 1.4 : 1;
+    ctx.strokeRect(px + 0.5, py + 0.5, pw - 1, ph - 1);
+
+    return { contentTop: trackY0, contentBottom: trackY1, totalLines };
+  }
+
   function drawFitStripCodeOrData(ctx, dl, T, lod, opts) {
     const cssW = opts.cssW;
     const cssH = opts.cssH;
     const accent = opts.accentColor || T.accent;
     const hasAlert = !!(opts.hasAlert || opts.isSorry || dl.meta.stats.alerts > 0);
     const hasCycle = !!opts.isCycle;
-    const gCol = hasAlert ? T.statusError : accent;
 
     const px = 4;
     const py = 4;
     const pw = cssW - 8;
     const ph = cssH - 8;
-    const bgCol = T.isDark ? "#1b1e27" : "#ffffff";
+    const bgCol = T.paper || (T.isDark ? "#1b1e27" : "#ffffff");
     const gutterBg = T.isDark ? "#15171e" : "#f9fafb";
+    const primaryInk = ensureContrastInk(T.text, bgCol, 10.0, T.isDark ? "#f1f5f9" : "#111827");
+    const secondaryInk = ensureContrastInk(T.textMeta, bgCol, 5.2, T.isDark ? "#a8b3c2" : "#475569");
+    const alertInk = ensureContrastInk(T.statusError, bgCol, 4.8, T.isDark ? "#ff7a70" : "#b91c1c");
+    const gCol = hasAlert ? alertInk : accent;
 
     ctx.save();
     ctx.shadowColor = T.isDark ? "rgba(0,0,0,0.55)" : "rgba(15,23,42,0.14)";
@@ -2796,43 +3557,43 @@
     ctx.clip();
 
     const headH = 18;
-    ctx.fillStyle = hexAlpha(gCol, T.isDark ? 0.28 : 0.14);
+    ctx.fillStyle = hexAlpha(gCol, T.isDark ? 0.24 : 0.12);
     ctx.fillRect(px, py, pw, headH);
     ctx.fillStyle = gCol;
     ctx.fillRect(px, py, pw, 2.5);
 
     const ftTag = String(opts.ftTag || dl.ft || "FILE").toUpperCase().slice(0, 6);
-    ctx.fillStyle = T.text;
-    ctx.font = `${T.weightBold} 7px ${T.fontMono}`;
+    ctx.fillStyle = primaryInk;
+    ctx.font = `${T.weightBold} 7.5px ${T.fontMono}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     ctx.fillText(ftTag, px + 5, py + 10.5);
 
     ctx.textAlign = "right";
     if (hasAlert) {
-      ctx.fillStyle = T.statusError;
+      ctx.fillStyle = alertInk;
       const alertText =
         (opts.alertLabel != null && String(opts.alertLabel).trim()) ||
         (dl.meta && dl.meta.alertLabel != null && String(dl.meta.alertLabel).trim()) ||
         (isLeanFt(dl.ft) ? "★ SORRY" : "ALERT");
       ctx.fillText(alertText, px + pw - 5, py + 10.5);
     } else if (hasCycle) {
-      ctx.fillStyle = T.statusError;
+      ctx.fillStyle = alertInk;
       ctx.fillText("↻ CYCLE", px + pw - 5, py + 10.5);
     } else {
-      ctx.fillStyle = T.textMuted;
-      ctx.font = `${T.weightMonoBold} 6.5px ${T.fontMono}`;
+      ctx.fillStyle = secondaryInk;
+      ctx.font = `${T.weightMonoBold} 7px ${T.fontMono}`;
       const symCnt = opts.symCount != null ? opts.symCount : dl.meta.stats.symbols;
       ctx.fillText(`${symCnt} sym`, px + pw - 5, py + 10.5);
     }
 
-    const footerH = 14;
+    const footerH = 15;
     const trackY0 = py + headH + 2;
     const trackY1 = py + ph - footerH - 2;
     const trackH = Math.max(20, trackY1 - trackY0);
     const totalLines = Math.max(1, dl.totalLines);
 
-    const gutterW = 13;
+    const gutterW = 16;
     ctx.fillStyle = gutterBg;
     ctx.fillRect(px, py + headH, gutterW, trackH + 4);
     ctx.fillStyle = heatColor(opts.couplingDeg || 0, T);
@@ -2844,8 +3605,8 @@
     ctx.lineTo(px + gutterW, trackY1 + 2);
     ctx.stroke();
 
-    ctx.fillStyle = T.textMuted;
-    ctx.font = `${T.weightMonoBold} 5.5px ${T.fontMono}`;
+    ctx.fillStyle = secondaryInk;
+    ctx.font = `${T.weightMonoBold} 6.5px ${T.fontMono}`;
     ctx.textAlign = "right";
     ctx.textBaseline = "top";
     ctx.fillText("1", px + gutterW - 1.5, trackY0 + 1);
@@ -2854,15 +3615,12 @@
 
     const codeX = px + gutterW + 2.5;
     const fullCodeW = pw - gutterW - 5.5;
-    const batch = createDrawBatch();
 
+    // Clean subtle indent silhouette (suppresses < 6px unreadable text dust behind landmark pills)
     if (dl.complete) {
       const pitch = Math.max(lod.minLinePitchPx, trackH / Math.max(1, Math.min(totalLines, Math.floor(trackH / lod.minLinePitchPx))));
       const nBands = Math.max(1, Math.min(totalLines, Math.floor(trackH / pitch)));
       const bandH = trackH / nBands;
-      const codePx = Math.max(2.0, Math.min(4.2, bandH * 0.86));
-      const rCode = lod.resolve("code", codePx, 1);
-      const rLand = lod.resolve("codeLandmark", codePx, 1);
       const blocks = dl.blocks;
       let bPtr = 0;
 
@@ -2871,7 +3629,6 @@
       ctx.rect(codeX, trackY0, fullCodeW, trackH);
       ctx.clip();
 
-      const font = `${T.weightMonoNormal || 400} ${codePx.toFixed(1)}px ${T.fontMono}`;
       for (let b = 0; b < nBands; b++) {
         const l0 = 1 + Math.floor((b / nBands) * totalLines);
         const l1 = Math.max(l0, Math.min(totalLines, Math.floor(((b + 1) / nBands) * totalLines)));
@@ -2901,33 +3658,34 @@
         const y = trackY0 + b * bandH + bandH / 2;
         const ind = Math.min(20, best[0] * 1.35);
         const tint = T.tintColors[best[1]] || T.textMeta;
-        const res = best[2] ? rLand : rCode;
-
-        if (res.sketchAlpha > 0.02) {
-          ctx.fillStyle = tint;
-          ctx.globalAlpha = (best[2] ? 0.72 : 0.34) * res.sketchAlpha;
-          const lw = Math.min(fullCodeW - ind - 2, Math.max(5, best[3].length * 1.4));
-          ctx.fillRect(codeX + ind, y - bandH * 0.3, lw, Math.max(1.1, bandH * 0.55));
-          ctx.globalAlpha = 1;
-        }
-        if (res.textAlpha > 0.02) {
-          const alpha = (best[2] ? 0.94 : best[1] === TINT.COMMENT ? 0.56 : 0.80) * res.textAlpha;
-          batch.push(
-            font,
-            tint,
-            alpha,
-            "middle",
-            "left",
-            sharedMetrics.clipMicro(best[3], fullCodeW - ind - 2, codePx, "mono"),
-            codeX + ind,
-            y
-          );
-        }
+        ctx.fillStyle = tint;
+        ctx.globalAlpha = best[2] ? (T.isDark ? 0.36 : 0.28) : (T.isDark ? 0.18 : 0.14);
+        const lw = Math.min(fullCodeW - ind - 2, Math.max(5, best[3].length * 1.4));
+        ctx.fillRect(codeX + ind, y - bandH * 0.28, lw, Math.max(1.1, bandH * 0.5));
       }
-      batch.flush(ctx);
+      ctx.globalAlpha = 1;
       ctx.restore();
+    } else if (Array.isArray(dl.landmarks) && dl.landmarks.length > 0) {
+      for (let i = 0; i < dl.landmarks.length; i++) {
+        const lm = dl.landmarks[i];
+        const ly = trackY0 + ((lm.line - 1) / totalLines) * trackH;
+        const col = resolveSymbolMapKindColor(lm, T, opts, gCol, alertInk);
+        ctx.fillStyle = col;
+        ctx.globalAlpha = T.isDark ? 0.34 : 0.24;
+        ctx.fillRect(codeX + (lm.priority >= 3 ? 0 : 4), ly, Math.max(10, fullCodeW * (lm.priority >= 3 ? 0.68 : 0.45)), 2.0);
+      }
+      ctx.globalAlpha = 1;
+    } else if (Array.isArray(opts.bar) && opts.bar.some((v) => v >= 0)) {
+      const bins = opts.bar;
+      const stepH = trackH / bins.length;
+      for (let bi = 0; bi < bins.length; bi++) {
+        if (bins[bi] < 0) continue;
+        ctx.fillStyle = (opts.kindColors && opts.kindColors[bins[bi]]) || gCol;
+        ctx.globalAlpha = T.isDark ? 0.34 : 0.24;
+        ctx.fillRect(codeX, trackY0 + bi * stepH, fullCodeW * 0.58, Math.max(1.6, stepH - 1.5));
+      }
+      ctx.globalAlpha = 1;
     } else {
-      // Coarse fallback stripes
       const nBg = Math.max(12, Math.floor(trackH / 3.4));
       ctx.fillStyle = T.isDark ? "rgba(148,163,184,0.12)" : "rgba(15,23,42,0.085)";
       for (let li = 0; li < nBg; li++) {
@@ -2938,128 +3696,40 @@
       }
     }
 
-    // Prominent extracted symbol landmarks for wide/tall Fit overview rails (keeps small hover cards uncluttered)
+    // Prominent extracted symbol landmarks for wide/tall Fit overview rails
     const drawProminentLandmarks =
       opts.showLandmarks !== false &&
-      cssW >= 150 &&
-      cssH >= 240 &&
+      cssW >= 140 &&
+      cssH >= 200 &&
       Array.isArray(dl.landmarks) &&
       dl.landmarks.length > 0;
 
-    // Optional symbol spine ticks & anti-overlapped right-margin landmarks
     const syms = opts.syms;
     const kindColors = opts.kindColors;
     const isDag = !!opts.isDag;
-    if (drawProminentLandmarks) {
-      if (Array.isArray(syms) && syms.length > 0) {
-        const maxL = Math.max(totalLines, syms[syms.length - 1][2] || 1, 1);
-        for (let si = 0; si < syms.length; si++) {
-          const [code, sl0, sl1] = syms[si];
-          const sy = trackY0 + ((sl0 - 1) / maxL) * trackH;
-          const sh = Math.max(2.0, ((Math.max(1, sl1 - sl0 + 1)) / maxL) * trackH);
-          const isPrimary = code === 0 || (isDag && (code === 3 || code === 4 || code === 5));
-          ctx.fillStyle = (kindColors && kindColors[code]) || gCol;
-          ctx.globalAlpha = code === 4 && isDag ? 0.95 : isPrimary ? 0.72 : 0.35;
-          ctx.fillRect(codeX - 2, sy, isPrimary ? 2.4 : 1.4, Math.min(sh, trackY1 - sy));
-        }
-        ctx.globalAlpha = 1;
-      }
-      drawFitStripLandmarks(ctx, dl, T, codeX - 1, fullCodeW + 1, trackY0, trackY1, bgCol);
-    } else if (Array.isArray(syms) && syms.length > 0) {
-      const maxL = Math.max(totalLines, syms[syms.length - 1][2] || 1, 1);
-      const codeW = Math.min(54, Math.max(36, Math.round(pw * 0.42)));
-      const annoX = codeX + codeW + 3.5;
-      const annoW = px + pw - annoX - 2.5;
-
+    if (Array.isArray(syms) && syms.length > 0) {
+      const isLeanDoc = isLeanFt(dl.ft);
+      let maxL = totalLines;
       for (let si = 0; si < syms.length; si++) {
-        const [code, sl0, sl1] = syms[si];
-        const sy = trackY0 + ((sl0 - 1) / maxL) * trackH;
-        const sh = Math.max(2.0, ((Math.max(1, sl1 - sl0 + 1)) / maxL) * trackH);
-        const isPrimary = code === 0 || (isDag && (code === 3 || code === 4 || code === 5));
-        ctx.fillStyle = (kindColors && kindColors[code]) || gCol;
-        if (dl.complete) {
-          ctx.globalAlpha = code === 4 && isDag ? 0.95 : isPrimary ? 0.78 : 0.42;
-          ctx.fillRect(codeX - 2, sy, isPrimary ? 2.6 : 1.5, Math.min(sh, trackY1 - sy));
-        } else {
-          const ind = isPrimary ? 0 : code === 1 ? 2.5 : 5;
-          ctx.globalAlpha = code === 4 && isDag ? 1 : isPrimary ? 0.92 : 0.76;
-          ctx.fillRect(codeX + ind, sy, Math.max(4, codeW - ind), Math.min(sh, trackY1 - sy));
-        }
+        const s = syms[si];
+        if (!Array.isArray(s) || s.length < 3) continue;
+        const endL = s.length >= 4 ? Number(s[2]) || 1 : Number(s[1]) || 1;
+        if (endL > maxL) maxL = endL;
+      }
+      for (let si = 0; si < syms.length; si++) {
+        const d = decodeSymTuple(syms[si], isDag, isLeanDoc);
+        if (!d) continue;
+        const sy = trackY0 + ((d.l0 - 1) / Math.max(1, maxL)) * trackH;
+        const sh = Math.max(2.0, ((Math.max(1, d.l1 - d.l0 + 1)) / Math.max(1, maxL)) * trackH);
+        const isPrimary = d.priority >= 3;
+        ctx.fillStyle = (kindColors && kindColors[d.code]) || gCol;
+        ctx.globalAlpha = d.tint === TINT.ALERT ? 0.95 : isPrimary ? 0.78 : 0.42;
+        ctx.fillRect(codeX - 2, sy, isPrimary ? 2.6 : 1.5, Math.min(sh, Math.max(1, trackY1 - sy)));
       }
       ctx.globalAlpha = 1;
-
-      const scored = syms.map((s) => {
-        const [code, sl0, sl1, name] = s;
-        let pri = Math.max(1, sl1 - sl0 + 1) * 0.15;
-        if (isDag) {
-          pri += code === 4 ? 500 : code === 5 ? 240 : code === 3 ? 160 : code === 0 ? 110 : 40;
-        } else {
-          pri += code === 0 ? 160 : code === 4 ? 90 : code === 1 ? 70 : 45;
-        }
-        return { code, name, pri, rawY: trackY0 + ((sl0 - 1) / maxL) * trackH };
-      });
-      scored.sort((a, b) => b.pri - a.pri);
-
-      const maxLandmarks = Math.min(10, Math.max(4, Math.floor(trackH / 20)));
-      const picked = [];
-      for (const cand of scored) {
-        if (picked.length >= maxLandmarks) break;
-        if (!cand.name) continue;
-        if (!(isDag && cand.code === 4) && picked.some((p) => Math.abs(p.rawY - cand.rawY) < trackH / (maxLandmarks * 2.1))) {
-          continue;
-        }
-        picked.push(cand);
-      }
-      picked.sort((a, b) => a.rawY - b.rawY);
-
-      const minGap = 11.5;
-      const ly = picked.map((p) => Math.max(trackY0 + 5, Math.min(trackY1 - 5, p.rawY)));
-      for (let pass = 0; pass < 6; pass++) {
-        for (let i = 1; i < ly.length; i++) {
-          if (ly[i] - ly[i - 1] < minGap) {
-            const mid = (ly[i] + ly[i - 1]) / 2;
-            ly[i - 1] = mid - minGap / 2;
-            ly[i] = mid + minGap / 2;
-          }
-        }
-        for (let i = 0; i < ly.length; i++) {
-          ly[i] = Math.max(trackY0 + 5, Math.min(trackY1 - 5, ly[i]));
-        }
-      }
-
-      const annoBatch = createDrawBatch();
-      for (let i = 0; i < picked.length; i++) {
-        const p = picked[i];
-        const col = (kindColors && kindColors[p.code]) || gCol;
-        const yLab = ly[i];
-        if (dl.complete) {
-          ctx.fillStyle = T.isDark ? "rgba(27,30,39,0.86)" : "rgba(255,255,255,0.88)";
-          ctx.fillRect(annoX - 1, yLab - 4.8, annoW + 1, 9.6);
-        } else {
-          ctx.strokeStyle = hexAlpha(col, T.isDark ? 0.72 : 0.62);
-          ctx.lineWidth = 0.75;
-          ctx.beginPath();
-          ctx.moveTo(codeX + codeW + 0.5, p.rawY);
-          ctx.lineTo(annoX - 2, yLab);
-          ctx.lineTo(annoX, yLab);
-          ctx.stroke();
-        }
-        ctx.fillStyle = col;
-        ctx.beginPath();
-        ctx.arc(annoX + 1.5, yLab, 1.7, 0, Math.PI * 2);
-        ctx.fill();
-        annoBatch.push(
-          `${isDag && p.code === 4 ? (T.weightMonoBold || 580) : (T.weightMonoNormal || 400)} 6.2px ${T.fontMono}`,
-          isDag && p.code === 4 ? T.statusError : T.text,
-          1,
-          "middle",
-          "left",
-          sharedMetrics.clipMicro(p.name, annoW - 4, 6.2, "mono"),
-          annoX + 4.5,
-          yLab
-        );
-      }
-      annoBatch.flush(ctx);
+    }
+    if (drawProminentLandmarks) {
+      drawFitStripLandmarks(ctx, dl, T, codeX - 1, fullCodeW + 1, trackY0, trackY1, bgCol);
     }
 
     // Footer with symbol-kind composition bar
@@ -3075,12 +3745,12 @@
         if (!kc[k]) continue;
         const sw = (kc[k] / kSum) * kw;
         ctx.fillStyle = (kindColors && kindColors[k]) || gCol;
-        ctx.fillRect(kx, fy + 2.5, Math.max(1, sw), 3.2);
+        ctx.fillRect(kx, fy + 2, Math.max(1, sw), 2.8);
         kx += sw;
       }
     }
-    ctx.fillStyle = T.textMuted;
-    ctx.font = `${T.weightMonoBold} 6px ${T.fontMono}`;
+    ctx.fillStyle = secondaryInk;
+    ctx.font = `${T.weightMonoBold} 6.8px ${T.fontMono}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "bottom";
     ctx.fillText(opts.footerLeft || `${formatCompact(totalLines)}L`, px + 4, py + ph - 1.5);
@@ -3088,7 +3758,7 @@
     ctx.fillText(opts.footerRight || `${formatCompact(dl.meta.byteLen || 0)}B`, px + pw - 4, py + ph - 1.5);
     ctx.restore();
 
-    ctx.strokeStyle = hasAlert ? T.statusError : T.borderStrong;
+    ctx.strokeStyle = hasAlert ? alertInk : T.borderStrong;
     ctx.lineWidth = hasAlert ? 1.4 : 1;
     ctx.strokeRect(px + 0.5, py + 0.5, pw - 1, ph - 1);
 
@@ -3139,10 +3809,13 @@
     const telemetry = (registry && registry.telemetry) || null;
     const accentKey = o.accentColor || T.accent;
     const symsSig = computeSymsSig(o.syms);
+    const barSig = Array.isArray(o.bar) && o.bar.length > 0 ? o.bar.join(",") : "";
     const kcSig = Array.isArray(o.kindCounts) && o.kindCounts.length > 0 ? o.kindCounts.join(",") : "";
     const kColSig = Array.isArray(o.kindColors) && o.kindColors.length > 0 ? fnv1aHash(o.kindColors.join(",")) : "";
+    const renderMode = o.mode != null ? String(o.mode) : "";
     const visualOptsSig = fnv1aHash(
       [
+        renderMode,
         o.isMinimap ? "1" : "0",
         o.showLandmarks === false ? "0" : "1",
         o.hasAlert || o.isSorry ? "1" : "0",
@@ -3155,6 +3828,7 @@
         o.footerLeft != null ? String(o.footerLeft) : "",
         o.footerRight != null ? String(o.footerRight) : "",
         symsSig,
+        barSig,
         kcSig,
         kColSig,
       ].join("\0")
@@ -3194,10 +3868,15 @@
     targetCtx.clearRect(0, 0, cssW, cssH);
 
     const drawOpts = { ...o, cssW, cssH };
+    const useSymbolMap =
+      displayList.kind !== "doc" &&
+      (renderMode === "symbolMap" || (renderMode !== "fit" && !o.isMinimap && (cssW < 190 || cssH < 300)));
     const geom =
       displayList.kind === "doc"
         ? drawFitStripDocument(targetCtx, displayList, T, lod, drawOpts)
-        : drawFitStripCodeOrData(targetCtx, displayList, T, lod, drawOpts);
+        : useSymbolMap
+          ? drawFitStripSymbolMap(targetCtx, displayList, T, drawOpts)
+          : drawFitStripCodeOrData(targetCtx, displayList, T, lod, drawOpts);
 
     if (off) {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
