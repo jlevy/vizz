@@ -5,24 +5,28 @@
 
 ## Quick Demos
 
-Build and open an interactive 13-plate atlas of the `vizz` repository itself:
+Serve the live 22-view God-View Repository Orientation Dossier for `vizz` itself, or
+build it into a standalone offline HTML file:
 
 ```shell
+make serve
 make demo
-open dist/vizz-atlas.html
+open dist/vizz-dossier.html
 ```
 
-Visualize any local repository or folder (`.gitignore`-aware via `fdu >= 0.8.0`):
+Inspect any local repository or folder (`.gitignore`-aware via `fdu >= 0.8.0`):
 
 ```shell
-uv run --project python vizz atlas /path/to/any/repo --out dist/repo-atlas.html
+uv run --project python vizz serve /path/to/any/repo
+uv run --project python vizz build /path/to/any/repo --out dist/report.html
 ```
 
-Build the 6-plate Mathlib4 Code River and Multi-Granularity Lean 4 atlas from a local
-checkout (or pre-extracted JSON):
+Build or serve the 6-plate Mathlib4 Code River and Multi-Granularity Lean 4 atlas from
+a local checkout (or pre-extracted JSON):
 
 ```shell
 uv run --project python vizz mathlib /path/to/mathlib4 --out dist/mathlib4-atlas.html
+uv run --project python vizz serve /path/to/mathlib4 --mode mathlib
 ```
 
 <!-- This document follows common-doc-guidelines.md.

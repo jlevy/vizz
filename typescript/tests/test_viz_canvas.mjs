@@ -271,7 +271,7 @@ test("hexWithAlpha formats tiny alphas in fixed decimal without scientific notat
 });
 
 test("hoverColor preserves hue (< 3 deg drift) and shifts lightness in right direction across all major file-type colors", () => {
-  // Authoritative Metabrowser OKLCH file-type colors from metabrowser_palette.py & atlas_views_a.js
+  // Authoritative Metabrowser OKLCH file-type colors from metabrowser_palette.py
   const fileTypeColors = [
     { name: "rust", light: "#db7837", dark: "#fda774" },
     { name: "python", light: "#0285d5", dark: "#5caef3" },

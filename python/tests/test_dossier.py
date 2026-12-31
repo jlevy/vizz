@@ -166,7 +166,7 @@ def test_vizz_languages_git_history_and_packages(vizz_dossier: dict[str, Any]) -
     assert pkgs["docs"]["docLoc"] >= 1000
     ts_pkg = pkgs["typescript"]
     assert len(ts_pkg["exportedFiles"]) >= 32
-    assert len(ts_pkg["unexportedFiles"]) >= 18
+    assert len(ts_pkg["unexportedFiles"]) >= 13
     assert ts_pkg["wrapperFiles"] >= 24
     assert ts_pkg["supplyChain"]["coolOff"] == "14 days"
     assert ts_pkg["supplyChain"]["ignoreScripts"] is True
@@ -239,7 +239,7 @@ def test_vizz_edges_seams_docs_and_complexity_audit(vizz_dossier: dict[str, Any]
         if p["fromPath"] == "plugins/metabrowser-atlas/sidekick.py" and p["module"] == "vizz.serve"
     )
     assert "_HttpError" in serve_piercing["symbols"]
-    assert len(serve_piercing["symbols"]) >= 5
+    assert len(serve_piercing["symbols"]) >= 4
 
     tangle_paths = {t["path"] for t in audit["tangleHotspots"]}
     assert "python/src/vizz/atlas_data.py" in tangle_paths
@@ -248,7 +248,7 @@ def test_vizz_edges_seams_docs_and_complexity_audit(vizz_dossier: dict[str, Any]
     docs_by_path = {d["path"]: d for d in vizz_dossier["docsCatalog"]}
     assert docs_by_path["docs/design-principles.md"]["inLinks"] >= 5
     assert docs_by_path["docs/design-principles.md"]["hasGuidelinesFooter"] is True
-    assert docs_by_path["README.md"]["staleFindings"]
+    assert docs_by_path["README.md"]["staleFindings"] == []
     assert all("`" not in d["title"] for d in vizz_dossier["docsCatalog"])
 
     sev_rank = {"high": 0, "warn": 1, "info": 2}

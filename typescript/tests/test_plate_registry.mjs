@@ -9,6 +9,10 @@ import test from "node:test";
 
 const require = createRequire(import.meta.url);
 const PlateRegistry = require("../src/plate_registry.js");
+const VizCanvas = require("../src/viz_canvas.js");
+const VizDoc = require("../src/vizdoc.js");
+const CodeRiver = require("../src/code_river.js");
+const DossierPlates = require("../src/dossier_plates.js");
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SRC_DIR = path.resolve(__dirname, "..", "src");
@@ -850,11 +854,24 @@ test("createPlateRenderer validates inputs, handles plates without paintOverlay,
   });
 });
 
-test("DEFAULT_PLATE_DESCRIPTORS matches all 14 atlas_app.js and 6 mathlib4_app.js plate IDs and render resolves 5-arg vs 6-arg hoverState", () => {
-  const atlasSrc = fs.readFileSync(path.join(SRC_DIR, "atlas_app.js"), "utf8");
+test("PlateRegistry registers all 17 promoted Dossier plates and matches all 6 mathlib4_app.js plate IDs with 5-arg vs 6-arg hoverState", () => {
+  const dossierAppSrc = fs.readFileSync(path.join(SRC_DIR, "dossier_app.js"), "utf8");
   const mathlibSrc = fs.readFileSync(path.join(SRC_DIR, "mathlib4_app.js"), "utf8");
 
-  const extractIds = (src) => {
+  const extractAtlasViewPlateIds = (src) => {
+    const start = src.indexOf("const ATLAS_VIEWS = Object.freeze([");
+    assert.ok(start >= 0, "expected ATLAS_VIEWS declaration in dossier_app.js");
+    const end = src.indexOf("]);", start);
+    assert.ok(end > start, "expected ATLAS_VIEWS closing bracket");
+    const slice = src.slice(start, end);
+    const ids = [];
+    const re = /kind:\s*"(?:plate|dom\+plate)"[^}]*\bplateId:\s*"([a-z0-9_]+)"/g;
+    let m;
+    while ((m = re.exec(slice))) ids.push(m[1]);
+    return ids;
+  };
+
+  const extractMathlibIds = (src) => {
     const start = src.indexOf("const PLATES = [");
     assert.ok(start >= 0, "expected PLATES declaration");
     const end = src.indexOf("];", start);
@@ -867,17 +884,92 @@ test("DEFAULT_PLATE_DESCRIPTORS matches all 14 atlas_app.js and 6 mathlib4_app.j
     return ids;
   };
 
-  const atlasIds = extractIds(atlasSrc);
-  const mathlibIds = extractIds(mathlibSrc);
-  assert.equal(atlasIds.length, 14);
-  assert.equal(atlasIds[0], "code_river", "code_river must be Plate 01 at the top of atlas_app.js");
+  // All 17 promoted Dossier plates register cleanly onto PlateRegistry and match dossier_app.js
+  const dossierReg = PlateRegistry.createPlateRegistry();
+  const registeredDossier = DossierPlates.registerDossierPlates(dossierReg, { VizCanvas, VizDoc });
+  assert.equal(registeredDossier.length, 17, "expected all 17 promoted Dossier plates");
+  assert.equal(dossierReg.count(), 17);
+
+  const appPlateIds = extractAtlasViewPlateIds(dossierAppSrc);
+  assert.equal(appPlateIds.length, 17, "expected 17 plate views declared in dossier_app.js");
+  assert.deepEqual(
+    dossierReg.list().map((d) => d.id).sort(),
+    [...appPlateIds].sort(),
+    "registered Dossier plate IDs must match dossier_app.js ATLAS_VIEWS plateIds"
+  );
+  for (const desc of registeredDossier) {
+    assert.equal(typeof desc.computeLayout, "function", `${desc.id}: missing computeLayout`);
+    assert.equal(typeof desc.paintBase, "function", `${desc.id}: missing paintBase`);
+  }
+
+  // Verify a promoted Dossier plate caches layout & base bitmap across hover repaints via PlateRegistry
+  const archDesc = dossierReg.get("arch_blueprint");
+  assert.ok(archDesc, "arch_blueprint must be registered");
+  const makeRichSurface = (pw, ph) => {
+    const c = createRichMockCanvasCtx();
+    return { width: pw, height: ph, ctx: c, getContext: (k) => (k === "2d" ? c : null) };
+  };
+  const archRenderer = PlateRegistry.createPlateRenderer(archDesc, {
+    surfaceFactory: makeRichSurface,
+  });
+  const archCtx = createRichMockCanvasCtx();
+  const miniDossier = {
+    schema: "vizz.dossier/2",
+    packages: [
+      { id: "core", name: "core", dir: "src", ecosystem: "python", sourceFiles: 1, sourceLoc: 50, testFiles: 0, testLoc: 0, maturity: "alpha-verified" },
+    ],
+    seams: [],
+    files: [
+      { i: 0, path: "src/app.py", name: "app.py", packageId: "core", role: "authored-source", family: "python", loc: 50, inCode: 0, outCode: 0, tangleIndex: 0, colorLight: "#0285d5", colorDark: "#5caef3" },
+    ],
+    edges: { code: [], doc: [] },
+    annotations: [],
+  };
+  const archPal = {
+    isDark: false,
+    surface: "#ffffff",
+    surfaceRaised: "#f9fafb",
+    bg: "#fafafa",
+    border: "#e3e3e3",
+    borderStrong: "#d1d5db",
+    borderSubtle: "#e5e7eb",
+    text: "#121212",
+    textMeta: "#384252",
+    textMuted: "#6b7280",
+    accent: "#1474b8",
+    accentSoft: "#dcebfe",
+    fontSans: '"Public Sans", sans-serif',
+    fontMono: '"Google Sans Code", monospace',
+  };
+  const rArch1 = archRenderer.render(
+    archCtx,
+    miniDossier,
+    { layoutKey: "std" },
+    { w: 640, h: 360, dpr: 1 },
+    archPal,
+    null
+  );
+  const rArch2 = archRenderer.render(
+    archCtx,
+    miniDossier,
+    { layoutKey: "std" },
+    { w: 640, h: 360, dpr: 1 },
+    archPal,
+    { hoverPkgId: "core" }
+  );
+  assert.ok(rArch1 && rArch2);
+  assert.equal(rArch1.layoutHit, false);
+  assert.equal(rArch1.baseHit, false);
+  assert.equal(rArch2.layoutHit, true);
+  assert.equal(rArch2.baseHit, true);
+  assert.equal(archRenderer.getStats().baseHits, 1);
+  archRenderer.dispose();
+
+  // Verify all 6 Mathlib4 plate IDs remain aligned with DEFAULT_PLATE_DESCRIPTORS
+  const mathlibIds = extractMathlibIds(mathlibSrc);
   assert.equal(mathlibIds.length, 6);
 
   const reg = PlateRegistry.registerDefaultDescriptors();
-  assert.deepEqual(
-    reg.list({ surface: "atlas" }).map((d) => d.id).sort(),
-    [...atlasIds].sort()
-  );
   assert.deepEqual(
     reg.list({ surface: "mathlib4" }).map((d) => d.id).sort(),
     [...mathlibIds].sort()
@@ -1310,7 +1402,7 @@ test("list({ profile }) empty-array/empty-string filtering, single-arg registerD
   );
 });
 
-// ── 6. Atlas Plate 01 Living CodeRiver Contract Tests ──────────────────────
+// ── 6. CodeRiver + PlateRegistry Integration Contract Tests ────────────────
 
 function createRichMockCanvasCtx() {
   const ops = [];
@@ -1328,15 +1420,21 @@ function createRichMockCanvasCtx() {
     strokeStyle: "",
     lineWidth: 1,
     lineJoin: "miter",
+    lineCap: "butt",
     globalAlpha: 1,
     textAlign: "left",
     textBaseline: "alphabetic",
     save() {},
     restore() {},
+    setTransform() {},
+    clearRect() {},
+    drawImage() { ops.push("drawImage"); },
     beginPath() {},
     closePath() {},
     clip() {},
     setLineDash() {},
+    createLinearGradient() { return { addColorStop() {} }; },
+    createRadialGradient() { return { addColorStop() {} }; },
     rect(...a) { checkNums("rect", a); ops.push("rect"); },
     moveTo(...a) { checkNums("moveTo", a); ops.push("moveTo"); },
     lineTo(...a) { checkNums("lineTo", a); ops.push("lineTo"); },
@@ -1354,36 +1452,9 @@ function createRichMockCanvasCtx() {
   };
 }
 
-test("AtlasViews.code_river renders all 4 storytelling axes, layout modes, solo/scrub interactions, and degenerate 0-span repos", () => {
-  const codeRiverSrc = fs.readFileSync(path.join(SRC_DIR, "code_river.js"), "utf8");
-  const viewsDSrc = fs.readFileSync(path.join(SRC_DIR, "atlas_views_d.js"), "utf8");
-
-  const fakeWindow = {};
-  const sandbox = {
-    window: fakeWindow,
-    globalThis: fakeWindow,
-    Math,
-    Number,
-    String,
-    Array,
-    Object,
-    Set,
-    Map,
-    Date,
-    RegExp,
-    Float64Array,
-    Int32Array,
-    Uint8Array,
-    parseInt,
-    parseFloat,
-    isNaN,
-    isFinite,
-  };
-  vm.runInNewContext(codeRiverSrc, sandbox, { filename: "code_river.js" });
-  vm.runInNewContext(viewsDSrc, sandbox, { filename: "atlas_views_d.js" });
-
-  assert.equal(typeof fakeWindow.CodeRiver?.renderRiver, "function");
-  assert.equal(typeof fakeWindow.AtlasViews?.code_river, "function");
+test("CodeRiver integrates cleanly with PlateRegistry across all 4 layout modes, hit-testing, caching, and degenerate 0-span repos", () => {
+  assert.equal(typeof CodeRiver.computeRiverLayout, "function");
+  assert.equal(typeof CodeRiver.renderRiver, "function");
 
   const pal = {
     isDark: false,
@@ -1410,152 +1481,117 @@ test("AtlasViews.code_river renders all 4 storytelling axes, layout modes, solo/
     weightMonoBold: 580,
   };
 
-  const sampleDs = {
-    id: "sample_atlas",
-    isDag: false,
-    timeSpan: { minTs: 1735689600, maxTs: 1767139200 },
-    kindLabels: ["Type / Struct / Trait", "Impl / Mod", "Fn / Method", "Constant", "Test Fn"],
-    kindColors: ["#6b35b6", "#b92733", "#245d8f", "#a1550b", "#267842"],
-    kindColorsDark: ["#b99ff5", "#f1807d", "#81bbf2", "#f7ac77", "#85da9a"],
-    catColors: { code: "#3a8870", test: "#695eba", doc: "#0070b6", data: "#d58239", other: "#6d767e" },
-    catColorsDark: { code: "#5bb99c", test: "#9e96f8", doc: "#2c98eb", data: "#ee9b57", other: "#a4acb7" },
-    ftPalette: {
-      rust: { light: "#db7837", dark: "#fda774", label: "Rust" },
-      python: { light: "#0285d5", dark: "#5caef3", label: "Python" },
-      markdown: { light: "#0070b6", dark: "#2c98eb", label: "Markdown" },
-      json: { light: "#00999c", dark: "#00c6ca", label: "JSON" },
-      toml: { light: "#cc5121", dark: "#ed845f", label: "TOML" },
-    },
-    groups: {
-      "core/engine": { label: "fdu-core/engine", color: "#db7837", tier: 1, zone: "engine" },
-      "fdu-cli": { label: "fdu-cli", color: "#467ced", tier: 2, zone: "surfaces" },
-      "fdu-py": { label: "fdu-py", color: "#0285d5", tier: 2, zone: "surfaces" },
-      docs: { label: "docs/", color: "#0070b6", tier: 3, zone: "docs" },
-      tests: { label: "tests/", color: "#9055ce", tier: 3, zone: "verify" },
-    },
-    files: [
-      {
-        i: 0, n: "scan.rs", p: "crates/fdu-core/src/scan.rs", g: "core/engine", cat: "code",
-        ft: "rust", fam: "rust", loc: 920, sc: 24, kc: [4, 3, 14, 3, 0],
-        syms: [[0, 10, 40, "ScanPlan"], [2, 50, 120, "run_scan"]],
-        bt: 0.05, mt: 0.85, cm: 18, l: 0,
-      },
-      {
-        i: 1, n: "main.rs", p: "crates/fdu/src/main.rs", g: "fdu-cli", cat: "code",
-        ft: "rust", fam: "rust", loc: 410, sc: 12, kc: [2, 1, 8, 1, 0],
-        bt: 0.22, mt: 0.92, cm: 11, l: 2,
-      },
-      {
-        i: 2, n: "api.py", p: "crates/fdu-py/api.py", g: "fdu-py", cat: "code",
-        ft: "python", fam: "python", loc: 340, sc: 9, kc: [1, 0, 7, 1, 0],
-        bt: 0.35, mt: 0.78, cm: 7, l: 2,
-      },
-      {
-        i: 3, n: "test_scan.py", p: "tests/test_scan.py", g: "tests", cat: "test",
-        ft: "python", fam: "python", loc: 280, sc: 11, kc: [0, 0, 2, 0, 9],
-        bt: 0.48, mt: 0.96, cm: 9, l: 3,
-      },
-      {
-        i: 4, n: "architecture.md", p: "docs/architecture.md", g: "docs", cat: "doc",
-        ft: "markdown", fam: "markdown", loc: 510, sc: 0, kc: [0, 0, 0, 0, 0],
-        doc: [[0, 1, 1, "Architecture"], [1, 20, 20, "Engine"], [2, 60, 60, "Journal"], [3, 70, 150, "prose"]],
-        bt: 0.15, mt: 0.88, cm: 6, l: 4,
-      },
-      {
-        i: 5, n: "policy.json", p: "docs/policy.json", g: "docs", cat: "data",
-        ft: "json", fam: "json", loc: 190, sc: 0, kc: [0, 0, 0, 0, 0],
-        bt: 0.62, mt: 0.94, cm: 4, l: 4,
-      },
-      {
-        i: 6, n: "Cargo.toml", p: "Cargo.toml", g: "core/engine", cat: "data",
-        ft: "toml", fam: "toml", loc: 110, sc: 0, kc: [0, 0, 0, 0, 0],
-        bt: 0.0, mt: 0.99, cm: 22, l: 0,
-      },
-    ],
-    edges: [],
-  };
+  const labels = ["2025-01", "2025-03", "2025-05", "2025-07", "2025-09", "2025-11", "2026-01", "2026-03"];
+  const series = [
+    { id: "code", label: "Code", color: "#3a8870", dark: "#5bb99c", values: [220, 410, 650, 920, 1180, 1420, 1650, 1890] },
+    { id: "test", label: "Tests", color: "#695eba", dark: "#9e96f8", values: [60, 140, 260, 390, 520, 680, 810, 940] },
+    { id: "doc", label: "Docs", color: "#0070b6", dark: "#2c98eb", values: [80, 160, 240, 350, 430, 540, 620, 740] },
+    { id: "data", label: "Data", color: "#d58239", dark: "#ee9b57", values: [40, 80, 110, 150, 190, 240, 280, 330] },
+  ];
 
-  // Verify all 4 axes & 4 layout modes produce rich geometry and valid hitTest hits
-  for (const axis of ["categories", "subsystems", "languages", "entities"]) {
-    for (const mode of ["silhouette", "wiggle", "stacked", "normalized"]) {
-      const ctx = createRichMockCanvasCtx();
-      const state = {
-        riverAxis: axis,
-        riverMode: mode,
-        riverSoloId: null,
-        hoverBucket: null,
-        hoverSeries: null,
-        timeT: 0.85,
-        activeCats: { code: true, test: true, doc: true, data: true, other: true },
-      };
-      const ctrl = fakeWindow.AtlasViews.code_river(ctx, 960, 440, sampleDs, state, pal);
-      assert.equal(typeof ctrl.hitTest, "function", `${axis}/${mode}: missing hitTest`);
-      assert.equal(typeof ctrl.scrubToX, "function", `${axis}/${mode}: missing scrubToX`);
-      assert.ok(ctx.ops.length > 30, `${axis}/${mode}: expected draw operations`);
-      assert.ok(ctrl.layout.S >= 2, `${axis}/${mode}: expected >=2 series, got ${ctrl.layout.S}`);
-      assert.ok(ctrl.layout.N >= 14 && ctrl.layout.N <= 22, `${axis}/${mode}: expected 14..22 buckets`);
-
-      // Probe river body for valid stream hits with anchor, tip, structuredTip, and seriesId
-      let streamHit = null;
-      for (let gx = 160; gx <= 860 && !streamHit; gx += 70) {
-        for (let gy = 110; gy <= 330 && !streamHit; gy += 18) {
-          const h = ctrl.hitTest(gx, gy);
-          if (h && h.seriesId && h.structuredTip && h.tip) streamHit = h;
-        }
+  // Verify all 4 layout modes render rich geometry and valid hitTest hits with solo/scrub behavior
+  for (const mode of ["silhouette", "wiggle", "stacked", "normalized"]) {
+    const ctx = createRichMockCanvasCtx();
+    const res = CodeRiver.renderRiver(
+      ctx,
+      { x: 0, y: 0, w: 960, h: 440 },
+      {
+        series,
+        labels,
+        mode,
+        playheadIdx: 6,
+        soloId: null,
+        pal,
+        title: "CodeRiver",
+        unit: "LOC",
       }
-      assert.ok(streamHit, `${axis}/${mode}: expected valid hitTest hit on a river ribbon`);
-      assert.ok(streamHit.anchor.w > 0 && streamHit.anchor.h > 0);
-      assert.ok(streamHit.structuredTip.rows.length > 0);
+    );
+    assert.equal(typeof res.hitTest, "function", `${mode}: missing hitTest`);
+    assert.ok(ctx.ops.length > 30, `${mode}: expected draw operations`);
+    assert.equal(res.layout.S, 4, `${mode}: expected 4 series`);
+    assert.equal(res.layout.N, labels.length, `${mode}: expected ${labels.length} buckets`);
 
-      // Click stream -> solo; click same stream -> unsolo; click empty -> unsolo
-      assert.equal(ctrl.onClick(streamHit), true);
-      assert.equal(state.riverSoloId, streamHit.seriesId);
-      assert.equal(ctrl.onClick(streamHit), true);
-      assert.equal(state.riverSoloId, null);
-      ctrl.onClick(streamHit);
-      assert.equal(state.riverSoloId, streamHit.seriesId);
-      assert.equal(ctrl.onClick(null), true);
-      assert.equal(state.riverSoloId, null);
-
-      // scrubToX updates state.timeT across [0, 1]
-      const tLeft = ctrl.scrubToX(ctrl.scrubRect.x);
-      const tMid = ctrl.scrubToX(ctrl.scrubRect.x + ctrl.scrubRect.w * 0.5);
-      const tRight = ctrl.scrubToX(ctrl.scrubRect.x + ctrl.scrubRect.w);
-      assert.equal(tLeft, 0);
-      assert.ok(Math.abs(tMid - 0.5) < 1e-6);
-      assert.equal(tRight, 1);
-      assert.equal(state.timeT, 1);
+    let streamHit = null;
+    for (let gx = 160; gx <= 860 && !streamHit; gx += 70) {
+      for (let gy = 80; gy <= 360 && !streamHit; gy += 16) {
+        const h = res.hitTest(gx, gy);
+        if (h && h.seriesId && h.anchor) streamHit = h;
+      }
     }
+    assert.ok(streamHit, `${mode}: expected valid hitTest hit on a river ribbon`);
+    assert.ok(streamHit.anchor.w > 0 && streamHit.anchor.h > 0);
   }
 
-  // Degenerate 0-span repo (minTs === maxTs, all bt === 0) must still render non-empty river!
-  const zeroSpanDs = {
-    ...sampleDs,
-    timeSpan: { minTs: 1735689600, maxTs: 1735689600 },
-    files: sampleDs.files.map((f) => ({ ...f, bt: 0, mt: 0 })),
-  };
+  // Degenerate single-bucket / constant 0-span repo renders cleanly without NaN
   const zeroCtx = createRichMockCanvasCtx();
-  const zeroCtrl = fakeWindow.AtlasViews.code_river(
+  const zeroRes = CodeRiver.renderRiver(
     zeroCtx,
-    900,
-    420,
-    zeroSpanDs,
-    { riverAxis: "categories", riverMode: "silhouette", timeT: 1 },
-    pal
+    { x: 0, y: 0, w: 900, h: 420 },
+    {
+      series: series.map((s) => ({ ...s, values: [s.values[0], s.values[0]] })),
+      labels: ["2026-01", "2026-01"],
+      mode: "silhouette",
+      pal,
+      unit: "LOC",
+    }
   );
-  assert.ok(zeroCtrl.layout.S >= 3 && zeroCtrl.layout.N >= 14);
-  const zeroHit = zeroCtrl.hitTest(450, 220);
-  assert.ok(zeroHit && zeroHit.structuredTip && zeroHit.structuredTip.total > 0);
+  assert.equal(zeroRes.layout.S, 4);
+  assert.equal(zeroRes.layout.N, 2);
+  assert.ok(zeroCtx.ops.length > 10);
 
-  // Fallback path when global.CodeRiver is absent still renders and hit-tests cleanly
-  const fbWindow = {};
-  const fbSandbox = { ...sandbox, window: fbWindow, globalThis: fbWindow };
-  vm.runInNewContext(viewsDSrc, fbSandbox, { filename: "atlas_views_d.js" });
-  const fbCtx = createRichMockCanvasCtx();
-  const fbState = { riverAxis: "languages", riverMode: "stacked", timeT: 0.5 };
-  const fbCtrl = fbWindow.AtlasViews.code_river(fbCtx, 800, 400, sampleDs, fbState, pal);
-  assert.ok(fbCtx.ops.length > 10);
-  const fbHit = fbCtrl.hitTest(400, 240);
-  assert.ok(fbHit && fbHit.tip && fbHit.structuredTip);
-  assert.ok(Math.abs(fbCtrl.scrubToX(fbCtrl.scrubRect.x + fbCtrl.scrubRect.w * 0.25) - 0.25) < 1e-6);
+  // PlateRegistry 2-stage renderer wrapping CodeRiver memoizes layout and base bitmap across hovers
+  const riverReg = PlateRegistry.createPlateRegistry();
+  const riverPlate = riverReg.register({
+    id: "code_river_plate",
+    title: "CodeRiver Plate",
+    category: "temporal",
+    maturity: "core",
+    computeLayout: (data, state, dims) => ({
+      w: dims.w,
+      h: dims.h,
+      mode: state.mode || "silhouette",
+      series: data.series,
+      labels: data.labels,
+      river: CodeRiver.computeRiverLayout(data.series, state.mode || "silhouette"),
+    }),
+    paintBase: (baseCtx, layout, p) => {
+      CodeRiver.renderRiver(
+        baseCtx,
+        { x: 0, y: 0, w: layout.w, h: layout.h },
+        {
+          series: layout.series,
+          labels: layout.labels,
+          mode: layout.mode,
+          pal: p,
+          unit: "LOC",
+        }
+      );
+    },
+    paintOverlay: (oCtx, layout, hover, p) => {
+      if (hover && hover.hoverBucket != null) {
+        oCtx.strokeStyle = p.accent;
+        oCtx.strokeRect(40 + hover.hoverBucket * 20, 20, 2, layout.h - 40);
+      }
+    },
+  });
+
+  const makeRichSurface = (pw, ph) => {
+    const c = createRichMockCanvasCtx();
+    return { width: pw, height: ph, ctx: c, getContext: (k) => (k === "2d" ? c : null) };
+  };
+  const riverRenderer = PlateRegistry.createPlateRenderer(riverPlate, {
+    surfaceFactory: makeRichSurface,
+  });
+  const stageCtx = createRichMockCanvasCtx();
+  const dataObj = { id: "river_ds", series, labels };
+  const dims = { w: 800, h: 360, dpr: 2 };
+
+  const f1 = riverRenderer.render(stageCtx, dataObj, { layoutKey: "silhouette", mode: "silhouette" }, dims, pal, { hoverBucket: 1 });
+  const f2 = riverRenderer.render(stageCtx, dataObj, { layoutKey: "silhouette", mode: "silhouette" }, dims, pal, { hoverBucket: 4 });
+  assert.equal(f1.layoutHit, false);
+  assert.equal(f1.baseHit, false);
+  assert.equal(f2.layoutHit, true);
+  assert.equal(f2.baseHit, true);
+  assert.equal(riverRenderer.getStats().baseHits, 1);
+  riverRenderer.dispose();
 });

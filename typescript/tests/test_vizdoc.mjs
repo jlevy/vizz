@@ -505,130 +505,88 @@ test("TileCache and renderFitStrip handle SurfaceBudget.put() rejection cleanly 
 });
 
 test("CardAtlas isolates identical file indices across distinct ds.id datasets and prunes stale mips", () => {
-  const savedGlobal = { VizDoc: globalThis.VizDoc, AtlasViews: globalThis.AtlasViews };
-  try {
-    globalThis.VizDoc = VizDoc;
-    delete globalThis.AtlasViews;
-    const viewsA = require(path.join(webDir, "atlas_views_a.js"));
-    const viewsC = require(path.join(webDir, "atlas_views_c.js"));
-    void viewsA;
-    void viewsC;
+  const reg = VizDoc.createRegistry({
+    atlasOpts: { pageSize: 256, frameBudgetMs: 100, surfaceFactory: createMockSurface },
+  });
+  const dst = createMockSurface(400, 400);
+  const dstCtx = dst.getContext("2d");
 
-    const A = globalThis.AtlasViews;
-    // Patch a fresh mock-backed registry onto A._vizRegistry via _drawVizDocCard's shared registry
-    const makeDs = (id, fname) => ({
-      id,
-      isDag: id === "lean_full",
-      groups: { g0: { label: "G0", color: "#2563eb", tier: 0 } },
-      zones: { z0: { label: "Z0", color: "#2563eb", rank: 0 } },
-      ftPalette: { rust: { label: "Rust", light: "#c25d27", dark: "#f39d69" }, lean: { label: "Lean", light: "#467ced", dark: "#7da8ff" } },
-      kindLabels: ["Type", "Fn"],
-      kindColors: ["#2563eb", "#0d9488"],
-      files: [{ i: 0, n: fname, p: `src/${fname}`, g: "g0", z: "z0", cat: "code", ft: id === "lean_full" ? "lean" : "rust", fam: id === "lean_full" ? "lean" : "rust", loc: 120, sc: 4, in: 1, out: 1, wsi: 0, wsl: 0, l: 0, sh: "leaf", kc: [2, 2], bar: [] }],
-      edges: [],
-    });
+  // Verify VizDoc registry isolates DisplayLists for identical file indices across distinct datasets
+  const keyA = "repo_a:0:src/scan.rs";
+  const keyB = "repo_b:0:src/Prelude.lean";
+  assert.notEqual(keyA, keyB);
 
-    const dsA = makeDs("fdu_full", "scan.rs");
-    const dsB = makeDs("lean_full", "Prelude.lean");
-    const dst = createMockSurface(400, 400);
-    const dstCtx = dst.getContext("2d");
+  const dlA = reg.getDisplayList(
+    { id: keyA, name: "scan.rs", path: "src/scan.rs", kind: "code", ft: "rust" },
+    "pub fn scan() -> usize { 1 }\n"
+  );
+  const dlB = reg.getDisplayList(
+    { id: keyB, name: "Prelude.lean", path: "src/Prelude.lean", kind: "code", ft: "lean" },
+    "theorem id_refl (x : Nat) : x = x := rfl\n"
+  );
+  assert.ok(dlA && dlB);
+  assert.notEqual(dlA, dlB);
+  assert.equal(reg.telemetry.displayListMisses, 2, "distinct ds.id with same f.i must compile distinct DisplayLists");
+  assert.equal(reg.telemetry.displayListHits, 0);
 
-    // Verify drawLongThumbnail produces distinct DisplayLists for identical f.i across ds.id
-    const reg = A._vizRegistry;
-    reg.clear();
-    const fitA = A.drawLongThumbnail(createMockSurface(148, 220), dsA.files[0], dsA, { isDark: false }, { width: 148, height: 220, surfaceFactory: createMockSurface });
-    const fitB = A.drawLongThumbnail(createMockSurface(148, 220), dsB.files[0], dsB, { isDark: false }, { width: 148, height: 220, surfaceFactory: createMockSurface });
-    assert.ok(fitA && fitB);
-    assert.equal(reg.telemetry.displayListMisses, 2, "distinct ds.id with same f.i must compile distinct DisplayLists");
-    assert.equal(reg.telemetry.displayListHits, 0);
+  // Verify CardAtlas docKey isolation
+  const atlas = reg.getAtlas();
+  atlas.beginFrame(1.0);
+  atlas.drawCard(dstCtx, 0, 0, 60, 80, keyA, 1.0, `${keyA}|60x80|m1`, 2, (c) => c.fillRect(0, 0, 60, 80));
+  atlas.drawCard(dstCtx, 70, 0, 60, 80, keyB, 1.0, `${keyB}|60x80|m1`, 2, (c) => c.fillRect(0, 0, 60, 80));
+  assert.equal(reg.telemetry.atlasMisses, 2, "distinct datasets with same file index must not collide in CardAtlas");
+  assert.equal(reg.telemetry.atlasHits, 0);
 
-    // Verify CardAtlas docKey isolation and stale mip pruning
-    const regIso = VizDoc.createRegistry({
-      atlasOpts: { pageSize: 256, frameBudgetMs: 100, surfaceFactory: createMockSurface },
-    });
-    const atlas = regIso.getAtlas();
-    const keyA = `${dsA.id}:${dsA.files[0].i}:${dsA.files[0].p}`;
-    const keyB = `${dsB.id}:${dsB.files[0].i}:${dsB.files[0].p}`;
-    assert.notEqual(keyA, keyB);
-
-    atlas.beginFrame(1.0);
-    atlas.drawCard(dstCtx, 0, 0, 60, 80, keyA, 1.0, `${keyA}|60x80|m1`, 2, (c) => c.fillRect(0, 0, 60, 80));
-    atlas.drawCard(dstCtx, 70, 0, 60, 80, keyB, 1.0, `${keyB}|60x80|m1`, 2, (c) => c.fillRect(0, 0, 60, 80));
-    assert.equal(regIso.telemetry.atlasMisses, 2, "distinct datasets with same file index must not collide in CardAtlas");
-    assert.equal(regIso.telemetry.atlasHits, 0);
-
-    // Verify stale mip jobs are pruned per ownerId on beginFrame(nextMipStep, ownerId) (A8 + B1)
-    const tightReg = VizDoc.createRegistry({
-      atlasOpts: { pageSize: 256, frameBudgetMs: 0, surfaceFactory: createMockSurface },
-    });
-    const tightAtlas = tightReg.getAtlas();
-    tightAtlas.beginFrame(1.0, "plateA");
-    for (let i = 0; i < 8; i++) {
-      tightAtlas.drawCard(dstCtx, 0, 0, 60, 80, `a:${i}`, 1.0, `a:${i}|m1`, 2, (c) => c.fillRect(0, 0, 60, 80));
-    }
-    const pendingAfterA = tightAtlas.stats().pending;
-    assert.ok(pendingAfterA > 0);
-    // Another plate zooming to 2.25 must not discard plateA's pending queue
-    tightAtlas.beginFrame(2.25, "plateB");
-    assert.equal(tightAtlas.stats().pending, pendingAfterA, "other plate beginFrame must preserve plateA pending jobs");
-    for (let i = 0; i < 6; i++) {
-      tightAtlas.drawCard(dstCtx, 0, 0, 60, 80, `b:${i}`, 2.25, `b:${i}|m2`, 2, (c) => c.fillRect(0, 0, 60, 80));
-    }
-    const pendingWithBoth = tightAtlas.stats().pending;
-    assert.ok(pendingWithBoth > pendingAfterA, "plateB should enqueue its own pending jobs");
-    const pendingBOnly = pendingWithBoth - pendingAfterA;
-    // plateA zooming to 2.25 prunes only plateA's stale mip 1.0 jobs, keeping plateB's intact
-    tightAtlas.beginFrame(2.25, "plateA");
-    assert.equal(tightAtlas.stats().pending, pendingBOnly, "stale mipStep pending jobs for plateA should be pruned without touching plateB");
-  } finally {
-    if (savedGlobal.VizDoc === undefined) delete globalThis.VizDoc;
-    else globalThis.VizDoc = savedGlobal.VizDoc;
-    if (savedGlobal.AtlasViews === undefined) delete globalThis.AtlasViews;
-    else globalThis.AtlasViews = savedGlobal.AtlasViews;
+  // Verify stale mip jobs are pruned per ownerId on beginFrame(nextMipStep, ownerId) (A8 + B1)
+  const tightReg = VizDoc.createRegistry({
+    atlasOpts: { pageSize: 256, frameBudgetMs: 0, surfaceFactory: createMockSurface },
+  });
+  const tightAtlas = tightReg.getAtlas();
+  tightAtlas.beginFrame(1.0, "plateA");
+  for (let i = 0; i < 8; i++) {
+    tightAtlas.drawCard(dstCtx, 0, 0, 60, 80, `a:${i}`, 1.0, `a:${i}|m1`, 2, (c) => c.fillRect(0, 0, 60, 80));
   }
+  const pendingAfterA = tightAtlas.stats().pending;
+  assert.ok(pendingAfterA > 0);
+  // Another plate zooming to 2.25 must not discard plateA's pending queue
+  tightAtlas.beginFrame(2.25, "plateB");
+  assert.equal(tightAtlas.stats().pending, pendingAfterA, "other plate beginFrame must preserve plateA pending jobs");
+  for (let i = 0; i < 6; i++) {
+    tightAtlas.drawCard(dstCtx, 0, 0, 60, 80, `b:${i}`, 2.25, `b:${i}|m2`, 2, (c) => c.fillRect(0, 0, 60, 80));
+  }
+  const pendingWithBoth = tightAtlas.stats().pending;
+  assert.ok(pendingWithBoth > pendingAfterA, "plateB should enqueue its own pending jobs");
+  const pendingBOnly = pendingWithBoth - pendingAfterA;
+  // plateA zooming to 2.25 prunes only plateA's stale mip 1.0 jobs, keeping plateB's intact
+  tightAtlas.beginFrame(2.25, "plateA");
+  assert.equal(tightAtlas.stats().pending, pendingBOnly, "stale mipStep pending jobs for plateA should be pruned without touching plateB");
 });
 
 test("Tooltip builders escape HTML metacharacters in repository filenames and labels", () => {
-  const savedGlobal = { VizDoc: globalThis.VizDoc, AtlasViews: globalThis.AtlasViews };
-  try {
-    globalThis.VizDoc = VizDoc;
-    delete globalThis.AtlasViews;
-    // Clear module cache so views bind fresh onto AtlasViews
-    for (const fn of ["atlas_views_a.js", "atlas_views_c.js", "atlas_views_d.js"]) {
-      delete require.cache[require.resolve(path.join(webDir, fn))];
-    }
-    require(path.join(webDir, "atlas_views_a.js"));
-    require(path.join(webDir, "atlas_views_c.js"));
-    require(path.join(webDir, "atlas_views_d.js"));
+  const VizCanvas = require(path.join(webDir, "viz_canvas.js"));
+  assert.equal(typeof VizCanvas.escHtml, "function");
+  const payload = '<img src=x onerror=alert(1)>.rs';
+  const escaped = VizCanvas.escHtml(payload);
+  assert.ok(!escaped.includes("<img"), `expected escaped tag, got ${escaped}`);
+  assert.ok(escaped.includes("&lt;img"));
 
-    const A = globalThis.AtlasViews;
-    assert.equal(typeof A._util.escHtml, "function");
-    const payload = '<img src=x onerror=alert(1)>.rs';
-    const escaped = A._util.escHtml(payload);
-    assert.ok(!escaped.includes("<img"), `expected escaped tag, got ${escaped}`);
-    assert.ok(escaped.includes("&lt;img"));
-
-    const ds = {
-      id: "xss_test",
-      isDag: false,
-      groups: { g0: { label: '<b>Grp</b>', color: "#2563eb", tier: 0, desc: "<script>x</script>" } },
-      zones: { z0: { label: '<i>Zone</i>', color: "#2563eb", rank: 0, desc: "<svg onload=1>" } },
-      ftPalette: { rust: { label: '<img src=1>', light: "#c25d27", dark: "#f39d69" } },
-      kindLabels: ['<b>Fn</b>'],
-      kindColors: ["#2563eb"],
-      files: [{ i: 0, n: payload, p: `src/${payload}`, g: "g0", z: "z0", cat: "code", ft: "rust", fam: "rust", loc: 50, sc: 2, in: 1, out: 0, wsi: 0, wsl: 0, l: 0, sh: "<bad>", kc: [2], bar: [] }],
-      edges: [],
-    };
-    const tip = A._util.fileTip(ds.files[0], ds);
-    assert.ok(!tip.html.includes("<img src=1>"), `unescaped famLabel in fileTip: ${tip.html}`);
-    assert.ok(!tip.html.includes("<bad>"), `unescaped f.sh in fileTip: ${tip.html}`);
-    assert.ok(!tip.html.includes("<b>Fn</b>"), `unescaped kindLabel in fileTip: ${tip.html}`);
-  } finally {
-    if (savedGlobal.VizDoc === undefined) delete globalThis.VizDoc;
-    else globalThis.VizDoc = savedGlobal.VizDoc;
-    if (savedGlobal.AtlasViews === undefined) delete globalThis.AtlasViews;
-    else globalThis.AtlasViews = savedGlobal.AtlasViews;
-  }
+  const tip = VizCanvas.renderTooltipSpec({
+    title: payload,
+    path: `src/${payload}`,
+    subtitle: "<script>x</script>",
+    badges: [
+      { label: '<img src=1>', color: "#c25d27; background: url(https://evil.example)" },
+      { label: "<bad>", tone: "warn" },
+    ],
+    kpis: [{ label: "<b>Fn</b>", value: 2 }],
+  });
+  assert.ok(!tip.titleHtml.includes("<img"), `unescaped titleHtml: ${tip.titleHtml}`);
+  assert.ok(!tip.pathHtml.includes("<img"), `unescaped pathHtml: ${tip.pathHtml}`);
+  assert.ok(!tip.html.includes("<img src=1>"), `unescaped badge label in tooltip: ${tip.html}`);
+  assert.ok(!tip.html.includes("<bad>"), `unescaped badge text in tooltip: ${tip.html}`);
+  assert.ok(!tip.html.includes("<b>Fn</b>"), `unescaped KPI label in tooltip: ${tip.html}`);
+  assert.ok(!tip.html.includes("<script>"), `unescaped subtitle in tooltip: ${tip.html}`);
+  assert.ok(!tip.html.includes("background: url"), `CSS injection leaked into tooltip: ${tip.html}`);
 });
 
 test("Lean 4 DisplayList parses multi-line docstrings, multi-line strings, inline comments, primed sorry', attributes, and subtype //", () => {
@@ -2195,103 +2153,38 @@ test("Non-Lean files never trigger Lean sorry scanning or render '★ SORRY' ale
   assert.ok(texts.includes("★ SORRY"), `Lean sorry alert badge must render '★ SORRY', got: ${texts.join(", ")}`);
 });
 
-test("AtlasViews safety helpers: safeCssColor, 100k maxNum without stack overflow, hexA, empty ds.files, pal.isDark fileTip, and guarded buildAdjacency", () => {
-  const savedAV = globalThis.AtlasViews;
-  const savedDoc = globalThis.document;
-  try {
-    delete globalThis.AtlasViews;
-    delete require.cache[require.resolve("../src/atlas_views_a.js")];
-    require("../src/atlas_views_a.js");
-    const A = globalThis.AtlasViews;
-    const U = A._util;
+test("VizCanvas safety helpers: safeCssColor, hexWithAlpha, escHtml, and renderTooltipSpec CSS-injection guards", () => {
+  const VizCanvas = require(path.join(webDir, "viz_canvas.js"));
 
-    // 1. safeCssColor allows valid colors and blocks CSS injection
-    assert.equal(U.safeCssColor("#2563eb"), "#2563eb");
-    assert.equal(U.safeCssColor("rgb(10, 20, 30)"), "rgb(10, 20, 30)");
-    assert.equal(U.safeCssColor("rgba(10, 20, 30, 0.5)"), "rgba(10, 20, 30, 0.5)");
-    assert.equal(U.safeCssColor("oklch(0.62 0.14 240)"), "oklch(0.62 0.14 240)");
-    assert.equal(U.safeCssColor("var(--accent)"), "var(--accent)");
-    assert.equal(
-      U.safeCssColor("#2563eb; background: url(https://evil.example)", "currentColor"),
-      "currentColor"
-    );
+  // 1. safeCssColor allows valid colors and blocks CSS injection
+  assert.equal(VizCanvas.safeCssColor("#2563eb"), "#2563eb");
+  assert.equal(VizCanvas.safeCssColor("rgb(10, 20, 30)"), "rgb(10, 20, 30)");
+  assert.equal(VizCanvas.safeCssColor("rgba(10, 20, 30, 0.5)"), "rgba(10, 20, 30, 0.5)");
+  assert.equal(VizCanvas.safeCssColor("oklch(0.62 0.14 240)"), "oklch(0.62 0.14 240)");
+  assert.equal(VizCanvas.safeCssColor("var(--accent)"), "var(--accent)");
+  assert.equal(
+    VizCanvas.safeCssColor("#2563eb; background: url(https://evil.example)", "currentColor"),
+    "currentColor"
+  );
 
-    // 2. maxNum handles 100,000 items cleanly without RangeError: Maximum call stack size exceeded
-    const big = new Array(100000);
-    for (let i = 0; i < big.length; i++) big[i] = { v: i === 77777 ? 987654 : i % 1000 };
-    assert.equal(U.maxNum(big, (x) => x.v, 1), 987654);
+  // 2. hexWithAlpha handles 3/4/6/8-digit hex and invalid inputs safely
+  assert.equal(VizCanvas.hexWithAlpha("#0f0", 0.5), "rgba(0,255,0,0.5)");
+  assert.equal(VizCanvas.hexWithAlpha("#2563eb", 0.5), "rgba(37,99,235,0.5)");
+  assert.equal(VizCanvas.hexWithAlpha("#2563eb80", 1).startsWith("rgba(37,99,235,0.5"), true);
+  assert.equal(VizCanvas.hexWithAlpha("not-a-color", 0.4), "rgba(100,116,139,0.4)");
 
-    // 3. hexA handles 3/4/6/8-digit hex, rgb(...), and invalid inputs safely
-    assert.equal(U.hexA("#0f0", 0.5), "rgba(0,255,0,0.5)");
-    assert.equal(U.hexA("#2563eb", 0.5), "rgba(37,99,235,0.5)");
-    assert.equal(U.hexA("#2563eb80", 1).startsWith("rgba(37,99,235,0.5"), true);
-    assert.equal(U.hexA("rgb(12, 34, 56)", 0.5), "rgba(12,34,56,0.5)");
-    assert.equal(U.hexA("not-a-color", 0.4), "rgba(100,116,139,0.4)");
-
-    // 4. buildAdjacency guards missing/empty edges and out-of-range file indices
-    const badAdj = U.buildAdjacency({
-      files: [{ i: 0 }],
-      edges: [null, { f: 0, t: 99 }, { f: -1, t: 0 }, { f: 0, t: 0, w: 1 }],
-    });
-    assert.equal(badAdj.outE[0].length, 1);
-    assert.equal(badAdj.inE[0].length, 1);
-    assert.deepEqual(U.buildAdjacency({ files: [] }), { inE: [], outE: [] });
-
-    // 5. fileTip honors pal.isDark (not document.documentElement) and blocks CSS color injection
-    globalThis.document = {
-      documentElement: { getAttribute: () => "light" },
-    };
-    const ds = {
-      isDag: false,
-      groups: { core: { label: "Core", color: "#2563eb" } },
-      ftPalette: {
-        py: {
-          label: "Python",
-          light: "#111111",
-          dark: "#eeeeee; background: url(https://evil.example)",
-        },
-      },
-      kindLabels: ["Fn"],
-      kindColors: ["#123456; background: url(https://evil.example)"],
-      kindColorsDark: ["#abcdef"],
-      files: [
-        {
-          i: 0, n: "app.py", p: "src/app.py", g: "core", cat: "code", fam: "py", ft: "python",
-          loc: 50, sc: 2, in: 1, out: 1, wsi: 0, wsl: 0, l: 0, sh: "nucleus", kc: [2],
-        },
-      ],
-      edges: [],
-    };
-    const darkTip = U.fileTip(ds.files[0], ds, { isDark: true });
-    assert.ok(!darkTip.html.includes("background: url"), `CSS injection leaked into fileTip: ${darkTip.html}`);
-    assert.ok(darkTip.html.includes("color:#abcdef"), "fileTip must use pal.isDark=true kindColorsDark over document");
-    const lightTip = U.fileTip(ds.files[0], ds, { isDark: false });
-    assert.ok(!lightTip.html.includes("background: url"), `CSS injection leaked into light fileTip: ${lightTip.html}`);
-    assert.ok(lightTip.html.includes("color:#111111"));
-
-    // 6. All 4 renderers in atlas_views_a.js handle empty ds.files without throwing
-    const noopCtx = {
-      font: "", fillStyle: "", strokeStyle: "", lineWidth: 1, globalAlpha: 1,
-      textAlign: "left", textBaseline: "alphabetic",
-      save() {}, restore() {}, beginPath() {}, closePath() {}, rect() {}, clip() {},
-      moveTo() {}, lineTo() {}, quadraticCurveTo() {}, bezierCurveTo() {}, arc() {}, arcTo() {},
-      fill() {}, stroke() {}, fillRect() {}, strokeRect() {}, fillText() {}, setLineDash() {},
-      createRadialGradient() { return { addColorStop() {} }; },
-      createLinearGradient() { return { addColorStop() {} }; },
-      measureText(s) { return { width: String(s || "").length * 6 }; },
-    };
-    const emptyDs = { files: [], edges: [], groups: {}, kindLabels: [], kindColors: [], stats: {} };
-    const pal = { isDark: false, surface: "#fff", text: "#111", textMuted: "#666", fontSans: "sans-serif", fontMono: "monospace" };
-    for (const viewName of ["genome", "bowtie", "tectonics", "pcb"]) {
-      const res = A[viewName](noopCtx, 600, 320, emptyDs, {}, pal);
-      assert.equal(res.hitTest(50, 50), null, `${viewName} must return clean null hitTest on empty ds.files`);
-    }
-  } finally {
-    if (savedAV === undefined) delete globalThis.AtlasViews;
-    else globalThis.AtlasViews = savedAV;
-    if (savedDoc === undefined) delete globalThis.document;
-    else globalThis.document = savedDoc;
-  }
+  // 3. renderTooltipSpec blocks CSS color injection and escapes text cleanly
+  const tip = VizCanvas.renderTooltipSpec({
+    title: "app.py",
+    path: "src/app.py",
+    badges: [
+      { label: "Python", color: "#eeeeee; background: url(https://evil.example)" },
+      { label: "Fn", color: "#abcdef" },
+    ],
+    kpis: [{ label: "LOC", value: 50 }],
+  });
+  assert.ok(!tip.html.includes("background: url"), `CSS injection leaked into tooltip: ${tip.html}`);
+  assert.ok(tip.html.includes("color:#abcdef"));
 });
 
 test("vz-d92v Code Symbol Map: font-size floor, WCAG AA >= 4.5:1 contrast, rawText=null parity, zero overlap, bounds & CODE_KIND_MAP", () => {

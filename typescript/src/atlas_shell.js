@@ -1,6 +1,6 @@
 // AtlasShell — Shared Zero-Dependency Application Shell Runtime
-// Unifies the four reusable shell engines shared across Deep Code & Lean Viz Atlas
-// (atlas_app.js), Mathlib4 Atlas (mathlib4_app.js), and live `vizz serve` hosts:
+// Unifies the four reusable shell engines shared across the Repository Orientation Dossier
+// (dossier_app.js), Mathlib4 Atlas (mathlib4_app.js), and live `vizz serve` hosts:
 //   1. createThemeController    — OKLCH light/dark theme toggle, safe localStorage
 //                                 persistence, live CSS token palette reads, subscriptions
 //   2. createContentLoader      — Single-flight offline gzip archive decompression +

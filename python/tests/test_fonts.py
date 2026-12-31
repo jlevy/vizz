@@ -16,7 +16,7 @@ from typing import Any, cast
 
 import pytest
 
-from vizz import build_atlas, cli, fonts
+from vizz import cli, fonts, html_assets
 from vizz.fonts import cache as fonts_cache
 
 FAKE_WOFF2_A = b"wOF2\x00\x01\x00\x00fake-public-sans-normal"
@@ -458,12 +458,12 @@ def test_resolve_embedded_font_css_defaults_to_public_and_supports_system_and_le
     monkeypatch.setenv("METABROWSER_CACHE_DIR", str(tmp_path / "no-mb"))
 
     # Default uncached `public` falls back cleanly with zero network and system metrics.
-    css_uncached, note_uncached = build_atlas.resolve_embedded_font_css(font_cache=empty_cache)
+    css_uncached, note_uncached = html_assets.resolve_embedded_font_css(font_cache=empty_cache)
     assert "public" in note_uncached
     assert "--font-sans-ex-height: 0.526;" in css_uncached
 
     # Explicit `system` produces zero @font-face and system stacks.
-    css_sys, note_sys = build_atlas.resolve_embedded_font_css(
+    css_sys, note_sys = html_assets.resolve_embedded_font_css(
         fontset="system", font_cache=empty_cache
     )
     assert "system" in note_sys
@@ -506,7 +506,7 @@ def test_resolve_embedded_font_css_defaults_to_public_and_supports_system_and_le
     (empty_cache / "manifests" / "public.json").write_text(
         json.dumps(manifest.to_dict()), encoding="utf-8"
     )
-    css_cached, note_cached = build_atlas.resolve_embedded_font_css(font_cache=empty_cache)
+    css_cached, note_cached = html_assets.resolve_embedded_font_css(font_cache=empty_cache)
     assert "2 embedded faces" in note_cached
     assert '"Arimo (vizz embedded, sans override)"' in css_cached
     assert '"Public Sans (vizz embedded)"' in css_cached

@@ -1,14 +1,13 @@
 # vizz
 
 Multi-scale Retina document rendering (**VizDoc**) and high-density Canvas2D
-visualization atlases for whole software repositories and Lean 4 formalization trees,
-powered by [`fdu`](https://github.com/jlevy/fdu) (`>= 0.8.0`).
+visualization workbenches for whole software repositories and Lean 4 formalization
+trees, powered by [`fdu`](https://github.com/jlevy/fdu) (`>= 0.8.0`).
 
-`vizz` operates standalone on any local folder or Git repository and produces
-zero-runtime-dependency offline HTML atlases alongside reusable browser/Node libraries
-(`vizdoc.js`, `code_river.js`, `tooltip_dock.js`, `canvas_motion.js`), a runnable
-`metabrowser` JavaScript plugin example, and a sandbox for new visual explorations and
-demos.
+`vizz` inspects any local folder or Git repository—either live over loopback HTTP with
+on-demand file loading (`vizz serve`) or as a zero-dependency standalone offline HTML
+dossier (`vizz build`)—alongside reusable browser/Node libraries (`@vizz/web-kit`),
+first-class `metabrowser` plugins, and a six-plate Lean 4 Mathlib4 atlas.
 
 ## Quick Start
 
@@ -16,19 +15,28 @@ Requires Python 3.12+ (`uv 0.13.10+`) and Node.js 24+ (for JS contract tests).
 
 ```shell
 make install
-make demo                                                 # build dist/vizz-atlas.html
-uv run --project python vizz atlas /path/to/any/repo --out dist/atlas.html
+vizz serve .                                              # live God-View Dossier in your browser
+vizz build . --out report.html                            # standalone offline HTML dossier
 ```
 
-To build the six-plate `mathlib4` Code River and multi-granularity Lean 4 atlas against
-any local `mathlib4` clone:
+From a repository checkout with `uv` or `make`:
+
+```shell
+make serve                                                # serve this repo's live God-View Dossier
+make demo                                                 # build dist/vizz-dossier.html
+uv run --project python vizz build /path/to/repo --out dist/report.html
+```
+
+To build or serve the six-plate `mathlib4` Code River and multi-granularity Lean 4 atlas
+against a local `mathlib4` clone:
 
 ```shell
 uv run --project python vizz mathlib /path/to/mathlib4 --out dist/mathlib4-atlas.html
+uv run --project python vizz serve /path/to/mathlib4 --mode mathlib
 ```
 
 Run the full verify-only local quality gate (matching CI: `uv lock --check`, Ruff format
-and lint, strict BasedPyright, Node contract suites, and pytest):
+and lint, strict BasedPyright, `tsc --noEmit`, Node contract suites, and pytest):
 
 ```shell
 make check
@@ -41,12 +49,12 @@ layout and roadmap.
 
 | Path | Role |
 | --- | --- |
-| `python/` | PyPI package, Python library, and `vizz` CLI (`vizz atlas`, `vizz mathlib`, planned `vizz serve`), depending on `fdu >= 0.8.0` |
-| `typescript/` | Standalone browser/Node libraries (`vizdoc`, `code_river`, `tooltip_dock`, `canvas_motion`), OKLCH `atlas.css`, 19 plates, and Node contract tests |
-| `plugins/` | First-class host plugins (`plugins/metabrowser-vizdoc/`, planned `plugins/metabrowser-atlas/`) |
-| `explorations/` | Low-friction sandbox for rough visual prototypes and new paradigms |
-| `demos/` | Showcase recipes and demo entry points (`make demo`) |
-| `docs/` | Design principles, VizDoc architecture spec, repo architecture, and plans |
+| `python/` | PyPI package, Python library, and `vizz` CLI (`serve`, `build`, `extract`, `mathlib`, `fonts`), depending on `fdu >= 0.8.0` |
+| `typescript/` | Standalone browser/Node libraries (`@vizz/web-kit`), OKLCH `atlas.css` and `dossier.css`, 17 Dossier plates, 6 Mathlib4 plates, and Node contract tests |
+| `plugins/` | First-class host plugins (`plugins/metabrowser-atlas/` and `plugins/metabrowser-vizdoc/`) |
+| `explorations/` | Low-friction sandbox for visual prototypes and example dossier overlays |
+| `demos/` | Showcase recipes and demo entry points (`make demo`, `make serve`) |
+| `docs/` | Design system, visual principles, VizDoc architecture spec, repo architecture, and plans |
 
 ## Design Principles and Specifications
 

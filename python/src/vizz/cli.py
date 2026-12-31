@@ -14,7 +14,6 @@ import fdu
 from vizz import (
     __version__,
     atomic_write,
-    build_atlas,
     build_mathlib4_atlas,
     extract_fdu_graph,
     fonts,
@@ -97,67 +96,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Query optional GitHub metadata and open PR readiness via `gh` (default: --no-github).",
     )
 
-    p_atlas = sub.add_parser(
-        "atlas",
-        help="Build the legacy 14-plate Repository Visualization Atlas for any folder or repository.",
-    )
-    p_atlas.add_argument(
-        "path",
-        nargs="?",
-        type=Path,
-        default=Path.cwd(),
-        help="Folder or Git repository root to visualize (defaults to current directory).",
-    )
-    p_atlas.add_argument(
-        "--out",
-        type=Path,
-        default=Path.cwd() / "dist" / "vizz-atlas.html",
-        help="Output standalone HTML path.",
-    )
-    p_atlas.add_argument(
-        "--fixtures-dir",
-        type=Path,
-        default=None,
-        help="Directory for extracted graph JSON fixtures (defaults to <out-dir>/fixtures).",
-    )
-    p_atlas.add_argument(
-        "--fontset",
-        type=str,
-        default=None,
-        help="Fontset ID or .fontset.json/.yml path (defaults to VIZZ_FONTSET or 'public').",
-    )
-    p_atlas.add_argument(
-        "--font-cache",
-        type=Path,
-        default=None,
-        help="Optional local font cache directory.",
-    )
-    p_atlas.add_argument(
-        "--fonts-dir",
-        type=Path,
-        default=None,
-        help="Deprecated KPress-only WOFF2 fallback directory.",
-    )
-    p_atlas.add_argument(
-        "--refresh-fixtures",
-        action="store_true",
-        help="Re-extract graph fixtures even if already present.",
-    )
-    p_atlas.add_argument(
-        "--content-mode",
-        choices=("full", "none"),
-        default="full",
-        help="Embed gzipped full text of repository files ('full', default) or skip ('none').",
-    )
-    p_atlas.add_argument(
-        "--no-fdu",
-        action="store_true",
-        help="Use pure Python os.walk discovery instead of fdu .gitignore-aware scanning.",
-    )
-
     p_ext = sub.add_parser(
         "extract",
-        help="Extract a vizz.dossier/2 JSON payload (default) or legacy fdu.graph/1 JSON fixtures.",
+        help="Extract a vizz.dossier/2 JSON payload (default) or fdu.graph/1 JSON fixtures.",
     )
     p_ext.add_argument(
         "path",
@@ -275,9 +216,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     p_serve.add_argument(
         "--mode",
-        choices=("dossier", "atlas", "mathlib"),
+        choices=("dossier", "mathlib"),
         default="dossier",
-        help="Visualization mode: 'dossier' (22-view God-View Repository Dossier, default), 'atlas' (legacy 14-plate repo atlas), or 'mathlib' (6-plate Lean 4 atlas).",
+        help="Visualization mode: 'dossier' (22-view God-View Repository Dossier, default) or 'mathlib' (6-plate Lean 4 atlas).",
     )
     p_serve.add_argument(
         "--overlay",
@@ -431,27 +372,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(
             f"Built {out_path} ({size_kib:.1f} KiB, "
             f"{kpis.get('totalFiles', 0)} files, {kpis.get('totalSymbols', 0)} symbols)"
-        )
-        return 0
-
-    if args.command == "atlas":
-        repo_root = args.path.resolve()
-        out_path = args.out.resolve()
-        fixtures_dir = (
-            args.fixtures_dir.resolve()
-            if args.fixtures_dir is not None
-            else out_path.parent / "fixtures"
-        )
-        build_atlas.build_atlas(
-            out_path=out_path,
-            fixtures_dir=fixtures_dir,
-            repo_root=repo_root,
-            fontset=args.fontset,
-            font_cache=args.font_cache.resolve() if args.font_cache is not None else None,
-            fonts_dir=args.fonts_dir,
-            refresh_fixtures=args.refresh_fixtures or args.fixtures_dir is None,
-            content_mode=args.content_mode,
-            use_fdu=not args.no_fdu,
         )
         return 0
 

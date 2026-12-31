@@ -1,6 +1,6 @@
 // TooltipDock — Calm 2-Slot Stage Dock + Safe-Triangle Hover Corridor
 // Shared zero-dependency tooltip placement and reachability engine for both
-// Deep Code & Lean Viz Atlas (atlas_app.js) and Mathlib4 Atlas (mathlib4_app.js).
+// the Repository Orientation Dossier (dossier_app.js) and Mathlib4 Atlas (mathlib4_app.js).
 //
 // Design invariants:
 //   1. Calm 2-Slot Stage Dock: Each plate docks its floating preview card in one

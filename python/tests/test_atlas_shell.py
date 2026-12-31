@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import Any
 
 from tests.test_atlas import run_node_contract_suite
-from vizz import build_atlas, build_mathlib4_atlas, serve
+from vizz import build_mathlib4_atlas, html_assets, serve
 from vizz._assets import web_dir
+from vizz.build_dossier import build_dossier_html
 
 WEB_DIR = web_dir()
 
@@ -67,7 +68,7 @@ class TestAtlasShellAndCssLayers(unittest.TestCase):
 
     def test_css_layers_concatenation_matches_atlas_css(self) -> None:
         layer_texts = [
-            (WEB_DIR / rel).read_text(encoding="utf-8") for rel in build_atlas.CSS_LAYERS
+            (WEB_DIR / rel).read_text(encoding="utf-8") for rel in html_assets.CSS_LAYERS
         ]
         concatenated = "".join(layer_texts)
         bundled = (WEB_DIR / "atlas.css").read_text(encoding="utf-8")
@@ -76,9 +77,9 @@ class TestAtlasShellAndCssLayers(unittest.TestCase):
             bundled,
             "atlas.css must match byte-for-byte concatenation of styles/tokens.css + layout.css + components.css",
         )
-        self.assertEqual(build_atlas.load_atlas_css(WEB_DIR), bundled)
+        self.assertEqual(html_assets.load_atlas_css(WEB_DIR), bundled)
 
-    def test_built_atlas_includes_atlas_shell_runtime(self) -> None:
+    def test_built_dossier_includes_atlas_shell_runtime(self) -> None:
         with tempfile.TemporaryDirectory(prefix="vizz-shell-build-") as tmp:
             tmp_root = Path(tmp)
             repo = tmp_root / "repo"
@@ -87,14 +88,12 @@ class TestAtlasShellAndCssLayers(unittest.TestCase):
             (repo / "src" / "app.py").write_text(
                 "def run() -> int:\n    return 1\n", encoding="utf-8"
             )
-            out_html = tmp_root / "dist" / "atlas.html"
+            out_html = tmp_root / "dist" / "dossier.html"
 
-            build_atlas.build_atlas(
-                out_path=out_html,
-                fixtures_dir=tmp_root / "fixtures",
-                repo_root=repo,
+            build_dossier_html(
+                repo,
+                out_html,
                 fonts_dir=None,
-                refresh_fixtures=True,
             )
             html = out_html.read_text(encoding="utf-8")
             self.assertIn("AtlasShell", html)
@@ -122,7 +121,7 @@ class TestAtlasShellAndCssLayers(unittest.TestCase):
             self.assertIn("createDockController", html)
             self.assertIn("createPlaybackController", html)
 
-    def test_vizz_serve_wires_atlas_shell_in_atlas_and_mathlib_modes(self) -> None:
+    def test_vizz_serve_wires_atlas_shell_in_dossier_and_mathlib_modes(self) -> None:
         with tempfile.TemporaryDirectory(prefix="vizz-shell-serve-") as tmp:
             tmp_root = Path(tmp)
             repo = tmp_root / "repo"
@@ -134,13 +133,13 @@ class TestAtlasShellAndCssLayers(unittest.TestCase):
             data_json = tmp_root / "mathlib4-data.json"
             data_json.write_text(json.dumps(_synthetic_mathlib_data()), encoding="utf-8")
 
-            with serve.create_server(repo, port=0, mode="atlas", use_fdu=True) as atlas_srv:
-                with urllib.request.urlopen(atlas_srv.url, timeout=10) as resp:
+            with serve.create_server(repo, port=0, mode="dossier") as dossier_srv:
+                with urllib.request.urlopen(dossier_srv.url, timeout=10) as resp:
                     self.assertEqual(resp.status, 200)
-                    atlas_html = resp.read().decode("utf-8")
-                self.assertIn('<script src="/assets/atlas_shell.js"></script>', atlas_html)
+                    dossier_html = resp.read().decode("utf-8")
+                self.assertIn('<script src="/assets/atlas_shell.js"></script>', dossier_html)
                 with urllib.request.urlopen(
-                    f"{atlas_srv.url}assets/atlas_shell.js", timeout=10
+                    f"{dossier_srv.url}assets/atlas_shell.js", timeout=10
                 ) as resp:
                     self.assertEqual(resp.status, 200)
                     js_body = resp.read().decode("utf-8")

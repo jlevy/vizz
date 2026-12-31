@@ -58,7 +58,6 @@ REQUIRED_WHEEL_MODULES: tuple[str, ...] = (
     "vizz/_assets.py",
     "vizz/atlas_data.py",
     "vizz/atomic_write.py",
-    "vizz/build_atlas.py",
     "vizz/build_dossier.py",
     "vizz/build_mathlib4_atlas.py",
     "vizz/cli.py",
@@ -98,11 +97,6 @@ REQUIRED_WEB_ASSETS: tuple[str, ...] = (
     "code_river.js",
     "tooltip_dock.js",
     "canvas_motion.js",
-    "atlas_app.js",
-    "atlas_views_a.js",
-    "atlas_views_b.js",
-    "atlas_views_c.js",
-    "atlas_views_d.js",
     "dossier_app.js",
     "dossier_plate_treemap.js",
     "dossier_plates.js",
@@ -415,7 +409,7 @@ def smoke_test_wheel(
         tmp_dir = Path(tmp_str)
         mini_repo = tmp_dir / "mini-repo"
         mini_mathlib = tmp_dir / "mini-mathlib"
-        out_atlas_html = tmp_dir / "out" / "mini-atlas.html"
+        out_dossier_html = tmp_dir / "out" / "mini-dossier.html"
         out_mathlib_html = tmp_dir / "out" / "mini-mathlib.html"
         _init_mini_repo(mini_repo)
         _init_mini_mathlib_repo(mini_mathlib)
@@ -492,21 +486,28 @@ def smoke_test_wheel(
             timeout=120,
         )
 
-        # 3. Verify `vizz atlas` builds a valid standalone HTML atlas from the installed wheel.
+        # 3. Verify `vizz build` builds a valid standalone God-View Dossier HTML from the wheel.
         subprocess.run(
-            [*base_cmd, "vizz", "atlas", str(mini_repo), "--out", str(out_atlas_html)],
+            [*base_cmd, "vizz", "build", str(mini_repo), "--out", str(out_dossier_html)],
             cwd=tmp_dir,
             env=uv_env,
             check=True,
             timeout=120,
         )
-        if not out_atlas_html.is_file() or out_atlas_html.stat().st_size < 1024:
+        if not out_dossier_html.is_file() or out_dossier_html.stat().st_size < 1024:
             raise ValueError(
-                f"Smoke-test atlas HTML missing or unexpectedly small: {out_atlas_html}"
+                f"Smoke-test dossier HTML missing or unexpectedly small: {out_dossier_html}"
             )
-        atlas_head = out_atlas_html.read_text(encoding="utf-8", errors="replace")[:512].lower()
-        if "<!doctype html>" not in atlas_head:
-            raise ValueError(f"Smoke-test atlas output does not look like HTML: {out_atlas_html}")
+        dossier_text = out_dossier_html.read_text(encoding="utf-8", errors="replace")
+        if "<!doctype html>" not in dossier_text[:512].lower():
+            raise ValueError(
+                f"Smoke-test dossier output does not look like HTML: {out_dossier_html}"
+            )
+        for marker in ("vizz.dossier/2", "VizzDossierApp", "PlateRegistry"):
+            if marker not in dossier_text:
+                raise ValueError(
+                    f"Smoke-test dossier HTML is missing required marker {marker!r}: {out_dossier_html}"
+                )
 
         # 4. Verify `vizz mathlib` builds a valid standalone Mathlib4 HTML atlas from the wheel.
         subprocess.run(

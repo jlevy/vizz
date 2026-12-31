@@ -373,52 +373,20 @@ class TestVizzServe(unittest.TestCase):
             after_entries = sorted(p.name for p in repo.iterdir())
             self.assertEqual(after_entries, before_entries)
 
-    def test_atlas_routes_assets_bridge_lean_synthetic_and_refresh(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="vizz-serve-atlas-") as tmp:
+    def test_dossier_head_refresh_unicode_assets_and_http_errors(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="vizz-serve-dossier-proto-") as tmp:
             repo, _outside = _create_sample_repo(Path(tmp))
             before_entries = sorted(p.name for p in repo.iterdir())
 
-            with serve.create_server(repo, port=0, mode="atlas", use_fdu=True) as server:
+            with serve.create_server(repo, port=0, mode="dossier") as server:
                 self.assertGreater(server.port, 0)
                 self.assertEqual(server.url, f"http://127.0.0.1:{server.port}/")
-                self.assertEqual(server.mode, "atlas")
+                self.assertEqual(server.mode, "dossier")
 
-                # GET / serves live interactive atlas HTML with external bridge & strict CSP
                 with urllib.request.urlopen(server.url, timeout=10) as resp:
                     self.assertEqual(resp.status, 200)
                     _assert_security_headers(self, resp.headers)
-                    self.assertIn("text/html", resp.headers.get("Content-Type", ""))
                     html = resp.read().decode("utf-8")
-
-                _assert_no_inline_executable_scripts(self, html)
-                self.assertIn(
-                    f'<script src="/assets/{serve.LIVE_BRIDGE_ASSET_NAME}"></script>',
-                    html,
-                )
-                self.assertIn('<link rel="stylesheet" href="/assets/atlas.css" />', html)
-                self.assertIn('<script src="/assets/vizdoc.js"></script>', html)
-                self.assertIn('<script src="/assets/code_river.js"></script>', html)
-                self.assertIn('<script src="/assets/atlas_app.js"></script>', html)
-                self.assertIn(
-                    '<script id="atlas-content-gz" type="application/gzip+base64"></script>',
-                    html,
-                )
-                self.assertNotIn("__DATA_JSON__", html)
-                self.assertNotIn("__JS__", html)
-                self.assertNotIn("__CSS__", html)
-
-                # External live bridge script is served cleanly from memory under /assets/
-                with urllib.request.urlopen(
-                    f"{server.url}assets/{serve.LIVE_BRIDGE_ASSET_NAME}", timeout=10
-                ) as resp:
-                    self.assertEqual(resp.status, 200)
-                    _assert_security_headers(self, resp.headers)
-                    self.assertEqual(
-                        resp.headers.get("Content-Type"), "text/javascript; charset=utf-8"
-                    )
-                    bridge_js = resp.read().decode("utf-8")
-                self.assertIn('window.__VIZZ_LIVE_API__ = "/api";', bridge_js)
-                self.assertIn("window.AtlasContentProvider", bridge_js)
 
                 # HEAD / returns 200 with empty body and matching headers
                 head_status, head_headers, head_body = _http_request(
@@ -429,7 +397,7 @@ class TestVizzServe(unittest.TestCase):
                 _assert_security_headers(self, head_headers)
                 self.assertEqual(int(head_headers.get("Content-Length", "0")), len(html.encode()))
 
-                # GET /api/meta
+                # GET /api/meta reports versions and dataset inventory
                 with urllib.request.urlopen(f"{server.url}api/meta", timeout=10) as resp:
                     self.assertEqual(resp.status, 200)
                     _assert_security_headers(self, resp.headers)
@@ -439,36 +407,12 @@ class TestVizzServe(unittest.TestCase):
                     meta = json.loads(resp.read().decode("utf-8"))
 
                 self.assertEqual(meta["name"], "sample-repo")
-                self.assertEqual(meta["mode"], "atlas")
+                self.assertEqual(meta["mode"], "dossier")
                 self.assertEqual(meta["vizzVersion"], __version__)
                 self.assertEqual(meta["fduVersion"], str(getattr(fdu, "__version__", "unknown")))
-                self.assertEqual(meta["datasets"], ["fdu_full", "fdu_crates", "lean_full"])
+                self.assertEqual(meta["datasets"], ["dossier"])
                 initial_count = int(meta["fileCount"])
                 self.assertGreaterEqual(initial_count, 3)
-
-                # GET /api/dataset (cached)
-                with urllib.request.urlopen(f"{server.url}api/dataset", timeout=10) as resp:
-                    self.assertEqual(resp.status, 200)
-                    _assert_security_headers(self, resp.headers)
-                    dataset = json.loads(resp.read().decode("utf-8"))
-
-                self.assertEqual(set(dataset.keys()), {"fdu_full", "fdu_crates", "lean_full"})
-                initial_paths = {f["p"] for f in dataset["fdu_full"]["files"]}
-                self.assertIn("README.md", initial_paths)
-                self.assertIn("src/app.py", initial_paths)
-
-                # Synthetic lean_full content keys (lean:...) are served on demand from snapshot
-                first_lean_ck = dataset["lean_full"]["files"][0]["ck"]
-                self.assertTrue(first_lean_ck.startswith("lean:"))
-                lean_q = urllib.parse.quote(first_lean_ck, safe="")
-                with urllib.request.urlopen(
-                    f"{server.url}api/file?path={lean_q}", timeout=10
-                ) as resp:
-                    self.assertEqual(resp.status, 200)
-                    _assert_security_headers(self, resp.headers)
-                    self.assertEqual(resp.headers.get("Content-Type"), "text/plain; charset=utf-8")
-                    lean_body = resp.read().decode("utf-8")
-                self.assertGreater(len(lean_body), 20)
 
                 # Unknown or traversal lean: keys are rejected without touching disk
                 for bad_lean in ("lean:does/not/exist.lean", "lean:../outside.txt"):
@@ -493,7 +437,7 @@ class TestVizzServe(unittest.TestCase):
                     cached_ds = json.loads(resp.read().decode("utf-8"))
                 self.assertNotIn(
                     "src/added_later.py",
-                    {f["p"] for f in cached_ds["fdu_full"]["files"]},
+                    {f["path"] for f in cached_ds["files"]},
                 )
                 # Newly added unindexed file cannot be read via /api/file prior to refresh
                 st_unindexed, hdr_unindexed, _ = _http_request(
@@ -510,7 +454,7 @@ class TestVizzServe(unittest.TestCase):
                     refreshed_ds = json.loads(resp.read().decode("utf-8"))
                 self.assertIn(
                     "src/added_later.py",
-                    {f["p"] for f in refreshed_ds["fdu_full"]["files"]},
+                    {f["path"] for f in refreshed_ds["files"]},
                 )
 
                 # After refresh, src/added_later.py is in allowed_files and readable
@@ -579,6 +523,7 @@ class TestVizzServe(unittest.TestCase):
                 self.assertIn("error", json.loads(body_405.decode("utf-8")))
 
             # Server leaves zero temporary fixture directories behind in repo_root
+            (repo / "src" / "added_later.py").unlink()
             after_entries = sorted(p.name for p in repo.iterdir())
             self.assertEqual(after_entries, before_entries)
 
@@ -1397,6 +1342,8 @@ class TestVizzServe(unittest.TestCase):
             with self.assertRaises(ValueError):
                 serve.create_server(base, mode="invalid")
             with self.assertRaises(ValueError):
+                serve.create_server(base, mode="atlas")
+            with self.assertRaises(ValueError):
                 serve.create_server(base, port=70000)
             with self.assertRaises(ValueError):
                 serve.create_server(base, port=-1)
@@ -1409,9 +1356,7 @@ class TestVizzServe(unittest.TestCase):
             with self.assertRaises(ValueError):
                 serve.create_server(base, mode="dossier", data_json=dummy_json)
             with self.assertRaises(ValueError):
-                serve.create_server(base, mode="atlas", data_json=dummy_json)
-            with self.assertRaises(ValueError):
-                serve.create_server(base, mode="atlas", overlay_path=dummy_json)
+                serve.create_server(base, mode="mathlib", overlay_path=dummy_json)
             with self.assertRaises(FileNotFoundError):
                 serve.create_server(base, mode="dossier", overlay_path=base / "no-overlay.json")
 
@@ -1441,10 +1386,11 @@ class TestVizzServe(unittest.TestCase):
         ):
             self.assertIn(flag, help_text)
 
-        # --data-json with --mode atlas or --overlay with --mode atlas fails cleanly at parse time
+        # Retired --mode atlas and mismatched mode flags fail cleanly at parse time
         for bad_combo in (
-            ["serve", "--mode", "atlas", "--data-json", "mathlib.json"],
-            ["serve", "--mode", "atlas", "--overlay", "overlay.json"],
+            ["serve", "--mode", "atlas"],
+            ["serve", "--mode", "dossier", "--data-json", "mathlib.json"],
+            ["serve", "--mode", "mathlib", "--overlay", "overlay.json"],
         ):
             err_out = io.StringIO()
             with (

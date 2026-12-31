@@ -1,9 +1,7 @@
-"""End-to-end smoke tests for the standalone Repository Visualization Atlas."""
+"""End-to-end smoke tests for shared vizz extraction, data, palette, and CLI pipelines."""
 
 from __future__ import annotations
 
-import base64
-import gzip
 import io
 import json
 import os
@@ -20,7 +18,7 @@ from unittest import mock
 
 import fdu
 
-from vizz import __version__, atlas_data, build_atlas, cli, extract_fdu_graph, metabrowser_palette
+from vizz import __version__, atlas_data, cli, extract_fdu_graph, metabrowser_palette
 from vizz._assets import web_dir
 
 HERE = Path(__file__).resolve().parent
@@ -150,49 +148,6 @@ class TestCodeVizAtlas(unittest.TestCase):
 
     def test_viz_canvas_contract_suite(self) -> None:
         run_node_contract_suite(self, "test_viz_canvas.mjs", min_passes=16)
-
-    def test_build_atlas_external_repo_with_placeholder_and_xss_filename(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="fdu-code-viz-ext-") as tmp:
-            ext_repo = Path(tmp) / "ext-repo"
-            (ext_repo / "crates" / "demo" / "src").mkdir(parents=True)
-            (ext_repo / "crates" / "demo" / "Cargo.toml").write_text(
-                '[package]\nname = "demo"\nversion = "0.1.0"\n',
-                encoding="utf-8",
-            )
-            # Reproduces A3 (__JS__ token inside repo source) and A1 (HTML metacharacter filename)
-            (ext_repo / "crates" / "demo" / "src" / "lib.rs").write_text(
-                'pub fn __JS__() -> &\'static str { "__DATA_JSON__" }\n',
-                encoding="utf-8",
-            )
-            (ext_repo / "crates" / "demo" / "src" / "<img src=x onerror=alert(1)>.rs").write_text(
-                "pub fn tricky() {}\n",
-                encoding="utf-8",
-            )
-            fixtures_dir = Path(tmp) / "fixtures"
-            out_path = Path(tmp) / "dist" / "atlas.html"
-
-            built = build_atlas.build_atlas(
-                out_path=out_path,
-                fixtures_dir=fixtures_dir,
-                repo_root=ext_repo,
-                fonts_dir=None,
-                refresh_fixtures=True,
-            )
-            self.assertEqual(built, out_path)
-            html = out_path.read_text(encoding="utf-8")
-            self.assertIn("vizdoc-ir/1", html)
-            self.assertIn('"__JS__"', html)
-            gz_match = re.search(
-                r'<script id="atlas-content-gz" type="application/gzip\+base64">(.*?)</script>',
-                html,
-                re.DOTALL,
-            )
-            self.assertIsNotNone(gz_match)
-            assert gz_match is not None
-            ext_archive = json.loads(
-                gzip.decompress(base64.b64decode(gz_match.group(1).strip())).decode("utf-8")
-            )
-            self.assertIn("pub fn __JS__()", ext_archive.get("crates/demo/src/lib.rs", ""))
 
     def test_collect_git_history_ignores_untrusted_git_config_hooks(self) -> None:
         with tempfile.TemporaryDirectory(prefix="fdu-code-viz-git-sec-") as tmp:
@@ -471,7 +426,7 @@ class TestCodeVizAtlas(unittest.TestCase):
             self.assertIn("src/kept.py", walk_paths)
             self.assertIn("ignored.py", walk_paths)
 
-    def test_vizz_cli_version_and_atlas(self) -> None:
+    def test_vizz_cli_version_and_build(self) -> None:
         res = subprocess.run(
             [sys.executable, "-m", "vizz.cli", "--version"],
             capture_output=True,
@@ -482,7 +437,13 @@ class TestCodeVizAtlas(unittest.TestCase):
         self.assertIn(f"vizz {__version__}", res.stdout)
         self.assertIn(f"fdu {fdu.__version__}", res.stdout)
 
-        with tempfile.TemporaryDirectory(prefix="vizz-cli-atlas-") as tmp:
+        # Retired `atlas` subcommand is rejected cleanly by argparse
+        err_buf = io.StringIO()
+        with redirect_stderr(err_buf), self.assertRaises(SystemExit) as ctx_retired:
+            cli.main(["atlas", "."])
+        self.assertEqual(ctx_retired.exception.code, 2)
+
+        with tempfile.TemporaryDirectory(prefix="vizz-cli-build-") as tmp:
             tmp_root = Path(tmp)
             mini = tmp_root / "mini"
             (mini / "src" / "demo").mkdir(parents=True)
@@ -490,66 +451,14 @@ class TestCodeVizAtlas(unittest.TestCase):
             (mini / "src" / "demo" / "app.py").write_text(
                 "def greet(name: str) -> str:\n    return f'hi {name}'\n", encoding="utf-8"
             )
-            out_html = tmp_root / "out" / "mini-atlas.html"
-            rc = cli.main(["atlas", str(mini), "--out", str(out_html)])
+            out_html = tmp_root / "out" / "mini-dossier.html"
+            rc = cli.main(["build", str(mini), "--out", str(out_html)])
             self.assertEqual(rc, 0)
             self.assertTrue(out_html.is_file())
             html = out_html.read_text(encoding="utf-8")
             self.assertIn("vizdoc-ir/1", html)
+            self.assertIn("VizzDossierApp", html)
             self.assertIn("Mini Project", html)
-
-    def test_deterministic_gzip_and_content_mode_validation(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="fdu-code-viz-det-") as tmp:
-            tmp_root = Path(tmp)
-            repo = tmp_root / "det-repo"
-            (repo / "crates" / "demo" / "src").mkdir(parents=True)
-            (repo / "crates" / "demo" / "Cargo.toml").write_text(
-                '[package]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8"
-            )
-            (repo / "crates" / "demo" / "src" / "lib.rs").write_text(
-                "pub fn stable() -> u32 { 42 }\n", encoding="utf-8"
-            )
-            fixtures_dir = tmp_root / "fixtures"
-            out1 = tmp_root / "dist1" / "atlas.html"
-            out2 = tmp_root / "dist2" / "atlas.html"
-
-            with self.assertRaises(ValueError):
-                build_atlas.build_atlas(
-                    out_path=out1,
-                    fixtures_dir=fixtures_dir,
-                    repo_root=repo,
-                    content_mode="invalid",
-                )
-
-            build_atlas.build_atlas(
-                out_path=out1,
-                fixtures_dir=fixtures_dir,
-                repo_root=repo,
-                refresh_fixtures=True,
-            )
-            build_atlas.build_atlas(
-                out_path=out2,
-                fixtures_dir=fixtures_dir,
-                repo_root=repo,
-                refresh_fixtures=False,
-            )
-            html1 = out1.read_text(encoding="utf-8")
-            html2 = out2.read_text(encoding="utf-8")
-            self.assertEqual(html1, html2, "Repeated atlas builds must be byte-identical")
-            self.assertIn('id="reader-card" role="dialog" aria-modal="true"', html1)
-            self.assertIn('id="modal-bg" role="dialog" aria-modal="true"', html1)
-
-            gz_match = re.search(
-                r'<script id="atlas-content-gz" type="application/gzip\+base64">(.*?)</script>',
-                html1,
-                re.DOTALL,
-            )
-            self.assertIsNotNone(gz_match)
-            assert gz_match is not None
-            raw_gz = base64.b64decode(gz_match.group(1).strip())
-            self.assertEqual(
-                raw_gz[4:8], b"\x00\x00\x00\x00", "gzip header mtime must be zeroed for determinism"
-            )
 
     def test_fixture_path_traversal_and_symlinks_are_rejected(self) -> None:
         with tempfile.TemporaryDirectory(prefix="fdu-code-viz-trav-") as tmp:
@@ -661,81 +570,6 @@ class TestCodeVizAtlas(unittest.TestCase):
             self.assertNotIn("link-secret.md", archive)
             for content in archive.values():
                 self.assertNotIn("TOP_SECRET_OUTSIDE_REPO", content)
-
-    def test_build_atlas_end_to_end(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="fdu-code-viz-atlas-") as tmp:
-            tmp_root = Path(tmp)
-            fixtures_dir = tmp_root / "fixtures"
-            out_path = tmp_root / "dist" / "deep-code-viz-atlas.html"
-
-            built = build_atlas.build_atlas(
-                out_path=out_path,
-                fixtures_dir=fixtures_dir,
-                repo_root=REPO_ROOT,
-                fonts_dir=None,
-                refresh_fixtures=True,
-            )
-            self.assertEqual(built, out_path)
-            self.assertTrue(out_path.is_file())
-            self.assertTrue((fixtures_dir / "fdu-repo.graph.json").is_file())
-            self.assertTrue((fixtures_dir / "fdu-crates.graph.json").is_file())
-
-            html = out_path.read_text(encoding="utf-8")
-            self.assertNotIn("__CSS__", html)
-            self.assertNotIn("__JS__", html)
-            self.assertNotIn("__DATA_JSON__", html)
-            self.assertNotIn("__FDU_FULL_BADGE__", html)
-            self.assertIn("hoverFill", html)
-            self.assertIn("openFileReader", html)
-            self.assertIn("renderDistBar", html)
-            self.assertIn("renderRiver", html)
-            self.assertIn("vizdoc-ir/1", html)
-            self.assertIn("<title>An Atlas of High-Density Repository Visualizations</title>", html)
-            self.assertIn("<h1>An Atlas of High-Density Repository Visualizations</h1>", html)
-            self.assertIn('<option value="filetype">File Type</option>', html)
-            self.assertNotIn("File Type (OKLCH)", html)
-            self.assertIn('<span class="ctl-lbl">Preview Detail</span>', html)
-            self.assertNotIn("Text LOD", html)
-            self.assertIn('id="btn-vizdoc-lod" hidden', html)
-            self.assertIn('id="reader-lod-drawer-btn" hidden', html)
-            self.assertIn('id="vizdoc-drawer" hidden', html)
-
-            match = re.search(
-                r'<script id="atlas-data" type="application/json">(.*?)</script>',
-                html,
-                re.DOTALL,
-            )
-            self.assertIsNotNone(match, "Missing embedded atlas-data script")
-            assert match is not None
-            datasets = json.loads(match.group(1))
-            self.assertEqual(set(datasets.keys()), {"fdu_full", "fdu_crates", "lean_full"})
-
-            for key in ("fdu_full", "fdu_crates", "lean_full"):
-                ds = datasets[key]
-                self.assertGreaterEqual(len(ds["files"]), 15)
-                self.assertGreaterEqual(len(ds["edges"]), 10)
-                self.assertGreaterEqual(len(ds["topTypes"]), 4)
-
-            gz_match = re.search(
-                r'<script id="atlas-content-gz" type="application/gzip\+base64">(.*?)</script>',
-                html,
-                re.DOTALL,
-            )
-            self.assertIsNotNone(gz_match, "Missing embedded gzipped full-content archive")
-            assert gz_match is not None
-            archive = json.loads(
-                gzip.decompress(base64.b64decode(gz_match.group(1).strip())).decode("utf-8")
-            )
-            self.assertGreaterEqual(len(archive), 20)
-            self.assertIn("README.md", archive)
-            self.assertEqual(
-                archive["README.md"], (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-            )
-            self.assertIn("python/src/vizz/cli.py", archive)
-            self.assertEqual(
-                archive["python/src/vizz/cli.py"],
-                (REPO_ROOT / "python" / "src" / "vizz" / "cli.py").read_text(encoding="utf-8"),
-            )
 
 
 if __name__ == "__main__":
