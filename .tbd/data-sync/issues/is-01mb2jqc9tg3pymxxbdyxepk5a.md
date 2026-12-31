@@ -3,9 +3,9 @@ type: is
 id: is-01mb2jqc9tg3pymxxbdyxepk5a
 title: Systematic two-pane God-View workbench exposing all 21 views with collapsible panels, persisted preferences, Vertebral Spine, and Chronicle Enclaves
 kind: feature
-status: in_progress
+status: closed
 priority: 1
-version: 4
+version: 5
 delegate: antigravity-c080debd@spud10.local
 labels: []
 dependencies:
@@ -14,9 +14,14 @@ dependencies:
 parent_id: is-01maxaefk2zw61gr8vtdpm36xb
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-30T04:18:24.697Z
-updated_at: 2026-12-30T15:46:21.110Z
+updated_at: 2026-12-31T04:58:50.804Z
 started_at: 2026-12-30T04:18:25.632Z
+closed_at: 2026-12-31T04:58:50.804Z
+close_reason: "Landed on main (3b4d1da) via atomic merge of Stack #19 (PRs #17-#42)"
+resolution: null
+duplicate_of: null
 ---
 
 ## Notes
