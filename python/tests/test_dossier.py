@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import copy
 import gzip
+import importlib
 import json
 import os
 import re
@@ -15,8 +16,11 @@ from typing import Any, cast
 
 import pytest
 
-from vizz import build_dossier as bd
-from vizz import extract_dossier as ed
+import vizz
+from vizz import cli, fdu_graph
+
+bd: Any = importlib.import_module("vizz.build_dossier")
+ed: Any = importlib.import_module("vizz.extract_dossier")
 
 TESTS_DIR = Path(__file__).resolve().parent
 VIZZ_ROOT = TESTS_DIR.parents[1]
@@ -1195,11 +1199,11 @@ def test_v2_readme_precedence_and_tier0_archive_guarantee(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Verify deterministic precedence: README.md > readme.md > Readme.md > lexicographic fallback
-    def _fake_rec(rel: str) -> ed.fdu_graph.NativeFileRecord:
-        return ed.fdu_graph.NativeFileRecord(rel_path=rel, path=tmp_path / rel, bytes=10)
+    def _fake_rec(rel: str) -> fdu_graph.NativeFileRecord:
+        return fdu_graph.NativeFileRecord(rel_path=rel, path=tmp_path / rel, bytes=10)
 
-    def _fake_met() -> ed.fdu_graph.NativeFileMetrics:
-        return ed.fdu_graph.NativeFileMetrics(
+    def _fake_met() -> fdu_graph.NativeFileMetrics:
+        return fdu_graph.NativeFileMetrics(
             bytes=10, physical_lines=2, blank_lines=0, nonblank_lines=2
         )
 
@@ -2543,10 +2547,10 @@ def test_extract_and_build_dossier_content_mode_none(tmp_path: Path) -> None:
     assert '"fileContentsGzB64":""' in rendered
 
     with pytest.raises(ValueError, match="Invalid content_mode"):
-        ed.extract_dossier(repo, content_mode="invalid")  # type: ignore[arg-type]
+        vizz.extract_dossier(repo, content_mode="invalid")  # type: ignore[arg-type]
 
     with pytest.raises(ValueError, match="Invalid content_mode"):
-        bd.build_dossier_html(repo, out_html, content_mode="invalid")  # type: ignore[arg-type]
+        vizz.build_dossier(repo, out_html, content_mode="invalid")  # type: ignore[arg-type]
 
 
 def test_render_live_dossier_html_csp_and_assets(tmp_path: Path) -> None:
@@ -2582,3 +2586,115 @@ def test_render_live_dossier_html_csp_and_assets(tmp_path: Path) -> None:
     for tag in script_open_tags:
         assert 'type="application/json"' in tag or 'src="' in tag
     assert "</script><script>alert(1)" not in live_html
+
+
+def test_top_level_vizz_exports_and_cli_build_dossier_extract(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Top-level vizz exports and unified CLI build/dossier/extract commands work end to end."""
+    # 1. Clean public Python API exports on `vizz`
+    assert isinstance(vizz.__version__, str) and vizz.__version__
+    assert callable(vizz.extract_dossier)
+    assert callable(vizz.build_dossier)
+    assert callable(vizz.render_dossier_html)
+    assert callable(vizz.serve_repository)
+    for export_name in (
+        "__version__",
+        "extract_dossier",
+        "build_dossier",
+        "render_dossier_html",
+        "serve_repository",
+    ):
+        assert export_name in vizz.__all__
+
+    repo = tmp_path / "cli_demo"
+    (repo / "src").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    (repo / "README.md").write_text("# CLI Demo\n\nUnified dossier CLI test.\n", encoding="utf-8")
+    (repo / "src" / "math_ops.py").write_text(
+        "def double(n: int) -> int:\n    return n * 2\n", encoding="utf-8"
+    )
+    _git_commit_at(repo, "feat: initial cli demo", "2026-04-02T12:00:00Z")
+    empty_fonts = tmp_path / "empty-fonts"
+
+    # Direct top-level API smoke check
+    extracted = vizz.extract_dossier(repo, include_github=False, content_mode="none")
+    assert extracted["schema"] == "vizz.dossier/2"
+    rendered = vizz.render_dossier_html(extracted, font_cache=empty_fonts)
+    assert "VizzDossierApp.mount" in rendered
+    api_out = tmp_path / "api-dossier.html"
+    built = vizz.build_dossier(repo, api_out, font_cache=empty_fonts)
+    assert built["schema"] == "vizz.dossier/2"
+    assert api_out.is_file()
+
+    # 2. `vizz build <repo> --out ...`
+    build_out = tmp_path / "out" / "custom-build.html"
+    rc_build = cli.main(
+        ["build", str(repo), "--out", str(build_out), "--font-cache", str(empty_fonts)]
+    )
+    assert rc_build == 0
+    assert build_out.is_file()
+    build_stdout = capsys.readouterr().out
+    assert str(build_out) in build_stdout
+    assert "files" in build_stdout
+    assert "VizzDossierApp.mount" in build_out.read_text(encoding="utf-8")
+
+    # 3. `vizz build <repo>` with default --out writes dist/<repo>-dossier.html in cwd
+    work_cwd = tmp_path / "work"
+    work_cwd.mkdir()
+    monkeypatch.chdir(work_cwd)
+    rc_default_out = cli.main(["build", str(repo), "--font-cache", str(empty_fonts)])
+    assert rc_default_out == 0
+    default_html = work_cwd / "dist" / "cli_demo-dossier.html"
+    assert default_html.is_file()
+    capsys.readouterr()
+
+    # 4. `vizz dossier <repo> --out ...` alias works identically to `vizz build`
+    dossier_out = tmp_path / "out" / "alias-dossier.html"
+    rc_alias = cli.main(
+        [
+            "dossier",
+            str(repo),
+            "--out",
+            str(dossier_out),
+            "--content-mode",
+            "none",
+            "--font-cache",
+            str(empty_fonts),
+        ]
+    )
+    assert rc_alias == 0
+    assert dossier_out.is_file()
+    assert '"fileContentsGzB64":""' in dossier_out.read_text(encoding="utf-8")
+    capsys.readouterr()
+
+    # 5. `vizz extract <repo> --format dossier --out ...` writes vizz.dossier/2 JSON
+    json_out = tmp_path / "out" / "demo-dossier.json"
+    rc_ext = cli.main(
+        [
+            "extract",
+            str(repo),
+            "--format",
+            "dossier",
+            "--out",
+            str(json_out),
+            "--content-mode",
+            "none",
+        ]
+    )
+    assert rc_ext == 0
+    assert json_out.is_file()
+    parsed = json.loads(json_out.read_text(encoding="utf-8"))
+    assert parsed["schema"] == "vizz.dossier/2"
+    assert parsed["kpis"]["totalFiles"] == 2
+    assert parsed["fileContentsGzB64"] == ""
+    capsys.readouterr()
+
+    # 6. `vizz extract <repo> --format graph --out <dir>` writes legacy fdu.graph/1 fixtures
+    graph_dir = tmp_path / "out" / "graph-fixtures"
+    rc_graph = cli.main(["extract", str(repo), "--format", "graph", "--out", str(graph_dir)])
+    assert rc_graph == 0
+    assert (graph_dir / "fdu-repo.graph.json").is_file()
+    assert (graph_dir / "fdu-crates.graph.json").is_file()

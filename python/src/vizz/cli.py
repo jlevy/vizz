@@ -7,16 +7,27 @@ import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any, cast
 
 import fdu
 
-from vizz import __version__, build_atlas, build_mathlib4_atlas, extract_fdu_graph, fonts, serve
+from vizz import (
+    __version__,
+    atomic_write,
+    build_atlas,
+    build_mathlib4_atlas,
+    extract_fdu_graph,
+    fonts,
+    serve,
+)
+from vizz.build_dossier import build_dossier_html
+from vizz.extract_dossier import ContentMode, extract_dossier
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="vizz",
-        description="Build standalone multi-scale codebase and Lean 4 visualization atlases.",
+        description="Build and serve interactive 22-view God-View repository dossiers and Lean 4 visualization atlases.",
     )
     parser.add_argument(
         "--version",
@@ -25,9 +36,70 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
+    p_build = sub.add_parser(
+        "build",
+        aliases=["dossier"],
+        help="Build a standalone offline 22-view God-View Repository Orientation Dossier HTML file.",
+    )
+    p_build.add_argument(
+        "path",
+        nargs="?",
+        type=Path,
+        default=Path.cwd(),
+        help="Folder or Git repository root to visualize (defaults to current directory).",
+    )
+    p_build.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="Output standalone HTML path (defaults to dist/<repo>-dossier.html).",
+    )
+    p_build.add_argument(
+        "--overlay",
+        type=Path,
+        default=None,
+        help="Optional path to a curated vizz.dossier.overlay/2 JSON file.",
+    )
+    p_build.add_argument(
+        "--dossier-json",
+        type=Path,
+        default=None,
+        help="Optional pre-extracted vizz.dossier/2 JSON file to render without re-extracting.",
+    )
+    p_build.add_argument(
+        "--fontset",
+        type=str,
+        default=None,
+        help="Fontset ID or .fontset.json/.yml path (defaults to VIZZ_FONTSET or 'public').",
+    )
+    p_build.add_argument(
+        "--font-cache",
+        type=Path,
+        default=None,
+        help="Optional local font cache directory.",
+    )
+    p_build.add_argument(
+        "--fonts-dir",
+        type=Path,
+        default=None,
+        help="Deprecated KPress-only WOFF2 fallback directory.",
+    )
+    p_build.add_argument(
+        "--content-mode",
+        choices=("full", "none"),
+        default="full",
+        help="Embed gzipped full text of repository files ('full', default) or skip archive ('none').",
+    )
+    p_build.add_argument(
+        "--github",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Query optional GitHub metadata and open PR readiness via `gh` (default: --no-github).",
+    )
+
     p_atlas = sub.add_parser(
         "atlas",
-        help="Build the 14-plate Repository Visualization Atlas for any folder or repository.",
+        help="Build the legacy 14-plate Repository Visualization Atlas for any folder or repository.",
     )
     p_atlas.add_argument(
         "path",
@@ -85,7 +157,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     p_ext = sub.add_parser(
         "extract",
-        help="Extract fdu.graph/1 JSON fixtures for any folder or repository.",
+        help="Extract a vizz.dossier/2 JSON payload (default) or legacy fdu.graph/1 JSON fixtures.",
     )
     p_ext.add_argument(
         "path",
@@ -95,15 +167,39 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Folder or Git repository root to extract (defaults to current directory).",
     )
     p_ext.add_argument(
+        "--format",
+        choices=("dossier", "graph"),
+        default="dossier",
+        help="Output format: 'dossier' (vizz.dossier/2 JSON, default) or 'graph' (fdu.graph/1 fixture directory).",
+    )
+    p_ext.add_argument(
         "--out",
         type=Path,
-        default=Path.cwd() / "fixtures",
-        help="Output directory for extracted *.graph.json fixtures.",
+        default=None,
+        help="Output JSON file path for --format dossier (default: dossier.json) or directory for --format graph (default: fixtures).",
+    )
+    p_ext.add_argument(
+        "--overlay",
+        type=Path,
+        default=None,
+        help="Optional path to a curated vizz.dossier.overlay/2 JSON file (for --format dossier).",
+    )
+    p_ext.add_argument(
+        "--content-mode",
+        choices=("full", "none"),
+        default="full",
+        help="Embed gzipped full text of repository files ('full', default) or skip archive ('none', for --format dossier).",
+    )
+    p_ext.add_argument(
+        "--github",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Query optional GitHub metadata and open PR readiness via `gh` (for --format dossier, default: --no-github).",
     )
     p_ext.add_argument(
         "--no-fdu",
         action="store_true",
-        help="Use pure Python os.walk discovery instead of fdu .gitignore-aware scanning.",
+        help="Use pure Python os.walk discovery instead of fdu .gitignore-aware scanning (for --format graph).",
     )
 
     p_math = sub.add_parser(
@@ -179,9 +275,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     p_serve.add_argument(
         "--mode",
-        choices=("atlas", "mathlib"),
-        default="atlas",
-        help="Visualization mode: 'atlas' (14-plate repo atlas, default) or 'mathlib' (6-plate Lean 4 atlas).",
+        choices=("dossier", "atlas", "mathlib"),
+        default="dossier",
+        help="Visualization mode: 'dossier' (22-view God-View Repository Dossier, default), 'atlas' (legacy 14-plate repo atlas), or 'mathlib' (6-plate Lean 4 atlas).",
+    )
+    p_serve.add_argument(
+        "--overlay",
+        type=Path,
+        default=None,
+        help="Optional path to a curated vizz.dossier.overlay/2 JSON file (for --mode dossier).",
+    )
+    p_serve.add_argument(
+        "--github",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Query optional GitHub metadata and open PR readiness via `gh` (for --mode dossier, default: --no-github).",
     )
     p_serve.add_argument(
         "--data-json",
@@ -291,6 +399,41 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     args = parser.parse_args(argv)
+    if args.command in ("build", "dossier"):
+        try:
+            repo_root = args.path.resolve()
+            out_path = (
+                args.out.resolve()
+                if args.out is not None
+                else (Path.cwd() / "dist" / f"{repo_root.name}-dossier.html").resolve()
+            )
+            dossier = build_dossier_html(
+                repo_root,
+                out_path,
+                overlay_path=args.overlay.resolve() if args.overlay is not None else None,
+                dossier_json_path=(
+                    args.dossier_json.resolve() if args.dossier_json is not None else None
+                ),
+                include_github=bool(args.github),
+                content_mode=cast("ContentMode", args.content_mode),
+                fontset=args.fontset,
+                font_cache=args.font_cache.resolve() if args.font_cache is not None else None,
+                fonts_dir=args.fonts_dir.resolve() if args.fonts_dir is not None else None,
+            )
+        except (ValueError, FileNotFoundError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        size_kib = out_path.stat().st_size / 1024.0
+        kpis_raw = dossier.get("kpis")
+        kpis: dict[str, Any] = (
+            cast("dict[str, Any]", kpis_raw) if isinstance(kpis_raw, dict) else {}
+        )
+        print(
+            f"Built {out_path} ({size_kib:.1f} KiB, "
+            f"{kpis.get('totalFiles', 0)} files, {kpis.get('totalSymbols', 0)} symbols)"
+        )
+        return 0
+
     if args.command == "atlas":
         repo_root = args.path.resolve()
         out_path = args.out.resolve()
@@ -313,10 +456,40 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "extract":
-        extract_fdu_graph.extract_all(
-            repo_root=args.path.resolve(),
-            out_dir=args.out.resolve(),
-            use_fdu=not args.no_fdu,
+        if args.format == "graph":
+            if args.overlay is not None:
+                p_ext.error("--overlay is only supported with --format dossier")
+            out_dir = (args.out if args.out is not None else Path.cwd() / "fixtures").resolve()
+            extract_fdu_graph.extract_all(
+                repo_root=args.path.resolve(),
+                out_dir=out_dir,
+                use_fdu=not args.no_fdu,
+            )
+            return 0
+        try:
+            out_json = (args.out if args.out is not None else Path.cwd() / "dossier.json").resolve()
+            dossier = extract_dossier(
+                args.path.resolve(),
+                overlay_path=args.overlay.resolve() if args.overlay is not None else None,
+                include_github=bool(args.github),
+                content_mode=cast("ContentMode", args.content_mode),
+            )
+            out_json.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write.write_text_atomic(
+                out_json,
+                json.dumps(dossier, separators=(",", ":"), ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+        except (ValueError, FileNotFoundError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        kpis_raw = dossier.get("kpis")
+        kpis_d: dict[str, Any] = (
+            cast("dict[str, Any]", kpis_raw) if isinstance(kpis_raw, dict) else {}
+        )
+        print(
+            f"Wrote {out_json} ({dossier.get('schema', 'vizz.dossier/2')}, "
+            f"{kpis_d.get('totalFiles', 0)} files, {kpis_d.get('totalSymbols', 0)} symbols)"
         )
         return 0
 
@@ -337,13 +510,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "serve":
         if args.data_json is not None and args.mode != "mathlib":
             p_serve.error("--data-json is only supported with --mode mathlib")
+        if args.overlay is not None and args.mode != "dossier":
+            p_serve.error("--overlay is only supported with --mode dossier")
         try:
-            return serve.serve_forever(
+            return serve.serve_repository(
                 repo_root=args.path.resolve(),
                 host=args.host,
                 port=args.port,
                 mode=args.mode,
                 data_json=args.data_json.resolve() if args.data_json is not None else None,
+                overlay_path=args.overlay.resolve() if args.overlay is not None else None,
+                query_github=bool(args.github),
                 use_fdu=not args.no_fdu,
                 fontset=args.fontset,
                 font_cache=args.font_cache.resolve() if args.font_cache is not None else None,

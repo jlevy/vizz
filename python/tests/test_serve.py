@@ -196,12 +196,189 @@ def _make_synthetic_mathlib(repo: Path) -> dict[str, Any]:
 
 
 class TestVizzServe(unittest.TestCase):
+    def test_dossier_default_mode_routes_assets_on_demand_files_and_security(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="vizz-serve-dossier-") as tmp:
+            base = Path(tmp)
+            repo, _outside = _create_sample_repo(base)
+            before_entries = sorted(p.name for p in repo.iterdir())
+            empty_fonts = base / "empty-font-cache"
+
+            with serve.create_server(repo, port=0, font_cache=empty_fonts) as server:
+                self.assertGreater(server.port, 0)
+                self.assertEqual(server.url, f"http://127.0.0.1:{server.port}/")
+                self.assertEqual(server.mode, "dossier")
+
+                # GET / returns CSP-safe live dossier HTML with external scripts & zero inline JS
+                with urllib.request.urlopen(server.url, timeout=10) as resp:
+                    self.assertEqual(resp.status, 200)
+                    _assert_security_headers(self, resp.headers)
+                    self.assertIn("text/html", resp.headers.get("Content-Type", ""))
+                    html = resp.read().decode("utf-8")
+
+                _assert_no_inline_executable_scripts(self, html)
+                self.assertIn('data-app-font="public"', html)
+                self.assertIn('<link rel="stylesheet" href="/assets/atlas.css">', html)
+                self.assertIn(
+                    'id="vizz-fontset-css" href="/api/fonts/fontsets/public.css?v=',
+                    html,
+                )
+                self.assertIn('<link rel="stylesheet" href="/assets/dossier.css">', html)
+                self.assertIn(
+                    f'<script src="/assets/{serve.LIVE_BRIDGE_ASSET_NAME}"></script>',
+                    html,
+                )
+                for fn in serve.DOSSIER_JS_FILES:
+                    self.assertIn(f'<script src="/assets/{fn}"></script>', html)
+
+                # Non-executable JSON data block carries vizz.dossier/2 with content_mode="none"
+                m_data = re.search(
+                    r'<script id="dossier-data" type="application/json">([\s\S]*?)</script>',
+                    html,
+                )
+                self.assertIsNotNone(m_data)
+                assert m_data is not None
+                embedded_dossier = json.loads(m_data.group(1))
+                self.assertEqual(embedded_dossier["schema"], "vizz.dossier/2")
+                self.assertEqual(embedded_dossier["fileContentsGzB64"], "")
+
+                # GET /api/meta reports mode="dossier" and accurate fileCount
+                with urllib.request.urlopen(f"{server.url}api/meta", timeout=10) as resp:
+                    self.assertEqual(resp.status, 200)
+                    _assert_security_headers(self, resp.headers)
+                    meta = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(meta["name"], "sample-repo")
+                self.assertEqual(meta["mode"], "dossier")
+                self.assertEqual(meta["datasets"], ["dossier"])
+                self.assertEqual(meta["fileCount"], len(embedded_dossier["files"]))
+
+                # GET /api/dataset returns vizz.dossier/2 JSON and ?refresh=1 picks up new files
+                with urllib.request.urlopen(f"{server.url}api/dataset", timeout=10) as resp:
+                    self.assertEqual(resp.status, 200)
+                    _assert_security_headers(self, resp.headers)
+                    ds = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(ds["schema"], "vizz.dossier/2")
+                self.assertEqual(ds["fileContentsGzB64"], "")
+                ds_paths = {f["path"] for f in ds["files"]}
+                self.assertIn("README.md", ds_paths)
+                self.assertIn("src/app.py", ds_paths)
+
+                # GET /api/file?path=<tracked> serves exact bytes on demand
+                expected_readme = (repo / "README.md").read_bytes()
+                with urllib.request.urlopen(
+                    f"{server.url}api/file?path=README.md", timeout=10
+                ) as resp:
+                    self.assertEqual(resp.status, 200)
+                    _assert_security_headers(self, resp.headers)
+                    self.assertEqual(resp.headers.get("Content-Type"), "text/plain; charset=utf-8")
+                    self.assertEqual(resp.read(), expected_readme)
+
+                expected_app = (repo / "src" / "app.py").read_bytes()
+                with urllib.request.urlopen(
+                    f"{server.url}api/file?path=src/app.py", timeout=10
+                ) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(resp.read(), expected_app)
+
+                # Traversal, .git, and secrets (.env / secrets/key.pem) are rejected 403
+                for forbidden in (
+                    "../etc/passwd",
+                    "../outside.txt",
+                    ".git/config",
+                    ".env",
+                    ".env.local",
+                    "secrets/key.pem",
+                ):
+                    st_f, hdr_f, body_f = _http_request(
+                        server.port,
+                        f"/api/file?path={urllib.parse.quote(forbidden, safe='')}",
+                    )
+                    self.assertEqual(st_f, 403, f"Expected 403 for {forbidden}, got {st_f}")
+                    _assert_security_headers(self, hdr_f)
+                    self.assertNotIn(b"TOP_SECRET_OUTSIDE_REPO", body_f)
+                    self.assertNotIn(b"ghp_secret", body_f)
+                    self.assertNotIn(b"supersecret", body_f)
+                    self.assertNotIn(b"PRIVATE KEY MATERIAL", body_f)
+
+                # Static assets: dossier.css, dossier_app.js, and _vizz_live_bridge.js
+                assets_root = web_dir()
+                for fname, expected_mime in (
+                    ("dossier.css", "text/css; charset=utf-8"),
+                    ("dossier_app.js", "text/javascript; charset=utf-8"),
+                ):
+                    with urllib.request.urlopen(f"{server.url}assets/{fname}", timeout=10) as resp:
+                        self.assertEqual(resp.status, 200)
+                        _assert_security_headers(self, resp.headers)
+                        self.assertEqual(resp.headers.get("Content-Type"), expected_mime)
+                        self.assertEqual(resp.read(), (assets_root / fname).read_bytes())
+
+                with urllib.request.urlopen(
+                    f"{server.url}assets/{serve.LIVE_BRIDGE_ASSET_NAME}", timeout=10
+                ) as resp:
+                    self.assertEqual(resp.status, 200)
+                    bridge_text = resp.read().decode("utf-8")
+                self.assertIn("window.VizzLiveFonts", bridge_text)
+                self.assertIn("window.AtlasContentProvider", bridge_text)
+
+                # Fontset endpoints work identically in default dossier mode
+                with urllib.request.urlopen(f"{server.url}api/fonts/fontsets", timeout=10) as resp:
+                    self.assertEqual(resp.status, 200)
+                    font_catalog = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(font_catalog["default"], "public")
+                self.assertEqual(font_catalog["active"], "public")
+
+                with urllib.request.urlopen(
+                    f"{server.url}api/fonts/fontsets/public.css", timeout=10
+                ) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIn("text/css", resp.headers.get("Content-Type", ""))
+                    self.assertIn("--font-sans:", resp.read().decode("utf-8"))
+
+                # ?refresh=1 picks up newly added tracked files into both dataset and allowlist
+                (repo / "src" / "new_live.py").write_text("ANSWER = 42\n", encoding="utf-8")
+                st_before, _, _ = _http_request(server.port, "/api/file?path=src/new_live.py")
+                self.assertEqual(st_before, 403)
+                with urllib.request.urlopen(
+                    f"{server.url}api/dataset?refresh=1", timeout=10
+                ) as resp:
+                    self.assertEqual(resp.status, 200)
+                    refreshed = json.loads(resp.read().decode("utf-8"))
+                self.assertIn("src/new_live.py", {f["path"] for f in refreshed["files"]})
+                with urllib.request.urlopen(
+                    f"{server.url}api/file?path=src/new_live.py", timeout=10
+                ) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(resp.read(), b"ANSWER = 42\n")
+
+            # Optional overlay_path is wired cleanly into mode="dossier"
+            overlay_file = base / "overlay.json"
+            overlay_file.write_text(
+                json.dumps(
+                    {
+                        "schema": "vizz.dossier.overlay/2",
+                        "summary": "Custom live overlay summary",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with serve.create_server(
+                repo, port=0, overlay_path=overlay_file, font_cache=empty_fonts
+            ) as overlay_srv:
+                with urllib.request.urlopen(f"{overlay_srv.url}api/dataset", timeout=10) as resp:
+                    ov_ds = json.loads(resp.read().decode("utf-8"))
+                self.assertIsNotNone(ov_ds["overlay"])
+                self.assertEqual(ov_ds["overlay"]["summary"], "Custom live overlay summary")
+
+            # Cleanup added file before verifying repo directory hygiene
+            (repo / "src" / "new_live.py").unlink()
+            after_entries = sorted(p.name for p in repo.iterdir())
+            self.assertEqual(after_entries, before_entries)
+
     def test_atlas_routes_assets_bridge_lean_synthetic_and_refresh(self) -> None:
         with tempfile.TemporaryDirectory(prefix="vizz-serve-atlas-") as tmp:
             repo, _outside = _create_sample_repo(Path(tmp))
             before_entries = sorted(p.name for p in repo.iterdir())
 
-            with serve.create_server(repo, port=0, use_fdu=True) as server:
+            with serve.create_server(repo, port=0, mode="atlas", use_fdu=True) as server:
                 self.assertGreater(server.port, 0)
                 self.assertEqual(server.url, f"http://127.0.0.1:{server.port}/")
                 self.assertEqual(server.mode, "atlas")
@@ -1230,7 +1407,13 @@ class TestVizzServe(unittest.TestCase):
             dummy_json = base / "d.json"
             dummy_json.write_text("{}", encoding="utf-8")
             with self.assertRaises(ValueError):
+                serve.create_server(base, mode="dossier", data_json=dummy_json)
+            with self.assertRaises(ValueError):
                 serve.create_server(base, mode="atlas", data_json=dummy_json)
+            with self.assertRaises(ValueError):
+                serve.create_server(base, mode="atlas", overlay_path=dummy_json)
+            with self.assertRaises(FileNotFoundError):
+                serve.create_server(base, mode="dossier", overlay_path=base / "no-overlay.json")
 
     def test_cli_serve_help_errors_and_keyboard_interrupt(self) -> None:
         help_out = io.StringIO()
@@ -1245,6 +1428,11 @@ class TestVizzServe(unittest.TestCase):
             "--host",
             "--port",
             "--mode",
+            "--overlay",
+            "--github",
+            "--no-github",
+            "--fontset",
+            "--font-cache",
             "--data-json",
             "--fonts-dir",
             "--no-fdu",
@@ -1253,14 +1441,18 @@ class TestVizzServe(unittest.TestCase):
         ):
             self.assertIn(flag, help_text)
 
-        # --data-json with --mode atlas fails cleanly at CLI parse time
-        err_out = io.StringIO()
-        with (
-            contextlib.redirect_stderr(err_out),
-            self.assertRaises(SystemExit) as ctx_err,
+        # --data-json with --mode atlas or --overlay with --mode atlas fails cleanly at parse time
+        for bad_combo in (
+            ["serve", "--mode", "atlas", "--data-json", "mathlib.json"],
+            ["serve", "--mode", "atlas", "--overlay", "overlay.json"],
         ):
-            cli.main(["serve", "--mode", "atlas", "--data-json", "mathlib.json"])
-        self.assertEqual(ctx_err.exception.code, 2)
+            err_out = io.StringIO()
+            with (
+                contextlib.redirect_stderr(err_out),
+                self.assertRaises(SystemExit) as ctx_err,
+            ):
+                cli.main(bad_combo)
+            self.assertEqual(ctx_err.exception.code, 2)
 
         # Clean CLI error handling (exit code 2, concise stderr, no traceback)
         with tempfile.TemporaryDirectory(prefix="vizz-serve-cli-") as tmp:

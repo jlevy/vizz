@@ -1366,7 +1366,28 @@
     const isViewOpen = (viewId) => !!(state.openViews && state.openViews[viewId]);
 
     // Optional live local file fallback when served over HTTP alongside a `/api/file` endpoint
+    const hostWin = typeof window !== "undefined" && window ? window : global;
+    const customProviderFn =
+      typeof o.contentProvider === "function"
+        ? o.contentProvider
+        : hostWin && typeof hostWin.AtlasContentProvider === "function"
+          ? (relPath) => hostWin.AtlasContentProvider(relPath)
+          : global && typeof global.AtlasContentProvider === "function"
+            ? (relPath) => global.AtlasContentProvider(relPath)
+            : null;
+    const liveApiBase =
+      customProviderFn
+        ? null
+        : typeof o.liveApiBase === "string" && o.liveApiBase.trim()
+          ? o.liveApiBase.trim()
+          : hostWin && typeof hostWin.__VIZZ_LIVE_API__ === "string" && hostWin.__VIZZ_LIVE_API__.trim()
+            ? hostWin.__VIZZ_LIVE_API__.trim()
+            : global && typeof global.__VIZZ_LIVE_API__ === "string" && global.__VIZZ_LIVE_API__.trim()
+              ? global.__VIZZ_LIVE_API__.trim()
+              : null;
+    const hasLiveContentBackend = !!(customProviderFn || liveApiBase);
     let liveFileApiEnabled =
+      !hasLiveContentBackend &&
       typeof window !== "undefined" &&
       typeof fetch === "function" &&
       window.location &&
@@ -1433,7 +1454,14 @@
       return lines.join("\n") + "\n";
     }
 
-    const contentLoader = Shell && Shell.createContentLoader ? Shell.createContentLoader({ embeddedGzBase64: () => dossier.fileContentsGzB64 || "" }) : null;
+    const contentLoader = Shell && Shell.createContentLoader
+      ? Shell.createContentLoader({
+          embeddedGzBase64: () => dossier.fileContentsGzB64 || "",
+          liveApiBase,
+          customProvider: customProviderFn,
+          fetchFn: typeof o.fetchFn === "function" ? o.fetchFn : undefined,
+        })
+      : null;
     const contentCacheView = {
       get: (p) => (contentLoader ? contentLoader.getCached(p) : null),
       get size() { return contentWarmEpoch; },
@@ -3018,7 +3046,7 @@
       const axisOptsHtml = GLOBAL_COLOR_AXES.map((a) => `<option value="${a.id}"${state.colorAxis === a.id ? " selected" : ""}>${esc(a.label)}</option>`).join("");
       const sidebarIconSvg = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><line x1="5.75" y1="2.5" x2="5.75" y2="13.5"/></svg>`;
       const navLinksHtml = ATLAS_BANDS.map((b, idx) => `<a class="dossier-nav-link${idx === 0 ? " is-active" : ""}" href="#${b.id}">${esc(b.navLabel)}</a>`).join("");
-      deckEl.innerHTML = `<div class="dossier-deck-inner"><div class="dossier-identity"><button type="button" class="sidebar-toggle-btn${state.sidebarCollapsed ? "" : " is-active"}" id="sidebar-toggle-btn" aria-label="Toggle Atlas View Directory" title="Toggle view directory (\\)" aria-expanded="${!state.sidebarCollapsed}">${sidebarIconSvg}</button><span class="dossier-mark" aria-hidden="true">${esc(mark)}</span><span class="dossier-repo-name">${esc(repo.fullName || repo.name || "Repository")}</span>${repo.headSha ? `<span class="dossier-sha-tag">${esc(repo.headSha)}</span>` : ""}</div><nav class="dossier-nav" aria-label="Dossier sections">${navLinksHtml}</nav><div class="dossier-deck-actions"><button type="button" class="lens-toggle is-on" id="lens-toggle-btn" aria-pressed="true">Review Lens: On</button><button type="button" class="cmdk-trigger" id="cmdk-open-btn">Search <span class="kbd-hint">⌘K</span></button><button type="button" class="btn" id="theme-toggle-btn" aria-label="Switch to Dark theme">☾ Dark</button></div></div><div class="global-deck-bar" id="global-deck-bar"><div class="global-deck-inner"><label class="deck-control" for="global-color-axis"><span class="deck-control-label">Color Axis</span><select class="deck-select" id="global-color-axis" aria-label="Global color axis">${axisOptsHtml}</select></label><span class="deck-divider" aria-hidden="true"></span><div class="deck-control playhead-wrap" id="playhead-wrap"><span class="deck-control-label">Timeline</span><button type="button" class="playhead-btn" id="playhead-toggle-btn" aria-pressed="false" aria-label="Play repository timeline">▶ Play</button><input type="range" class="playhead-slider" id="playhead-slider" min="6" max="100" value="100" aria-label="Repository timeline playhead"><span class="playhead-readout" id="playhead-readout">HEAD</span><button type="button" class="playhead-btn" id="playhead-reset-btn" hidden>Reset</button></div><span class="deck-kbd-hint"><span class="kbd-hint">\\</span> Sidebar · <span class="kbd-hint">⌘K</span> Search · <span class="kbd-hint">Shift+Click</span> Pin preview</span></div></div>`;
+      deckEl.innerHTML = `<div class="dossier-deck-inner"><div class="dossier-identity"><button type="button" class="sidebar-toggle-btn${state.sidebarCollapsed ? "" : " is-active"}" id="sidebar-toggle-btn" aria-label="Toggle Atlas View Directory" title="Toggle view directory (\\)" aria-expanded="${!state.sidebarCollapsed}">${sidebarIconSvg}</button><span class="dossier-mark" aria-hidden="true">${esc(mark)}</span><span class="dossier-repo-name">${esc(repo.fullName || repo.name || "Repository")}</span>${repo.headSha ? `<span class="dossier-sha-tag">${esc(repo.headSha)}</span>` : ""}</div><nav class="dossier-nav" aria-label="Dossier sections">${navLinksHtml}</nav><div class="dossier-deck-actions" id="dossier-deck-actions"><button type="button" class="lens-toggle is-on" id="lens-toggle-btn" aria-pressed="true">Review Lens: On</button><button type="button" class="cmdk-trigger" id="cmdk-open-btn">Search <span class="kbd-hint">⌘K</span></button><span id="dossier-fontset-slot" hidden></span><button type="button" class="btn" id="theme-toggle-btn" aria-label="Switch to Dark theme">☾ Dark</button></div></div><div class="global-deck-bar" id="global-deck-bar"><div class="global-deck-inner"><label class="deck-control" for="global-color-axis"><span class="deck-control-label">Color Axis</span><select class="deck-select" id="global-color-axis" aria-label="Global color axis">${axisOptsHtml}</select></label><span class="deck-divider" aria-hidden="true"></span><div class="deck-control playhead-wrap" id="playhead-wrap"><span class="deck-control-label">Timeline</span><button type="button" class="playhead-btn" id="playhead-toggle-btn" aria-pressed="false" aria-label="Play repository timeline">▶ Play</button><input type="range" class="playhead-slider" id="playhead-slider" min="6" max="100" value="100" aria-label="Repository timeline playhead"><span class="playhead-readout" id="playhead-readout">HEAD</span><button type="button" class="playhead-btn" id="playhead-reset-btn" hidden>Reset</button></div><span class="deck-kbd-hint"><span class="kbd-hint">\\</span> Sidebar · <span class="kbd-hint">⌘K</span> Search · <span class="kbd-hint">Shift+Click</span> Pin preview</span></div></div>`;
       sidebarToggleBtn = $("sidebar-toggle-btn");
       lensToggleBtn = $("lens-toggle-btn");
       globalColorAxisEl = $("global-color-axis");
@@ -3029,6 +3057,119 @@
       if (sidebarToggleBtn) addListener(sidebarToggleBtn, "click", () => toggleSidebar());
       if (lensToggleBtn) addListener(lensToggleBtn, "click", () => setReviewLens(!state.showReviewLens));
       if ($("cmdk-open-btn")) addListener($("cmdk-open-btn"), "click", openCmdk);
+      const fontsetSlotEl = $("dossier-fontset-slot");
+      if (fontsetSlotEl) fontsetSlotEl.hidden = true;
+      const liveFonts =
+        o.liveFonts ||
+        (hostWin && hostWin.VizzLiveFonts && typeof hostWin.VizzLiveFonts === "object" ? hostWin.VizzLiveFonts : null) ||
+        (global && global.VizzLiveFonts && typeof global.VizzLiveFonts === "object" ? global.VizzLiveFonts : null);
+      if (fontsetSlotEl && liveFonts && typeof liveFonts.load === "function") {
+        Promise.resolve(liveFonts.load()).then((payload) => {
+          if (disposed || !payload || !Array.isArray(payload.fontsets)) return;
+          const usable = payload.fontsets.filter(
+            (f) => f && (f.status === "cached" || f.status === "stale" || f.status === "system")
+          );
+          if (usable.length < 2 || $("sel-fontset")) return;
+          const byId = Object.create(null);
+          for (const f of payload.fontsets) {
+            if (f && typeof f.id === "string") byId[f.id] = f;
+          }
+          const current =
+            (typeof liveFonts.getCurrent === "function" && liveFonts.getCurrent()) ||
+            (document.documentElement && typeof document.documentElement.getAttribute === "function"
+              ? document.documentElement.getAttribute("data-app-font")
+              : null) ||
+            payload.active ||
+            payload.default ||
+            "public";
+          const wrap = document.createElement("label");
+          wrap.className = "deck-control dossier-fontset-ctl";
+          wrap.setAttribute("for", "sel-fontset");
+          const lbl = document.createElement("span");
+          lbl.className = "deck-control-label";
+          lbl.textContent = "Font";
+          const sel = document.createElement("select");
+          sel.className = "deck-select";
+          sel.id = "sel-fontset";
+          sel.setAttribute("aria-label", "Select interface fontset");
+          const optionNodes = [];
+          for (const f of payload.fontsets) {
+            if (!f || typeof f.id !== "string") continue;
+            const opt = document.createElement("option");
+            opt.value = f.id;
+            const ready = f.status === "cached" || f.status === "stale" || f.status === "system";
+            opt.textContent = ready ? (f.label || f.id) : `${f.label || f.id} (not cached)`;
+            opt.disabled = !ready;
+            if (!ready) opt.title = `Run: vizz fonts pull ${f.id}`;
+            if (f.id === current) {
+              opt.selected = true;
+              sel.value = f.id;
+            }
+            sel.appendChild(opt);
+            optionNodes.push(opt);
+          }
+          const applySelectedFontset = (id, persist) => {
+            const meta = byId[id];
+            if (!meta || (meta.status !== "cached" && meta.status !== "stale" && meta.status !== "system")) {
+              return;
+            }
+            if (typeof liveFonts.apply === "function") {
+              liveFonts.apply(id, persist);
+              return;
+            }
+            if (document.documentElement && typeof document.documentElement.setAttribute === "function") {
+              document.documentElement.setAttribute("data-app-font", id);
+            }
+            const cssLink = $("vizz-fontset-css");
+            if (cssLink && typeof cssLink.setAttribute === "function" && meta.cssUrl) {
+              cssLink.setAttribute("href", meta.cssUrl);
+            }
+            const triggerRepaint = () => {
+              if (disposed) return;
+              if (themeCtrl && typeof themeCtrl.bumpFontEpoch === "function") {
+                themeCtrl.bumpFontEpoch();
+              } else {
+                repaintAllCanvases("layout");
+              }
+            };
+            const fontsReady = document.fonts && document.fonts.ready;
+            if (fontsReady && typeof fontsReady.then === "function") {
+              fontsReady.then(triggerRepaint, triggerRepaint);
+            } else {
+              triggerRepaint();
+            }
+          };
+          addListener(sel, "change", () => applySelectedFontset(sel.value, true));
+          wrap.appendChild(lbl);
+          wrap.appendChild(sel);
+          fontsetSlotEl.appendChild(wrap);
+          fontsetSlotEl.hidden = false;
+          try {
+            const storageKey =
+              typeof liveFonts.storageKey === "string" && liveFonts.storageKey
+                ? liveFonts.storageKey
+                : "vizz-fontset";
+            const st = hostWin && hostWin.localStorage;
+            const saved = st && typeof st.getItem === "function" ? st.getItem(storageKey) : null;
+            if (saved && byId[saved] && saved !== current) {
+              const opts = sel.options && sel.options.length ? sel.options : optionNodes;
+              let validOpt = null;
+              for (let i = 0; i < opts.length; i += 1) {
+                if (opts[i] && opts[i].value === saved && !opts[i].disabled) {
+                  validOpt = opts[i];
+                  break;
+                }
+              }
+              if (validOpt) {
+                sel.value = saved;
+                applySelectedFontset(saved, false);
+              }
+            }
+          } catch (_e) {
+            // Ignore storage errors
+          }
+        }).catch(() => {});
+      }
       const themeBtnEl = $("theme-toggle-btn");
       if (themeBtnEl && themeCtrl) {
         const syncThemeAria = () => {
@@ -6707,4 +6848,35 @@
   };
   if (typeof module !== "undefined" && module.exports) module.exports = VizzDossierApp;
   if (typeof window !== "undefined") window.VizzDossierApp = VizzDossierApp;
+
+  // CSP-safe browser auto-boot for live `vizz serve` HTML (JSON dossier-data element)
+  if (
+    typeof window !== "undefined" &&
+    typeof document !== "undefined" &&
+    typeof document.getElementById === "function" &&
+    !(typeof module !== "undefined" && module.exports)
+  ) {
+    const autoMountLiveDossier = () => {
+      if (window.__VIZZ_DOSSIER_MOUNTED__) return;
+      const dataEl = document.getElementById("dossier-data");
+      if (!dataEl || typeof dataEl.textContent !== "string") return;
+      const raw = dataEl.textContent.trim();
+      if (!raw) return;
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          window.__VIZZ_DOSSIER__ = parsed;
+          window.__VIZZ_DOSSIER_MOUNTED__ = true;
+          VizzDossierApp.mount(parsed);
+        }
+      } catch (_err) {
+        // Ignore malformed data block
+      }
+    };
+    if (document.readyState === "loading" && typeof document.addEventListener === "function") {
+      document.addEventListener("DOMContentLoaded", autoMountLiveDossier, { once: true });
+    } else {
+      autoMountLiveDossier();
+    }
+  }
 })(typeof globalThis !== "undefined" ? globalThis : typeof window !== "undefined" ? window : this);

@@ -4872,3 +4872,270 @@ test("vz-d92v Card-Wall Non-Degradation: mnemonic_wall 120x92 code card with cac
     }
   }
 });
+
+// ── Live Mode: On-Demand /api/file, Live Fontset Switcher, & CSP Auto-Boot ──
+
+test("dossier_app live mode: fetches on-demand via window.AtlasContentProvider when fileContentsGzB64 is empty and caches results", async () => {
+  const { doc, win } = createFakeDom();
+  doc.defaultView = win;
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  const requestedPaths = [];
+  const liveFiles = {
+    "python/src/core/engine.py": "def run_engine(limit=10):\n    return limit * 2\n",
+    "README.md": "# Live README\n\nLoaded on demand via AtlasContentProvider.\n",
+  };
+  win.AtlasContentProvider = async (relPath) => {
+    requestedPaths.push(relPath);
+    return Object.prototype.hasOwnProperty.call(liveFiles, relPath) ? liveFiles[relPath] : null;
+  };
+  win.__VIZZ_LIVE_API__ = "/api";
+
+  try {
+    const dossier = makeSyntheticDossier({ withOverlay: false });
+    dossier.fileContentsGzB64 = "";
+
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell,
+      vizCanvas: VizCanvas,
+      tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry,
+      vizDoc: VizDoc,
+      codeRiver: CodeRiver,
+      dossierPlates: DossierPlates,
+    });
+
+    await app.openReader("python/src/core/engine.py", 1);
+    const readerHtml = doc.getElementById("reader-main").innerHTML;
+    const readerPlain = readerHtml.replace(/<[^>]+>/g, "");
+    assert.ok(readerHtml.includes("run_engine"), "expected fetched source inside Source Reader");
+    assert.ok(readerPlain.includes("limit * 2"), "expected exact live file body in Source Reader");
+    assert.ok(
+      readerHtml.includes('<span class="tok-number">2</span>'),
+      "expected syntax-highlighted tokens in live Source Reader"
+    );
+    assert.equal(
+      requestedPaths.filter((p) => p === "python/src/core/engine.py").length,
+      1,
+      "expected single on-demand fetch for engine.py"
+    );
+
+    // Re-opening the same file serves straight from contentLoader LRU cache (no duplicate fetch)
+    app.closeReader();
+    await app.openReader("python/src/core/engine.py", 2);
+    assert.equal(
+      requestedPaths.filter((p) => p === "python/src/core/engine.py").length,
+      1,
+      "cached file must not trigger a second AtlasContentProvider fetch"
+    );
+
+    // Offline standalone mode (no AtlasContentProvider, no __VIZZ_LIVE_API__) hides live fontset selector
+    assert.equal(doc.getElementById("sel-fontset"), null, "fontset selector stays hidden without VizzLiveFonts");
+    assert.equal(doc.getElementById("dossier-fontset-slot").hidden, true);
+
+    app.dispose();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("dossier_app offline mode: reads embedded fileContentsGzB64 without calling fetch and omits fontset selector", async () => {
+  const { doc, win } = createFakeDom();
+  doc.defaultView = win;
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    throw new Error("Offline dossier must never invoke fetch");
+  };
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dossier = makeSyntheticDossier({ withOverlay: false });
+    assert.ok(dossier.fileContentsGzB64.length > 0);
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell,
+      vizCanvas: VizCanvas,
+      tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry,
+      vizDoc: VizDoc,
+      codeRiver: CodeRiver,
+      dossierPlates: DossierPlates,
+    });
+
+    await app.openReader("python/src/core/engine.py", 3);
+    const readerHtml = doc.getElementById("reader-main").innerHTML;
+    assert.ok(readerHtml.includes("run_engine"), "expected offline embedded source in Source Reader");
+    assert.equal(fetchCalls, 0, "offline mode must never call fetch");
+    assert.equal(doc.getElementById("sel-fontset"), null, "offline mode must not mount #sel-fontset");
+    assert.equal(doc.getElementById("dossier-fontset-slot").hidden, true);
+
+    app.dispose();
+  } finally {
+    if (prevFetch === undefined) delete globalThis.fetch; else globalThis.fetch = prevFetch;
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("dossier_app live fontset switcher: mounts #sel-fontset when window.VizzLiveFonts is present, swaps fontset, and repaints plates", async () => {
+  const { doc, win } = createFakeDom();
+  doc.defaultView = win;
+  doc.documentElement.setAttribute("data-app-font", "public");
+
+  // Provide a <link id="vizz-fontset-css"> node so stylesheet updates are observable
+  const linkEl = doc.createElement("link");
+  linkEl.id = "vizz-fontset-css";
+  linkEl.setAttribute("href", "/api/fonts/fontsets/public.css?v=v1");
+  doc._byId.set("vizz-fontset-css", linkEl);
+
+  const fontsetsPayload = {
+    default: "public",
+    active: "public",
+    fontsets: [
+      { id: "public", label: "Public", status: "cached", cssUrl: "/api/fonts/fontsets/public.css?v=v1" },
+      { id: "kpress", label: "KPress", status: "cached", cssUrl: "/api/fonts/fontsets/kpress.css?v=v2" },
+      { id: "plex", label: "Plex", status: "not_cached", cssUrl: "/api/fonts/fontsets/plex.css?v=v3" },
+      { id: "system", label: "System", status: "system", cssUrl: "/api/fonts/fontsets/system.css?v=v4" },
+    ],
+  };
+  const appliedSwitches = [];
+  win.VizzLiveFonts = {
+    storageKey: "vizz-fontset",
+    async load() {
+      return fontsetsPayload;
+    },
+    getCurrent() {
+      return doc.documentElement.getAttribute("data-app-font") || "public";
+    },
+    apply(id, persist) {
+      appliedSwitches.push({ id, persist });
+      doc.documentElement.setAttribute("data-app-font", id);
+      const meta = fontsetsPayload.fontsets.find((f) => f.id === id);
+      if (meta) linkEl.setAttribute("href", meta.cssUrl);
+      const nextEpoch = (win.__metabrowserFontEpoch || 0) + 1;
+      win.__metabrowserFontEpoch = nextEpoch;
+      const listeners = doc._winListeners.get("vizz:fontset-change") || [];
+      listeners.forEach((fn) => fn({ type: "vizz:fontset-change", detail: { id, epoch: nextEpoch } }));
+      return true;
+    },
+  };
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dossier = makeSyntheticDossier({ withOverlay: false });
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell,
+      vizCanvas: VizCanvas,
+      tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry,
+      vizDoc: VizDoc,
+      codeRiver: CodeRiver,
+      dossierPlates: DossierPlates,
+    });
+    // Allow liveFonts.load() microtask to resolve
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const slot = doc.getElementById("dossier-fontset-slot");
+    const sel = doc.getElementById("sel-fontset");
+    assert.ok(sel, "expected #sel-fontset to mount when window.VizzLiveFonts is present");
+    assert.equal(slot.hidden, false, "expected #dossier-fontset-slot to unhide");
+    assert.equal(sel.value, "public");
+    assert.equal(sel.children.length, 4);
+    assert.equal(sel.children[2].value, "plex");
+    assert.equal(sel.children[2].disabled, true, "uncached fontset option must be disabled");
+
+    const statsBefore = app.getPlateStats();
+    const archDrawsBefore = statsBefore.arch_blueprint ? statsBefore.arch_blueprint.baseMisses : 0;
+
+    // Switch live to KPress -> calls VizzLiveFonts.apply, updates data-app-font + link href, bumps epoch, repaints plates
+    sel.value = "kpress";
+    sel.dispatchEvent({ type: "change", target: sel });
+
+    assert.deepEqual(appliedSwitches, [{ id: "kpress", persist: true }]);
+    assert.equal(doc.documentElement.getAttribute("data-app-font"), "kpress");
+    assert.equal(linkEl.getAttribute("href"), "/api/fonts/fontsets/kpress.css?v=v2");
+    assert.equal(win.__metabrowserFontEpoch, 1);
+
+    const statsAfter = app.getPlateStats();
+    const archDrawsAfter = statsAfter.arch_blueprint ? statsAfter.arch_blueprint.baseMisses : 0;
+    assert.ok(
+      archDrawsAfter > archDrawsBefore,
+      `expected Canvas2D arch_blueprint to repaint on fontset change (${archDrawsBefore} -> ${archDrawsAfter})`
+    );
+
+    app.dispose();
+    assert.equal(doc._countGlobalListeners(), 0, "dispose() must remove all listeners cleanly");
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("dossier_app live CSP auto-boot: mounts automatically from <script id='dossier-data' type='application/json'>", () => {
+  const { doc, win } = createFakeDom();
+  doc.defaultView = win;
+  const dossier = makeSyntheticDossier({ withOverlay: false });
+  dossier.fileContentsGzB64 = "";
+  const dataEl = doc.createElement("script");
+  dataEl.id = "dossier-data";
+  dataEl.textContent = JSON.stringify(dossier);
+  doc._byId.set("dossier-data", dataEl);
+
+  const sandbox = {
+    window: win,
+    document: doc,
+    console,
+    Math,
+    Number,
+    String,
+    Array,
+    Object,
+    Map,
+    Set,
+    RegExp,
+    Promise,
+    JSON,
+    Date,
+    parseInt,
+    parseFloat,
+    isFinite,
+    isNaN,
+    encodeURIComponent,
+    decodeURIComponent,
+    setTimeout,
+    clearTimeout,
+    AtlasShell,
+    VizCanvas,
+    TooltipDock,
+    PlateRegistry,
+    VizDoc,
+    CodeRiver,
+    VizzDossierPlates: DossierPlates,
+  };
+  win.AtlasShell = AtlasShell;
+  win.VizCanvas = VizCanvas;
+  win.TooltipDock = TooltipDock;
+  win.PlateRegistry = PlateRegistry;
+  win.VizDoc = VizDoc;
+  win.CodeRiver = CodeRiver;
+  win.VizzDossierPlates = DossierPlates;
+
+  vm.runInNewContext(fs.readFileSync(path.join(WEB_KIT_DIR, "dossier_app.js"), "utf-8"), sandbox);
+
+  assert.equal(win.__VIZZ_DOSSIER_MOUNTED__, true, "expected dossier_app.js to auto-mount from #dossier-data");
+  assert.ok(doc.getElementById("dossier-deck").innerHTML.includes("demo-repo"));
+  assert.ok(doc.getElementById("band-overview").innerHTML.length > 0);
+});
