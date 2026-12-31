@@ -1872,8 +1872,8 @@
         const codeCycleIdx = (idx && idx.codeCycleIdx) || new Set();
 
         const testAnnBadgeOrLabel = (it) => {
-          const onBadge = Math.hypot(x - it.badgeX, y - it.badgeY) <= 12;
-          const onLabel = !!(it.showLabel && it.labelBox && pointInBox(x, y, it.labelBox, 1.5));
+          const onBadge = Math.hypot(x - it.badgeX, y - it.badgeY) <= 14;
+          const onLabel = !!(it.showLabel && it.labelBox && pointInBox(x, y, it.labelBox, 2));
           if (!onBadge && !onLabel) return null;
           return {
             type: "annotation",

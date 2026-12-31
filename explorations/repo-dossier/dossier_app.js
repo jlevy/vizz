@@ -68,7 +68,7 @@
     { id: "status", label: "Status" },
   ];
   const TERRAIN_Y_AXES = [
-    { id: "coupling", label: "Coupling" },
+    { id: "coupling", label: "Mass (LOC)" },
     { id: "churn", label: "Churn" },
     { id: "depth", label: "Depth" },
   ];
@@ -3850,6 +3850,7 @@
           const on = b.getAttribute("data-terrain-yaxis") === y;
           b.classList.toggle("is-active", on);
           b.setAttribute("aria-checked", String(on));
+          if (typeof b.removeAttribute === "function") b.removeAttribute("aria-pressed");
         });
       }
       if (isViewOpen("complexity_terrain")) paintView("complexity_terrain", "layout");
@@ -5683,14 +5684,53 @@
       }
       return [];
     }
+    function scrollMarginaliaToNote(el, opts) {
+      if (!el || !marginaliaCol) return;
+      const smooth = Boolean(opts && opts.smooth);
+      const alignTop = Boolean(opts && opts.alignTop);
+      const headH = (marginaliaHead && marginaliaHead.offsetHeight) || 56;
+      const cur = Number(marginaliaCol.scrollTop) || 0;
+      const vh = Number(marginaliaCol.clientHeight) || 500;
+      let relTop = null;
+      let elH = Number(el.offsetHeight) || 96;
+      if (typeof el.getBoundingClientRect === "function" && typeof marginaliaCol.getBoundingClientRect === "function") {
+        const er = el.getBoundingClientRect();
+        const cr = marginaliaCol.getBoundingClientRect();
+        if ((cr && cr.height > 0) || (er && er.height > 0)) {
+          relTop = cur + (er.top - cr.top);
+          if (er && er.height > 0) elH = er.height;
+        }
+      }
+      if (relTop == null && typeof el.offsetTop === "number") {
+        const colOff = typeof marginaliaCol.offsetTop === "number" ? marginaliaCol.offsetTop : 0;
+        relTop = el.offsetParent === marginaliaCol ? el.offsetTop : Math.max(0, el.offsetTop - colOff);
+      }
+      if (relTop == null || !Number.isFinite(relTop)) return;
+      let nextScroll = null;
+      if (alignTop) {
+        nextScroll = Math.max(0, Math.round(relTop - headH - 8));
+      } else {
+        const topEdge = relTop - headH - 6;
+        const botEdge = relTop + elH;
+        if (topEdge < cur) nextScroll = Math.max(0, Math.round(topEdge));
+        else if (botEdge > cur + vh) nextScroll = Math.max(0, Math.round(botEdge - vh + 8));
+      }
+      if (nextScroll == null) return;
+      const scrollH = Number(marginaliaCol.scrollHeight) || 0;
+      if (scrollH > vh) nextScroll = Math.min(nextScroll, Math.max(0, scrollH - vh));
+      if (typeof marginaliaCol.scrollTo === "function") {
+        try {
+          marginaliaCol.scrollTo({ top: nextScroll, behavior: smooth ? "smooth" : "auto" });
+          return;
+        } catch (_err) { /* fallback to scrollTop */ }
+      }
+      marginaliaCol.scrollTop = nextScroll;
+    }
     function highlightMarginNote(annId, shouldScroll) {
       if (!marginaliaCol && !marginaliaList) return;
       let linked = null;
       queryMarginNotes().forEach((el) => { const m = !!annId && el.getAttribute("data-ann-id") === annId; el.classList.toggle("is-linked", m); if (m) linked = el; });
-      if (shouldScroll && linked && marginaliaCol && typeof linked.offsetTop === "number") {
-        const top = linked.offsetTop - ((marginaliaHead && marginaliaHead.offsetHeight) || 56) - 6, bot = linked.offsetTop + (linked.offsetHeight || 96), cur = marginaliaCol.scrollTop || 0, vh = marginaliaCol.clientHeight || 500;
-        if (top < cur) marginaliaCol.scrollTop = Math.max(0, top); else if (bot > cur + vh) marginaliaCol.scrollTop = Math.max(0, bot - vh + 8);
-      }
+      if (shouldScroll && linked) scrollMarginaliaToNote(linked, { smooth: false, alignTop: false });
     }
     focusMarginNote = (annId) => {
       if (!annId) return;
@@ -5709,16 +5749,7 @@
         if (m) matched = el;
       });
       if (matched) {
-        if (typeof matched.scrollIntoView === "function") {
-          matched.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        }
-        if (marginaliaCol && typeof matched.offsetTop === "number") {
-          const top = matched.offsetTop - ((marginaliaHead && marginaliaHead.offsetHeight) || 56) - 6;
-          const bot = matched.offsetTop + (matched.offsetHeight || 96);
-          const cur = marginaliaCol.scrollTop || 0, vh = marginaliaCol.clientHeight || 500;
-          if (top < cur) marginaliaCol.scrollTop = Math.max(0, top);
-          else if (bot > cur + vh) marginaliaCol.scrollTop = Math.max(0, bot - vh + 8);
-        }
+        scrollMarginaliaToNote(matched, { smooth: true, alignTop: true });
         if (typeof matched.focus === "function") {
           try { matched.focus({ preventScroll: true }); } catch (_err) { /* ignore */ }
         }
@@ -5750,11 +5781,11 @@
       }).join("");
     }
     if (complexityEl) {
-      const yAxisHtml = `<div class="seg-group" id="terrain-yaxis-group" role="group" aria-label="Terrain Y axis">${TERRAIN_Y_AXES.map((ya) => `<button type="button" class="seg-btn${state.terrainYAxis === ya.id ? " is-active" : ""}" data-terrain-yaxis="${ya.id}" aria-pressed="${state.terrainYAxis === ya.id}">${esc(ya.label)}</button>`).join("")}</div>`;
+      const yAxisHtml = `<span class="toolbar-kicker">Y-Axis</span><div class="seg-group" id="terrain-yaxis-group" role="radiogroup" aria-label="Terrain Y axis">${TERRAIN_Y_AXES.map((ya) => `<button type="button" class="seg-btn${state.terrainYAxis === ya.id ? " is-active" : ""}" role="radio" data-terrain-yaxis="${ya.id}" aria-checked="${state.terrainYAxis === ya.id}">${esc(ya.label)}</button>`).join("")}</div>`;
       const terrainLegendHtml = `<div class="dossier-legend-bar terrain-legend-bar" id="terrain-legend-bar" aria-label="Complexity Contour Terrain legend"><div class="terrain-legend-row"><span class="terrain-leg-group"><span class="terrain-leg-kicker">Glyphs</span><span class="terrain-leg-item"><span class="terrain-swatch is-circle" aria-hidden="true"></span>Exported</span><span class="terrain-leg-item"><span class="terrain-swatch is-square" aria-hidden="true"></span>Unexported</span><span class="terrain-leg-item"><span class="terrain-swatch is-diamond" aria-hidden="true"></span>Wrapper</span><span class="terrain-leg-item"><span class="terrain-swatch is-triangle" aria-hidden="true"></span>Plugin</span><span class="terrain-leg-item"><span class="terrain-swatch is-page" aria-hidden="true"></span>Doc</span></span><span class="terrain-leg-group"><span class="terrain-leg-kicker">Shading</span><span class="terrain-leg-item" title="Elevation contours: light to dark shows increasing concentration of files"><span class="terrain-density-ramp" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Light &rarr; Dark = File density</span></span></div><div class="terrain-legend-row"><span class="terrain-leg-group"><span class="terrain-leg-kicker">Boxes &amp; Outlines</span><span class="terrain-leg-item" title="Solid bordered focal label pill or solid ring around a single annotated file"><span class="terrain-swatch is-box-solid" aria-hidden="true"></span>Solid box/halo = Single-file Review Lens callout</span><span class="terrain-leg-item" title="Dashed perimeter hull or capsule enclosing a tight multi-file Review Lens cluster"><span class="terrain-swatch is-box-dashed" aria-hidden="true"></span>Dashed box = Multi-file cluster</span><span class="terrain-leg-item" title="Dashed vertical and horizontal quadrant median dividers"><span class="terrain-swatch is-crosshair" aria-hidden="true"></span>Dashed lines = Quadrant dividers</span><span class="terrain-leg-item" title="Dotted hollow outline for files born after the current Time Playhead position"><span class="terrain-swatch is-ghost" aria-hidden="true"></span>Dotted hollow = Post-cutoff</span></span><span class="terrain-leg-group terrain-leg-actions"><span class="terrain-leg-item"><span class="note-num terrain-leg-pin" aria-hidden="true">1</span>Click ①&ndash;${Math.max(1, annotations.length)} to scroll to Review Lens note</span><span class="terrain-leg-item"><span class="terrain-swatch is-cycle-node" aria-hidden="true"></span>Click cyclic file to inspect cycle links</span></span></div></div>`;
       const terrainPanelHtml = renderViewPanelHtml(
         "complexity_terrain",
-        `<div class="terrain-split"><div><div class="plate-toolbar"><div class="plate-toolbar-group">${yAxisHtml}</div><div class="plate-toolbar-group"><button type="button" class="dossier-pill${state.includeAllRoles ? "" : " is-active"}" data-terrain-roles="authored">Authored Only</button><button type="button" class="dossier-pill${state.includeAllRoles ? " is-active" : ""}" data-terrain-roles="all">All Roles</button><button type="button" class="dossier-pill${state.showReviewLens ? " is-active" : ""}" id="terrain-lens-pill">Review Lens: ${state.showReviewLens ? "On" : "Off"}</button></div></div><div class="dossier-stage stage-terrain" id="stage-complexity_terrain"><canvas id="canvas-complexity_terrain"></canvas></div>${terrainLegendHtml}</div><aside class="marginalia-col" id="marginalia-col"><div class="marginalia-head" id="marginalia-head"><div class="marginalia-head-row"><span class="marginalia-count" id="marginalia-count"></span><span class="prov-tag ${overlay ? "is-curated" : "is-heuristic"}"><span class="prov-dot"></span>${overlay ? "Curated + Heuristic" : "Heuristic"}</span></div><div class="posture-filter-row" id="posture-filter-row"></div></div><div id="marginalia-list"></div></aside></div>`,
+        `<div class="terrain-split"><div><div class="plate-toolbar"><div class="plate-toolbar-group">${yAxisHtml}</div><div class="plate-toolbar-group"><div class="seg-group" role="radiogroup" aria-label="Terrain file roles"><button type="button" class="seg-btn${state.includeAllRoles ? "" : " is-active"}" role="radio" aria-checked="${!state.includeAllRoles}" data-terrain-roles="authored">Authored Only</button><button type="button" class="seg-btn${state.includeAllRoles ? " is-active" : ""}" role="radio" aria-checked="${state.includeAllRoles}" data-terrain-roles="all">All Roles</button></div><button type="button" class="dossier-pill${state.showReviewLens ? " is-active" : ""}" id="terrain-lens-pill" aria-pressed="${state.showReviewLens}">Review Lens: ${state.showReviewLens ? "On" : "Off"}</button></div></div><div class="dossier-stage stage-terrain" id="stage-complexity_terrain"><canvas id="canvas-complexity_terrain"></canvas></div>${terrainLegendHtml}</div><aside class="marginalia-col" id="marginalia-col"><div class="marginalia-head" id="marginalia-head"><div class="marginalia-head-row"><span class="marginalia-count" id="marginalia-count"></span><span class="prov-tag ${overlay ? "is-curated" : "is-heuristic"}"><span class="prov-dot"></span>${overlay ? "Curated + Heuristic" : "Heuristic"}</span></div><div class="posture-filter-row" id="posture-filter-row"></div></div><div id="marginalia-list"></div></aside></div>`,
         { actionsHtml: `${renderViewZoomHtml("complexity_terrain")}${renderViewExpandHtml("complexity_terrain")}` }
       );
       const tectonicsPanelHtml = renderViewPanelHtml(
@@ -5812,7 +5843,7 @@
         }
         if (ev.target.closest("#terrain-lens-pill")) return setReviewLens(!state.showReviewLens);
         const yBtn = ev.target.closest("[data-terrain-yaxis]"); if (yBtn) return setTerrainYAxis(yBtn.getAttribute("data-terrain-yaxis"));
-        const rBtn = ev.target.closest("[data-terrain-roles]"); if (rBtn) { state.includeAllRoles = rBtn.getAttribute("data-terrain-roles") === "all"; complexityEl.querySelectorAll("[data-terrain-roles]").forEach((b) => b.classList.toggle("is-active", b === rBtn)); return paintBandViews("band-complexity", "layout"); }
+        const rBtn = ev.target.closest("[data-terrain-roles]"); if (rBtn) { state.includeAllRoles = rBtn.getAttribute("data-terrain-roles") === "all"; complexityEl.querySelectorAll("[data-terrain-roles]").forEach((b) => { const on = b === rBtn; b.classList.toggle("is-active", on); b.setAttribute("aria-checked", String(on)); }); return paintBandViews("band-complexity", "layout"); }
         const pBtn = ev.target.closest("[data-posture]"); if (pBtn) { state.postureFilter = pBtn.getAttribute("data-posture"); renderMarginalia(); }
       });
     }
