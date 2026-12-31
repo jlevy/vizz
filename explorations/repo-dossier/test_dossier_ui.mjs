@@ -3172,7 +3172,7 @@ test("Layer 5 (Vertebral Spine & Chronicle Strata): new Core Atlas plates render
   }
 });
 
-test("Layer 5 (22-View Systematic Workbench): sidebar directory, 9/22 defaults, lazy closed panels, presets & localStorage persistence", () => {
+test("Layer 5 (23-View Systematic Workbench): sidebar directory, 10/23 defaults, lazy closed panels, presets & localStorage persistence", () => {
   const { doc, win } = createFakeDom();
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
@@ -3181,15 +3181,15 @@ test("Layer 5 (22-View Systematic Workbench): sidebar directory, 9/22 defaults, 
 
   try {
     const dossier = makeSyntheticDossierV3({ withGithubPulls: true });
-    assert.equal(DossierApp.ATLAS_VIEWS.length, 22);
+    assert.equal(DossierApp.ATLAS_VIEWS.length, 23);
     const app = DossierApp.mount(dossier, {
       atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
       plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
     });
 
-    // Sidebar lists all 22 explicit views and starts with 9 open / 13 collapsed
+    // Sidebar lists all 23 explicit views and starts with 10 open / 13 collapsed
     const sidebarHtml = doc.getElementById("atlas-sidebar").innerHTML;
-    assert.ok(sidebarHtml.includes("9 / 22 open"));
+    assert.ok(sidebarHtml.includes("10 / 23 open"));
     for (const v of DossierApp.ATLAS_VIEWS) {
       assert.ok(sidebarHtml.includes(`data-nav-view="${v.id}"`), `sidebar missing view ${v.id}`);
     }
@@ -3206,15 +3206,15 @@ test("Layer 5 (22-View Systematic Workbench): sidebar directory, 9/22 defaults, 
     assert.equal(doc.getElementById("view-body-vertebral_spine").hidden, false);
     assert.ok(app.getPlateStats().vertebral_spine);
 
-    // Presets: Min (2 open), All (22 open), Default (9 open)
+    // Presets: Min (2 open), All (23 open), Default (10 open)
     app.applyViewPreset("min");
-    assert.equal(doc.getElementById("atlas-open-count").textContent, "2 / 22 open");
+    assert.equal(doc.getElementById("atlas-open-count").textContent, "2 / 23 open");
     assert.equal(app.state.openViews.overview_population, true);
     assert.equal(app.state.openViews.loc_summary, true);
     assert.equal(app.state.openViews.arch_blueprint, false);
 
     app.applyViewPreset("all");
-    assert.equal(doc.getElementById("atlas-open-count").textContent, "22 / 22 open");
+    assert.equal(doc.getElementById("atlas-open-count").textContent, "23 / 23 open");
     assert.ok(app.getPlateStats().chronicle_strata);
     assert.ok(app.getPlateStats().itol_radial_tree);
 
@@ -3233,6 +3233,139 @@ test("Layer 5 (22-View Systematic Workbench): sidebar directory, 9/22 defaults, 
     assert.equal(app2.state.openViews.itol_radial_tree, false);
     assert.equal(app2.state.openViews.chronicle_strata, true);
     app2.dispose();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("Flagship CodeRiver (Band 1 overview_river + Categories axis): mounts open by default, renders via CodeRiver, switches categories when present, and disables gracefully when absent", () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    // Case A: dossier WITH gitHistory.river.categorySeries
+    const dossierWithCats = makeSyntheticDossierV3({ withGithubPulls: false });
+    dossierWithCats.gitHistory.river.categorySeries = [
+      { id: "code", name: "Authored Code", colorLight: "#0285d5", colorDark: "#5caef3", values: [720, 1650, 2400, 3556] },
+      { id: "test", name: "Tests", colorLight: "#9055ce", colorDark: "#b386ec", values: [120, 340, 560, 780] },
+      { id: "doc", name: "Docs", colorLight: "#0070b6", colorDark: "#2c98eb", values: [40, 60, 74, 84] },
+      { id: "config", name: "Config & CI", colorLight: "#cc5121", colorDark: "#ed845f", values: [30, 42, 48, 55] },
+    ];
+
+    const app = DossierApp.mount(dossierWithCats, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+
+    // overview_river mounts open by default inside #band-overview right after loc_summary
+    const band1 = doc.getElementById("band-overview");
+    const b1Html = band1.innerHTML;
+    assert.equal(app.state.openViews.overview_river, true);
+    assert.equal(doc.getElementById("view-body-overview_river").hidden, false);
+    assert.ok(b1Html.includes('id="canvas-overview_river"'));
+    assert.ok(b1Html.indexOf('id="view-panel-loc_summary"') < b1Html.indexOf('id="view-panel-overview_river"'));
+    assert.ok(b1Html.includes('id="overview-river-jump-btn"'));
+    assert.ok(b1Html.includes('href="#band-evolution"'));
+    assert.ok(b1Html.includes("Full Evolution Band ↓"));
+
+    // Inline Band 1 axis chooser (Categories | Subsystems | Churn Δ) + layout chooser (Silhouette | Wiggle)
+    for (const ax of ["categories", "cumulative", "delta"]) {
+      assert.ok(b1Html.includes(`data-river-metric="${ax}"`), `Band 1 overview_river missing axis ${ax}`);
+    }
+    for (const md of ["silhouette", "wiggle"]) {
+      assert.ok(b1Html.includes(`data-river-mode="${md}"`), `Band 1 overview_river missing mode ${md}`);
+    }
+    // Band 6 includes Categories axis + Stacked mode
+    const band6 = doc.getElementById("band-evolution");
+    const b6Html = band6.innerHTML;
+    assert.ok(b6Html.includes('data-river-metric="categories"'));
+    assert.ok(b6Html.includes('data-river-mode="stacked"'));
+    assert.equal(/data-river-metric="categories"[^>]*\bdisabled\b/.test(b1Html), false);
+    assert.equal(/data-river-metric="categories"[^>]*\bdisabled\b/.test(b6Html), false);
+
+    // Defaults to "categories" when categorySeries is available and paints real CodeRiver ops onto #canvas-overview_river
+    assert.equal(app.state.riverMetric, "categories");
+    const ovCanvas = doc.getElementById("canvas-overview_river");
+    assert.ok(ovCanvas && ovCanvas._ctx && ovCanvas._ctx.ops.length > 20, "expected CodeRiver to render streamgraph ops on #canvas-overview_river");
+    assert.equal(ovCanvas._ctx.getSaveDepth(), 0);
+    assert.ok(ovCanvas._ctx.ops.some((op) => Array.isArray(op) && op[0] === "bezierCurveTo"));
+
+    // Switching axis & layout from Band 1 synchronizes state and repaints both overview_river and code_river
+    const opsBefore = ovCanvas._ctx.ops.length;
+    const b6Canvas = doc.getElementById("canvas-code_river");
+    const b6OpsBefore = b6Canvas._ctx.ops.length;
+
+    const fakeSubsystemsBtn = doc.createElement("button");
+    fakeSubsystemsBtn.setAttribute("data-river-metric", "cumulative");
+    fakeSubsystemsBtn.disabled = false;
+    fakeSubsystemsBtn.closest = (sel) => (sel === "[data-river-metric]" ? fakeSubsystemsBtn : null);
+    band1.dispatchEvent({ type: "click", target: fakeSubsystemsBtn });
+    assert.equal(app.state.riverMetric, "cumulative");
+    assert.ok(ovCanvas._ctx.ops.length > opsBefore);
+    assert.ok(b6Canvas._ctx.ops.length > b6OpsBefore);
+
+    const fakeCatsBtn = doc.createElement("button");
+    fakeCatsBtn.setAttribute("data-river-metric", "categories");
+    fakeCatsBtn.disabled = false;
+    fakeCatsBtn.closest = (sel) => (sel === "[data-river-metric]" ? fakeCatsBtn : null);
+    band6.dispatchEvent({ type: "click", target: fakeCatsBtn });
+    assert.equal(app.state.riverMetric, "categories");
+
+    const fakeStackedBtn = doc.createElement("button");
+    fakeStackedBtn.setAttribute("data-river-mode", "stacked");
+    fakeStackedBtn.closest = (sel) => (sel === "[data-river-mode]" ? fakeStackedBtn : null);
+    band6.dispatchEvent({ type: "click", target: fakeStackedBtn });
+    assert.equal(app.state.riverMode, "stacked");
+
+    // repaintAllCanvases repaints #canvas-overview_river cleanly
+    const opsPreRepaint = ovCanvas._ctx.ops.length;
+    app.repaintAllCanvases("layout", { skipDocThumbs: true });
+    assert.ok(ovCanvas._ctx.ops.length > opsPreRepaint);
+    assert.equal(ovCanvas._ctx.getSaveDepth(), 0);
+
+    // Jump link from Band 1 opens & activates Band 6 code_river cleanly
+    app.setViewOpen("code_river", false);
+    assert.equal(app.state.openViews.code_river, false);
+    const fakeJump = doc.createElement("a");
+    fakeJump.id = "overview-river-jump-btn";
+    fakeJump.closest = (sel) => (sel === "#overview-river-jump-btn" ? fakeJump : null);
+    band1.dispatchEvent({ type: "click", target: fakeJump, preventDefault() {} });
+    assert.equal(app.state.openViews.code_river, true);
+    assert.equal(app.state.activeViewId, "code_river");
+
+    app.dispose();
+    assert.equal(doc._countGlobalListeners(), 0);
+
+    // Case B: dossier WITHOUT categorySeries -> Categories button disables gracefully & falls back to cumulative
+    const { doc: docNoCat, win: winNoCat } = createFakeDom();
+    globalThis.document = docNoCat;
+    globalThis.window = winNoCat;
+    const dossierNoCats = makeSyntheticDossierV3({ withGithubPulls: false });
+    delete dossierNoCats.gitHistory.river.categorySeries;
+    const appNoCat = DossierApp.mount(dossierNoCats, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+
+    assert.equal(appNoCat.state.riverMetric, "cumulative");
+    const b1NoCat = docNoCat.getElementById("band-overview").innerHTML;
+    const b6NoCat = docNoCat.getElementById("band-evolution").innerHTML;
+    assert.match(b1NoCat, /data-river-metric="categories"[^>]*\bdisabled\b/);
+    assert.match(b6NoCat, /data-river-metric="categories"[^>]*\bdisabled\b/);
+    // Guarded click on categories when unavailable stays on cumulative
+    const fakeDisabledCat = docNoCat.createElement("button");
+    fakeDisabledCat.setAttribute("data-river-metric", "categories");
+    fakeDisabledCat.disabled = false;
+    fakeDisabledCat.closest = (sel) => (sel === "[data-river-metric]" ? fakeDisabledCat : null);
+    docNoCat.getElementById("band-evolution").dispatchEvent({ type: "click", target: fakeDisabledCat });
+    assert.equal(appNoCat.state.riverMetric, "cumulative");
+
+    appNoCat.dispose();
+    assert.equal(docNoCat._countGlobalListeners(), 0);
   } finally {
     if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
     if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;

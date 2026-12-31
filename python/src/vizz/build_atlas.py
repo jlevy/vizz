@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble the 13-plate Deep Code & Lean Visualization Atlas into a single
+"""Assemble the 14-plate Deep Code & Lean Visualization Atlas into a single
 self-contained, zero-dependency standalone HTML file."""
 
 from __future__ import annotations
@@ -217,7 +217,7 @@ HTML_TEMPLATE = """<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Deep Code &amp; Lean Visualization Atlas · 13 High-Density Multi-Axis Plates</title>
+<title>Deep Code &amp; Lean Visualization Atlas · 14 High-Density Multi-Axis Plates</title>
 <style>
 __CSS__
 </style>
@@ -227,7 +227,7 @@ __CSS__
 <header class="deck">
   <div class="deck-row">
     <div class="brand">
-      <span class="brand-badge">13</span>
+      <span class="brand-badge">14</span>
       <span>Deep Code &amp; Lean Viz Atlas</span>
     </div>
 
@@ -289,7 +289,7 @@ __CSS__
 <main class="page">
   <section class="hero">
     <div class="eyebrow">Beyond Generic Charts · Full-Scale Multi-Axis Visual Exploration</div>
-    <h1>13 High-Density Visual Paradigms That Reveal the Natural Detail of Whole Repositories</h1>
+    <h1>14 High-Density Visual Paradigms That Reveal the Natural Detail of Whole Repositories</h1>
     <p>
       Instead of toy 40-node diagrams or blank pastel rectangles, every full-width plate below operates on
       <strong>all __FDU_FULL_FILES__ real files and __FDU_FULL_SYMS__ real symbols of <code>fdu</code></strong> (with real git timestamps,
@@ -450,7 +450,7 @@ def build_atlas(
     content_mode: str = "full",
     use_fdu: bool = True,
 ) -> Path:
-    """Build the self-contained 13-plate HTML atlas atomically."""
+    """Build the self-contained 14-plate HTML atlas atomically."""
     if content_mode not in ("full", "none"):
         raise ValueError(f"Invalid content_mode {content_mode!r}; expected 'full' or 'none'")
 
@@ -481,6 +481,7 @@ def build_atlas(
         "tooltip_dock.js",
         "canvas_motion.js",
         "atlas_shell.js",
+        "code_river.js",
         "atlas_views_a.js",
         "atlas_views_b.js",
         "atlas_views_c.js",
@@ -537,7 +538,7 @@ def build_atlas(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Build the 13-plate Deep Code & Lean Visualization Atlas."
+        description="Build the 14-plate Deep Code & Lean Visualization Atlas."
     )
     parser.add_argument(
         "--out", type=Path, default=DEFAULT_OUT_PATH, help="Output standalone HTML path."

@@ -220,6 +220,7 @@ class TestVizzServe(unittest.TestCase):
                 )
                 self.assertIn('<link rel="stylesheet" href="/assets/atlas.css" />', html)
                 self.assertIn('<script src="/assets/vizdoc.js"></script>', html)
+                self.assertIn('<script src="/assets/code_river.js"></script>', html)
                 self.assertIn('<script src="/assets/atlas_app.js"></script>', html)
                 self.assertIn(
                     '<script id="atlas-content-gz" type="application/gzip+base64"></script>',

@@ -1,5 +1,5 @@
 // Deep Code & Lean Visualization Atlas — Interactive Multi-Axis Application Shell
-// Coordinates all 13 full-width plates, global Dataset / Category / Color-Axis / Timeline-Playback
+// Coordinates all 14 full-width plates, global Dataset / Category / Color-Axis / Timeline-Playback
 // selectors, full-screen modal, 60fps GPU crossfade transitions, and strictly item/enclosing-anchored
 // Tall Long-Thumbnail tooltips (ZERO mouse-pointer tracking or jiggle!).
 
@@ -7,6 +7,41 @@
   const PLATES = [
     {
       num: "01",
+      id: "code_river",
+      kicker: "TEMPORAL EVOLUTION & COMPOSITION STREAMGRAPH",
+      title: "Living CodeRiver — Repository Evolution & Composition Streamgraph",
+      sub: "Organic ThemeRiver storyline powered by real git birth and modification timestamps: trace how categories, subsystems, languages, and parsed entities evolve over time, layered over a live file-activity velocity histogram.",
+      badges: ["4 storytelling axes", "Click stream to solo", "Drag to scrub timeline"],
+      stageHeight: 440,
+      segments: [
+        {
+          key: "riverAxis",
+          label: "CodeRiver storytelling axis",
+          resetKey: "riverSoloId",
+          options: [
+            { value: "categories", label: "Categories" },
+            { value: "subsystems", label: "Subsystems" },
+            { value: "languages", label: "Languages" },
+            { value: "entities", label: "Entities" },
+          ],
+        },
+        {
+          key: "riverMode",
+          label: "CodeRiver layout mode",
+          options: [
+            { value: "silhouette", label: "Silhouette" },
+            { value: "wiggle", label: "Wiggle" },
+            { value: "stacked", label: "Stacked" },
+          ],
+        },
+      ],
+      hint: "Hover any ribbon for a slice breakdown · Click any stream or legend swatch to solo · Drag across the river to scrub all 14 plates",
+      detail: "Combines smooth monotone cubic ThemeRiver ribbons, proportional in-stream labels, bottom birth/edit velocity bars, and deconflicted burst milestones into a single zero-overlap historical overview.",
+      insight: "Immediately reveals whether a codebase is growing symmetrically across code, tests, and docs or skewing toward a single subsystem — and in Lean 4 pinpoints exactly when the sorry frontier emerged.",
+      axes: "Temporal Evolution · Categories · Subsystems · Languages · Parsed Entities",
+    },
+    {
+      num: "02",
       id: "genome",
       kicker: "GENOMICS & MICRO/MACRO BARCODES",
       title: "Genome & Chromosome Synteny Browser (“Codebase Karyotype”)",
@@ -18,7 +53,7 @@
       axes: "Size · Symbol Anatomy · Dependencies · Code/Doc/Data Categories",
     },
     {
-      num: "02",
+      num: "03",
       id: "blueprint_wall",
       kicker: "OBJECT MNEMONICS & PAGE THUMBNAILS",
       title: "Whole-Repo Object-Mnemonic Contact Sheet & Pinboard Wall",
@@ -31,7 +66,7 @@
       axes: "Object Mnemonics · Categories & Types · Logical Boundaries · Dependencies",
     },
     {
-      num: "03",
+      num: "04",
       id: "boundary_blueprint",
       kicker: "SYSTEM BOUNDARIES & MULTI-GRANULARITY ZOOM",
       title: "Logical System-Boundary & Abstraction-Layer Blueprint",
@@ -44,7 +79,7 @@
       axes: "Logical System Boundaries · Multi-Granularity Zoom · Cross-Boundary Coupling",
     },
     {
-      num: "04",
+      num: "05",
       id: "bowtie",
       kicker: "TOPOLOGICAL CORE-PERIPHERY PHYSICS",
       title: "Bow-Tie / Onion Core-Periphery Gravity Well",
@@ -56,7 +91,7 @@
       axes: "Macro Topology · Cycles & SCCs · Core vs Periphery · Full-Repo Accounting",
     },
     {
-      num: "05",
+      num: "06",
       id: "tectonics",
       kicker: "STRATIGRAPHY & FAULT-LINE GEOLOGY",
       title: "Geological Tectonics & Stratigraphic Cross-Section",
@@ -68,7 +103,7 @@
       axes: "Abstraction Depth · Per-File Symbol Composition · Bottleneck Conduits · Fault Propagation",
     },
     {
-      num: "06",
+      num: "07",
       id: "pcb",
       kicker: "VLSI FLOORPLAN & MANHATTAN SIGNAL BUS",
       title: "PCB / VLSI Architectural Backplane & Bus Routing",
@@ -81,7 +116,7 @@
       axes: "Module-Level Dependencies · Edge Semantics · Coupling Density",
     },
     {
-      num: "07",
+      num: "08",
       id: "watershed",
       kicker: "HYDROLOGY & STRAHLER STREAM ORDER",
       title: "Hydrological Watershed & Transitive Impact River Basin",
@@ -94,7 +129,7 @@
       axes: "Transitive Impact · Multi-Granularity Rollup · Leverage & Bottlenecks",
     },
     {
-      num: "08",
+      num: "09",
       id: "small_multiples",
       kicker: "TUFTE SMALL MULTIPLES",
       title: "Tufte Small-Multiples Architectural X-Ray Atlas",
@@ -106,7 +141,7 @@
       axes: "Comparative Complexity · Internal vs External Coupling · Categories",
     },
     {
-      num: "09",
+      num: "10",
       id: "chronicle_strata",
       kicker: "TEMPORAL EVOLUTION & TIMESTAMP PLAYBACK",
       title: "Temporal Evolution Chronicle & Growth Streamgraph",
@@ -119,7 +154,7 @@
       axes: "Temporal Evolution · Commit Churn · Categories · Dependencies Over Time",
     },
     {
-      num: "10",
+      num: "11",
       id: "scatter_terrain",
       kicker: "MULTI-AXIS COMPLEXITY LANDSCAPE",
       title: "Size × Coupling × Churn Terrain with Category Glyphs",
@@ -132,7 +167,7 @@
       axes: "Relative Size & Complexity · Coupling · Churn · Category Glyphs",
     },
     {
-      num: "11",
+      num: "12",
       id: "spine_ribs",
       kicker: "POWER-LAW ANATOMICAL SKELETON",
       title: "Architectural Vertebral Spine & Category Ribs",
@@ -144,7 +179,7 @@
       axes: "Backbone Hierarchy · Category Rib Grouping · Dependency Attachment",
     },
     {
-      num: "12",
+      num: "13",
       id: "hive_loom",
       kicker: "KRZYWINSKI ANTI-HAIRBALL HIVE PLOT",
       title: "Radial 4-Axis Hive Plot & Cross-Boundary Loom",
@@ -157,7 +192,7 @@
       axes: "System Boundaries · Metric Positioning · Cross-Axis Dependencies",
     },
     {
-      num: "13",
+      num: "14",
       id: "itol_mandala",
       kicker: "PHYLOGENETIC MULTI-TRACK MANDALA (iTOL / CIRCOS)",
       title: "iTOL Radial Tree-of-Code with 5 Concentric Trait Rings",
@@ -230,10 +265,15 @@
       plateStates.set(p.id, {
         hoverIdx: null,
         hoverId: null,
+        hoverBucket: null,
+        hoverSeries: null,
         selFile: null,
         selGroup: null,
         zoomZone: null,
         optA: p.toggle ? !!p.toggle.def : false,
+        riverAxis: "categories",
+        riverMode: "silhouette",
+        riverSoloId: null,
         colorMode,
         activeCats,
         timeT,
@@ -1878,6 +1918,9 @@
       }
 
       let draggingScrub = false;
+      let scrubDragged = false;
+      let scrubStartX = 0;
+      let scrubStartY = 0;
       let panning = false;
       let panStartX = 0;
       let panStartY = 0;
@@ -1899,25 +1942,25 @@
       );
 
       canvas.addEventListener("mousedown", (ev) => {
+        if (ev.button !== 0) return;
         const rect = canvas.getBoundingClientRect();
         const sx = ev.clientX - rect.left;
         const sy = ev.clientY - rect.top;
         const wx = (sx - panX) / viewZoom;
         const wy = (sy - panY) / viewZoom;
         dragDist = 0;
+        scrubDragged = false;
 
-        if (lastCtrl && lastCtrl.onDrag) {
+        if (viewZoom <= 1.01 && lastCtrl && (lastCtrl.onDrag || lastCtrl.scrubToX)) {
           let inScrub = true;
           if (lastCtrl.scrubRect) {
             const sr = lastCtrl.scrubRect;
-            inScrub = wx >= sr.x && wx <= sr.x + sr.w && wy >= sr.y && wy <= sr.y + sr.h;
+            inScrub = wx >= sr.x - 6 && wx <= sr.x + sr.w + 6 && wy >= sr.y - 10 && wy <= sr.y + sr.h + 10;
           }
           if (inScrub) {
             draggingScrub = true;
-            const prevT = st.timeT;
-            if (lastCtrl.onDrag(wx, wy) && st.timeT !== prevT) {
-              playbackCtrl.seek(st.timeT, { pause: true });
-            }
+            scrubStartX = ev.clientX;
+            scrubStartY = ev.clientY;
             return;
           }
         }
@@ -1961,9 +2004,20 @@
         const wx = (sx - panX) / viewZoom;
         const wy = (sy - panY) / viewZoom;
 
-        if (draggingScrub && lastCtrl && lastCtrl.onDrag) {
+        if (draggingScrub && lastCtrl && (lastCtrl.onDrag || lastCtrl.scrubToX)) {
+          dragDist = Math.hypot(ev.clientX - scrubStartX, ev.clientY - scrubStartY);
+          if (dragDist <= 4) return;
+          scrubDragged = true;
+          hideHoverNow();
           const prevT = st.timeT;
-          if (lastCtrl.onDrag(wx, wy) && st.timeT !== prevT) {
+          let changed = false;
+          if (typeof lastCtrl.scrubToX === "function") {
+            lastCtrl.scrubToX(wx);
+            changed = st.timeT !== prevT;
+          } else if (lastCtrl.onDrag(wx, wy)) {
+            changed = st.timeT !== prevT;
+          }
+          if (changed) {
             playbackCtrl.seek(st.timeT, { pause: true });
           }
           return;
@@ -1972,6 +2026,8 @@
         const hit = lastCtrl.hitTest(wx, wy);
         const nextId = hit ? hit.id : null;
         const nextIdx = hit && hit.idx != null ? hit.idx : null;
+        const nextBucket = hit && hit.bucketIdx != null ? hit.bucketIdx : null;
+        const nextSeries = hit && hit.seriesIdx != null ? hit.seriesIdx : null;
         canvas.style.cursor = hit ? "pointer" : viewZoom > 1.01 ? "grab" : "default";
 
         const ptr = { x: ev.clientX, y: ev.clientY };
@@ -1981,12 +2037,19 @@
           const nidx = nextHit && nextHit.idx != null ? nextHit.idx : null;
           st.hoverId = nid;
           st.hoverIdx = nidx;
+          st.hoverBucket = nextHit && nextHit.bucketIdx != null ? nextHit.bucketIdx : null;
+          st.hoverSeries = nextHit && nextHit.seriesIdx != null ? nextHit.seriesIdx : null;
           draw({ transition: "hover" });
           showHover(projectHitToViewport(nextHit), canvas, plateId, false, nextPtr);
         };
 
         // Staying over the active item: refresh safe-corridor origin and hold 100% still!
-        if (nextId === st.hoverId && nextIdx === st.hoverIdx) {
+        if (
+          nextId === st.hoverId &&
+          nextIdx === st.hoverIdx &&
+          nextBucket === st.hoverBucket &&
+          nextSeries === st.hoverSeries
+        ) {
           if (hit) showHover(projectHitToViewport(hit), canvas, plateId, false, ptr);
           return;
         }
@@ -2008,9 +2071,16 @@
         leaveTimer = setTimeout(() => {
           leaveTimer = null;
           if (!destroyed && !dockCtrl.isPanelHovered() && !dockCtrl.isPinned() && !dockCtrl.isVisible()) {
-            if (st.hoverId != null || st.hoverIdx != null) {
+            if (
+              st.hoverId != null ||
+              st.hoverIdx != null ||
+              st.hoverBucket != null ||
+              st.hoverSeries != null
+            ) {
               st.hoverId = null;
               st.hoverIdx = null;
+              st.hoverBucket = null;
+              st.hoverSeries = null;
               draw({ transition: "hover" });
             }
           }
@@ -2018,8 +2088,9 @@
       });
 
       canvas.addEventListener("click", (ev) => {
-        if (dragDist > 4) {
+        if (dragDist > 4 || scrubDragged) {
           dragDist = 0;
+          scrubDragged = false;
           return;
         }
         if (!lastCtrl) return;
@@ -2096,8 +2167,17 @@
     const stackEl = document.getElementById("plates-stack");
 
     jumpEl.innerHTML = PLATES.map(
-      (p) => `<a class="jump-link" href="#plate-${p.id}">${p.num}. ${p.title.split("(")[0].trim()}</a>`
+      (p) => `<a class="jump-link" href="#plate-${p.id}">${p.num}. ${p.title.split("(")[0].split("—")[0].trim()}</a>`
     ).join("");
+
+    function syncPlateSegments(secEl, st) {
+      if (!secEl) return;
+      secEl.querySelectorAll("button[data-seg-key]").forEach((btn) => {
+        const key = btn.dataset.segKey;
+        const val = btn.dataset.segVal;
+        btn.classList.toggle("is-active", st[key] === val);
+      });
+    }
 
     for (const p of PLATES) {
       const st = plateStates.get(p.id);
@@ -2109,6 +2189,22 @@
       const toggleBtn = p.toggle
         ? `<button type="button" class="btn${st.optA ? " is-on" : ""}" data-act="toggle">${st.optA ? p.toggle.on : p.toggle.off}</button>`
         : "";
+      const segsHtml = Array.isArray(p.segments)
+        ? p.segments
+            .map(
+              (seg) =>
+                `<div class="seg" role="group" aria-label="${escHtml(seg.label)}">` +
+                seg.options
+                  .map(
+                    (opt) =>
+                      `<button type="button" class="seg-btn${st[seg.key] === opt.value ? " is-active" : ""}" data-seg-key="${escHtml(seg.key)}" data-seg-val="${escHtml(opt.value)}"${seg.resetKey ? ` data-seg-reset="${escHtml(seg.resetKey)}"` : ""}>${escHtml(opt.label)}</button>`
+                  )
+                  .join("") +
+                `</div>`
+            )
+            .join("")
+        : "";
+      const stageStyle = p.stageHeight ? ` style="height:${p.stageHeight}px"` : "";
 
       sec.innerHTML = `
         <div class="plate-head">
@@ -2123,6 +2219,7 @@
         </div>
         <div class="plate-toolbar">
           <div class="plate-toolbar-left">
+            ${segsHtml}
             ${toggleBtn}
             <span class="plate-hint">${p.hint}</span>
           </div>
@@ -2136,7 +2233,7 @@
             <button type="button" class="btn" data-act="expand">⤢ Full-Screen Focus</button>
           </div>
         </div>
-        <div class="plate-stage"><canvas></canvas></div>
+        <div class="plate-stage"${stageStyle}><canvas></canvas></div>
         <div class="plate-notes">
           <div class="note-box"><h4>Natural Detail Revealed</h4><p>${p.detail}</p></div>
           <div class="note-box"><h4>Insight on fdu vs. Lean 4</h4><p>${p.insight}</p></div>
@@ -2148,6 +2245,19 @@
       const zoomPctEl = sec.querySelector("[data-zoom-pct]");
       const ctrl = bindCanvas(canvas, p.id, st, zoomPctEl);
       plateCtrls.set(p.id, { ctrl, sec, p });
+
+      sec.querySelectorAll("button[data-seg-key]").forEach((sb) => {
+        sb.addEventListener("click", () => {
+          const key = sb.dataset.segKey;
+          const val = sb.dataset.segVal;
+          if (st[key] === val) return;
+          st[key] = val;
+          if (sb.dataset.segReset) st[sb.dataset.segReset] = null;
+          syncPlateSegments(sec, st);
+          hideHoverNow();
+          ctrl.draw({ animate: true, duration: 180 });
+        });
+      });
 
       const tb = sec.querySelector('button[data-act="toggle"]');
       if (tb && p.toggle) {
@@ -2183,6 +2293,33 @@
       modalTitle.textContent = `Plate ${p.num} · ${p.title}`;
       modalSub.textContent = `${DATASETS[activeDsKey].title} · ${p.hint}`;
       modalTools.innerHTML = "";
+      if (Array.isArray(p.segments)) {
+        for (const seg of p.segments) {
+          const grp = document.createElement("div");
+          grp.className = "seg";
+          grp.setAttribute("role", "group");
+          grp.setAttribute("aria-label", seg.label);
+          for (const opt of seg.options) {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "seg-btn" + (st[seg.key] === opt.value ? " is-active" : "");
+            b.dataset.segKey = seg.key;
+            b.dataset.segVal = opt.value;
+            b.textContent = opt.label;
+            b.addEventListener("click", () => {
+              if (st[seg.key] === opt.value) return;
+              st[seg.key] = opt.value;
+              if (seg.resetKey) st[seg.resetKey] = null;
+              syncPlateSegments(modalTools, st);
+              syncPlateSegments(plateCtrls.get(p.id)?.sec, st);
+              modalCtrl?.draw({ animate: true, duration: 180 });
+              plateCtrls.get(p.id)?.ctrl.draw({ animate: false });
+            });
+            grp.appendChild(b);
+          }
+          modalTools.appendChild(grp);
+        }
+      }
       if (p.toggle) {
         const b = document.createElement("button");
         b.className = "btn" + (st.optA ? " is-on" : "");
@@ -2304,6 +2441,9 @@
         for (const st of plateStates.values()) {
           st.hoverIdx = null;
           st.hoverId = null;
+          st.hoverBucket = null;
+          st.hoverSeries = null;
+          st.riverSoloId = null;
           st.selFile = null;
           st.selGroup = null;
           st.zoomZone = null;

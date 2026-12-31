@@ -308,29 +308,31 @@ test("list() returns deterministic sorted descriptors and filters by maturity, c
   assert.throws(() => reg.list([]), TypeError);
 });
 
-test("registerDefaultDescriptors() catalogs all 13 atlas + 6 Mathlib4 plates with clean maturity & profile separation", () => {
+test("registerDefaultDescriptors() catalogs all 14 atlas + 6 Mathlib4 plates with clean maturity & profile separation", () => {
   const reg = PlateRegistry.registerDefaultDescriptors();
   const all = reg.list();
-  assert.equal(all.length, 19, "expected 13 atlas + 6 mathlib4 = 19 default plates");
-  assert.equal(PlateRegistry.DEFAULT_PLATE_DESCRIPTORS.length, 19);
+  assert.equal(all.length, 20, "expected 14 atlas + 6 mathlib4 = 20 default plates");
+  assert.equal(PlateRegistry.DEFAULT_PLATE_DESCRIPTORS.length, 20);
+  assert.equal(PlateRegistry.DEFAULT_PLATE_DESCRIPTORS[0].id, "code_river");
+  assert.equal(PlateRegistry.DEFAULT_PLATE_DESCRIPTORS[0].num, "01");
 
   const atlasPlates = reg.list({ surface: "atlas" });
   const mathlibPlates = reg.list({ surface: "mathlib4" });
-  assert.equal(atlasPlates.length, 13, "expected 13 atlas plates");
+  assert.equal(atlasPlates.length, 14, "expected 14 atlas plates");
   assert.equal(mathlibPlates.length, 6, "expected 6 mathlib4 plates");
 
   // Every plate has valid maturity, category, non-empty title/description/badge
   const corePlates = reg.list({ maturity: "core" });
   const expPlates = reg.list({ maturity: "experimental" });
-  assert.ok(corePlates.length >= 8, "expected graduated core plates");
+  assert.ok(corePlates.length >= 9, "expected graduated core plates");
   assert.ok(expPlates.length >= 4, "expected experimental plates");
-  assert.equal(corePlates.length + expPlates.length, 19);
+  assert.equal(corePlates.length + expPlates.length, 20);
 
-  // Profile filtering: non-mathlib repo sees 13 universal atlas plates; mathlib repo sees all 19
-  assert.equal(reg.list({ profile: "rust_workspace" }).length, 13);
-  assert.equal(reg.list({ profile: "multi_lang_monorepo" }).length, 13);
-  assert.equal(reg.list({ profile: "generic_repo" }).length, 13);
-  assert.equal(reg.list({ profile: "lean4_mathlib" }).length, 19);
+  // Profile filtering: non-mathlib repo sees 14 universal atlas plates; mathlib repo sees all 20
+  assert.equal(reg.list({ profile: "rust_workspace" }).length, 14);
+  assert.equal(reg.list({ profile: "multi_lang_monorepo" }).length, 14);
+  assert.equal(reg.list({ profile: "generic_repo" }).length, 14);
+  assert.equal(reg.list({ profile: "lean4_mathlib" }).length, 20);
 
   // Custom implementation override works cleanly with replace: true
   let customLayoutCalled = 0;
@@ -848,7 +850,7 @@ test("createPlateRenderer validates inputs, handles plates without paintOverlay,
   });
 });
 
-test("DEFAULT_PLATE_DESCRIPTORS matches all 13 atlas_app.js and 6 mathlib4_app.js plate IDs and render resolves 5-arg vs 6-arg hoverState", () => {
+test("DEFAULT_PLATE_DESCRIPTORS matches all 14 atlas_app.js and 6 mathlib4_app.js plate IDs and render resolves 5-arg vs 6-arg hoverState", () => {
   const atlasSrc = fs.readFileSync(path.join(SRC_DIR, "atlas_app.js"), "utf8");
   const mathlibSrc = fs.readFileSync(path.join(SRC_DIR, "mathlib4_app.js"), "utf8");
 
@@ -867,7 +869,8 @@ test("DEFAULT_PLATE_DESCRIPTORS matches all 13 atlas_app.js and 6 mathlib4_app.j
 
   const atlasIds = extractIds(atlasSrc);
   const mathlibIds = extractIds(mathlibSrc);
-  assert.equal(atlasIds.length, 13);
+  assert.equal(atlasIds.length, 14);
+  assert.equal(atlasIds[0], "code_river", "code_river must be Plate 01 at the top of atlas_app.js");
   assert.equal(mathlibIds.length, 6);
 
   const reg = PlateRegistry.registerDefaultDescriptors();
@@ -1189,11 +1192,11 @@ test("defaultLayoutKey() supports data.revision invalidation and has zero delimi
 test("list({ profile }) empty-array/empty-string filtering, single-arg registerDefaultDescriptors, id whitespace & OffscreenCanvas fallback", () => {
   const reg = PlateRegistry.registerDefaultDescriptors();
 
-  // Empty array and array containing empty string must match 0 plates (never wildcard all 19)
+  // Empty array and array containing empty string must match 0 plates (never wildcard all 20)
   assert.equal(reg.list({ profile: [] }).length, 0);
   assert.equal(reg.list({ profile: [""] }).length, 0);
-  assert.equal(reg.list({ profile: ["", "rust_workspace"] }).length, 13);
-  assert.equal(reg.list({ profile: "" }).length, 19);
+  assert.equal(reg.list({ profile: ["", "rust_workspace"] }).length, 14);
+  assert.equal(reg.list({ profile: "" }).length, 20);
 
   // Leading/trailing whitespace in plate ID is rejected (not silently trimmed)
   assert.throws(() => reg.register(makeSamplePlate({ id: " padded" })), TypeError);
@@ -1212,7 +1215,7 @@ test("list({ profile }) empty-array/empty-string filtering, single-arg registerD
       },
     },
   });
-  assert.equal(regSingle.count(), 19);
+  assert.equal(regSingle.count(), 20);
   assert.deepEqual(regSingle.get("genome").computeLayout({}, {}, { w: 10, h: 10, dpr: 1 }), {
     singleArg: true,
   });
@@ -1228,7 +1231,7 @@ test("list({ profile }) empty-array/empty-string filtering, single-arg registerD
   };
   const ret = PlateRegistry.registerDefaultDescriptors(customReg);
   assert.equal(ret, customReg);
-  assert.equal(customEntries.length, 19);
+  assert.equal(customEntries.length, 20);
 
   // Falsy invalid hook values throw TypeError instead of silently falling back to stubs
   assert.throws(
@@ -1305,4 +1308,254 @@ test("list({ profile }) empty-array/empty-string filtering, single-arg registerD
     dtsSrc.includes("data.revision"),
     ".d.ts must document data.revision invalidation on defaultLayoutKey"
   );
+});
+
+// ── 6. Atlas Plate 01 Living CodeRiver Contract Tests ──────────────────────
+
+function createRichMockCanvasCtx() {
+  const ops = [];
+  const checkNums = (name, vals) => {
+    for (const v of vals) {
+      if (typeof v === "number" && !Number.isFinite(v)) {
+        throw new Error(`Non-finite coordinate in ${name}: ${v}`);
+      }
+    }
+  };
+  return {
+    ops,
+    font: "",
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    lineJoin: "miter",
+    globalAlpha: 1,
+    textAlign: "left",
+    textBaseline: "alphabetic",
+    save() {},
+    restore() {},
+    beginPath() {},
+    closePath() {},
+    clip() {},
+    setLineDash() {},
+    rect(...a) { checkNums("rect", a); ops.push("rect"); },
+    moveTo(...a) { checkNums("moveTo", a); ops.push("moveTo"); },
+    lineTo(...a) { checkNums("lineTo", a); ops.push("lineTo"); },
+    arcTo(...a) { checkNums("arcTo", a); ops.push("arcTo"); },
+    bezierCurveTo(...a) { checkNums("bezier", a); ops.push("bezier"); },
+    quadraticCurveTo(...a) { checkNums("quad", a); ops.push("quad"); },
+    arc(...a) { checkNums("arc", a); ops.push("arc"); },
+    fillRect(...a) { checkNums("fillRect", a); ops.push("fillRect"); },
+    strokeRect(...a) { checkNums("strokeRect", a); ops.push("strokeRect"); },
+    fill() { ops.push("fill"); },
+    stroke() { ops.push("stroke"); },
+    fillText(t, x, y) { checkNums("fillText", [x, y]); ops.push(`text:${t}`); },
+    strokeText(t, x, y) { checkNums("strokeText", [x, y]); ops.push(`stext:${t}`); },
+    measureText(s) { return { width: String(s || "").length * 6.1 }; },
+  };
+}
+
+test("AtlasViews.code_river renders all 4 storytelling axes, layout modes, solo/scrub interactions, and degenerate 0-span repos", () => {
+  const codeRiverSrc = fs.readFileSync(path.join(SRC_DIR, "code_river.js"), "utf8");
+  const viewsDSrc = fs.readFileSync(path.join(SRC_DIR, "atlas_views_d.js"), "utf8");
+
+  const fakeWindow = {};
+  const sandbox = {
+    window: fakeWindow,
+    globalThis: fakeWindow,
+    Math,
+    Number,
+    String,
+    Array,
+    Object,
+    Set,
+    Map,
+    Date,
+    RegExp,
+    Float64Array,
+    Int32Array,
+    Uint8Array,
+    parseInt,
+    parseFloat,
+    isNaN,
+    isFinite,
+  };
+  vm.runInNewContext(codeRiverSrc, sandbox, { filename: "code_river.js" });
+  vm.runInNewContext(viewsDSrc, sandbox, { filename: "atlas_views_d.js" });
+
+  assert.equal(typeof fakeWindow.CodeRiver?.renderRiver, "function");
+  assert.equal(typeof fakeWindow.AtlasViews?.code_river, "function");
+
+  const pal = {
+    isDark: false,
+    surface: "#ffffff",
+    surfaceRaised: "#f9fafb",
+    bg: "#fafafa",
+    bandA: "rgba(18,18,18,0.028)",
+    bandB: "rgba(18,18,18,0.008)",
+    border: "#e3e3e3",
+    borderStrong: "#d1d5db",
+    borderSubtle: "#e5e7eb",
+    text: "#121212",
+    textMeta: "#384252",
+    textMuted: "#6b7280",
+    accent: "#1474b8",
+    accentSoft: "#dcebfe",
+    fontSans: '"Public Sans", sans-serif',
+    fontSerif: '"Gelasio", serif',
+    fontMono: '"Google Sans Code", monospace',
+    weightNormal: 400,
+    weightMedium: 550,
+    weightBold: 700,
+    weightMonoNormal: 400,
+    weightMonoBold: 580,
+  };
+
+  const sampleDs = {
+    id: "sample_atlas",
+    isDag: false,
+    timeSpan: { minTs: 1735689600, maxTs: 1767139200 },
+    kindLabels: ["Type / Struct / Trait", "Impl / Mod", "Fn / Method", "Constant", "Test Fn"],
+    kindColors: ["#6b35b6", "#b92733", "#245d8f", "#a1550b", "#267842"],
+    kindColorsDark: ["#b99ff5", "#f1807d", "#81bbf2", "#f7ac77", "#85da9a"],
+    catColors: { code: "#3a8870", test: "#695eba", doc: "#0070b6", data: "#d58239", other: "#6d767e" },
+    catColorsDark: { code: "#5bb99c", test: "#9e96f8", doc: "#2c98eb", data: "#ee9b57", other: "#a4acb7" },
+    ftPalette: {
+      rust: { light: "#db7837", dark: "#fda774", label: "Rust" },
+      python: { light: "#0285d5", dark: "#5caef3", label: "Python" },
+      markdown: { light: "#0070b6", dark: "#2c98eb", label: "Markdown" },
+      json: { light: "#00999c", dark: "#00c6ca", label: "JSON" },
+      toml: { light: "#cc5121", dark: "#ed845f", label: "TOML" },
+    },
+    groups: {
+      "core/engine": { label: "fdu-core/engine", color: "#db7837", tier: 1, zone: "engine" },
+      "fdu-cli": { label: "fdu-cli", color: "#467ced", tier: 2, zone: "surfaces" },
+      "fdu-py": { label: "fdu-py", color: "#0285d5", tier: 2, zone: "surfaces" },
+      docs: { label: "docs/", color: "#0070b6", tier: 3, zone: "docs" },
+      tests: { label: "tests/", color: "#9055ce", tier: 3, zone: "verify" },
+    },
+    files: [
+      {
+        i: 0, n: "scan.rs", p: "crates/fdu-core/src/scan.rs", g: "core/engine", cat: "code",
+        ft: "rust", fam: "rust", loc: 920, sc: 24, kc: [4, 3, 14, 3, 0],
+        syms: [[0, 10, 40, "ScanPlan"], [2, 50, 120, "run_scan"]],
+        bt: 0.05, mt: 0.85, cm: 18, l: 0,
+      },
+      {
+        i: 1, n: "main.rs", p: "crates/fdu/src/main.rs", g: "fdu-cli", cat: "code",
+        ft: "rust", fam: "rust", loc: 410, sc: 12, kc: [2, 1, 8, 1, 0],
+        bt: 0.22, mt: 0.92, cm: 11, l: 2,
+      },
+      {
+        i: 2, n: "api.py", p: "crates/fdu-py/api.py", g: "fdu-py", cat: "code",
+        ft: "python", fam: "python", loc: 340, sc: 9, kc: [1, 0, 7, 1, 0],
+        bt: 0.35, mt: 0.78, cm: 7, l: 2,
+      },
+      {
+        i: 3, n: "test_scan.py", p: "tests/test_scan.py", g: "tests", cat: "test",
+        ft: "python", fam: "python", loc: 280, sc: 11, kc: [0, 0, 2, 0, 9],
+        bt: 0.48, mt: 0.96, cm: 9, l: 3,
+      },
+      {
+        i: 4, n: "architecture.md", p: "docs/architecture.md", g: "docs", cat: "doc",
+        ft: "markdown", fam: "markdown", loc: 510, sc: 0, kc: [0, 0, 0, 0, 0],
+        doc: [[0, 1, 1, "Architecture"], [1, 20, 20, "Engine"], [2, 60, 60, "Journal"], [3, 70, 150, "prose"]],
+        bt: 0.15, mt: 0.88, cm: 6, l: 4,
+      },
+      {
+        i: 5, n: "policy.json", p: "docs/policy.json", g: "docs", cat: "data",
+        ft: "json", fam: "json", loc: 190, sc: 0, kc: [0, 0, 0, 0, 0],
+        bt: 0.62, mt: 0.94, cm: 4, l: 4,
+      },
+      {
+        i: 6, n: "Cargo.toml", p: "Cargo.toml", g: "core/engine", cat: "data",
+        ft: "toml", fam: "toml", loc: 110, sc: 0, kc: [0, 0, 0, 0, 0],
+        bt: 0.0, mt: 0.99, cm: 22, l: 0,
+      },
+    ],
+    edges: [],
+  };
+
+  // Verify all 4 storytelling axes & 3 layout modes produce rich geometry and valid hitTest hits
+  for (const axis of ["categories", "subsystems", "languages", "entities"]) {
+    for (const mode of ["silhouette", "wiggle", "stacked"]) {
+      const ctx = createRichMockCanvasCtx();
+      const state = {
+        riverAxis: axis,
+        riverMode: mode,
+        riverSoloId: null,
+        hoverBucket: null,
+        hoverSeries: null,
+        timeT: 0.85,
+        activeCats: { code: true, test: true, doc: true, data: true, other: true },
+      };
+      const ctrl = fakeWindow.AtlasViews.code_river(ctx, 960, 440, sampleDs, state, pal);
+      assert.equal(typeof ctrl.hitTest, "function", `${axis}/${mode}: missing hitTest`);
+      assert.equal(typeof ctrl.scrubToX, "function", `${axis}/${mode}: missing scrubToX`);
+      assert.ok(ctx.ops.length > 30, `${axis}/${mode}: expected draw operations`);
+      assert.ok(ctrl.layout.S >= 2, `${axis}/${mode}: expected >=2 series, got ${ctrl.layout.S}`);
+      assert.ok(ctrl.layout.N >= 14 && ctrl.layout.N <= 22, `${axis}/${mode}: expected 14..22 buckets`);
+
+      // Probe river body for valid stream hits with anchor, tip, structuredTip, and seriesId
+      let streamHit = null;
+      for (let gx = 160; gx <= 860 && !streamHit; gx += 70) {
+        for (let gy = 110; gy <= 330 && !streamHit; gy += 18) {
+          const h = ctrl.hitTest(gx, gy);
+          if (h && h.seriesId && h.structuredTip && h.tip) streamHit = h;
+        }
+      }
+      assert.ok(streamHit, `${axis}/${mode}: expected valid hitTest hit on a river ribbon`);
+      assert.ok(streamHit.anchor.w > 0 && streamHit.anchor.h > 0);
+      assert.ok(streamHit.structuredTip.rows.length > 0);
+
+      // Click stream -> solo; click same stream -> unsolo; click empty -> unsolo
+      assert.equal(ctrl.onClick(streamHit), true);
+      assert.equal(state.riverSoloId, streamHit.seriesId);
+      assert.equal(ctrl.onClick(streamHit), true);
+      assert.equal(state.riverSoloId, null);
+      ctrl.onClick(streamHit);
+      assert.equal(state.riverSoloId, streamHit.seriesId);
+      assert.equal(ctrl.onClick(null), true);
+      assert.equal(state.riverSoloId, null);
+
+      // scrubToX updates state.timeT across [0, 1]
+      const tLeft = ctrl.scrubToX(ctrl.scrubRect.x);
+      const tMid = ctrl.scrubToX(ctrl.scrubRect.x + ctrl.scrubRect.w * 0.5);
+      const tRight = ctrl.scrubToX(ctrl.scrubRect.x + ctrl.scrubRect.w);
+      assert.equal(tLeft, 0);
+      assert.ok(Math.abs(tMid - 0.5) < 1e-6);
+      assert.equal(tRight, 1);
+      assert.equal(state.timeT, 1);
+    }
+  }
+
+  // Degenerate 0-span repo (minTs === maxTs, all bt === 0) must still render non-empty river!
+  const zeroSpanDs = {
+    ...sampleDs,
+    timeSpan: { minTs: 1735689600, maxTs: 1735689600 },
+    files: sampleDs.files.map((f) => ({ ...f, bt: 0, mt: 0 })),
+  };
+  const zeroCtx = createRichMockCanvasCtx();
+  const zeroCtrl = fakeWindow.AtlasViews.code_river(
+    zeroCtx,
+    900,
+    420,
+    zeroSpanDs,
+    { riverAxis: "categories", riverMode: "silhouette", timeT: 1 },
+    pal
+  );
+  assert.ok(zeroCtrl.layout.S >= 3 && zeroCtrl.layout.N >= 14);
+  const zeroHit = zeroCtrl.hitTest(450, 220);
+  assert.ok(zeroHit && zeroHit.structuredTip && zeroHit.structuredTip.total > 0);
+
+  // Fallback path when global.CodeRiver is absent still renders and hit-tests cleanly
+  const fbWindow = {};
+  const fbSandbox = { ...sandbox, window: fbWindow, globalThis: fbWindow };
+  vm.runInNewContext(viewsDSrc, fbSandbox, { filename: "atlas_views_d.js" });
+  const fbCtx = createRichMockCanvasCtx();
+  const fbState = { riverAxis: "languages", riverMode: "stacked", timeT: 0.5 };
+  const fbCtrl = fbWindow.AtlasViews.code_river(fbCtx, 800, 400, sampleDs, fbState, pal);
+  assert.ok(fbCtx.ops.length > 10);
+  const fbHit = fbCtrl.hitTest(400, 240);
+  assert.ok(fbHit && fbHit.tip && fbHit.structuredTip);
+  assert.ok(Math.abs(fbCtrl.scrubToX(fbCtrl.scrubRect.x + fbCtrl.scrubRect.w * 0.25) - 0.25) < 1e-6);
 });
