@@ -4218,3 +4218,213 @@ test("vz-et13: complexity_terrain badge/pill hit-test, Review Lens scroll/highli
     if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
   }
 });
+
+test("CodeRiver PR Merge-Line & File-Lineage Overlay: toggle, cap select (25/100/250/500/All), rail hover, click-to-pin bar, file chips & merge-line dots open Reader, modal sync, and strict XSS escaping", () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dossier = makeSyntheticDossierV3({ withGithubPulls: false });
+    dossier.gitHistory.river.categorySeries = [
+      { id: "code", name: "Authored Code", colorLight: "#0285d5", colorDark: "#5caef3", values: [720, 1650, 2400, 3556] },
+      { id: "test", name: "Tests", colorLight: "#9055ce", colorDark: "#b386ec", values: [120, 340, 560, 780] },
+      { id: "doc", name: "Docs", colorLight: "#0070b6", colorDark: "#2c98eb", values: [40, 60, 74, 84] },
+    ];
+    // Build 320 PRs so default cap (250) shows 250/320 and cap changes work across 25/100/250/500/All
+    const realFilePath = dossier.files[0].path;
+    const hostilePath = 'src/<img src=x onerror=alert(9)>.js';
+    const prPaths = [realFilePath, hostilePath];
+    const prCategories = ["code", "doc"];
+    const prSubsystems = [dossier.files[0].subsystem || "core", "docs"];
+    const prFileModT = [
+      [0.1, 0.35, 0.6, 0.85],
+      [0.15, 0.5, 0.85],
+    ];
+    const prs = Array.from({ length: 320 }, (_, i) => ({
+      id: `pr-${i + 1}`,
+      num: i + 1,
+      shortId: `a${String(i).padStart(6, "0")}`,
+      title: i === 271 ? '<script>alert("xss")</script> Critical PR' : `Feature PR #${i + 1}`,
+      mergeTs: 1700000000 + i * 7200,
+      mergeT: i === 271 ? 0.85 : (i / 319) * 0.8,
+      commitT: i === 271 ? [0.72, 0.79, 0.85] : [Math.max(0, ((i - 1) / 319) * 0.8), (i / 319) * 0.8],
+      commitCount: i === 271 ? 3 : 2,
+      filesCount: i === 271 ? 42 : ((i % 10) + 1),
+      ins: i === 271 ? 320 : 20,
+      del: i === 271 ? 45 : 5,
+      fileIds: i === 271 ? [0, 1] : [0],
+    }));
+    dossier.gitHistory.prLineage = {
+      paths: prPaths,
+      categories: prCategories,
+      subsystems: prSubsystems,
+      fileModT: prFileModT,
+      prs,
+    };
+
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+    // Give mock #hover-panel a realistic anchored box so TooltipDock's corridor guard doesn't cover the full 800x460 canvas
+    const hoverPanelEl = doc.getElementById("hover-panel");
+    hoverPanelEl.getBoundingClientRect = () => ({ left: 12, top: 12, right: 232, bottom: 132, width: 220, height: 120 });
+
+    // 1. Defaults ON when prs.length > 0 with cap 250 and controls present in both Band 1 & Band 6
+    assert.equal(app.state.showRiverPrs, true);
+    assert.equal(app.state.riverPrCap, 250);
+    const band1 = doc.getElementById("band-overview");
+    const band6 = doc.getElementById("band-evolution");
+    assert.ok(band1.innerHTML.includes('data-river-prs-toggle="1"'));
+    assert.ok(band1.innerHTML.includes('data-river-pr-cap="1"'));
+    assert.ok(band1.innerHTML.includes("PRs · 250/320"));
+    assert.ok(band6.innerHTML.includes('data-river-prs-toggle="1"'));
+    assert.ok(band6.innerHTML.includes('data-river-pr-cap="1"'));
+    for (const optVal of ["25", "50", "100", "250", "500", "all"]) {
+      assert.ok(band6.innerHTML.includes(`value="${optVal}"`), `missing PR cap option ${optVal}`);
+    }
+
+    // 2. PR Cap selector updates state and synchronizes toggle label across Band 1 & Band 6
+    const capSel = doc.getElementById("overview-river-pr-cap");
+    capSel.setAttribute("data-river-pr-cap", "1");
+    capSel.closest = (s) => (s === "[data-river-pr-cap]" ? capSel : null);
+    for (const [val, expectedCap, expectedLbl] of [
+      ["25", 25, "PRs · 25/320"],
+      ["100", 100, "PRs · 100/320"],
+      ["500", 500, "PRs · 320"],
+      ["all", 0, "PRs · 320"],
+      ["250", 250, "PRs · 250/320"],
+    ]) {
+      capSel.value = val;
+      band1.dispatchEvent({ type: "change", target: capSel });
+      assert.equal(app.state.riverPrCap, expectedCap);
+      assert.equal(doc.getElementById("overview-river-prs-toggle").textContent, expectedLbl);
+      assert.equal(doc.getElementById("code-river-prs-toggle").textContent, expectedLbl);
+    }
+
+    // 3. PR rail hover sets state.hoveredRiverPrId and paints active PR merge line + lineage arcs
+    const ovCanvas = doc.getElementById("canvas-overview_river");
+    const b6Canvas = doc.getElementById("canvas-code_river");
+    const pr272X = 56 + 0.85 * (ovCanvas.clientWidth - 56 - 24);
+    const prRailY = 38 + 9;
+    const arcsBeforeHover = ovCanvas._ctx.ops.filter((op) => Array.isArray(op) && op[0] === "arc").length;
+    const bezBeforeHover = ovCanvas._ctx.ops.filter((op) => Array.isArray(op) && op[0] === "bezierCurveTo").length;
+
+    ovCanvas.dispatchEvent({ type: "mousemove", clientX: pr272X, clientY: prRailY });
+    assert.equal(app.state.hoveredRiverPrId, "pr-272", "hovering PR #272 on rail must set hoveredRiverPrId");
+    const arcsAfterHover = ovCanvas._ctx.ops.filter((op) => Array.isArray(op) && op[0] === "arc").length;
+    const bezAfterHover = ovCanvas._ctx.ops.filter((op) => Array.isArray(op) && op[0] === "bezierCurveTo").length;
+    assert.ok(arcsAfterHover > arcsBeforeHover + 5, "hovering PR must paint commit, file & past-mod dots");
+    assert.ok(bezAfterHover > bezBeforeHover + 4, "hovering PR must paint backward curved lineage arcs");
+
+    // Hover tooltip HTML must strictly escape hostile PR title & file path
+    const htMeta = doc.getElementById("ht-meta");
+    assert.ok(!htMeta.innerHTML.includes("<script>alert"), `unescaped PR title in TooltipDock: ${htMeta.innerHTML}`);
+    assert.ok(!htMeta.innerHTML.includes("<img src=x"), `unescaped PR file path in TooltipDock: ${htMeta.innerHTML}`);
+
+    // 4. Click-to-pin renders Pinned PR Lineage Bar across Band 1, Band 6, and Focus Modal with escaped HTML
+    ovCanvas.dispatchEvent({ type: "click", clientX: pr272X, clientY: prRailY, shiftKey: false });
+    assert.equal(app.state.pinnedRiverPrId, "pr-272");
+    const ovPinned = doc.getElementById("overview-river-pinned-pr");
+    const b6Pinned = doc.getElementById("code-river-pinned-pr");
+    assert.equal(ovPinned.hidden, false);
+    assert.equal(b6Pinned.hidden, false);
+    assert.ok(ovPinned.innerHTML.includes("PR #272"));
+    assert.ok(ovPinned.innerHTML.includes("3 commits"));
+    assert.ok(ovPinned.innerHTML.includes("+320"));
+    assert.ok(ovPinned.innerHTML.includes("-45"));
+    assert.ok(ovPinned.innerHTML.includes(`data-river-pr-file="${realFilePath}"`));
+    assert.ok(!ovPinned.innerHTML.includes("<script>alert"), `unescaped PR title in Pinned PR Bar: ${ovPinned.innerHTML}`);
+    assert.ok(!ovPinned.innerHTML.includes("<img src=x"), `unescaped PR file path in Pinned PR Bar: ${ovPinned.innerHTML}`);
+
+    // 5. Clicking a rendered file dot directly along the merge line opens the Reader
+    let hitFileDotY = null;
+    for (let py = 60; py < ovCanvas.clientHeight - 36; py += 2) {
+      ovCanvas.dispatchEvent({ type: "mousemove", clientX: pr272X, clientY: py });
+      if (app.state.hoveredRiverPrFilePath === realFilePath) {
+        hitFileDotY = py;
+        break;
+      }
+    }
+    assert.ok(hitFileDotY !== null, "expected to locate rendered modified-file dot along PR #272 merge line");
+    ovCanvas.dispatchEvent({ type: "click", clientX: pr272X, clientY: hitFileDotY, shiftKey: false });
+    assert.equal(doc.getElementById("reader-bg").classList.contains("is-open"), true, "clicking merge-line file dot must open Reader");
+    assert.ok(doc.getElementById("reader-head").innerHTML.includes(realFilePath));
+    app.closeReader();
+
+    // 6. Hovering a pinned-bar file chip highlights only that file's lineage; clicking it opens Reader
+    const fakeChip = doc.createElement("button");
+    fakeChip.setAttribute("data-river-pr-file", realFilePath);
+    fakeChip.closest = (s) => (s === "[data-river-pr-file]" ? fakeChip : null);
+    band1.dispatchEvent({ type: "mouseover", target: fakeChip });
+    assert.equal(app.state.hoveredRiverPrFilePath, realFilePath);
+    band1.dispatchEvent({ type: "mouseout", target: fakeChip, relatedTarget: null });
+    assert.equal(app.state.hoveredRiverPrFilePath, null);
+
+    band1.dispatchEvent({ type: "click", target: fakeChip });
+    assert.equal(doc.getElementById("reader-bg").classList.contains("is-open"), true, "clicking pinned PR file chip must open Reader");
+    app.closeReader();
+
+    // 7. Focus Modal synchronizes PR controls and Pinned PR Lineage Bar
+    const fakeExpand = doc.createElement("button");
+    fakeExpand.setAttribute("data-expand-view", "code_river");
+    fakeExpand.closest = (s) => (s === "[data-expand-view]" ? fakeExpand : null);
+    band6.dispatchEvent({ type: "click", target: fakeExpand });
+    const modalPinned = doc.getElementById("modal-river-pinned-pr");
+    assert.ok(modalPinned && modalPinned.hidden === false && modalPinned.innerHTML.includes("PR #272"));
+    const modalClose = doc.getElementById("plate-modal-close");
+    if (modalClose) modalClose.dispatchEvent({ type: "click" });
+
+    // 8. Toggling PRs off hides cap selector and pinned bar; toggling back on restores them cleanly
+    const fakeToggle = doc.createElement("button");
+    fakeToggle.setAttribute("data-river-prs-toggle", "1");
+    fakeToggle.disabled = false;
+    fakeToggle.closest = (s) => (s === "[data-river-prs-toggle]" ? fakeToggle : null);
+    const b6OpsBeforeToggle = b6Canvas._ctx.ops.length;
+    band6.dispatchEvent({ type: "click", target: fakeToggle });
+    assert.equal(app.state.showRiverPrs, false);
+    assert.equal(doc.getElementById("overview-river-pr-cap").disabled, true);
+    assert.equal(doc.getElementById("overview-river-pr-cap").hidden, true);
+    assert.equal(ovPinned.hidden, true);
+    assert.ok(b6Canvas._ctx.ops.length > b6OpsBeforeToggle);
+
+    band6.dispatchEvent({ type: "click", target: fakeToggle });
+    assert.equal(app.state.showRiverPrs, true);
+    assert.equal(doc.getElementById("overview-river-pr-cap").disabled, false);
+    assert.equal(ovPinned.hidden, false);
+
+    // 9. Unpin button clears pinnedRiverPrId and hides pinned bar
+    const fakeUnpin = doc.createElement("button");
+    fakeUnpin.setAttribute("data-river-pr-unpin", "1");
+    fakeUnpin.closest = (s) => (s === "[data-river-pr-unpin]" ? fakeUnpin : null);
+    band1.dispatchEvent({ type: "click", target: fakeUnpin });
+    assert.equal(app.state.pinnedRiverPrId, null);
+    assert.equal(ovPinned.hidden, true);
+    assert.equal(b6Pinned.hidden, true);
+
+    app.dispose();
+    assert.equal(doc._countGlobalListeners(), 0);
+
+    // 10. Zero-PR repo disables toggle and hides cap select cleanly
+    const { doc: docZero, win: winZero } = createFakeDom();
+    globalThis.document = docZero;
+    globalThis.window = winZero;
+    const dossierZero = makeSyntheticDossierV3({ withGithubPulls: false });
+    dossierZero.gitHistory.prLineage = { paths: [], categories: [], subsystems: [], fileModT: [], prs: [] };
+    const appZero = DossierApp.mount(dossierZero, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+    assert.equal(appZero.state.showRiverPrs, false);
+    assert.match(docZero.getElementById("band-overview").innerHTML, /id="overview-river-prs-toggle"[^>]*\bdisabled\b/);
+    assert.match(docZero.getElementById("band-overview").innerHTML, /id="overview-river-pr-cap"[^>]*\bhidden\b/);
+    appZero.dispose();
+    assert.equal(docZero._countGlobalListeners(), 0);
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});

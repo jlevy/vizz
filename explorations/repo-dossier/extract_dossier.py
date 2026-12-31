@@ -71,6 +71,11 @@ MAX_RECENT_COMMITS = 40
 MAX_COMMIT_TOP_FILES = 25
 MAX_SHOCKWAVES = 8
 SHOCKWAVE_MIN_FILES = 25
+MAX_PR_LINEAGE = 2_000
+MAX_PR_FILES = 32
+MAX_PR_COMMIT_POINTS = 24
+MAX_PR_WALK_COMMITS = 64
+MAX_FILE_MOD_POINTS = 48
 MAX_DEPTH_BINS = 24
 _MANIFEST_NAMES = frozenset({"Cargo.toml", "pyproject.toml", "package.json", "plugin.toml"})
 _PREFERRED_README_NAMES: tuple[str, ...] = ("README.md", "readme.md", "Readme.md")
@@ -341,6 +346,11 @@ _PLANNED_RE = re.compile(
     re.IGNORECASE,
 )
 _PR_MERGE_RE = re.compile(r"^Merge pull request #(\d+)\b", re.IGNORECASE)
+_PR_MERGE_FROM_RE = re.compile(
+    r"^Merge pull request #\d+\s+from\s+[^/\s]+/(.+)$", re.IGNORECASE
+)
+_PR_PARENS_NUM_RE = re.compile(r"\(#(\d+)\)")
+_PR_TRAILING_NUM_RE = re.compile(r"\s*\(#\d+\)\s*$")
 _HASHED_CHUNK_RE = re.compile(
     r"(?:^|/)chunk-[A-Za-z0-9_-]{6,}\.(?:m?js|cjs|css)$",
     re.IGNORECASE,
@@ -980,6 +990,231 @@ def _classify_river_category(rel: str) -> str:
     return "other"
 
 
+def _empty_pr_lineage() -> dict[str, Any]:
+    return {"paths": [], "categories": [], "subsystems": [], "fileModT": [], "prs": []}
+
+
+def _downsample_sorted_ints(vals: list[int], max_len: int) -> list[int]:
+    n = len(vals)
+    if n <= max_len:
+        return vals
+    if max_len <= 1:
+        return [vals[-1]]
+    step = (n - 1) / (max_len - 1)
+    return [vals[round(i * step)] for i in range(max_len)]
+
+
+def _clean_pr_title(subject: str) -> str:
+    s = subject.strip()
+    if m := _PR_MERGE_FROM_RE.match(s):
+        cleaned = m.group(1).strip()
+        if cleaned:
+            return cleaned[:120]
+    cleaned = _PR_TRAILING_NUM_RE.sub("", s).strip()
+    return (cleaned or s)[:120]
+
+
+def _collect_git_topology(
+    repo_root: Path,
+) -> tuple[dict[str, tuple[list[str], int]], set[str]]:
+    """Run one fast topology-only git log scan to recover merge commit DAG parents."""
+    topo_out = _run_git(
+        repo_root,
+        ["log", "--no-show-signature", "--format=%H%x1f%P%x1f%ct"],
+        timeout=10.0,
+    )
+    if not topo_out:
+        return ({}, set())
+    parent_map: dict[str, tuple[list[str], int]] = {}
+    head_sha: str | None = None
+    for line in topo_out.splitlines():
+        if not line:
+            continue
+        parts = line.split("\x1f", 2)
+        if len(parts) != 3:
+            continue
+        full_sha, parents_s, ct_s = parts
+        if not full_sha:
+            continue
+        if head_sha is None:
+            head_sha = full_sha
+        parent_map[full_sha] = (
+            [p for p in parents_s.split() if p],
+            int(ct_s) if ct_s.isdigit() else 0,
+        )
+    mainline: set[str] = set()
+    cur = head_sha
+    while cur and cur in parent_map and cur not in mainline:
+        mainline.add(cur)
+        ps = parent_map[cur][0]
+        cur = ps[0] if ps else None
+    return (parent_map, mainline)
+
+
+def _build_pr_lineage(
+    repo_root: Path,
+    taxonomy: profiles.ResolvedTaxonomy,
+    commits: Sequence[
+        tuple[str, int, str, list[str], str, dict[str, int], dict[str, int], int, int, int]
+    ],
+    commit_full_shas: Sequence[str],
+    commit_files: Sequence[dict[str, int]],
+    file_mod_ts: Mapping[str, list[int]],
+    first_ts: int,
+    last_ts: int,
+    *,
+    used_first_parent: bool,
+) -> dict[str, Any]:
+    if not commits:
+        return _empty_pr_lineage()
+
+    parent_map, mainline_shas = _collect_git_topology(repo_root)
+    if not mainline_shas:
+        if used_first_parent:
+            mainline_shas = set(commit_full_shas)
+        else:
+            local_parents = {
+                commit_full_shas[i]: commits[i][3] for i in range(len(commits)) if commit_full_shas[i]
+            }
+            cur: str | None = commit_full_shas[-1] if commit_full_shas else None
+            while cur and cur in local_parents and cur not in mainline_shas:
+                mainline_shas.add(cur)
+                ps = local_parents[cur]
+                cur = ps[0] if ps else None
+
+    sha_to_idx = {sha: i for i, sha in enumerate(commit_full_shas) if sha}
+    merged_ancestors: set[str] = set(mainline_shas)
+    span_f = float(max(1, last_ts - first_ts))
+
+    def _norm_t(ts_val: int) -> float:
+        return round(max(0.0, min(1.0, (ts_val - first_ts) / span_f)), 5)
+
+    raw_prs: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    extra_file_ts: defaultdict[str, list[int]] = defaultdict(list)
+
+    for idx, (sha, ts, _author, parents, subj, _d, _ch, fc, ins, dels) in enumerate(commits):
+        full_sha = commit_full_shas[idx]
+        if mainline_shas and full_sha and full_sha not in mainline_shas:
+            continue
+
+        is_merge = len(parents) >= 2
+        pr_num: int | None = None
+        if m_merge := _PR_MERGE_RE.match(subj):
+            pr_num = int(m_merge.group(1))
+        elif parens_matches := _PR_PARENS_NUM_RE.findall(subj):
+            pr_num = int(parens_matches[-1])
+
+        if not is_merge and pr_num is None:
+            continue
+
+        branch_shas: list[str] = []
+        if is_merge and parent_map:
+            q: deque[str] = deque(parents[1:])
+            visited: set[str] = set()
+            while q and len(branch_shas) < MAX_PR_WALK_COMMITS:
+                cand = q.popleft()
+                if cand in merged_ancestors or cand in visited or cand not in parent_map:
+                    continue
+                visited.add(cand)
+                branch_shas.append(cand)
+                for p_sha in parent_map[cand][0]:
+                    if p_sha not in merged_ancestors and p_sha not in visited:
+                        q.append(p_sha)
+            merged_ancestors.update(branch_shas)
+            branch_ts = sorted({parent_map[x][1] for x in branch_shas if x in parent_map})
+            commit_count = max(1, len(branch_shas))
+            raw_commit_ts = branch_ts if branch_ts else [ts]
+        else:
+            commit_count = 1
+            raw_commit_ts = [ts]
+
+        pr_file_churn: dict[str, int] = dict(commit_files[idx])
+        pr_ins = ins
+        pr_del = dels
+        if not pr_file_churn and is_merge and branch_shas:
+            for b_sha in branch_shas:
+                b_idx = sha_to_idx.get(b_sha)
+                if b_idx is None:
+                    continue
+                for rel_p, ch_v in commit_files[b_idx].items():
+                    pr_file_churn[rel_p] = pr_file_churn.get(rel_p, 0) + ch_v
+                pr_ins += commits[b_idx][8]
+                pr_del += commits[b_idx][9]
+
+        for rel_p in pr_file_churn:
+            extra_file_ts[rel_p].append(ts)
+
+        ranked_files = sorted(pr_file_churn.items(), key=lambda kv: (-kv[1], kv[0]))
+        top_paths = [p for p, _ in ranked_files[:MAX_PR_FILES]]
+        files_count = max(fc, len(pr_file_churn))
+
+        sampled_cts = _downsample_sorted_ints(raw_commit_ts, MAX_PR_COMMIT_POINTS)
+        commit_t = [_norm_t(ct) for ct in sampled_cts]
+
+        base_id = f"pr-{pr_num}" if pr_num is not None else f"merge-{sha}"
+        pr_id = base_id if base_id not in seen_ids else f"{base_id}-{sha}"
+        seen_ids.add(pr_id)
+
+        raw_prs.append(
+            {
+                "id": pr_id,
+                "num": pr_num,
+                "shortId": sha,
+                "title": _clean_pr_title(subj),
+                "mergeTs": ts,
+                "mergeT": _norm_t(ts),
+                "commitT": commit_t,
+                "commitCount": commit_count,
+                "filesCount": files_count,
+                "ins": pr_ins,
+                "del": pr_del,
+                "_topPaths": top_paths,
+            }
+        )
+
+    if not raw_prs:
+        return _empty_pr_lineage()
+
+    raw_prs.sort(key=lambda item: (int(item["mergeTs"]), str(item["id"])))
+    if len(raw_prs) > MAX_PR_LINEAGE:
+        raw_prs = raw_prs[-MAX_PR_LINEAGE:]
+
+    path_to_id: dict[str, int] = {}
+    pr_paths: list[str] = []
+    pr_categories: list[str] = []
+    pr_subsystems: list[str] = []
+    pr_file_mod_t: list[list[float]] = []
+
+    def _intern_path(rel_p: str) -> int:
+        existing = path_to_id.get(rel_p)
+        if existing is not None:
+            return existing
+        fid = len(pr_paths)
+        path_to_id[rel_p] = fid
+        pr_paths.append(rel_p)
+        pr_categories.append(_classify_river_category(rel_p))
+        pr_subsystems.append(taxonomy.classify_path(rel_p))
+        combined_ts = sorted(set(file_mod_ts.get(rel_p, ())) | set(extra_file_ts.get(rel_p, ())))
+        sampled = _downsample_sorted_ints(combined_ts, MAX_FILE_MOD_POINTS)
+        pr_file_mod_t.append([_norm_t(t_val) for t_val in sampled])
+        return fid
+
+    prs_out: list[dict[str, Any]] = []
+    for rec in raw_prs:
+        top_paths_list = cast("list[str]", rec.pop("_topPaths"))
+        rec["fileIds"] = [_intern_path(p) for p in top_paths_list]
+        prs_out.append(rec)
+
+    return {
+        "paths": pr_paths,
+        "categories": pr_categories,
+        "subsystems": pr_subsystems,
+        "fileModT": pr_file_mod_t,
+        "prs": prs_out,
+    }
+
+
 def _collect_git_data(
     repo_root: Path, taxonomy: profiles.ResolvedTaxonomy
 ) -> tuple[
@@ -1004,6 +1239,7 @@ def _collect_git_data(
             "bucketCommits": [],
             "prKindSeries": [],
         },
+        "prLineage": _empty_pr_lineage(),
     }
     meta: dict[str, Any] = {
         "headSha": "",
@@ -1046,7 +1282,7 @@ def _collect_git_data(
                 "--no-show-signature",
                 "--no-textconv",
                 "--no-ext-diff",
-                "--format=%x00COMMIT%x1f%h%x1f%ct%x1f%aN%x1f%P%x1f%s",
+                "--format=%x00COMMIT%x1f%H%x1f%h%x1f%ct%x1f%aN%x1f%P%x1f%s",
                 "--numstat",
             ]
         )
@@ -1057,11 +1293,14 @@ def _collect_git_data(
     # On large repos (>1,500 commits), walk mainline (--first-parent) directly to avoid
     # blowing past the numstat timeout on intermediate branch diffs; otherwise try full
     # history first and fall back to --first-parent if it times out.
+    used_first_parent = False
     if total_head_commits > 1500:
+        used_first_parent = True
         log_out = _run_git(repo_root, _build_log_args(first_parent=True), timeout=45.0)
     else:
         log_out = _run_git(repo_root, _build_log_args(first_parent=False), timeout=25.0)
         if not log_out:
+            used_first_parent = True
             log_out = _run_git(repo_root, _build_log_args(first_parent=True), timeout=45.0)
     if not log_out:
         return (empty, {}, meta, [], [])
@@ -1069,16 +1308,21 @@ def _collect_git_data(
     commits: list[
         tuple[str, int, str, list[str], str, dict[str, int], dict[str, int], int, int, int]
     ] = []
+    commit_full_shas: list[str] = []
+    commit_files: list[dict[str, int]] = []
     commit_cat_deltas: list[dict[str, int]] = []
+    file_mod_ts: defaultdict[str, list[int]] = defaultdict(list)
     author_counts: Counter[str] = Counter()
     born: dict[str, int] = {}
     mod: dict[str, int] = {}
     f_cnt: Counter[str] = Counter()
     pr_merges = 0
     cur_hdr: tuple[str, int, str, list[str], str] | None = None
+    cur_full_sha = ""
     cur_deltas: defaultdict[str, int] = defaultdict(int)
     cur_churn: defaultdict[str, int] = defaultdict(int)
     cur_cat_deltas: defaultdict[str, int] = defaultdict(int)
+    cur_file_churn: dict[str, int] = {}
     cur_files = 0
     cur_ins = 0
     cur_del = 0
@@ -1093,18 +1337,23 @@ def _collect_git_data(
                 commits.append(
                     (*cur_hdr, dict(cur_deltas), dict(cur_churn), cur_files, cur_ins, cur_del)
                 )
+                commit_full_shas.append(cur_full_sha)
+                commit_files.append(cur_file_churn)
                 commit_cat_deltas.append(dict(cur_cat_deltas))
             cur_deltas, cur_churn, cur_cat_deltas = (
                 defaultdict(int),
                 defaultdict(int),
                 defaultdict(int),
             )
+            cur_file_churn = {}
+            cur_full_sha = ""
             cur_files = cur_ins = cur_del = 0
-            parts = tokens[i + 1].split("\x1f", 5)
-            if len(parts) == 6:
-                ts = int(parts[2]) if parts[2].isdigit() else 0
-                author, subject = parts[3] or "Unknown", parts[5].strip()
-                cur_hdr = (parts[1], ts, author, [p for p in parts[4].split() if p], subject)
+            parts = tokens[i + 1].split("\x1f", 6)
+            if len(parts) == 7:
+                cur_full_sha = parts[1].strip()
+                ts = int(parts[3]) if parts[3].isdigit() else 0
+                author, subject = parts[4] or "Unknown", parts[6].strip()
+                cur_hdr = (parts[2], ts, author, [p for p in parts[5].split() if p], subject)
                 author_counts[author] += 1
                 pr_merges += int(bool(_PR_MERGE_RE.match(subject)))
                 expect_first = True
@@ -1124,12 +1373,16 @@ def _collect_git_data(
                     cur_files += 1
                     born[rel] = ts if rel not in born else min(born[rel], ts)
                     mod[rel] = ts if rel not in mod else max(mod[rel], ts)
+                    mod_list = file_mod_ts[rel]
+                    if not mod_list or mod_list[-1] != ts:
+                        mod_list.append(ts)
                     add_n, del_n = (
                         (int(add_s) if add_s.isdigit() else 0),
                         (int(del_s) if del_s.isdigit() else 0),
                     )
                     cur_ins += add_n
                     cur_del += del_n
+                    cur_file_churn[rel] = cur_file_churn.get(rel, 0) + add_n + del_n
                     if add_n or del_n:
                         grp = taxonomy.classify_path(rel)
                         cur_deltas[grp] += add_n - del_n
@@ -1139,6 +1392,8 @@ def _collect_git_data(
         i += 1
     if cur_hdr is not None:
         commits.append((*cur_hdr, dict(cur_deltas), dict(cur_churn), cur_files, cur_ins, cur_del))
+        commit_full_shas.append(cur_full_sha)
+        commit_files.append(cur_file_churn)
         commit_cat_deltas.append(dict(cur_cat_deltas))
     if not (total := len(commits)):
         return (empty, {}, meta, [], [])
@@ -1332,6 +1587,18 @@ def _collect_git_data(
         for fc, _churn, ts, sha, ci, ins, dels, subj in shockwave_cands[:MAX_SHOCKWAVES]
     ]
 
+    pr_lineage = _build_pr_lineage(
+        repo_root,
+        taxonomy,
+        commits,
+        commit_full_shas,
+        commit_files,
+        file_mod_ts,
+        first_ts,
+        last_ts,
+        used_first_parent=used_first_parent,
+    )
+
     recent_commits = _collect_recent_commits(repo_root, prefix)
     return (
         {
@@ -1349,6 +1616,7 @@ def _collect_git_data(
                 "bucketCommits": bucket_commits,
                 "prKindSeries": pr_kind_series,
             },
+            "prLineage": pr_lineage,
         },
         {p: (born[p], mod[p], f_cnt[p]) for p in f_cnt},
         meta,
