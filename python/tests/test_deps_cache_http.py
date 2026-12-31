@@ -475,6 +475,69 @@ def test_http_pool_user_agent_retry_after_503_and_telemetry() -> None:
     assert transport.closed is True
 
 
+def test_http_pool_redirect_security_strips_auth_and_blocks_downgrade_or_ssrf() -> None:
+    seen: list[tuple[str, str, dict[str, str], bytes | None]] = []
+
+    class _SecTransport:
+        def request(
+            self,
+            method: str,
+            url: str,
+            *,
+            headers: Mapping[str, str],
+            body: bytes | None,
+            timeout: float,
+        ) -> HttpResponse:
+            del timeout
+            seen.append((method, url, {k.lower(): v for k, v in headers.items()}, body))
+            if url == "https://api.github.com/start":
+                return HttpResponse(
+                    status=302,
+                    headers={"location": "https://cdn.example.com/final"},
+                    body=b"",
+                    wire_bytes=0,
+                )
+            if url == "https://cdn.example.com/final":
+                return HttpResponse(status=200, headers={}, body=b"ok", wire_bytes=2)
+            if url == "https://api.github.com/downgrade":
+                return HttpResponse(
+                    status=301,
+                    headers={"location": "http://api.github.com/plain"},
+                    body=b"",
+                    wire_bytes=0,
+                )
+            if url == "https://api.github.com/ssrf":
+                return HttpResponse(
+                    status=302,
+                    headers={"location": "https://169.254.169.254/latest/meta-data"},
+                    body=b"",
+                    wire_bytes=0,
+                )
+            return HttpResponse(status=404, headers={}, body=b"", wire_bytes=0)
+
+    pool = RateLimitedHttpPool(transport=_SecTransport(), sleep_fn=lambda _s: None)
+    resp = pool.request(
+        "POST",
+        "https://api.github.com/start",
+        headers={"Authorization": "Bearer secret-token", "Cookie": "sid=1", "X-Keep": "yes"},
+        body=b"{}",
+    )
+    assert resp.status == 200
+    assert seen[0][0] == "POST"
+    assert seen[0][2]["authorization"] == "Bearer secret-token"
+    assert seen[1][0] == "GET"  # 302 converted POST -> GET
+    assert seen[1][3] is None
+    assert "authorization" not in seen[1][2]
+    assert "cookie" not in seen[1][2]
+    assert seen[1][2]["x-keep"] == "yes"
+
+    with pytest.raises(ValueError, match="HTTPS-to-HTTP"):
+        pool.request("GET", "https://api.github.com/downgrade")
+    with pytest.raises(ValueError, match="non-public host"):
+        pool.request("GET", "https://api.github.com/ssrf")
+    pool.close()
+
+
 def test_http_pool_redirects_and_exhausted_error_counting() -> None:
     clock = FakeClock(start=0.0)
     responses = iter(

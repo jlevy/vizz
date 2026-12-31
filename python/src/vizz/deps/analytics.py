@@ -300,6 +300,8 @@ def _is_exempt_from_cool_off(node: DepNode, exceptions: tuple[str, ...]) -> bool
         if node.ecosystem == "pypi":
             if normalize_pypi_name(exc) == node.name:
                 return True
+            if exc.lower().startswith("pypi:") and normalize_pypi_name(exc[5:]) == node.name:
+                return True
             if (
                 exc.startswith("pkg:pypi/")
                 and "@" not in exc

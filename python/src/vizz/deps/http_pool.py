@@ -7,6 +7,7 @@ import contextlib
 import email.utils
 import gzip
 import http.client
+import ipaddress
 import json
 import random
 import ssl
@@ -203,6 +204,8 @@ class KeepAliveHttpsTransport:
     def _drop_conn(self, scheme: str, host: str, port: int) -> None:
         conn = self._local.conns.pop((scheme, host, port), None)
         if conn is not None:
+            with self._conns_lock, contextlib.suppress(ValueError):
+                self._all_conns.remove(conn)
             with contextlib.suppress(OSError):
                 conn.close()
 
@@ -324,6 +327,37 @@ class HttpTelemetry:
             }
 
 
+_SENSITIVE_REDIRECT_HEADERS = frozenset({"authorization", "cookie", "proxy-authorization"})
+
+
+def is_non_public_host(host: str) -> bool:
+    """Return True if ``host`` is a loopback/localhost or non-public IP literal."""
+    cleaned = host.strip().strip("[]")
+    if not cleaned:
+        return True
+    lower = cleaned.lower()
+    if lower in ("localhost", "localhost.localdomain") or lower.endswith(".localhost"):
+        return True
+    try:
+        addr = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return False
+    return not addr.is_global
+
+
+def _url_origin(parsed: urllib.parse.SplitResult) -> tuple[str, str, int]:
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    port = parsed.port or (443 if scheme == "https" else 80)
+    return (scheme, host, port)
+
+
+def _strip_sensitive_headers(headers: Mapping[str, str] | None) -> dict[str, str]:
+    if not headers:
+        return {}
+    return {k: v for k, v in headers.items() if k.lower() not in _SENSITIVE_REDIRECT_HEADERS}
+
+
 class RateLimitedHttpPool:
     """Per-host token-bucket & semaphore HTTP pool with retry backoff and worker mapping."""
 
@@ -422,6 +456,7 @@ class RateLimitedHttpPool:
         current_method = method.upper()
         current_url = url
         current_body = body
+        current_headers: Mapping[str, str] | None = headers
         effective_timeout = self._timeout if timeout is None else float(timeout)
 
         for _redirect_step in range(self._max_redirects + 1):
@@ -430,7 +465,7 @@ class RateLimitedHttpPool:
             if not host:
                 raise ValueError(f"URL is missing hostname: {current_url!r}")
             bucket, sem = self._host_controls(host)
-            req_headers = self._build_headers(headers)
+            req_headers = self._build_headers(current_headers)
 
             redirected = False
             for attempt in range(self._max_retries + 1):
@@ -464,10 +499,32 @@ class RateLimitedHttpPool:
                 self.telemetry.record_response(host, resp.status, resp.wire_bytes, len(resp.body))
 
                 if resp.status in REDIRECT_STATUS_CODES and "location" in norm_headers:
-                    current_url = urllib.parse.urljoin(current_url, norm_headers["location"])
-                    if resp.status == 303 and current_method not in ("GET", "HEAD"):
+                    next_url = urllib.parse.urljoin(current_url, norm_headers["location"])
+                    next_parsed = urllib.parse.urlsplit(next_url)
+                    next_scheme = next_parsed.scheme.lower()
+                    next_host = next_parsed.hostname or ""
+                    if next_scheme not in ("http", "https") or not next_host:
+                        self.telemetry.record_error()
+                        raise ValueError(f"Refusing redirect to unsupported URL: {next_url!r}")
+                    if parsed.scheme.lower() == "https" and next_scheme != "https":
+                        self.telemetry.record_error()
+                        raise ValueError(
+                            f"Refusing HTTPS-to-{next_scheme.upper()} redirect: {next_url!r}"
+                        )
+                    if not is_non_public_host(host) and is_non_public_host(next_host):
+                        self.telemetry.record_error()
+                        raise ValueError(
+                            f"Refusing redirect to non-public host {next_host!r}: {next_url!r}"
+                        )
+                    if _url_origin(parsed) != _url_origin(next_parsed):
+                        current_headers = _strip_sensitive_headers(current_headers)
+                    if (
+                        resp.status == 303
+                        or (resp.status in (301, 302) and current_method == "POST")
+                    ) and current_method not in ("GET", "HEAD"):
                         current_method = "GET"
                         current_body = None
+                    current_url = next_url
                     redirected = True
                     break
 
@@ -567,5 +624,6 @@ __all__ = [
     "RateLimitedHttpPool",
     "TokenBucket",
     "Transport",
+    "is_non_public_host",
     "parse_retry_after",
 ]

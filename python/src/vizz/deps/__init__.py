@@ -89,8 +89,18 @@ def _merge_node(existing: DepNode, incoming: DepNode) -> None:
         existing.deprecated_reason = incoming.deprecated_reason
     if existing.artifact_bytes is None and incoming.artifact_bytes is not None:
         existing.artifact_bytes = incoming.artifact_bytes
-    if existing.active_platform_bytes is None and incoming.active_platform_bytes is not None:
+    if existing.active_platform:
+        if existing.active_platform_bytes in (None, 0):
+            if incoming.active_platform_bytes is not None and incoming.active_platform_bytes > 0:
+                existing.active_platform_bytes = incoming.active_platform_bytes
+            elif existing.artifact_bytes is not None:
+                existing.active_platform_bytes = existing.artifact_bytes
+    elif existing.active_platform_bytes is None and incoming.active_platform_bytes is not None:
         existing.active_platform_bytes = incoming.active_platform_bytes
+    if incoming.os_filter:
+        existing.os_filter = list(dict.fromkeys([*existing.os_filter, *incoming.os_filter]))
+    if incoming.cpu_filter:
+        existing.cpu_filter = list(dict.fromkeys([*existing.cpu_filter, *incoming.cpu_filter]))
     if existing.published_at is None and incoming.published_at is not None:
         existing.published_at = incoming.published_at
     if existing.wheel_url is None and incoming.wheel_url is not None:

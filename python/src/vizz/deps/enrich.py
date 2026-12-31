@@ -364,6 +364,7 @@ def _fetch_deps_dev_versions(
             if not isinstance(next_token, str) or not next_token:
                 break
             if next_token in seen_tokens:
+                chunk_failed = True
                 _append_warning(
                     graph,
                     stats,
@@ -531,6 +532,7 @@ def _fetch_deps_dev_projects(
             if not isinstance(next_token, str) or not next_token:
                 break
             if next_token in seen_tokens:
+                chunk_failed = True
                 _append_warning(
                     graph,
                     stats,
