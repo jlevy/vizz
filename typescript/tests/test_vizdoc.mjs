@@ -1574,3 +1574,479 @@ test("mountTileRibbon clears canvas on setDoc(null), works without window, dedup
     else globalThis.window = savedWin;
   }
 });
+
+test("DisplayList extracts normalized landmarks from symbols, syms, headings, and regex fallback with ±1 dedup and exact half-open EOF lineToY", () => {
+  // 1. docDesc.symbols (dossier fdu format) + regex merge + ±1 line dedup
+  const pyLines = [
+    "# header comment",
+    "import os",
+    "@dataclass",
+    "class ProcessRunner:",
+    "    def __init__(self):",
+    "        pass",
+    "",
+    "def helper_only_in_source():",
+    "    return 1",
+    "",
+    "CONST_VAL = 42",
+  ];
+  const dlPy = VizDoc.buildDisplayList(
+    {
+      id: "runner.py",
+      name: "runner.py",
+      kind: "code",
+      ft: "python",
+      symbols: [
+        { n: "ProcessRunner", k: "class", l: 3 }, // ±1 line from regex `class ProcessRunner:` at line 4!
+        { n: "__init__", k: "method", l: 5 },
+        { n: "CONST_VAL", k: "const", l: 11 },
+      ],
+    },
+    pyLines.join("\n")
+  );
+  assert.ok(Array.isArray(dlPy.landmarks));
+  // Sorted ascending by line
+  for (let i = 1; i < dlPy.landmarks.length; i++) {
+    assert.ok(dlPy.landmarks[i].line >= dlPy.landmarks[i - 1].line);
+  }
+  const byName = new Map(dlPy.landmarks.map((lm) => [lm.name, lm]));
+  assert.equal(byName.get("ProcessRunner").line, 3);
+  assert.equal(byName.get("ProcessRunner").priority, 3);
+  assert.equal(byName.get("ProcessRunner").tint, VizDoc.TINT.TYPE);
+  // Regex detection on line 4 must be suppressed because explicit symbol exists at line 3 (±1)
+  assert.equal(dlPy.landmarks.filter((lm) => lm.line === 4).length, 0, "±1 dedup must suppress duplicate regex landmark");
+  assert.equal(byName.get("__init__").priority, 2);
+  assert.equal(byName.get("__init__").tint, VizDoc.TINT.FN);
+  // Regex-only symbol at line 8 is merged cleanly
+  assert.equal(byName.get("helper_only_in_source").line, 8);
+  assert.equal(byName.get("helper_only_in_source").priority, 2);
+  assert.equal(byName.get("helper_only_in_source").tint, VizDoc.TINT.FN);
+  assert.equal(byName.get("CONST_VAL").priority, 1);
+  assert.equal(byName.get("CONST_VAL").tint, VizDoc.TINT.KEYWORD);
+
+  // 2. docDesc.syms (atlas tuple format)
+  const dlAtlas = VizDoc.buildDisplayList({
+    id: "atlas.lean",
+    name: "atlas.lean",
+    kind: "code",
+    ft: "lean4",
+    loc: 50,
+    isDag: true,
+    syms: [
+      [0, 5, 12, "RingHom"],
+      [1, 15, 25, "evalMap"],
+      [4, 30, 32, "sorry"],
+      [2, 40, 42, "auxMeta"],
+    ],
+  });
+  assert.deepEqual(
+    dlAtlas.landmarks.map((lm) => [lm.line, lm.name, lm.priority, lm.tint]),
+    [
+      [5, "RingHom", 3, VizDoc.TINT.TYPE],
+      [15, "evalMap", 2, VizDoc.TINT.FN],
+      [30, "sorry", 3, VizDoc.TINT.ALERT],
+      [40, "auxMeta", 1, VizDoc.TINT.KEYWORD],
+    ]
+  );
+
+  // 3. docDesc.headings (Markdown heading format) + regex H1-H3 merge
+  const mdText = "# Intro\n\nBody.\n\n## Details\n\n### Subnote\n";
+  const dlMd = VizDoc.buildDisplayList(
+    {
+      id: "guide.md",
+      name: "guide.md",
+      kind: "doc",
+      ft: "markdown",
+      headings: [
+        { level: 1, text: "Intro", line: 1 },
+        { level: 2, text: "Details", line: 5 },
+      ],
+    },
+    mdText
+  );
+  assert.deepEqual(
+    dlMd.landmarks.map((lm) => [lm.line, lm.name, lm.priority, lm.tint]),
+    [
+      [1, "Intro", 3, VizDoc.TINT.TYPE],
+      [5, "Details", 3, VizDoc.TINT.TYPE],
+      [7, "Subnote", 2, VizDoc.TINT.FN],
+    ]
+  );
+
+  // 4. Exact half-open EOF lineToY on an 8,282-line Python file (zero 1-line shrink at EOF)
+  const bigLines = new Array(8282);
+  for (let i = 0; i < 8282; i++) {
+    bigLines[i] = i % 200 === 0 ? `class Stage${i}:` : i % 40 === 0 ? `def step_${i}(self):` : `    x = ${i}`;
+  }
+  const bigDl = VizDoc.buildDisplayList({ id: "run_process.py", name: "run_process.py", kind: "code", ft: "python" }, bigLines.join("\n"));
+  assert.equal(bigDl.totalLines, 8282);
+  const z = 0.20;
+  assert.equal(bigDl.lineToY(1, z), 0);
+  assert.equal(bigDl.lineToY(8283, z), bigDl.totalBaseH * z);
+  const spanTop = bigDl.lineToY(1 + 40, z) - bigDl.lineToY(1, z);
+  const spanMid = bigDl.lineToY(4122 + 40, z) - bigDl.lineToY(4122, z);
+  const spanEof = bigDl.lineToY(8243 + 40, z) - bigDl.lineToY(8243, z);
+  assert.ok(Math.abs(spanTop - 40 * 12.5 * z) < 1e-6);
+  assert.ok(Math.abs(spanMid - spanTop) < 1e-6, `mid span drifted: ${spanMid} vs ${spanTop}`);
+  assert.ok(Math.abs(spanEof - spanTop) < 1e-6, `EOF span shrunk: ${spanEof} vs ${spanTop}`);
+});
+
+test("Prominent symbols render crisply in both renderRetinaTile and wide renderFitStrip while keeping small hover cards uncluttered", () => {
+  function createCapturingSurface(w, h) {
+    const texts = [];
+    const ctx = {
+      font: "",
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      globalAlpha: 1,
+      shadowColor: "",
+      shadowBlur: 0,
+      shadowOffsetY: 0,
+      textAlign: "left",
+      textBaseline: "top",
+      save() {},
+      restore() {},
+      translate() {},
+      setTransform() {},
+      clearRect() {},
+      beginPath() {},
+      closePath() {},
+      moveTo() {},
+      lineTo() {},
+      rect() {},
+      arc() {},
+      clip() {},
+      fill() {},
+      stroke() {},
+      strokeRect() {},
+      fillRect() {},
+      fillText(text, x, y) { texts.push({ text, x, y, font: this.font }); },
+      drawImage() {},
+    };
+    return {
+      width: w,
+      height: h,
+      style: {},
+      _texts: texts,
+      getContext() { return ctx; },
+    };
+  }
+
+  const lines = new Array(8282);
+  const symbols = [];
+  for (let i = 0; i < 8282; i++) {
+    if (i % 700 === 10) {
+      lines[i] = `class RunnerStage${i}:`;
+      symbols.push({ n: `RunnerStage${i}`, k: "class", l: i + 1 });
+    } else if (i % 120 === 25) {
+      lines[i] = `def execute_step_${i}(ctx):`;
+      symbols.push({ n: `execute_step_${i}`, k: "def", l: i + 1 });
+    } else {
+      lines[i] = `    val = ${i}`;
+    }
+  }
+  const dl = VizDoc.buildDisplayList(
+    { id: "run_process.py", name: "run_process.py", kind: "code", ft: "python", symbols },
+    lines.join("\n")
+  );
+  const lod = VizDoc.createLodPolicy("retina", 2);
+
+  // 1. renderRetinaTile at compact 20% zoom draws prominent >= 8px symbol labels without raw-line collision
+  const tile = VizDoc.renderRetinaTile(dl, 0, 212, 0.20, { isDark: false }, lod, {
+    dpr: 2,
+    surfaceFactory: createCapturingSurface,
+  });
+  const tileTexts = tile.surface._texts;
+  const clsDraw = tileTexts.find((t) => t.text.includes("RunnerStage10"));
+  const defDraw = tileTexts.find((t) => t.text.includes("execute_step_25"));
+  assert.ok(clsDraw, "expected prominent class pill in zoomed tile");
+  assert.ok(defDraw, "expected prominent def pill in zoomed tile");
+  assert.match(clsDraw.font, /\b(?:8(?:\.\d+)?|9(?:\.\d+)?|10(?:\.\d+)?)px\b/, `expected >= 8px landmark font, got ${clsDraw.font}`);
+  // Raw source line `class RunnerStage10:` must not be double-drawn beneath the pill
+  assert.equal(
+    tileTexts.filter((t) => t.text.includes("RunnerStage10")).length,
+    1,
+    "landmark line must not be double-drawn under symbol pill"
+  );
+
+  // 2. Wide/tall FitStrip (212x560) draws ~25-40 evenly distributed, collision-free (>= 14px) prominent landmarks
+  const reg = VizDoc.createRegistry();
+  const wideTarget = createCapturingSurface(212, 560);
+  const offscreens = [];
+  const gWide = VizDoc.renderFitStrip(wideTarget, dl, { isDark: false }, lod, {
+    width: 212,
+    height: 560,
+    dpr: 2,
+    registry: reg,
+    surfaceFactory: (w, h) => {
+      const s = createCapturingSurface(w, h);
+      offscreens.push(s);
+      return s;
+    },
+  });
+  assert.ok(gWide && gWide.contentBottom > gWide.contentTop);
+  const wideLmDraws = offscreens[0]._texts.filter((t) => t.font.includes("8.5px"));
+  assert.ok(wideLmDraws.length >= 20, `expected >= 20 prominent FitStrip symbols on 8,282-line file, got ${wideLmDraws.length}`);
+  for (let i = 1; i < wideLmDraws.length; i++) {
+    assert.ok(wideLmDraws[i].y - wideLmDraws[i - 1].y >= 13.9, `FitStrip landmarks overlapped: gap ${wideLmDraws[i].y - wideLmDraws[i - 1].y}`);
+  }
+  // Spans from top region to bottom region of the file
+  assert.ok(wideLmDraws[0].y < gWide.contentTop + 40, "expected landmark near top of file");
+  assert.ok(wideLmDraws[wideLmDraws.length - 1].y > gWide.contentBottom - 40, "expected landmark near bottom of file");
+
+  // showLandmarks: false misses cache and draws zero 8.5px landmark pills
+  const gNoLm = VizDoc.renderFitStrip(wideTarget, dl, { isDark: false }, lod, {
+    width: 212,
+    height: 560,
+    dpr: 2,
+    registry: reg,
+    showLandmarks: false,
+    surfaceFactory: (w, h) => {
+      const s = createCapturingSurface(w, h);
+      offscreens.push(s);
+      return s;
+    },
+  });
+  assert.equal(gNoLm.cacheHit, false, "showLandmarks must be part of FitStrip cache key");
+  assert.equal(offscreens[1]._texts.filter((t) => t.font.includes("8.5px")).length, 0);
+
+  // 3. Small hover card (128x200) remains uncluttered (zero 8.5px prominent landmark pills)
+  const smallTarget = createCapturingSurface(128, 200);
+  const smallOff = [];
+  VizDoc.renderFitStrip(smallTarget, dl, { isDark: false }, lod, {
+    width: 128,
+    height: 200,
+    dpr: 2,
+    registry: reg,
+    surfaceFactory: (w, h) => {
+      const s = createCapturingSurface(w, h);
+      smallOff.push(s);
+      return s;
+    },
+  });
+  assert.equal(smallOff[0]._texts.filter((t) => t.font.includes("8.5px")).length, 0, "small hover cards must stay uncluttered");
+});
+
+test("Unified mountTileRibbon supports Fit <-> Zoom, constant-height clamped viewport, proportional tracking on 8,282 lines, wheel transitions, and symbol hover pill", () => {
+  const strokeRects = [];
+  const VIEW_W = 212;
+  const VIEW_H = 520;
+
+  function makeRibbonEl(tag) {
+    const mockCtx = {
+      font: "",
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      globalAlpha: 1,
+      shadowColor: "",
+      shadowBlur: 0,
+      shadowOffsetY: 0,
+      textAlign: "left",
+      textBaseline: "top",
+      save() {},
+      restore() {},
+      setTransform() {},
+      clearRect() {},
+      beginPath() {},
+      closePath() {},
+      moveTo() {},
+      lineTo() {},
+      rect() {},
+      arc() {},
+      clip() {},
+      fill() {},
+      stroke() {},
+      strokeRect(x, y, w, h) {
+        if (this.lineWidth === 1.5) strokeRects.push({ x, y, w, h });
+      },
+      fillRect() {},
+      fillText() {},
+      drawImage() {},
+    };
+    return {
+      tagName: String(tag).toUpperCase(),
+      className: "",
+      style: {},
+      children: [],
+      parentNode: null,
+      scrollTop: 0,
+      clientWidth: VIEW_W,
+      clientHeight: VIEW_H,
+      width: 0,
+      height: 0,
+      textContent: "",
+      listeners: new Map(),
+      classList: {
+        _set: new Set(),
+        add(c) { this._set.add(c); },
+        remove(c) { this._set.delete(c); },
+        contains(c) { return this._set.has(c); },
+      },
+      appendChild(child) {
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      },
+      removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) this.children.splice(idx, 1);
+        child.parentNode = null;
+        return child;
+      },
+      addEventListener(type, fn) {
+        if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+        this.listeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        const s = this.listeners.get(type);
+        if (s) s.delete(fn);
+      },
+      dispatch(type, ev) {
+        const s = this.listeners.get(type);
+        if (s) for (const fn of s) fn(ev);
+      },
+      getBoundingClientRect() { return { left: 0, top: 0, right: VIEW_W, bottom: VIEW_H, width: VIEW_W, height: VIEW_H }; },
+      getContext() { return tag === "canvas" ? mockCtx : null; },
+      set innerHTML(_v) {
+        for (const c of this.children.slice()) this.removeChild(c);
+      },
+    };
+  }
+
+  const savedDoc = globalThis.document;
+  const savedWin = globalThis.window;
+  try {
+    delete globalThis.window;
+    globalThis.document = { createElement: (tag) => makeRibbonEl(tag) };
+
+    const lines = new Array(8282);
+    const symbols = [
+      { n: "ProcessRunner", k: "class", l: 100 },
+      { n: "_run_stage", k: "def", l: 4200 },
+      { n: "finalize_output", k: "def", l: 8100 },
+    ];
+    for (let i = 0; i < 8282; i++) lines[i] = `    step_${i} = ${i}`;
+    const dl = VizDoc.buildDisplayList(
+      { id: "run_process.py", name: "run_process.py", kind: "code", ft: "python", symbols },
+      lines.join("\n")
+    );
+
+    const fitEvents = [];
+    const zoomEvents = [];
+    const jumpLines = [];
+    const host = makeRibbonEl("div");
+    const ribbon = VizDoc.mountTileRibbon(host, {
+      surfaceFactory: createMockSurface,
+      onFitModeChange: (fm) => fitEvents.push(fm),
+      onZoomChange: (z) => zoomEvents.push(z),
+      onJumpLine: (ln) => jumpLines.push(ln),
+    });
+
+    // Default compact zoom is 0.20 and fitMode starts false
+    assert.equal(ribbon.getZoom(), 0.20);
+    assert.equal(ribbon.isFitMode(), false);
+
+    ribbon.setDoc(dl);
+    const scroller = host.children[0];
+    const spacer = scroller.children[0];
+    const hoverTag = host.children[1];
+
+    // 1. Zoomed mode: proportional scroll tracking + constant-height clamped viewport across 8,282 lines
+    const docH = dl.totalBaseH * 0.20;
+    const zoomPositions = [1, 2061, 4122, 6182, 8243];
+    const zoomFrames = [];
+    const scrollTops = [];
+    for (const topLine of zoomPositions) {
+      strokeRects.length = 0;
+      ribbon.setLineWindow({ topLine, bottomLine: topLine + 40, totalLines: 8282 });
+      assert.equal(strokeRects.length, 1, `expected 1 viewport frame at topLine=${topLine}`);
+      zoomFrames.push(strokeRects[0]);
+      scrollTops.push(scroller.scrollTop);
+    }
+
+    // Constant viewport height across top, mid, and EOF
+    const expectedH = zoomFrames[0].h;
+    for (let i = 0; i < zoomFrames.length; i++) {
+      const f = zoomFrames[i];
+      assert.ok(Math.abs(f.h - expectedH) < 1e-6, `viewport height changed at idx=${i}: ${f.h} vs ${expectedH}`);
+      assert.ok(f.y >= 0 && f.y + f.h <= VIEW_H, `viewport overflowed viewH at idx=${i}: y=${f.y}, h=${f.h}`);
+      if (i > 0) {
+        assert.ok(f.y > zoomFrames[i - 1].y, "blue window must glide monotonically downward");
+        assert.ok(scrollTops[i] > scrollTops[i - 1], "ribbon scroller must track proportionally downward");
+      }
+    }
+    assert.equal(scrollTops[0], 0);
+    assert.ok(Math.abs(scrollTops[scrollTops.length - 1] - (docH - VIEW_H)) < 1, "EOF scrollTop must reach bottom");
+    assert.ok(zoomFrames[0].y <= 1, "top viewport must sit flush at top");
+    assert.ok(Math.abs(zoomFrames[zoomFrames.length - 1].y + expectedH + 0.5 - VIEW_H) < 1, "EOF viewport must sit flush at bottom");
+
+    // 2. Oversized line window never overflows viewH
+    strokeRects.length = 0;
+    ribbon.setLineWindow({ topLine: 1, bottomLine: 8283, totalLines: 8282 });
+    assert.equal(strokeRects.length, 1);
+    assert.ok(strokeRects[0].y >= 0 && strokeRects[0].y + strokeRects[0].h <= VIEW_H);
+
+    // 3. Switch to Fit mode -> zero scrollbar, constant-height blue window clamped strictly inside [contentTop, contentBottom]
+    ribbon.setFitMode(true);
+    assert.equal(ribbon.isFitMode(), true);
+    assert.deepEqual(fitEvents, [true]);
+    assert.equal(spacer.style.height, `${VIEW_H}px`, "Fit mode spacer must equal viewH (no scrollbar)");
+    assert.equal(ribbon.getTelemetry().fitMode, true);
+    assert.equal(ribbon.getTelemetry().visibleTiles, 0);
+
+    const fitFrames = [];
+    for (const topLine of zoomPositions) {
+      strokeRects.length = 0;
+      ribbon.setLineWindow({ topLine, bottomLine: topLine + 40, totalLines: 8282 });
+      assert.equal(strokeRects.length, 1);
+      fitFrames.push(strokeRects[0]);
+    }
+    for (let i = 0; i < fitFrames.length; i++) {
+      const f = fitFrames[i];
+      assert.ok(Math.abs(f.h - fitFrames[0].h) < 1e-6, `Fit viewport height changed at idx=${i}: ${f.h} vs ${fitFrames[0].h}`);
+      assert.ok(f.y >= 20 && f.y + f.h <= VIEW_H - 14, `Fit viewport escaped track at idx=${i}: y=${f.y}, h=${f.h}`);
+      if (i > 0) assert.ok(f.y > fitFrames[i - 1].y, "Fit viewport must advance monotonically");
+    }
+
+    // 4. Hover pill shows enclosing symbol (`L<line> · def _run_stage`) in Fit mode
+    scroller.dispatch("mousemove", { clientX: 80, clientY: Math.round(VIEW_H * 0.55) });
+    assert.ok(hoverTag.textContent.includes("def _run_stage"), `expected enclosing symbol in hover pill, got "${hoverTag.textContent}"`);
+    // Hover before line 100 shows plain line number
+    scroller.dispatch("mousemove", { clientX: 80, clientY: 24 });
+    assert.match(hoverTag.textContent, /^L\d+$/);
+
+    // 5. Ctrl/Meta+Wheel zooming IN from Fit mode exits to zoom=0.18 and notifies callbacks
+    scroller.dispatch("wheel", { ctrlKey: true, deltaY: -100, clientY: 260, preventDefault() {} });
+    assert.equal(ribbon.isFitMode(), false);
+    assert.equal(ribbon.getZoom(), 0.18);
+    assert.deepEqual(fitEvents, [true, false]);
+    assert.deepEqual(zoomEvents, [0.18]);
+
+    // 6. Ctrl/Meta+Wheel zooming OUT past 0.15 automatically enters Fit mode
+    ribbon.setZoom(0.16);
+    scroller.dispatch("wheel", { metaKey: true, deltaY: 120, clientY: 260, preventDefault() {} });
+    assert.equal(ribbon.isFitMode(), true);
+    assert.deepEqual(fitEvents, [true, false, true]);
+
+    // 7. setZoom() while in Fit mode exits Fit mode and fires onFitModeChange(false)
+    ribbon.setZoom(0.30);
+    assert.equal(ribbon.isFitMode(), false);
+    assert.equal(ribbon.getZoom(), 0.30);
+    assert.deepEqual(fitEvents, [true, false, true, false]);
+
+    // 8. Click in Fit mode jumps proportionally across the whole file
+    ribbon.setFitMode(true);
+    scroller.dispatch("mousedown", { button: 0, clientY: VIEW_H - 25 });
+    assert.ok(jumpLines.length === 1 && jumpLines[0] > 7500, `expected jump near EOF, got ${jumpLines[0]}`);
+
+    ribbon.dispose();
+  } finally {
+    if (savedDoc === undefined) delete globalThis.document;
+    else globalThis.document = savedDoc;
+    if (savedWin === undefined) delete globalThis.window;
+    else globalThis.window = savedWin;
+  }
+});

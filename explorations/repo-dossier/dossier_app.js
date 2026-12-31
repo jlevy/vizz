@@ -21,12 +21,18 @@
     _localVizCanvas;
 
   const KW_SETS = {
-    python: new Set(["def", "class", "return", "import", "from", "as", "if", "elif", "else", "for", "while", "in", "not", "and", "or", "try", "except", "finally", "with", "yield", "async", "await", "pass", "break", "continue", "raise", "lambda", "None", "True", "False"]),
+    python: new Set([
+      "def", "class", "return", "import", "from", "as", "if", "elif", "else", "for", "while",
+      "in", "not", "and", "or", "is", "try", "except", "finally", "with", "yield", "async",
+      "await", "pass", "break", "continue", "raise", "lambda", "None", "True", "False",
+      "self", "cls", "assert", "del", "global", "nonlocal", "match", "case", "type",
+    ]),
     javascript: new Set(["function", "const", "let", "var", "return", "if", "else", "for", "while", "switch", "case", "break", "continue", "class", "extends", "new", "try", "catch", "finally", "throw", "async", "await", "import", "export", "from", "default", "typeof", "in", "of", "null", "true", "false", "this"]),
     typescript: new Set(["function", "const", "let", "var", "return", "if", "else", "for", "while", "class", "interface", "type", "enum", "export", "import", "from", "readonly", "extends", "implements", "as", "async", "await", "null", "true", "false", "unknown", "never", "void"]),
     rust: new Set(["fn", "pub", "struct", "enum", "impl", "trait", "let", "mut", "const", "use", "mod", "match", "if", "else", "for", "while", "loop", "return", "where", "async", "await", "crate", "self", "Self", "true", "false"]),
     shell: new Set(["if", "then", "else", "elif", "fi", "for", "do", "done", "while", "case", "esac", "function", "local", "export", "return", "exit", "set"]),
   };
+  const DECL_KWS = new Set(["def", "class", "function", "fn", "struct", "trait", "enum", "interface"]);
   const FAMILY_SHORT_TAG = Object.freeze({
     javascript: "JS", typescript: "TS", python: "PY", markdown: "MD", rust: "RS",
     json: "JSON", toml: "TOML", yaml: "YAML", shell: "SH", css: "CSS",
@@ -146,7 +152,10 @@
   const CODE_EAGER_LINES = 2000;
   const CODE_PAGE_LINES = 1200;
   const CODE_SCROLL_CHUNK = 800;
-  const LARGE_SOURCE_BYTES = 262144;
+  const LARGE_SOURCE_BYTES = 2 * 1024 * 1024;
+  const LARGE_SOURCE_LINE_CHARS = 8192;
+  const HIGHLIGHT_MAX_LINE_CHARS = 2048;
+  const DEFAULT_READER_ZOOM = 0.20;
   const VALID_READINESS_TONES = new Set(["success", "attention", "severe", "danger", "muted"]);
   const normalizeColorAxis = (raw) => {
     const k = String(raw || "filetype").toLowerCase();
@@ -651,28 +660,179 @@
     return ro.unwrap ? bodyHtml : `<div class="md-reader">${bodyHtml}</div>`;
   }
 
-  function highlightCodeLine(line, family) {
-    const fam = String(family || "").toLowerCase(), kws = KW_SETS[fam] || KW_SETS.javascript;
-    const re = /^(?:python|shell|yaml|toml)$/.test(fam)
-      ? /(#.*$)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\b(0x[0-9a-fA-F]+|\d+(?:\.\d+)?)\b|\b([A-Za-z_]\w*)\b/g
-      : /(\/\/.*$|\/\*.*?\*\/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\b(0x[0-9a-fA-F]+|\d+(?:\.\d+)?)\b|\b([A-Za-z_]\w*)\b/g;
-    let res = "", last = 0, m;
-    while ((m = re.exec(line)) !== null) {
-      if (m.index > last) res += esc(line.slice(last, m.index));
-      if (m[1]) res += `<span class="tok-comment">${esc(m[1])}</span>`;
-      else if (m[2]) res += `<span class="tok-string">${esc(m[2])}</span>`;
-      else if (m[3]) res += `<span class="tok-number">${esc(m[3])}</span>`;
-      else if (m[4]) res += kws.has(m[4]) ? `<span class="tok-keyword">${esc(m[4])}</span>` : esc(m[4]);
+  function hasOversizedSourceLine(raw, maxLen) {
+    const limit = Number(maxLen) > 0 ? Math.round(Number(maxLen)) : LARGE_SOURCE_LINE_CHARS;
+    const s = String(raw == null ? "" : raw);
+    if (s.length <= limit) return false;
+    let start = 0;
+    const n = s.length;
+    while (start < n) {
+      const nl = s.indexOf("\n", start);
+      if (nl < 0) return (n - start) > limit;
+      if (nl - start > limit) return true;
+      start = nl + 1;
+    }
+    return false;
+  }
+
+  function isLargeSourceText(raw) {
+    const s = String(raw == null ? "" : raw);
+    return s.length > LARGE_SOURCE_BYTES || hasOversizedSourceLine(s, LARGE_SOURCE_LINE_CHARS);
+  }
+
+  function normalizeCodeFamily(family) {
+    const raw = String(family || "").trim().toLowerCase();
+    if (raw === "py" || raw === "pyi" || raw === "python3") return "python";
+    if (raw === "js" || raw === "jsx" || raw === "mjs" || raw === "cjs") return "javascript";
+    if (raw === "ts" || raw === "tsx" || raw === "mts" || raw === "cts") return "typescript";
+    if (raw === "rs") return "rust";
+    if (raw === "sh" || raw === "bash" || raw === "zsh") return "shell";
+    if (raw === "yml") return "yaml";
+    return raw;
+  }
+
+  function tokenizeCodeSegment(seg, fam, kws) {
+    const re = fam === "python"
+      ? /(#.*$)|((?:[rRbBuUfF]{1,2})?(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"""[\s\S]*$|'''[\s\S]*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'))|\b(0x[0-9a-fA-F]+|\d+(?:\.\d+)?)\b|\b([A-Za-z_]\w*)\b/g
+      : /^(?:shell|yaml|toml)$/.test(fam)
+        ? /(#.*$)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\b(0x[0-9a-fA-F]+|\d+(?:\.\d+)?)\b|\b([A-Za-z_]\w*)\b/g
+        : fam === "rust"
+          ? /(\/\/.*$|\/\*.*?\*\/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])')|\b(0x[0-9a-fA-F]+|\d+(?:\.\d+)?)\b|\b([A-Za-z_]\w*)\b/g
+          : /(\/\/.*$|\/\*.*?\*\/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\b(0x[0-9a-fA-F]+|\d+(?:\.\d+)?)\b|\b([A-Za-z_]\w*)\b/g;
+    let res = "", last = 0, m, expectDeclName = false;
+    while ((m = re.exec(seg)) !== null) {
+      const gap = seg.slice(last, m.index);
+      if (gap) {
+        res += esc(gap);
+        if (gap.trim() !== "") expectDeclName = false;
+      }
+      if (m[1]) {
+        res += `<span class="tok-comment">${esc(m[1])}</span>`;
+        expectDeclName = false;
+      } else if (m[2]) {
+        res += `<span class="tok-string">${esc(m[2])}</span>`;
+        expectDeclName = false;
+      } else if (m[3]) {
+        res += `<span class="tok-number">${esc(m[3])}</span>`;
+        expectDeclName = false;
+      } else if (m[4]) {
+        if (expectDeclName) {
+          res += `<span class="tok-title">${esc(m[4])}</span>`;
+          expectDeclName = false;
+        } else if (kws.has(m[4])) {
+          res += `<span class="tok-keyword">${esc(m[4])}</span>`;
+          expectDeclName = DECL_KWS.has(m[4]);
+        } else {
+          res += esc(m[4]);
+          expectDeclName = false;
+        }
+      }
       last = m.index + m[0].length;
     }
-    return (last < line.length ? res + esc(line.slice(last)) : res) || " ";
+    return last < seg.length ? res + esc(seg.slice(last)) : res;
+  }
+
+  function advancePyTripleState(line, state) {
+    const s = String(line == null ? "" : line);
+    if (!state) return;
+    if (!state.tripleQuote && !s.includes('"""') && !s.includes("'''")) return;
+    let i = 0;
+    const n = s.length;
+    while (i < n) {
+      if (state.tripleQuote) {
+        const closeIdx = s.indexOf(state.tripleQuote, i);
+        if (closeIdx < 0) return;
+        state.tripleQuote = null;
+        i = closeIdx + 3;
+        continue;
+      }
+      const ch = s[i];
+      if (ch === "#") return;
+      if ((ch === '"' || ch === "'") && s.slice(i, i + 3) === ch + ch + ch) {
+        state.tripleQuote = ch + ch + ch;
+        i += 3;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        i++;
+        while (i < n && s[i] !== ch) {
+          if (s[i] === "\\") i++;
+          i++;
+        }
+        if (i < n) i++;
+        continue;
+      }
+      i++;
+    }
+  }
+
+  function highlightCodeLine(line, family, lexState) {
+    const s = String(line == null ? "" : line);
+    const fam = normalizeCodeFamily(family);
+    if (!s) return " ";
+    if (s.length > HIGHLIGHT_MAX_LINE_CHARS) {
+      if (fam === "python" && lexState) advancePyTripleState(s, lexState);
+      return esc(s) || " ";
+    }
+    const kws = KW_SETS[fam] || KW_SETS.javascript;
+    if (fam === "python") {
+      if (lexState && lexState.tripleQuote) {
+        const delim = lexState.tripleQuote;
+        const closeIdx = s.indexOf(delim);
+        if (closeIdx < 0) {
+          return `<span class="tok-string">${esc(s)}</span>`;
+        }
+        const head = s.slice(0, closeIdx + 3);
+        const tail = s.slice(closeIdx + 3);
+        lexState.tripleQuote = null;
+        if (tail) advancePyTripleState(tail, lexState);
+        return `<span class="tok-string">${esc(head)}</span>${tail ? tokenizeCodeSegment(tail, fam, kws) : ""}` || " ";
+      }
+      const decM = /^(\s*)(@[A-Za-z_][\w.]*)(.*)$/.exec(s);
+      if (decM) {
+        if (lexState) advancePyTripleState(decM[3], lexState);
+        return `${esc(decM[1])}<span class="tok-title">${esc(decM[2])}</span>${tokenizeCodeSegment(decM[3], fam, kws)}` || " ";
+      }
+      if (lexState) {
+        const out = tokenizeCodeSegment(s, fam, kws) || " ";
+        advancePyTripleState(s, lexState);
+        return out;
+      }
+      const tq = s.includes('"""') ? '"""' : (s.includes("'''") ? "'''" : "");
+      if (tq) {
+        const firstIdx = s.indexOf(tq);
+        const secondIdx = s.indexOf(tq, firstIdx + 3);
+        if (secondIdx < 0) {
+          const before = s.slice(0, firstIdx);
+          const after = s.slice(firstIdx + 3);
+          const beforeTrim = before.trimStart();
+          const looksLikeOpening =
+            !beforeTrim ||
+            beforeTrim.startsWith("#") ||
+            /[=:(,\[\{]\s*(?:[rRbBuUfF]{1,2})?$/.test(before) ||
+            /\b(?:return|yield|raise|assert)\s+(?:[rRbBuUfF]{1,2})?$/.test(before);
+          if (!looksLikeOpening && /^\s*(?:[,)\]}]|#.*)?$/.test(after)) {
+            const leadWs = before.slice(0, before.length - beforeTrim.length);
+            return `${esc(leadWs)}<span class="tok-string">${esc(beforeTrim + tq)}</span>${tokenizeCodeSegment(after, fam, kws)}` || " ";
+          }
+        }
+      }
+    }
+    return tokenizeCodeSegment(s, fam, kws) || " ";
   }
 
   function renderSourceRowsHtml(lines, startLine, endLine, target, family, doHi) {
+    const fam = normalizeCodeFamily(family);
+    const lexState = doHi && fam === "python" ? { tripleQuote: null } : null;
+    if (lexState && startLine > 1) {
+      for (let pre = 0; pre < startLine - 1; pre++) {
+        advancePyTripleState(lines[pre], lexState);
+      }
+    }
     const rows = [];
     for (let idx = startLine - 1; idx < endLine; idx++) {
       const ln = idx + 1;
-      rows.push(`<tr data-line="${ln}"${ln === target ? ' class="src-row-target"' : ""}><td class="src-ln">${ln}</td><td class="src-code">${doHi ? highlightCodeLine(lines[idx], family) : (esc(lines[idx]) || " ")}</td></tr>`);
+      rows.push(`<tr data-line="${ln}"${ln === target ? ' class="src-row-target"' : ""}><td class="src-ln">${ln}</td><td class="src-code">${doHi ? highlightCodeLine(lines[idx], family, lexState) : (esc(lines[idx]) || " ")}</td></tr>`);
     }
     return rows.join("");
   }
@@ -691,7 +851,7 @@
     const o = opts && typeof opts === "object" ? opts : {};
     const raw = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
     const target = Number(targetLine) > 0 ? Math.round(Number(targetLine)) : 0;
-    if (raw.length > LARGE_SOURCE_BYTES) {
+    if (isLargeSourceText(raw)) {
       const VZ = o.vizDoc || (global && global.VizDoc) || (typeof window !== "undefined" && window.VizDoc) || null;
       const chunks = VZ && typeof VZ.splitTextChunks === "function"
         ? VZ.splitTextChunks(raw, 65536)
@@ -716,8 +876,7 @@
         winEnd = Math.min(total, pageSize);
       }
     }
-    const doHi = total <= 6000;
-    const rowsHtml = renderSourceRowsHtml(lines, winStart, winEnd, target, family, doHi);
+    const rowsHtml = renderSourceRowsHtml(lines, winStart, winEnd, target, family, true);
     const prevBar = renderSourceSentinelHtml("prev", winStart, winEnd, total);
     const nextBar = renderSourceSentinelHtml("next", winStart, winEnd, total);
     return `<div class="src-table-wrap">${prevBar}<table class="src-table"><tbody>${rowsHtml}</tbody></table>${nextBar}</div>`;
@@ -971,7 +1130,20 @@
     const matHex = (m, dark) => { const t = (DP && DP.MATURITY_COLORS) || FALLBACK_MATURITY, s = dark ? t.dark : t.light; return safeColor((s && s[m]) || (s && s.unknown), "#77808a"); };
     const makeDocDesc = (f) => {
       const kind = f.family === "markdown" || f.role === "doc" ? "doc" : (/^(?:json|yaml|toml)$/.test(f.family || "") ? "data" : "code");
-      return { id: `dossier:${f.i}:${f.path}`, name: f.name, path: f.path, kind, cat: f.category || kind, ft: f.family, loc: displayLines(f), bytes: f.bytes, lead: f.lead || "" };
+      const doc = f && f.path ? docsByPath.get(f.path) : null;
+      return {
+        id: `dossier:${f.i}:${f.path}`,
+        name: f.name,
+        path: f.path,
+        kind,
+        cat: f.category || kind,
+        ft: f.family,
+        loc: displayLines(f),
+        bytes: f.bytes,
+        lead: f.lead || "",
+        symbols: Array.isArray(f.symbols) ? f.symbols : [],
+        headings: doc && Array.isArray(doc.headings) ? doc.headings : [],
+      };
     };
 
     const stageCompositors = [];
@@ -1385,22 +1557,52 @@
     if (htPinBtn) addListener(htPinBtn, "click", () => { if (dockCtrl) dockCtrl.setPinned(true); });
     if (htUnpinBtn) addListener(htUnpinBtn, "click", () => { if (dockCtrl) { dockCtrl.setPinned(false); dockCtrl.hide(); } });
 
-    // ── Level 3: Continuous Full-Height VizDoc Reader (TileRibbon ↔ FitStrip + LOD/VRAM Drawer) ─
+    // ── Level 3: Continuous Full-Height VizDoc Reader (Unified Continuous-Zoom Minimap + LOD/VRAM Drawer) ─
     const readerBg = $("reader-bg"), readerCard = $("reader-card"), readerHead = $("reader-head"), readerBody = $("reader-body");
     const readerRibbonMeta = $("reader-ribbon-meta"), readerRibbonHost = $("reader-ribbon-host"), readerMain = $("reader-main"), readerSide = $("reader-side");
-    let tileRibbon = null, readerFile = null, readerTotalLines = 1, readerZoom = 0.34, readerZoomPctEl = null, readerZoomGrpEl = null;
+    let tileRibbon = null, readerFile = null, readerTotalLines = 1, readerZoom = DEFAULT_READER_ZOOM, readerZoomPctEl = null, readerZoomGrpEl = null;
     let readerDisplayList = null, readerBannerHtml = "", readerSourceState = null;
-    let lodDrawerEl = $("lod-drawer"), readerRailToggleEl = $("reader-rail-toggle");
+    let lodDrawerEl = $("lod-drawer"), readerFitBtnEl = $("reader-fit-btn");
     let readerFitHostEl = $("reader-fitstrip-host"), readerFitCanvasEl = $("reader-fitstrip-canvas"), readerFitVpEl = $("reader-fitstrip-vp");
 
+    const hasUnifiedTileRibbon = () => !!(tileRibbon && typeof tileRibbon.setFitMode === "function");
+
+    function readerFileFitsAtZoom(z) {
+      if (!readerDisplayList || !(Number(readerDisplayList.totalBaseH) > 0)) return false;
+      const hostH = Math.max(240, (readerRibbonHost && readerRibbonHost.clientHeight) || 540);
+      return readerDisplayList.totalBaseH * z <= hostH;
+    }
+
     function syncReaderZoomUi() {
-      if (readerZoomPctEl) readerZoomPctEl.textContent = `${Math.round(readerZoom * 100)}%`;
+      const isFit = state.readerRailMode === "fit";
+      if (readerZoomPctEl) readerZoomPctEl.textContent = isFit ? "Fit" : `${Math.round(readerZoom * 100)}%`;
+      if (readerFitBtnEl) {
+        readerFitBtnEl.classList.toggle("is-active", isFit);
+        readerFitBtnEl.setAttribute("aria-pressed", String(isFit));
+      }
     }
 
     function applyReaderZoom(nextZ) {
-      readerZoom = clamp(Math.round(nextZ * 100) / 100, 0.18, 0.80);
-      if (tileRibbon && typeof tileRibbon.setZoom === "function") tileRibbon.setZoom(readerZoom);
+      readerZoom = clamp(Math.round(nextZ * 100) / 100, 0.15, 0.85);
+      if (state.readerRailMode === "fit") {
+        state.readerRailMode = "ribbon";
+        if (readerBody) readerBody.classList.toggle("is-ribbon", true);
+        if (hasUnifiedTileRibbon()) {
+          tileRibbon.setFitMode(false);
+        } else {
+          if (readerRibbonHost) readerRibbonHost.hidden = false;
+          if (readerFitHostEl) readerFitHostEl.hidden = true;
+        }
+      }
+      if (tileRibbon && typeof tileRibbon.setZoom === "function") {
+        tileRibbon.setZoom(readerZoom);
+        if (typeof tileRibbon.getZoom === "function") {
+          const actual = tileRibbon.getZoom();
+          if (Number.isFinite(actual) && actual > 0) readerZoom = actual;
+        }
+      }
       syncReaderZoomUi();
+      syncRibbonWindow();
       refreshLodTelemetry();
     }
 
@@ -1408,7 +1610,7 @@
       if (!VZ || typeof VZ.createLodPolicy !== "function") return;
       activeLodPolicy = VZ.createLodPolicy({ preset: state.lodPreset, rules: state.lodRules });
       if (tileRibbon && typeof tileRibbon.setLodPolicy === "function") tileRibbon.setLodPolicy(activeLodPolicy);
-      if (readerOpen && state.readerRailMode === "fit") paintReaderFitStrip();
+      if (readerOpen && state.readerRailMode === "fit" && !hasUnifiedTileRibbon()) paintReaderFitStrip();
       refreshLodTelemetry();
     }
 
@@ -1487,20 +1689,51 @@
 
     function computeVisibleLineWindow() {
       const total = Math.max(1, readerTotalLines || 1);
-      if (!readerMain) return { topLine: 1, bottomLine: total, totalLines: total };
+      if (!readerMain) return { topLine: 1, bottomLine: 1 + total, totalLines: total };
       const ss = readerSourceState;
       const winStart = (ss && !ss.isLarge && ss.startLine) ? ss.startLine : 1;
       const winEnd = (ss && !ss.isLarge && ss.endLine) ? ss.endLine : total;
       const winLines = Math.max(1, winEnd - winStart + 1);
       const scrollH = Math.max(1, readerMain.scrollHeight || 1);
       const clientH = Math.max(1, readerMain.clientHeight || 1);
-      const maxS = Math.max(1, scrollH - clientH);
-      const frac = clamp((readerMain.scrollTop || 0) / maxS, 0, 1);
-      const spanFrac = clamp(clientH / scrollH, 0.04, 1);
-      const visibleCount = Math.max(1, Math.round(spanFrac * winLines));
-      const maxTop = Math.max(winStart, winEnd - visibleCount + 1);
-      const topLine = clamp(Math.round(winStart + frac * (maxTop - winStart)), 1, total);
-      const bottomLine = clamp(topLine + visibleCount - 1, Math.min(total, topLine + 1), total);
+      const scrollTop = Math.max(0, readerMain.scrollTop || 0);
+
+      const relOffsetTop = (el) => {
+        if (!el || typeof el.getBoundingClientRect !== "function" || typeof readerMain.getBoundingClientRect !== "function") return 0;
+        const er = el.getBoundingClientRect();
+        const mr = readerMain.getBoundingClientRect();
+        if (!er || !mr || !Number.isFinite(er.top) || !Number.isFinite(mr.top)) return 0;
+        return er.top - mr.top + scrollTop;
+      };
+
+      let rowH = 0;
+      let codeTop = 0;
+      const canQuery = typeof readerMain.querySelector === "function";
+      const tbody = canQuery ? readerMain.querySelector(".src-table tbody") : null;
+      if (tbody && Number(tbody.offsetHeight) > 0) {
+        const renderedRowCount = (tbody.children && tbody.children.length > 0) ? tbody.children.length : winLines;
+        if (renderedRowCount > 0) {
+          rowH = clamp(Number(tbody.offsetHeight) / renderedRowCount, 12, 48);
+          codeTop = relOffsetTop(tbody);
+        }
+      }
+      if (!(rowH > 0)) {
+        const pre = canQuery ? readerMain.querySelector(".src-large-pre") : null;
+        if (pre && Number(pre.scrollHeight) > 0) {
+          rowH = Number(pre.scrollHeight) / total;
+          codeTop = relOffsetTop(pre);
+        }
+      }
+      if (!(rowH > 0)) {
+        rowH = scrollH / Math.max(1, winLines);
+        codeTop = 0;
+      }
+
+      const visibleLines = Math.min(total, Math.max(1, clientH / Math.max(1, rowH)));
+      const maxTopLine = Math.max(1, total - visibleLines + 1);
+      const rawTopLine = winStart + Math.max(0, scrollTop - codeTop) / Math.max(1, rowH);
+      const topLine = clamp(rawTopLine, 1, maxTopLine);
+      const bottomLine = topLine + visibleLines;
       return { topLine, bottomLine, totalLines: total };
     }
 
@@ -1508,35 +1741,49 @@
       if (!readerFitVpEl || !readerMain || !readerFitHostEl || state.readerRailMode !== "fit") return;
       const hostH = Math.max(160, readerFitHostEl.clientHeight || 480);
       const w = computeVisibleLineWindow();
-      const topFrac = clamp((w.topLine - 1) / Math.max(1, w.totalLines), 0, 1);
-      const spanFrac = clamp((w.bottomLine - w.topLine + 1) / Math.max(1, w.totalLines), 0.04, 1);
-      readerFitVpEl.style.top = `${Math.round(topFrac * hostH)}px`;
-      readerFitVpEl.style.height = `${Math.max(14, Math.round(spanFrac * hostH))}px`;
+      const total = Math.max(1, w.totalLines);
+      const spanLines = Math.max(1, w.bottomLine - w.topLine);
+      const vpH = clamp(Math.round((spanLines / total) * hostH), 12, hostH);
+      const maxTop = Math.max(0, hostH - vpH);
+      const topFrac = clamp((w.topLine - 1) / total, 0, 1);
+      const vpTop = clamp(Math.round(topFrac * hostH), 0, maxTop);
+      readerFitVpEl.style.top = `${vpTop}px`;
+      readerFitVpEl.style.height = `${vpH}px`;
     }
 
     function setReaderRailMode(nextMode) {
       const m = (nextMode === "fit" || nextMode === "fitstrip") ? "fit" : "ribbon";
       state.readerRailMode = m;
-      if (readerBody) readerBody.classList.toggle("is-ribbon", m === "ribbon");
-      if (readerRibbonHost) readerRibbonHost.hidden = m !== "ribbon";
-      if (readerFitHostEl) readerFitHostEl.hidden = m !== "fit";
+      const isFit = m === "fit";
+      if (readerBody) readerBody.classList.toggle("is-ribbon", !isFit);
       if (readerZoomGrpEl) {
-        readerZoomGrpEl.hidden = m !== "ribbon";
-        if (readerZoomGrpEl.style) readerZoomGrpEl.style.display = m === "ribbon" ? "" : "none";
+        readerZoomGrpEl.hidden = false;
+        if (readerZoomGrpEl.style) readerZoomGrpEl.style.display = "";
       }
-      const toggleHost = readerRailToggleEl || $("reader-rail-toggle");
-      if (toggleHost && typeof toggleHost.querySelectorAll === "function") {
-        toggleHost.querySelectorAll("[data-reader-rail]").forEach((b) => {
-          const on = b.getAttribute("data-reader-rail") === m;
-          b.classList.toggle("is-active", on);
-          b.setAttribute("aria-pressed", String(on));
-        });
-      }
-      if (m === "fit") {
-        paintReaderFitStrip();
-      } else if (tileRibbon) {
-        tileRibbon.resize();
+      if (hasUnifiedTileRibbon()) {
+        if (readerRibbonHost) readerRibbonHost.hidden = false;
+        if (readerFitHostEl) readerFitHostEl.hidden = true;
+        tileRibbon.setFitMode(isFit);
+        if (!isFit && typeof tileRibbon.setZoom === "function") {
+          tileRibbon.setZoom(readerZoom);
+          if (typeof tileRibbon.getZoom === "function") {
+            const actualZ = tileRibbon.getZoom();
+            if (Number.isFinite(actualZ) && actualZ > 0) readerZoom = actualZ;
+          }
+        }
+        if (typeof tileRibbon.resize === "function") tileRibbon.resize();
+        syncReaderZoomUi();
         syncRibbonWindow();
+      } else {
+        if (readerRibbonHost) readerRibbonHost.hidden = isFit;
+        if (readerFitHostEl) readerFitHostEl.hidden = !isFit;
+        syncReaderZoomUi();
+        if (isFit) {
+          paintReaderFitStrip();
+        } else if (tileRibbon) {
+          tileRibbon.resize();
+          syncRibbonWindow();
+        }
       }
       refreshLodTelemetry();
     }
@@ -1567,34 +1814,67 @@
         });
       }
       const bar = $("reader-minimap-bar") || (readerBg && typeof readerBg.querySelector === "function" && readerBg.querySelector(".reader-minimap-bar")) || (readerRibbonMeta && readerRibbonMeta.parentNode) || null;
-      if (bar && !readerRailToggleEl && typeof document.createElement === "function") {
-        readerRailToggleEl = document.createElement("div");
-        readerRailToggleEl.id = "reader-rail-toggle";
-        readerRailToggleEl.className = "reader-rail-toggle";
-        readerRailToggleEl.innerHTML = `<button type="button" class="seg-btn is-active" data-reader-rail="ribbon" aria-pressed="true">TileRibbon</button><button type="button" class="seg-btn" data-reader-rail="fit" aria-pressed="false">FitStrip</button>`;
-        if (typeof bar.appendChild === "function") bar.appendChild(readerRailToggleEl);
+      const legacyToggle = $("reader-rail-toggle");
+      if (legacyToggle) legacyToggle.hidden = true;
+      if (!readerFitBtnEl) {
+        readerFitBtnEl = $("reader-fit-btn") || (bar && typeof bar.querySelector === "function" && bar.querySelector("#reader-fit-btn")) || null;
       }
-      if (readerRailToggleEl && !readerRailToggleEl._boundRail) {
-        readerRailToggleEl._boundRail = true;
-        addListener(readerRailToggleEl, "click", (ev) => {
-          const rb = ev.target && ev.target.closest && ev.target.closest("[data-reader-rail]");
-          if (rb) setReaderRailMode(rb.getAttribute("data-reader-rail"));
+      if (!readerFitBtnEl && bar && typeof document.createElement === "function" && typeof bar.appendChild === "function") {
+        readerFitBtnEl = document.createElement("button");
+        readerFitBtnEl.type = "button";
+        readerFitBtnEl.id = "reader-fit-btn";
+        readerFitBtnEl.className = "reader-fit-btn";
+        readerFitBtnEl.setAttribute("data-reader-rail", "fit");
+        readerFitBtnEl.setAttribute("aria-pressed", String(state.readerRailMode === "fit"));
+        readerFitBtnEl.textContent = "Fit";
+        bar.appendChild(readerFitBtnEl);
+      }
+      if (readerFitBtnEl && !readerFitBtnEl._boundFitBtn) {
+        readerFitBtnEl._boundFitBtn = true;
+        addListener(readerFitBtnEl, "click", () => {
+          setReaderRailMode(state.readerRailMode === "fit" ? "ribbon" : "fit");
         });
       }
-      if (!readerZoomPctEl && bar && typeof document.createElement === "function" && typeof bar.appendChild === "function") {
+      if (!readerZoomGrpEl) {
+        readerZoomGrpEl = $("reader-zoom-group") || (bar && typeof bar.querySelector === "function" && bar.querySelector(".rail-zoom-group")) || null;
+      }
+      if (!readerZoomGrpEl && bar && typeof document.createElement === "function" && typeof bar.appendChild === "function") {
         const grp = document.createElement("div");
+        grp.id = "reader-zoom-group";
         grp.className = "rail-zoom-group";
         grp.innerHTML = `<button type="button" id="reader-zoom-out" aria-label="Zoom out minimap">&minus;</button><span id="reader-zoom-pct">${Math.round(readerZoom * 100)}%</span><button type="button" id="reader-zoom-in" aria-label="Zoom in minimap">+</button>`;
-        grp.hidden = state.readerRailMode !== "ribbon";
-        if (grp.style) grp.style.display = state.readerRailMode === "ribbon" ? "" : "none";
         bar.appendChild(grp);
         readerZoomGrpEl = grp;
-        readerZoomPctEl = $("reader-zoom-pct") || (typeof grp.querySelector === "function" && grp.querySelector("#reader-zoom-pct")) || null;
-        const btnOut = $("reader-zoom-out") || (typeof grp.querySelector === "function" && grp.querySelector("#reader-zoom-out"));
-        const btnIn = $("reader-zoom-in") || (typeof grp.querySelector === "function" && grp.querySelector("#reader-zoom-in"));
-        if (btnOut) addListener(btnOut, "click", () => applyReaderZoom(readerZoom - 0.08));
-        if (btnIn) addListener(btnIn, "click", () => applyReaderZoom(readerZoom + 0.08));
       }
+      if (readerZoomGrpEl) {
+        readerZoomGrpEl.hidden = false;
+        if (readerZoomGrpEl.style) readerZoomGrpEl.style.display = "";
+        readerZoomPctEl = $("reader-zoom-pct") || (typeof readerZoomGrpEl.querySelector === "function" && readerZoomGrpEl.querySelector("#reader-zoom-pct")) || null;
+        if (!readerZoomGrpEl._boundZoom) {
+          readerZoomGrpEl._boundZoom = true;
+          const btnOut = $("reader-zoom-out") || (typeof readerZoomGrpEl.querySelector === "function" && readerZoomGrpEl.querySelector("#reader-zoom-out"));
+          const btnIn = $("reader-zoom-in") || (typeof readerZoomGrpEl.querySelector === "function" && readerZoomGrpEl.querySelector("#reader-zoom-in"));
+          if (btnOut) {
+            addListener(btnOut, "click", () => {
+              if (state.readerRailMode === "fit") return;
+              applyReaderZoom(readerZoom - 0.06);
+            });
+          }
+          if (btnIn) {
+            addListener(btnIn, "click", () => {
+              if (state.readerRailMode === "fit") {
+                const targetZ = readerFileFitsAtZoom(DEFAULT_READER_ZOOM)
+                  ? Math.min(0.85, Math.max(DEFAULT_READER_ZOOM, readerZoom) + 0.08)
+                  : Math.max(DEFAULT_READER_ZOOM, readerZoom);
+                applyReaderZoom(targetZ);
+              } else {
+                applyReaderZoom(readerZoom + 0.06);
+              }
+            });
+          }
+        }
+      }
+      syncReaderZoomUi();
       if (readerFitCanvasEl && !readerFitCanvasEl._boundFit) {
         readerFitCanvasEl._boundFit = true;
         addListener(readerFitCanvasEl, "click", (ev) => {
@@ -1618,7 +1898,6 @@
     function extendSourceWindow(dir) {
       const ss = readerSourceState;
       if (!readerMain || !ss || ss.isLarge || extendingSource) return false;
-      const doHi = ss.totalLines <= 6000;
       const tbody = typeof readerMain.querySelector === "function" ? readerMain.querySelector(".src-table tbody") : null;
       const canInsert = !!(tbody && typeof tbody.insertAdjacentHTML === "function");
       if (dir === "next" && ss.endLine < ss.totalLines) {
@@ -1628,7 +1907,7 @@
           const nextEnd = Math.min(ss.totalLines, oldEnd + CODE_SCROLL_CHUNK);
           ss.endLine = nextEnd;
           if (canInsert) {
-            tbody.insertAdjacentHTML("beforeend", renderSourceRowsHtml(ss.lines, oldEnd + 1, nextEnd, ss.targetLine, ss.family, doHi));
+            tbody.insertAdjacentHTML("beforeend", renderSourceRowsHtml(ss.lines, oldEnd + 1, nextEnd, ss.targetLine, ss.family, true));
             const botSent = readerMain.querySelector('[data-code-sentinel="next"]');
             if (botSent) {
               if (nextEnd >= ss.totalLines) botSent.remove();
@@ -1650,7 +1929,7 @@
           ss.startLine = nextStart;
           if (canInsert) {
             const prevScrollH = readerMain.scrollHeight || 0;
-            tbody.insertAdjacentHTML("afterbegin", renderSourceRowsHtml(ss.lines, nextStart, oldStart - 1, ss.targetLine, ss.family, doHi));
+            tbody.insertAdjacentHTML("afterbegin", renderSourceRowsHtml(ss.lines, nextStart, oldStart - 1, ss.targetLine, ss.family, true));
             const topSent = readerMain.querySelector('[data-code-sentinel="prev"]');
             if (topSent) {
               if (nextStart <= 1) topSent.remove();
@@ -1684,7 +1963,7 @@
 
     function syncRibbonWindow() {
       if (!readerMain || !readerTotalLines) return;
-      if (state.readerRailMode === "fit") { syncFitStripViewport(); return; }
+      if (state.readerRailMode === "fit" && !hasUnifiedTileRibbon()) { syncFitStripViewport(); return; }
       if (!tileRibbon) return;
       tileRibbon.setLineWindow(computeVisibleLineWindow());
     }
@@ -1801,7 +2080,8 @@
       if (disposed || !readerOpen || readerFile !== f) return;
       const text = rawText != null ? rawText : buildStructuralFallbackText(f, doc);
       const normText = trimTrailingNl(text);
-      const textLines = normText.replace(/\r\n?/g, "\n").split("\n");
+      const lfText = normText.replace(/\r\n?/g, "\n");
+      const textLines = lfText.split("\n");
       readerTotalLines = Math.max(1, textLines.length);
       readerBannerHtml = renderReaderReviewBanner(f);
       const lineNum = Number(targetLine) || 1;
@@ -1809,7 +2089,7 @@
         readerMain.innerHTML = `${readerBannerHtml}${renderMarkdownHtml(text)}`;
       } else {
         const total = textLines.length;
-        const isLarge = text.length > LARGE_SOURCE_BYTES;
+        const isLarge = isLargeSourceText(lfText);
         let startLine = 1, endLine = total;
         if (!isLarge && total > CODE_EAGER_LINES) {
           if (lineNum > CODE_PAGE_LINES - 100) {
@@ -1820,7 +2100,7 @@
             endLine = Math.min(total, CODE_PAGE_LINES);
           }
         }
-        readerSourceState = { text: normText, lines: textLines, family: f.family, targetLine: lineNum, startLine, endLine, totalLines: total, isLarge };
+        readerSourceState = { text: lfText, lines: textLines, family: f.family, targetLine: lineNum, startLine, endLine, totalLines: total, isLarge };
         paintCurrentSourceWindow();
       }
       if (VZ && (VZ.mountTileRibbon || VZ.renderFitStrip)) {
@@ -1828,19 +2108,43 @@
         readerDisplayList = dl;
         readerTotalLines = Math.max(1, dl.totalLines || readerTotalLines);
         if (readerRibbonMeta) readerRibbonMeta.textContent = `${fmtNum(readerTotalLines)}L`;
+        const ftTag = shortFamilyTag(f.family || f.role || "code");
+        const symCount = Number(f.symbolCount || (Array.isArray(f.symbols) ? f.symbols.length : 0)) || 0;
+        const autoFit = readerFileFitsAtZoom(DEFAULT_READER_ZOOM);
+        const nextRailMode = autoFit ? "fit" : "ribbon";
+        readerZoom = DEFAULT_READER_ZOOM;
         if (VZ.mountTileRibbon && readerRibbonHost) {
           if (!tileRibbon) {
-            tileRibbon = VZ.mountTileRibbon(readerRibbonHost, { registry: vizRegistry, theme: getPal(), lodPolicy: activeLodPolicy, accentColor: accent, initialZoom: readerZoom, onJumpLine: (ln) => scrollReaderToLine(ln) });
+            tileRibbon = VZ.mountTileRibbon(readerRibbonHost, {
+              registry: vizRegistry,
+              theme: getPal(),
+              lodPolicy: activeLodPolicy,
+              accentColor: accent,
+              initialZoom: readerZoom,
+              initialFitMode: autoFit,
+              onJumpLine: (ln) => scrollReaderToLine(ln),
+              onZoomChange: (nextZ) => {
+                if (Number.isFinite(nextZ) && nextZ > 0) readerZoom = nextZ;
+                syncReaderZoomUi();
+                refreshLodTelemetry();
+              },
+              onFitModeChange: (isFit) => {
+                const m = isFit ? "fit" : "ribbon";
+                if (state.readerRailMode !== m) {
+                  state.readerRailMode = m;
+                  if (readerBody) readerBody.classList.toggle("is-ribbon", !isFit);
+                  syncReaderZoomUi();
+                  refreshLodTelemetry();
+                }
+              },
+            });
             if (tileRibbon && typeof tileRibbon.dispose === "function") cleanups.push(() => { if (tileRibbon) { tileRibbon.dispose(); tileRibbon = null; } });
           }
           if (tileRibbon) {
-            tileRibbon.setDoc(dl, { theme: getPal(), lodPolicy: activeLodPolicy, accentColor: accent });
-            tileRibbon.resize();
-            if (typeof tileRibbon.getZoom === "function") readerZoom = tileRibbon.getZoom();
-            syncReaderZoomUi();
+            tileRibbon.setDoc(dl, { theme: getPal(), lodPolicy: activeLodPolicy, accentColor: accent, ftTag, symCount });
           }
         }
-        setReaderRailMode(state.readerRailMode);
+        setReaderRailMode(nextRailMode);
       }
       if (state.lodDrawerOpen) renderLodDrawer();
       if (lineNum > 1) scrollReaderToLine(lineNum);
@@ -5091,7 +5395,7 @@
       if (!ro.skipDocThumbs && isViewOpen("docs_readme")) observeOrPaintDocThumbs(false);
       if (readerOpen && readerFile) {
         if (tileRibbon) tileRibbon.setTheme(getPal(), fileAccent(readerFile));
-        if (state.readerRailMode === "fit") paintReaderFitStrip();
+        if (state.readerRailMode === "fit" && !hasUnifiedTileRibbon()) paintReaderFitStrip();
       }
     }
 

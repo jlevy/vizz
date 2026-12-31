@@ -360,12 +360,11 @@ __CSS__
         <button type="button" class="btn" id="reader-close">✕ Close (Esc)</button>
       </div>
     </div>
-    <div class="reader-body" id="reader-body">
+    <div class="reader-body is-ribbon" id="reader-body">
       <div class="reader-minimap-col" id="reader-minimap-col">
         <div class="reader-minimap-bar">
-          <div class="rail-mode-seg" role="group" aria-label="Left rail scale mode">
-            <button type="button" class="rail-mode-btn is-active" id="rail-mode-fit" title="L2 FitStrip: whole document fitted monotonically">Fit</button>
-            <button type="button" class="rail-mode-btn" id="rail-mode-ribbon" title="L3 TileRibbon: lossless virtualized 512px Retina zoomable ribbon">Ribbon</button>
+          <div class="rail-mode-seg" role="group" aria-label="Minimap overview mode">
+            <button type="button" class="rail-mode-btn" id="rail-mode-fit" aria-pressed="false" title="Toggle whole-file Fit overview">Fit</button>
           </div>
           <div style="display:inline-flex;align-items:center;gap:3px">
             <select class="minimap-lod-sel" id="reader-lod-sel" aria-label="Minimap text resolution">
@@ -376,17 +375,17 @@ __CSS__
             <button type="button" class="rail-icon-btn" id="reader-lod-drawer-btn" title="Tune per-element VizDoc LOD &amp; view telemetry">⚙</button>
           </div>
         </div>
-        <div class="rail-zoom-bar" id="rail-zoom-bar" style="display:none">
-          <button type="button" class="rail-zbtn" id="ribbon-z-out" title="Zoom out Ribbon">&minus;</button>
-          <input type="range" class="rail-zslider" id="ribbon-z-slider" min="15" max="85" value="34" aria-label="TileRibbon zoom percent" />
-          <button type="button" class="rail-zbtn" id="ribbon-z-in" title="Zoom in Ribbon">+</button>
-          <span class="rail-zpct" id="ribbon-z-pct">34%</span>
+        <div class="rail-zoom-bar" id="rail-zoom-bar">
+          <button type="button" class="rail-zbtn" id="ribbon-z-out" title="Zoom out minimap">&minus;</button>
+          <input type="range" class="rail-zslider" id="ribbon-z-slider" min="15" max="85" value="20" aria-label="Minimap zoom percent" />
+          <button type="button" class="rail-zbtn" id="ribbon-z-in" title="Zoom in minimap">+</button>
+          <span class="rail-zpct" id="ribbon-z-pct">20%</span>
         </div>
-        <div class="reader-minimap-wrap" id="reader-minimap-wrap" title="Click or drag anywhere on the FitStrip overview to scroll">
+        <div class="reader-minimap-wrap" id="reader-minimap-wrap" style="display:none" title="Click or drag anywhere on the minimap overview to scroll">
           <canvas id="reader-minimap-canvas"></canvas>
           <div class="reader-minimap-vp" id="reader-minimap-vp"></div>
         </div>
-        <div class="reader-ribbon-host" id="reader-ribbon-host" style="display:none" title="Scrollable virtualized 512px Retina TileRibbon · Click/drag to jump · ⌘/Ctrl+Wheel to zoom"></div>
+        <div class="reader-ribbon-host" id="reader-ribbon-host" title="Synchronized VizDoc minimap · Click/drag to jump · ⌘/Ctrl+Wheel to zoom"></div>
       </div>
       <div class="reader-main" id="reader-main"></div>
       <aside class="reader-side" id="reader-side"></aside>

@@ -67,6 +67,9 @@ import VizDocDefault, {
   type MetaTone,
   type BudgetPool,
   type Canvas2DContext,
+  type DocSymbolEntry,
+  type DocHeadingEntry,
+  type DocLandmark,
   type DocDescriptor,
   type MetaField,
   type DocBlock,
@@ -86,6 +89,7 @@ import VizDocDefault, {
   type FitStripGeom,
   type RenderedTileResult,
   type CachedTileResult,
+  type TileRibbonOptions,
   type TileRibbonHandle,
   type DomSectionSpec,
   type CardAtlas,
@@ -324,6 +328,8 @@ export function checkVizDoc(
   const kind: DocKind = "doc";
   const tone: MetaTone = "ok";
   const metaField: MetaField = { key: "status", value: "active", tone };
+  const symEntry: DocSymbolEntry = { n: "ProcessRunner", k: "class", l: 10 };
+  const headingEntry: DocHeadingEntry = { level: 1, text: "Hello", line: 1 };
   const docDesc: DocDescriptor = {
     id: "doc-1",
     name: "README.md",
@@ -332,13 +338,17 @@ export function checkVizDoc(
     ft: "md",
     loc: 42,
     bytes: 1024,
+    symbols: [symEntry],
+    headings: [headingEntry],
     contentStamp: "abc",
   };
   const dl: DisplayList = buildDisplayList(docDesc, "# Hello\n\nWorld");
   assertType<BarrelDisplayList>(dl);
   const firstBlock: DocBlock | undefined = dl.blocks[0];
+  const firstLandmark: DocLandmark | undefined = dl.landmarks[0];
   assertType<MetaField>(metaField);
   assertType<DocBlock | undefined>(firstBlock);
+  assertType<DocLandmark | undefined>(firstLandmark);
   assertType<number>(dl.lineToY(1, 1.5));
   assertType<number>(dl.yToLine(100, 1.5));
   assertType<[number, number]>(dl.findBlockRangeForY(0, 512, 1.0));
@@ -407,17 +417,25 @@ export function checkVizDoc(
   assertType<number>(tileCache.activeCount());
   tileCache.clear();
 
-  const lineWin: LineWindow = { topLine: 0, bottomLine: 20, totalLines: 42 };
-  const ribbon: TileRibbonHandle | null = mountTileRibbon(container, { theme });
+  const lineWin: LineWindow = { topLine: 1, bottomLine: 21, totalLines: 42 };
+  const ribbonOpts: TileRibbonOptions = {
+    theme,
+    initialFitMode: false,
+    onFitModeChange: (isFit: boolean) => assertType<boolean>(isFit),
+  };
+  const ribbon: TileRibbonHandle | null = mountTileRibbon(container, ribbonOpts);
   if (ribbon) {
     ribbon.setDoc(dl, { theme, lodPolicy: lod });
-    ribbon.setZoom(1.5, 10);
+    ribbon.setFitMode(true);
+    assertType<boolean>(ribbon.isFitMode());
+    ribbon.setZoom(0.35, 10);
     assertType<number>(ribbon.getZoom());
     ribbon.setLodPolicy(lod);
     ribbon.setTheme(theme, "#1474b8");
     ribbon.setLineWindow(lineWin);
     ribbon.resize();
     assertType<number>(ribbon.getTelemetry().visibleTiles);
+    assertType<boolean>(ribbon.getTelemetry().fitMode);
     ribbon.cancelPending();
     ribbon.dispose();
     ribbon.destroy();
