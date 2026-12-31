@@ -888,7 +888,7 @@
     }
 
     return {
-      id: "mnemonic_wall", title: "Whole-Repo Object-Mnemonic Contact Sheet & Symbol-DNA Wall",
+      id: "mnemonic_wall", title: "Whole-Repo Contact Sheet & Symbol Profile Wall",
       category: "anatomy", maturity: "core", badge: "Band 4", surface: "dossier", order: 3,
       getVizDocTelemetry,
       releaseThumbSurface,

@@ -1405,7 +1405,8 @@
   gap: 5px;
   flex-wrap: nowrap;
 }
-.river-pr-toggle {
+.river-pr-toggle,
+.river-sw-toggle {
   font-size: 11.5px;
   line-height: 1.35;
   padding: 2px 9px;

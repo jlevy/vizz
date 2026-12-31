@@ -583,7 +583,7 @@
     }
 
     return {
-      id: "subsystem_mini_rivers", title: "Tufte Subsystem Mini-River Multiples",
+      id: "subsystem_mini_rivers", title: "Subsystem Mini-River Multiples",
       category: "evolution", maturity: "core", badge: "Band 6", surface: "dossier", order: 6.1,
       layoutKey(raw, st, dims) {
         const d = unwrapD(raw), s = st || {};

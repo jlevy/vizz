@@ -442,7 +442,7 @@
     const RIBBON_ROLES = ["authored-source", "test", "doc", "config-ci", "fixture", "generated-harness"];
 
     return {
-      id: "subsystem_xray_multiples", title: "Tufte Small-Multiples Architectural X-Ray Grid",
+      id: "subsystem_xray_multiples", title: "Small-Multiples Architectural X-Ray Grid",
       category: "complexity", maturity: "core", badge: "Band 3", surface: "dossier", order: 3.2,
       layoutKey(raw, st, dims) {
         const d = unwrapD(raw), s = st || {};

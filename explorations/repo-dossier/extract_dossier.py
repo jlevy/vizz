@@ -77,6 +77,8 @@ MAX_PR_COMMIT_POINTS = 24
 MAX_PR_WALK_COMMITS = 64
 MAX_FILE_MOD_POINTS = 48
 MAX_DEPTH_BINS = 24
+MAX_RIVER_MODULES = 8
+MAX_RIVER_LANGUAGES = 8
 _MANIFEST_NAMES = frozenset({"Cargo.toml", "pyproject.toml", "package.json", "plugin.toml"})
 _PREFERRED_README_NAMES: tuple[str, ...] = ("README.md", "readme.md", "Readme.md")
 _AGENT_COLLECTION_DIRS: frozenset[str] = frozenset(
@@ -960,6 +962,76 @@ def _collect_recent_commits(repo_root: Path, prefix: str) -> list[dict[str, Any]
     return results[:MAX_RECENT_COMMITS]
 
 
+_RIVER_MODULE_CONTAINERS: frozenset[str] = frozenset(
+    {
+        "src",
+        "packages",
+        "crates",
+        "apps",
+        "plugins",
+        "lib",
+        "services",
+        "explorations",
+        "cmd",
+        "internal",
+        "pkg",
+        "modules",
+    }
+)
+_RIVER_ECOSYSTEM_DIRS: frozenset[str] = frozenset(
+    {"python", "typescript", "javascript", "rust", "go", "java", "ruby", "swift", "kotlin"}
+)
+_RIVER_MODULE_TEST_DIRS: frozenset[str] = frozenset(
+    {"tests", "test", "__tests__", "spec", "specs", "e2e"}
+)
+_RIVER_MODULE_DOC_DIRS: frozenset[str] = frozenset(
+    {"docs", "doc", "documentation", "guides"}
+)
+
+
+def _classify_river_module(rel: str) -> str:
+    """Resolve a git-log path into its compilation-unit / module bucket."""
+    norm = profiles.normalize_rel_path(rel)
+    parts = [p for p in norm.split("/") if p]
+    if len(parts) <= 1:
+        return "root"
+    p0, p0_lo = parts[0], parts[0].lower()
+    if p0.startswith("."):
+        return "other"
+    if p0_lo in _RIVER_MODULE_DOC_DIRS:
+        return "docs"
+    if p0_lo in _RIVER_MODULE_TEST_DIRS:
+        return "tests"
+    if p0_lo in _RIVER_MODULE_CONTAINERS:
+        if len(parts) >= 3 and not parts[1].startswith("."):
+            return f"{p0}/{parts[1]}"
+        return p0
+    if p0_lo in _RIVER_ECOSYSTEM_DIRS:
+        p1, p1_lo = parts[1], parts[1].lower()
+        if p1_lo == "src":
+            if p0_lo == "python" and len(parts) >= 4 and not parts[2].startswith("."):
+                return f"{p0}/{p1}/{parts[2]}"
+            return f"{p0}/{p1}"
+        if p1_lo in _RIVER_MODULE_TEST_DIRS:
+            return f"{p0}/{p1}"
+        if p1_lo in {"crates", "packages"} and len(parts) >= 4 and not parts[2].startswith("."):
+            return f"{p0}/{p1}/{parts[2]}"
+        return p0
+    if p0 == "Mathlib" and len(parts) >= 3 and not parts[1].startswith("."):
+        return f"{p0}/{parts[1]}"
+    return p0
+
+
+def _format_river_module_label(mod_id: str) -> str:
+    if mod_id == "root":
+        return "(repo root)"
+    if mod_id == "other":
+        return "Other"
+    if mod_id in {"docs", "tests"} or mod_id.endswith("/tests"):
+        return f"{mod_id}/"
+    return mod_id
+
+
 def _classify_river_category(rel: str) -> str:
     """Classify a git-log path deterministically into a semantic CodeRiver category."""
     role = _classify_role(rel, "")
@@ -991,7 +1063,14 @@ def _classify_river_category(rel: str) -> str:
 
 
 def _empty_pr_lineage() -> dict[str, Any]:
-    return {"paths": [], "categories": [], "subsystems": [], "fileModT": [], "prs": []}
+    return {
+        "paths": [],
+        "categories": [],
+        "languages": [],
+        "subsystems": [],
+        "fileModT": [],
+        "prs": [],
+    }
 
 
 def _downsample_sorted_ints(vals: list[int], max_len: int) -> list[int]:
@@ -1053,7 +1132,6 @@ def _collect_git_topology(
 
 def _build_pr_lineage(
     repo_root: Path,
-    taxonomy: profiles.ResolvedTaxonomy,
     commits: Sequence[
         tuple[str, int, str, list[str], str, dict[str, int], dict[str, int], int, int, int]
     ],
@@ -1064,6 +1142,8 @@ def _build_pr_lineage(
     last_ts: int,
     *,
     used_first_parent: bool,
+    chosen_modules: set[str] | None = None,
+    chosen_languages: set[str] | None = None,
 ) -> dict[str, Any]:
     if not commits:
         return _empty_pr_lineage()
@@ -1183,6 +1263,7 @@ def _build_pr_lineage(
     path_to_id: dict[str, int] = {}
     pr_paths: list[str] = []
     pr_categories: list[str] = []
+    pr_languages: list[str] = []
     pr_subsystems: list[str] = []
     pr_file_mod_t: list[list[float]] = []
 
@@ -1194,7 +1275,14 @@ def _build_pr_lineage(
         path_to_id[rel_p] = fid
         pr_paths.append(rel_p)
         pr_categories.append(_classify_river_category(rel_p))
-        pr_subsystems.append(taxonomy.classify_path(rel_p))
+        lang_id = _classify_file_family(rel_p)
+        if chosen_languages is not None and lang_id not in chosen_languages and "other" in chosen_languages:
+            lang_id = "other"
+        pr_languages.append(lang_id)
+        mod_id = _classify_river_module(rel_p)
+        if chosen_modules is not None and mod_id not in chosen_modules and "other" in chosen_modules:
+            mod_id = "other"
+        pr_subsystems.append(mod_id)
         combined_ts = sorted(set(file_mod_ts.get(rel_p, ())) | set(extra_file_ts.get(rel_p, ())))
         sampled = _downsample_sorted_ints(combined_ts, MAX_FILE_MOD_POINTS)
         pr_file_mod_t.append([_norm_t(t_val) for t_val in sampled])
@@ -1209,6 +1297,7 @@ def _build_pr_lineage(
     return {
         "paths": pr_paths,
         "categories": pr_categories,
+        "languages": pr_languages,
         "subsystems": pr_subsystems,
         "fileModT": pr_file_mod_t,
         "prs": prs_out,
@@ -1234,8 +1323,10 @@ def _collect_git_data(
         "river": {
             "labels": [],
             "series": [],
+            "moduleSeries": [],
             "deltaSeries": [],
             "categorySeries": [],
+            "languageSeries": [],
             "bucketCommits": [],
             "prKindSeries": [],
         },
@@ -1311,6 +1402,7 @@ def _collect_git_data(
     commit_full_shas: list[str] = []
     commit_files: list[dict[str, int]] = []
     commit_cat_deltas: list[dict[str, int]] = []
+    commit_lang_deltas: list[dict[str, int]] = []
     file_mod_ts: defaultdict[str, list[int]] = defaultdict(list)
     author_counts: Counter[str] = Counter()
     born: dict[str, int] = {}
@@ -1322,6 +1414,7 @@ def _collect_git_data(
     cur_deltas: defaultdict[str, int] = defaultdict(int)
     cur_churn: defaultdict[str, int] = defaultdict(int)
     cur_cat_deltas: defaultdict[str, int] = defaultdict(int)
+    cur_lang_deltas: defaultdict[str, int] = defaultdict(int)
     cur_file_churn: dict[str, int] = {}
     cur_files = 0
     cur_ins = 0
@@ -1340,7 +1433,9 @@ def _collect_git_data(
                 commit_full_shas.append(cur_full_sha)
                 commit_files.append(cur_file_churn)
                 commit_cat_deltas.append(dict(cur_cat_deltas))
-            cur_deltas, cur_churn, cur_cat_deltas = (
+                commit_lang_deltas.append(dict(cur_lang_deltas))
+            cur_deltas, cur_churn, cur_cat_deltas, cur_lang_deltas = (
+                defaultdict(int),
                 defaultdict(int),
                 defaultdict(int),
                 defaultdict(int),
@@ -1384,17 +1479,20 @@ def _collect_git_data(
                     cur_del += del_n
                     cur_file_churn[rel] = cur_file_churn.get(rel, 0) + add_n + del_n
                     if add_n or del_n:
-                        grp = taxonomy.classify_path(rel)
-                        cur_deltas[grp] += add_n - del_n
-                        cur_churn[grp] += add_n + del_n
+                        mod_id = _classify_river_module(rel)
+                        cur_deltas[mod_id] += add_n - del_n
+                        cur_churn[mod_id] += add_n + del_n
                         cat = _classify_river_category(rel)
                         cur_cat_deltas[cat] += add_n - del_n
+                        lang = _classify_file_family(rel)
+                        cur_lang_deltas[lang] += add_n - del_n
         i += 1
     if cur_hdr is not None:
         commits.append((*cur_hdr, dict(cur_deltas), dict(cur_churn), cur_files, cur_ins, cur_del))
         commit_full_shas.append(cur_full_sha)
         commit_files.append(cur_file_churn)
         commit_cat_deltas.append(dict(cur_cat_deltas))
+        commit_lang_deltas.append(dict(cur_lang_deltas))
     if not (total := len(commits)):
         return (empty, {}, meta, [], [])
 
@@ -1489,59 +1587,126 @@ def _collect_git_data(
 
     running: Counter[str] = Counter()
     peak: Counter[str] = Counter()
+    churn_totals: Counter[str] = Counter()
     snaps: list[dict[str, int]] = []
     churn_snaps: list[dict[str, int]] = []
     cat_running: Counter[str] = Counter()
     cat_peak: Counter[str] = Counter()
     cat_snaps: list[dict[str, int]] = []
+    lang_running: Counter[str] = Counter()
+    lang_peak: Counter[str] = Counter()
+    lang_snaps: list[dict[str, int]] = []
     kind_snaps: list[Counter[str]] = []
     kind_totals: Counter[str] = Counter()
     for idxs in b_idxs:
         b_churn: Counter[str] = Counter()
         b_kinds: Counter[str] = Counter()
         for ci in idxs:
-            for grp, delta in commits[ci][5].items():
-                running[grp] = max(0, running[grp] + delta)
-                peak[grp] = max(peak[grp], running[grp])
-            for grp, churn in commits[ci][6].items():
-                b_churn[grp] += churn
+            for mod_id, delta in commits[ci][5].items():
+                running[mod_id] = max(0, running[mod_id] + delta)
+                peak[mod_id] = max(peak[mod_id], running[mod_id])
+            for mod_id, churn in commits[ci][6].items():
+                b_churn[mod_id] += churn
+                churn_totals[mod_id] += churn
             for cat, c_delta in commit_cat_deltas[ci].items():
                 cat_running[cat] = max(0, cat_running[cat] + c_delta)
                 cat_peak[cat] = max(cat_peak[cat], cat_running[cat])
+            for lang, l_delta in commit_lang_deltas[ci].items():
+                lang_running[lang] = max(0, lang_running[lang] + l_delta)
+                lang_peak[lang] = max(lang_peak[lang], lang_running[lang])
             _, c_kind = _classify_commit_kind(commits[ci][4])
             b_kinds[c_kind] += 1
             kind_totals[c_kind] += 1
         snaps.append(dict(running))
         churn_snaps.append(dict(b_churn))
         cat_snaps.append(dict(cat_running))
+        lang_snaps.append(dict(lang_running))
         kind_snaps.append(b_kinds)
 
-    chosen_groups = [(gid, pk) for gid, pk in peak.most_common(8) if pk > 0]
+    all_mod_ids = set(peak) | set(churn_totals)
+    ranked_mods = sorted(
+        (
+            (mid, peak.get(mid, 0), churn_totals.get(mid, 0))
+            for mid in all_mod_ids
+            if mid != "other" and (peak.get(mid, 0) > 0 or churn_totals.get(mid, 0) > 0)
+        ),
+        key=lambda item: (-item[1], -item[2], item[0]),
+    )
+    top_mods = [mid for mid, _pk, _ch in ranked_mods[:MAX_RIVER_MODULES]]
+    top_mod_set = set(top_mods)
+    tail_mods = [mid for mid in sorted(all_mod_ids) if mid not in top_mod_set]
+
     series: list[dict[str, Any]] = []
     delta_series: list[dict[str, Any]] = []
-    for si, (gid, _pk) in enumerate(chosen_groups):
-        gm = taxonomy.groups.get(gid, {})
-        name = str(gm.get("label", gid))
-        cl = str(gm.get("color", "#6d767e"))
-        cd = _dark_color(cl, si)
+    used_mod_colors: set[str] = set()
+    palette_cursor = 0
+    for si, mid in enumerate(top_mods):
+        name = _format_river_module_label(mid)
+        if mid == "root":
+            cl, cd = "#6d767e", "#a4acb7"
+        elif mid == "docs":
+            cl, cd = "#0070b6", "#2c98eb"
+        elif mid == "tests" or mid.endswith("/tests"):
+            cl, cd = "#9055ce", "#b386ec"
+        else:
+            gm = taxonomy.groups.get(mid, {})
+            cand_cl = str(gm.get("color", "")) if gm else ""
+            if cand_cl and cand_cl not in used_mod_colors:
+                cl = cand_cl
+            else:
+                pal = profiles.OKLCH_GROUP_PALETTE
+                picked = pal[palette_cursor % len(pal)]
+                for offset in range(len(pal)):
+                    probe_col = pal[(palette_cursor + offset) % len(pal)]
+                    if probe_col not in used_mod_colors:
+                        picked = probe_col
+                        palette_cursor = (palette_cursor + offset + 1) % len(pal)
+                        break
+                else:
+                    palette_cursor = (palette_cursor + 1) % len(pal)
+                cl = picked
+            cd = _dark_color(cl, si)
+        used_mod_colors.add(cl)
         series.append(
             {
-                "id": gid,
+                "id": mid,
                 "name": name,
                 "colorLight": cl,
                 "colorDark": cd,
-                "values": [s.get(gid, 0) for s in snaps],
+                "values": [s.get(mid, 0) for s in snaps],
             }
         )
         delta_series.append(
             {
-                "id": gid,
+                "id": mid,
                 "name": name,
                 "colorLight": cl,
                 "colorDark": cd,
-                "values": [cs.get(gid, 0) for cs in churn_snaps],
+                "values": [cs.get(mid, 0) for cs in churn_snaps],
             }
         )
+    if tail_mods:
+        other_vals = [sum(s.get(tid, 0) for tid in tail_mods) for s in snaps]
+        other_churn = [sum(cs.get(tid, 0) for tid in tail_mods) for cs in churn_snaps]
+        if any(v > 0 for v in other_vals) or any(v > 0 for v in other_churn):
+            series.append(
+                {
+                    "id": "other",
+                    "name": "Other",
+                    "colorLight": "#6d767e",
+                    "colorDark": "#a4acb7",
+                    "values": other_vals,
+                }
+            )
+            delta_series.append(
+                {
+                    "id": "other",
+                    "name": "Other",
+                    "colorLight": "#6d767e",
+                    "colorDark": "#a4acb7",
+                    "values": other_churn,
+                }
+            )
 
     category_series: list[dict[str, Any]] = [
         {
@@ -1554,6 +1719,41 @@ def _collect_git_data(
         for cid, cname, ccl, ccd in RIVER_CATEGORY_SPECS
         if cat_peak.get(cid, 0) > 0
     ]
+
+    ranked_langs = sorted(
+        ((lid, pk) for lid, pk in lang_peak.items() if lid != "other" and pk > 0),
+        key=lambda item: (-item[1], item[0]),
+    )
+    top_langs = [lid for lid, _pk in ranked_langs[:MAX_RIVER_LANGUAGES]]
+    top_lang_set = set(top_langs)
+    tail_langs = [
+        lid for lid in sorted(lang_peak) if lid not in top_lang_set and lang_peak.get(lid, 0) > 0
+    ]
+    language_series: list[dict[str, Any]] = []
+    for lid in top_langs:
+        fi = metabrowser_palette.MB_FAMILIES.get(lid, metabrowser_palette.MB_FAMILIES["other"])
+        language_series.append(
+            {
+                "id": lid,
+                "name": fi["label"],
+                "colorLight": fi["light"],
+                "colorDark": fi["dark"],
+                "values": [ls.get(lid, 0) for ls in lang_snaps],
+            }
+        )
+    if tail_langs:
+        other_lang_vals = [sum(ls.get(tid, 0) for tid in tail_langs) for ls in lang_snaps]
+        if any(v > 0 for v in other_lang_vals):
+            fi_other = metabrowser_palette.MB_FAMILIES["other"]
+            language_series.append(
+                {
+                    "id": "other",
+                    "name": "Other",
+                    "colorLight": fi_other["light"],
+                    "colorDark": fi_other["dark"],
+                    "values": other_lang_vals,
+                }
+            )
 
     pr_kind_series: list[dict[str, Any]] = [
         {
@@ -1589,7 +1789,6 @@ def _collect_git_data(
 
     pr_lineage = _build_pr_lineage(
         repo_root,
-        taxonomy,
         commits,
         commit_full_shas,
         commit_files,
@@ -1597,6 +1796,8 @@ def _collect_git_data(
         first_ts,
         last_ts,
         used_first_parent=used_first_parent,
+        chosen_modules={str(s["id"]) for s in series},
+        chosen_languages={str(s["id"]) for s in language_series},
     )
 
     recent_commits = _collect_recent_commits(repo_root, prefix)
@@ -1611,8 +1812,10 @@ def _collect_git_data(
             "river": {
                 "labels": labels,
                 "series": series,
+                "moduleSeries": series,
                 "deltaSeries": delta_series,
                 "categorySeries": category_series,
+                "languageSeries": language_series,
                 "bucketCommits": bucket_commits,
                 "prKindSeries": pr_kind_series,
             },
@@ -2315,31 +2518,80 @@ def _resolve_all_edges(
                         _add_code(src_i, prod_i, "browser-global")
 
     # 4. Build-seam edges
+    web_exts = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".css")
+    entry_names = (
+        "index.ts",
+        "index.tsx",
+        "index.js",
+        "index.mjs",
+        "main.ts",
+        "main.js",
+        "app.ts",
+        "app.js",
+    )
+    quoted_token_re = re.compile(r"""["']([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)["']""")
     web_map: dict[str, list[int]] = defaultdict(list)
+    authored_web_paths: list[str] = []
     for rel, fi in path_to_idx.items():
-        if roles[rel] == "authored-source" and rel.lower().endswith((".js", ".css")):
+        if roles[rel] == "authored-source" and rel.lower().endswith(web_exts):
+            authored_web_paths.append(rel)
             web_map[posixpath.basename(rel)].append(fi)
             if len(parts := rel.split("/")) >= 2:
                 web_map["/".join(parts[-2:])].append(fi)
+    authored_web_paths.sort()
 
     def _resolve_web(ref: str) -> int | None:
         cleaned = ref.lstrip("/").removeprefix("assets/")
         cands = web_map.get(cleaned) or web_map.get(posixpath.basename(cleaned)) or []
         return next((ci for ci in cands if "/src/" in idx_to_path[ci]), cands[0]) if cands else None
 
+    def _resolve_dynamic_build_seam(src_rel: str, src_txt: str, src_pkg: str) -> int | None:
+        src_idx = path_to_idx[src_rel]
+        is_hatch = posixpath.basename(src_rel) == "hatch_build.py"
+        for ref in sorted(set(_ASSET_STR_RE.findall(src_txt))):
+            if (ti := _resolve_web(ref)) is not None and ti != src_idx:
+                return ti
+        quoted = {tok.strip("/") for tok in quoted_token_re.findall(src_txt) if tok.strip("/")}
+        if not quoted:
+            return None
+        pool = [
+            p
+            for p in authored_web_paths
+            if path_to_idx[p] != src_idx and file_to_pkg.get(p, "") != src_pkg
+        ] or [p for p in authored_web_paths if path_to_idx[p] != src_idx]
+        matched: list[str] = []
+        for cand in pool:
+            dname = posixpath.dirname(cand)
+            dparts = [seg for seg in dname.split("/") if seg]
+            if not dparts:
+                continue
+            direct_prefix = any(
+                dname == q or dname.startswith(f"{q}/") for q in quoted if "/" in q
+            )
+            segmented_match = len(dparts) >= 2 and dparts[0] in quoted and dparts[1] in quoted
+            hatch_top_match = is_hatch and dparts[0] in quoted
+            if direct_prefix or segmented_match or hatch_top_match:
+                matched.append(cand)
+        if not matched:
+            return None
+
+        def _entry_rank(p: str) -> tuple[int, int, str]:
+            bname = posixpath.basename(p).lower()
+            in_src = 0 if ("/src/" in f"/{p}") else 1
+            is_css = 1 if bname.endswith(".css") else 0
+            try:
+                ep_prio = entry_names.index(bname)
+            except ValueError:
+                ep_prio = len(entry_names) + (1 if is_css else 0)
+            return (in_src, ep_prio, p)
+
+        matched.sort(key=_entry_rank)
+        return path_to_idx[matched[0]]
+
     for rel, txt in texts.items():
         base, src_i, pkg_id = posixpath.basename(rel), path_to_idx[rel], file_to_pkg.get(rel, "")
-        if base == "hatch_build.py" or (rel.endswith("_assets.py") and "typescript" in txt):
-            if (
-                ti := next(
-                    (
-                        path_to_idx[e]
-                        for e in ("typescript/src/index.js", "typescript/src/vizdoc.js")
-                        if e in path_to_idx
-                    ),
-                    None,
-                )
-            ) is not None:
+        if base == "hatch_build.py" or rel.endswith("_assets.py"):
+            if (ti := _resolve_dynamic_build_seam(rel, txt, pkg_id)) is not None:
                 _add_code(src_i, ti, "build-seam")
         elif (
             rel.endswith(".py")
