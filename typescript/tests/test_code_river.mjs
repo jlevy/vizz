@@ -837,3 +837,62 @@ test("CodeRiver overlays.pullRequests scales cleanly to 1,200 PRs with compact i
   const calmHit = fullApi.hitTest(fullApi.plotRect.x + fullApi.plotRect.w * 0.35, fullApi.plotRect.y + fullApi.plotRect.h * 0.65);
   assert.ok(calmHit && !calmHit.isPullRequest, "normal ribbon hover must remain calm in 1,200-PR mode");
 });
+
+test("CodeRiver neutral defaults omit hardcoded '/MO', 'MERGED PRS', and 'Refactoring Shockwave'", () => {
+  const ctx = createMockCtx();
+  const pal = {
+    isDark: false,
+    surface: "#ffffff",
+    bg: "#f8fafc",
+    border: "#cbd5e1",
+    borderSubtle: "#e2e8f0",
+    text: "#16161a",
+    textMeta: "#3b3b42",
+    textMuted: "#64748b",
+    accent: "#1474b8",
+    fontSans: "sans-serif",
+    fontSerif: "serif",
+    fontMono: "monospace",
+  };
+  const api = CodeRiver.renderRiver(
+    ctx,
+    { x: 10, y: 10, w: 680, h: 300 },
+    {
+      series: SAMPLE_SERIES,
+      labels: ["B1", "B2", "B3", "B4", "B5", "B6"],
+      mode: "stacked",
+      pal,
+      overlays: {
+        prBars: { values: [2, 5, 14, 9, 4, 7] },
+        milestones: [{ idx: 2, label: "Release" }],
+        shockwaves: [{ idx: 3, files: 48, title: "Rename modules" }],
+      },
+    }
+  );
+
+  const drawnTexts = ctx.ops.filter((op) => op.startsWith("text:")).map((op) => op.slice(5));
+  const barHeading = drawnTexts.find((t) => t.includes("PEAK 14"));
+  assert.ok(barHeading, `expected default activity bar heading with PEAK 14, got: ${drawnTexts.join(" | ")}`);
+  assert.ok(barHeading.includes("ACTIVITY / BUCKET"), `expected neutral ACTIVITY / BUCKET label, got: ${barHeading}`);
+  assert.ok(!barHeading.includes("/MO"), `default activity bar must not append hardcoded '/MO': ${barHeading}`);
+  assert.ok(!barHeading.includes("MERGED PRS"), `default activity bar must not hardcode 'MERGED PRS': ${barHeading}`);
+
+  // Bucket hover tooltip uses neutral 'Activity' default, never hardcoded 'Merged PRs'
+  const midHit = api.hitTest(api.plotRect.x + api.plotRect.w * 0.4, api.plotRect.y + 80);
+  assert.ok(midHit && midHit.tip);
+  assert.ok(midHit.tip.html.includes("Activity in "), `expected neutral 'Activity in ' note, got: ${midHit.tip.html}`);
+  assert.ok(!midHit.tip.html.includes("Merged PRs"), `default bucket tooltip must not hardcode 'Merged PRs': ${midHit.tip.html}`);
+
+  // Shockwave tooltip defaults to 'Large Commit', never hardcoded 'Refactoring Shockwave'
+  let swHit = null;
+  for (let gx = api.plotRect.x; gx <= api.plotRect.x + api.plotRect.w && !swHit; gx += 4) {
+    for (let gy = api.plotRect.y + 120; gy <= api.plotRect.y + api.plotRect.h && !swHit; gy += 4) {
+      const probe = api.hitTest(gx, gy);
+      if (probe && String(probe.id || "").includes(":sw:")) swHit = probe;
+    }
+  }
+  assert.ok(swHit && swHit.tip, "expected shockwave beacon hit");
+  assert.ok(swHit.tip.title.includes("Large Commit"), `expected neutral 'Large Commit' title, got: ${swHit.tip.title}`);
+  assert.ok(!swHit.tip.title.includes("Refactoring Shockwave"), `default shockwave must not hardcode 'Refactoring Shockwave': ${swHit.tip.title}`);
+  assert.ok(!swHit.tip.html.includes("Refactoring Shockwave"));
+});

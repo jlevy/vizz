@@ -67,17 +67,43 @@
   const RE_HSL_COMMA = new RegExp(`^hsla?\\(\\s*${HUE_TOK}\\s*,\\s*${NUM_PCT}\\s*,\\s*${NUM_PCT}(?:\\s*,\\s*${NUM_PCT})?\\s*\\)$`, "i");
   const RE_HSL_SPACE = new RegExp(`^hsla?\\(\\s*${HUE_TOK}\\s+${NUM_PCT}\\s+${NUM_PCT}(?:\\s*\\/\\s*${NUM_PCT})?\\s*\\)$`, "i");
   const RE_OKLCH = new RegExp(`^oklch\\(\\s*${NUM_PCT}\\s+${NUM_PCT}\\s+${HUE_TOK}(?:\\s*\\/\\s*${NUM_PCT})?\\s*\\)$`, "i");
+  const RE_CSS_VAR = /^var\(\s*--[a-zA-Z0-9_-]{1,48}\s*\)$/;
+  const SAFE_NAMED_COLORS = new Set([
+    "currentcolor",
+    "transparent",
+    "inherit",
+    "black",
+    "white",
+    "gray",
+    "grey",
+    "silver",
+    "red",
+    "maroon",
+    "orange",
+    "yellow",
+    "olive",
+    "lime",
+    "green",
+    "aqua",
+    "teal",
+    "blue",
+    "navy",
+    "fuchsia",
+    "purple",
+  ]);
 
   function isAllowedCssColor(s) {
     if (typeof s !== "string") return false;
     if (!s || s.length > 64 || /[\x00-\x1f\x7f;{}'"`\\<>]/.test(s)) return false;
+    if (SAFE_NAMED_COLORS.has(s.toLowerCase())) return true;
     return (
       RE_HEX_COLOR.test(s) ||
       RE_RGB_COMMA.test(s) ||
       RE_RGB_SPACE.test(s) ||
       RE_HSL_COMMA.test(s) ||
       RE_HSL_SPACE.test(s) ||
-      RE_OKLCH.test(s)
+      RE_OKLCH.test(s) ||
+      RE_CSS_VAR.test(s)
     );
   }
 
@@ -667,8 +693,12 @@
       ctx.font = `${wtMonoBold} 8.5px ${fontMono}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
-      const barLabel = (ov.prBars.label || "MERGED PRS / MONTH").toUpperCase();
-      const peakSuffix = !ov.prBars.label || /MONTH|\/MO\b/.test(barLabel) ? "/MO" : "";
+      const rawBarLabel =
+        ov.prBars.label != null && String(ov.prBars.label).trim() !== ""
+          ? String(ov.prBars.label).trim()
+          : "ACTIVITY / BUCKET";
+      const barLabel = rawBarLabel.toUpperCase();
+      const peakSuffix = ov.prBars.unit != null ? String(ov.prBars.unit) : "";
       ctx.fillText(
         `${barLabel} · PEAK ${maxPr.toLocaleString()}${peakSuffix}`,
         rx + 2,
@@ -724,7 +754,15 @@
       for (const ms of ov.milestones) {
         if (ms.idx == null || ms.idx < 0 || ms.idx >= N) continue;
         const mx = xs[ms.idx];
-        const flagCol = ms.kind === "port" ? "#7c3aed" : ms.kind === "peak" ? "#dc2626" : accentCol;
+        const msKind = ms.kind || "milestone";
+        const explicitFlagCol = ms.color != null && String(ms.color).trim() !== "" ? safeCssColor(String(ms.color), "") : "";
+        const flagCol =
+          explicitFlagCol ||
+          (msKind === "highlight" || msKind === "port"
+            ? "#7c3aed"
+            : msKind === "peak"
+              ? "#dc2626"
+              : accentCol);
         ctx.strokeStyle = hexA(flagCol, 0.55);
         ctx.lineWidth = 1;
         ctx.setLineDash([3, 3]);
@@ -1493,14 +1531,22 @@
           if (Math.hypot(mx - sh.x, my - sh.y) <= 8) {
             const rawFiles = Number(sh.sw.files != null ? sh.sw.files : sh.sw.mag != null ? sh.sw.mag : 0);
             const filesCnt = Number.isFinite(rawFiles) ? rawFiles : 0;
-            const swTitle = String(sh.sw.title || sh.sw.detail || sh.sw.label || "Major refactoring commit");
+            const swTitle = String(sh.sw.title || sh.sw.detail || sh.sw.label || "Large Commit");
             const swMonth = String(sh.sw.month || labels[sh.sw.idx] || "");
             const hasExplicitSwCol = sh.sw.color != null && String(sh.sw.color).trim() !== "";
             const swCol = hasExplicitSwCol ? safeCssColor(String(sh.sw.color), "#dc2626") : "";
             const swPrRaw = hasPrBars && ov.prBars.values[sh.sw.idx] != null ? Number(ov.prBars.values[sh.sw.idx]) : null;
             const swPrVal = swPrRaw !== null ? (Number.isFinite(swPrRaw) ? swPrRaw : 0) : null;
             const vc = getVizCanvas();
-            const swTipTitle = `Refactoring Shockwave · ${swMonth}`;
+            const swKindLabel =
+              (sh.sw.kindLabel != null && String(sh.sw.kindLabel).trim()) ||
+              (ov.shockwaveTitle != null && String(ov.shockwaveTitle).trim()) ||
+              "Large Commit";
+            const swBadgeLabel =
+              (sh.sw.badge != null && String(sh.sw.badge).trim()) ||
+              (ov.shockwaveBadge != null && String(ov.shockwaveBadge).trim()) ||
+              swKindLabel;
+            const swTipTitle = swMonth ? `${swKindLabel} · ${swMonth}` : swKindLabel;
             const swUnit =
               sh.sw.unit != null && String(sh.sw.unit).trim() !== ""
                 ? String(sh.sw.unit).trim()
@@ -1518,8 +1564,8 @@
             let swTip;
             if (vc && typeof vc.renderTooltipSpec === "function") {
               const badge = hasExplicitSwCol
-                ? { label: "Shockwave", tone: "danger", color: swCol }
-                : { label: "Shockwave", tone: "danger" };
+                ? { label: swBadgeLabel, tone: "danger", color: swCol }
+                : { label: swBadgeLabel, tone: "danger" };
               const rendered = vc.renderTooltipSpec({
                 title: swTipTitle,
                 path: swTipPath,
@@ -1621,6 +1667,12 @@
         const tipPath = `Total: ${tot.toLocaleString()}${unit ? " " + unit : ""} · Click a stream to solo, drag to scrub`;
         const vc = getVizCanvas();
         let tip;
+        const prBarTitle =
+          hasPrBars && ov.prBars.title != null && String(ov.prBars.title).trim() !== ""
+            ? String(ov.prBars.title).trim()
+            : hasPrBars && ov.prBars.label != null && String(ov.prBars.label).trim() !== ""
+              ? String(ov.prBars.label).trim()
+              : "Activity";
         if (vc && typeof vc.renderTooltipSpec === "function") {
           const rendered = vc.renderTooltipSpec({
             title: tipTitle,
@@ -1634,7 +1686,7 @@
             })),
             note:
               prValNum !== null
-                ? `${ov.prBars.label || "Merged PRs"} in ${labels[t] || ""}: ${prValNum.toLocaleString()}`
+                ? `${prBarTitle} in ${labels[t] || ""}: ${prValNum.toLocaleString()}`
                 : undefined,
           });
           tip = { title: rendered.title, path: rendered.path, html: rendered.html };
@@ -1648,7 +1700,7 @@
             .join("");
           const prNote =
             prValNum !== null
-              ? `<div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--border-subtle)">${escHtml(ov.prBars.label || "Merged PRs")} in ${escHtml(labels[t] || "")}: <b>${prValNum.toLocaleString()}</b></div>`
+              ? `<div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--border-subtle)">${escHtml(prBarTitle)} in ${escHtml(labels[t] || "")}: <b>${prValNum.toLocaleString()}</b></div>`
               : "";
           tip = {
             title: tipTitle,

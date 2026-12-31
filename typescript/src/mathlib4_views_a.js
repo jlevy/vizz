@@ -77,14 +77,34 @@
     return pal.isDark ? c.dark : c.color;
   }
 
+  function safeCssColor(col, fallback = "currentColor") {
+    const vc = global.VizCanvas;
+    if (vc && typeof vc.safeCssColor === "function") return vc.safeCssColor(col, fallback);
+    const s = typeof col === "string" ? col.trim() : "";
+    return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(s) ||
+      /^var\(\s*--[a-zA-Z0-9_-]{1,48}\s*\)$/.test(s)
+      ? s
+      : fallback;
+  }
+
+  function maxNum(arr, fn, minVal = -Infinity) {
+    let best = minVal;
+    if (!Array.isArray(arr)) return best;
+    for (let i = 0; i < arr.length; i++) {
+      const v = fn ? fn(arr[i], i) : arr[i];
+      if (typeof v === "number" && Number.isFinite(v) && v > best) best = v;
+    }
+    return best;
+  }
+
   function entBarHtml(ents, data, pal) {
     const tot = Math.max(1, ents.reduce((s, v) => s + v, 0));
     const chips = data.entityMeta
       .map((em, idx) => {
         const v = ents[idx] || 0;
         if (!v) return "";
-        const col = pal.isDark ? em.dark : em.color;
-        return `<span style="color:${escHtml(col)};font-weight:700">${fmtK(v)}</span> ${escHtml(em.short)}`;
+        const col = safeCssColor(pal.isDark ? em.dark : em.color, "currentColor");
+        return `<span style="color:${col};font-weight:700">${fmtK(v)}</span> ${escHtml(em.short)}`;
       })
       .filter(Boolean)
       .join(" · ");
@@ -92,8 +112,8 @@
       .map((em, idx) => {
         const v = ents[idx] || 0;
         if (!v) return "";
-        const col = pal.isDark ? em.dark : em.color;
-        return `<span style="width:${((v / tot) * 100).toFixed(1)}%;background:${escHtml(col)};display:inline-block;height:100%"></span>`;
+        const col = safeCssColor(pal.isDark ? em.dark : em.color, "#64748b");
+        return `<span style="width:${((v / tot) * 100).toFixed(1)}%;background:${col};display:inline-block;height:100%"></span>`;
       })
       .join("");
     return `<div style="display:flex;height:5px;width:100%;margin:5px 0 4px;background:var(--border-subtle)">${segs}</div><div style="font-size:11px;line-height:1.45">${chips}</div>`;
@@ -273,11 +293,19 @@
       playheadT: state.timeT != null ? state.timeT : 1,
       enclosingId: "m1-river",
       overlays: {
-        prBars: showPrBars ? { values: tl.monthlyPrs, label: "Merged PRs / Month", color: pal.accent } : null,
+        prBars: showPrBars
+          ? { values: tl.monthlyPrs, label: "Merged PRs / Month", unit: "/MO", title: "Merged PRs", color: pal.accent }
+          : null,
         milestones: showMilestones ? tl.milestones : null,
         shockwaves:
           showShockwaves && Array.isArray(tl.shockwaves)
-            ? tl.shockwaves.map((sw) => ({ ...sw, unit: ".lean files", event: "PR" }))
+            ? tl.shockwaves.map((sw) => ({
+                ...sw,
+                kindLabel: "Refactoring Shockwave",
+                badge: "Shockwave",
+                unit: ".lean files",
+                event: "PR",
+              }))
             : null,
         currents: showCurrents ? currents : null,
       },
@@ -876,7 +904,7 @@
       ? data.areaEdges.filter(([u, v]) => u === hovArea || v === hovArea).slice(0, 36)
       : data.areaEdges.slice(0, 48);
 
-    const maxEdgeCnt = Math.max(1, ...drawnEdges.map((e) => e[2]));
+    const maxEdgeCnt = maxNum(drawnEdges, (e) => e[2], 1);
     for (const [ua, va, cnt] of drawnEdges) {
       const pa = areaPos.get(ua);
       const pb = areaPos.get(va);
@@ -1119,9 +1147,9 @@
       ? allPkgs.slice().sort((a, b) => (b.loc + b.prs * 80) - (a.loc + a.prs * 80)).slice(0, 420)
       : allPkgs;
 
-    const maxD = Math.max(20, ...data.packages.map((p) => p.avgD));
-    const maxLogPr = Math.max(2, ...data.packages.map((p) => Math.log2((p.prs || 0) + 1)));
-    const maxSqrtLoc = Math.max(10, ...data.packages.map((p) => Math.sqrt(Math.max(1, p.loc))));
+    const maxD = maxNum(data.packages, (p) => p.avgD, 20);
+    const maxLogPr = maxNum(data.packages, (p) => Math.log2((p.prs || 0) + 1), 2);
+    const maxSqrtLoc = maxNum(data.packages, (p) => Math.sqrt(Math.max(1, p.loc)), 10);
 
     // Axes & crisp grid
     ctx.strokeStyle = pal.borderSubtle;

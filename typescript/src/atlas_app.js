@@ -230,7 +230,64 @@
     }
 
     const Shell = global.AtlasShell;
-    let activeDsKey = "fdu_full";
+    const dsKeys = Object.keys(DATASETS);
+    let activeDsKey = DATASETS.fdu_full ? "fdu_full" : (dsKeys[0] || "");
+    const safeCssColor =
+      (global.AtlasViews && global.AtlasViews._util && global.AtlasViews._util.safeCssColor) ||
+      (global.VizCanvas && global.VizCanvas.safeCssColor) ||
+      ((col, fb = "currentColor") => {
+        const s = typeof col === "string" ? col.trim() : "";
+        return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(s) ||
+          /^var\(\s*--[a-zA-Z0-9_-]{1,48}\s*\)$/.test(s)
+          ? s
+          : fb;
+      });
+    const isLeanDataset =
+      (global.AtlasViews && global.AtlasViews._util && global.AtlasViews._util.isLeanDataset) ||
+      ((ds) => {
+        if (!ds || typeof ds !== "object") return false;
+        if (typeof ds.domain === "string") {
+          const d = ds.domain.trim().toLowerCase();
+          return d === "lean" || d === "lean4";
+        }
+        if (typeof ds.primaryLang === "string") {
+          const p = ds.primaryLang.trim().toLowerCase();
+          return p === "lean" || p === "lean4";
+        }
+        if (Array.isArray(ds.files)) {
+          for (let i = 0; i < ds.files.length; i++) {
+            const ft = String(ds.files[i]?.ft || ds.files[i]?.fam || "").toLowerCase();
+            if (ft === "lean" || ft === "lean4") return true;
+          }
+        }
+        return false;
+      });
+
+    function inferFileLang(f, ds) {
+      const rawFt = String((f && (f.ft || f.fam)) || "").trim().toLowerCase();
+      if (rawFt) {
+        if (rawFt === "py" || rawFt === "pyi" || rawFt === "python3") return "python";
+        if (rawFt === "rs") return "rust";
+        if (rawFt === "ts" || rawFt === "tsx" || rawFt === "mts" || rawFt === "cts") return "typescript";
+        if (rawFt === "js" || rawFt === "jsx" || rawFt === "mjs" || rawFt === "cjs") return "javascript";
+        if (rawFt === "lean4") return "lean";
+        return rawFt;
+      }
+      const p = String((f && (f.p || f.n)) || "").toLowerCase();
+      if (p.endsWith(".lean")) return "lean";
+      if (p.endsWith(".rs")) return "rust";
+      if (p.endsWith(".py") || p.endsWith(".pyi")) return "python";
+      if (p.endsWith(".ts") || p.endsWith(".tsx") || p.endsWith(".mts") || p.endsWith(".cts")) return "typescript";
+      if (p.endsWith(".js") || p.endsWith(".jsx") || p.endsWith(".mjs") || p.endsWith(".cjs")) return "javascript";
+      if (p.endsWith(".go")) return "go";
+      if (ds && typeof ds.primaryLang === "string" && ds.primaryLang.trim()) {
+        return ds.primaryLang.trim().toLowerCase();
+      }
+      if (ds && typeof ds.domain === "string" && ds.domain.trim()) {
+        return ds.domain.trim().toLowerCase();
+      }
+      return "text";
+    }
     let isDark = false;
     let colorMode = "group";
     let lodMode = "retina";
@@ -286,6 +343,7 @@
     function renderDistBar() {
       if (!distBarEl || !distLegendEl) return;
       const ds = DATASETS[activeDsKey];
+      if (!ds) return;
       const types = ds.topTypes || [];
       const total = Math.max(1, ds.stats?.files || ds.files.length);
       const modeKey = isDark ? "dark" : "light";
@@ -293,10 +351,10 @@
       distBarEl.innerHTML = types
         .map((t) => {
           const entry = ds.ftPalette?.[t.fam];
-          const col = entry ? entry[modeKey] : "#6d767e";
+          const col = safeCssColor(entry ? entry[modeKey] : "#6d767e", "#6d767e");
           const pct = Math.max(0.4, (t.count / total) * 100);
           const lbl = escHtml(entry?.label || t.fam);
-          return `<div class="dist-seg" style="width:${pct.toFixed(2)}%;background:${escHtml(col)}" title="${lbl}: ${t.count.toLocaleString()} files (${Math.round((t.count / total) * 100)}%)"></div>`;
+          return `<div class="dist-seg" style="width:${pct.toFixed(2)}%;background:${col}" title="${lbl}: ${t.count.toLocaleString()} files (${Math.round((t.count / total) * 100)}%)"></div>`;
         })
         .join("");
 
@@ -306,10 +364,10 @@
         .slice(0, 9)
         .map((t) => {
           const entry = ds.ftPalette?.[t.fam];
-          const col = entry ? entry[modeKey] : "#6d767e";
+          const col = safeCssColor(entry ? entry[modeKey] : "#6d767e", "#6d767e");
           const pct = Math.round((t.count / total) * 100);
           const pctStr = pct === 0 && t.count > 0 ? "&lt;1%" : `${pct}%`;
-          return `<span class="dist-item"><span class="dot" style="background:${escHtml(col)}"></span><span>${escHtml(entry?.label || t.fam)}</span><span class="dist-pct">${t.count.toLocaleString()} (${pctStr})</span></span>`;
+          return `<span class="dist-item"><span class="dot" style="background:${col}"></span><span>${escHtml(entry?.label || t.fam)}</span><span class="dist-pct">${t.count.toLocaleString()} (${pctStr})</span></span>`;
         })
         .join("");
       const remHtml =
@@ -481,8 +539,11 @@
     function highlightCodeLine(line, ft, lexState) {
       const s = String(line || "");
       const lang = String(ft || "").trim().toLowerCase();
-      const isPython = lang === "python" || lang === "py" || lang === "pyi" || lang === "python3";
       if (!s) return "";
+      if (!lang || lang === "text" || lang === "plain" || lang === "txt") {
+        return escHtml(s);
+      }
+      const isPython = lang === "python" || lang === "py" || lang === "pyi" || lang === "python3";
       if (s.length > 2048) {
         if (isPython && lexState) advancePyTripleState(s, lexState);
         return escHtml(s);
@@ -762,7 +823,7 @@
               codeBuf = [];
             } else {
               inCode = false;
-              const hi = codeBuf.map((cl) => highlightCodeLine(cl, codeLang || "rust")).join("\n");
+              const hi = codeBuf.map((cl) => highlightCodeLine(cl, codeLang || "text")).join("\n");
               pushBlock(codeStartLn, ln, `<pre data-ln-start="${codeStartLn}" data-ln-end="${ln}"><code>${hi}</code></pre>`);
             }
             continue;
@@ -866,6 +927,8 @@
     }
 
     function mountFullCodeViewer(rawText, f, ds, forceHighlight) {
+      const fileLang = inferFileLang(f, ds);
+      const isLeanFile = fileLang === "lean" || fileLang === "lean4";
       let normalized = null;
       let lines;
       if (typeof rawText === "string") {
@@ -874,12 +937,27 @@
       } else {
         lines = [];
         if (f.syms && f.syms.length > 0) {
-          lines.push(`// Extracted symbol outline for ${f.p} (${f.loc} LOC, ${f.sc} ${ds.isDag ? "decls" : "symbols"})`);
+          const commentPrefix = fileLang === "python" ? "#" : isLeanFile ? "--" : "//";
+          const kwTable = isLeanFile
+            ? ["structure", "instance", "lemma", "theorem", "sorry", "axiom"]
+            : fileLang === "python"
+              ? ["class", "module", "def", "const", "def"]
+              : fileLang === "typescript" || fileLang === "javascript"
+                ? ["interface", "module", "function", "const", "function"]
+                : fileLang === "rust"
+                  ? ["struct", "impl", "fn", "const", "fn"]
+                  : ["type", "module", "fn", "const", "fn"];
+          const defaultKw = isLeanFile
+            ? "def"
+            : fileLang === "python"
+              ? "def"
+              : fileLang === "typescript" || fileLang === "javascript"
+                ? "function"
+                : "sym";
+          lines.push(`${commentPrefix} Extracted symbol outline for ${f.p} (${f.loc} LOC, ${f.sc} ${isLeanFile ? "decls" : "symbols"})`);
           for (const [code, l0, l1, name] of f.syms) {
-            const kw = ds.isDag
-              ? ["structure", "instance", "lemma", "theorem", "sorry", "axiom"][code] || "def"
-              : ["struct", "impl", "fn", "const", "fn"][code] || "fn";
-            lines.push(`${kw} ${name || "item"}  // lines ${l0}–${l1}`);
+            const kw = kwTable[code] || defaultKw;
+            lines.push(`${kw} ${name || "item"}  ${commentPrefix} lines ${l0}–${l1}`);
           }
         } else if (f.dat && f.dat.k && f.dat.k.length > 0) {
           lines.push(`# Structured ${f.dat.t || f.ft} schema (${f.dat.r || f.loc} rows/lines)`);
@@ -894,17 +972,15 @@
       const chunkMax = (VZ && VZ.TEXT_NODE_MAX_LENGTH) || 65536;
       const isOversizedLine = hasOversizedSourceLine(normalized, ATLAS_MAX_LINE_CHARS);
 
-      // L4 DomReader bound: files past 2 MiB (or minified lines > 8 KiB) degrade cleanly to a single-gutter
-      // natural-line <pre> surface populated with WebKit-safe <=65,536-char TextChunks (zero <span> explosion,
-      // zero quadratic CSS wrapping, and ALL lines immediately searchable via ⌘F!).
       if ((normalized.length > hiLimit || isOversizedLine) && !forceHighlight) {
         const kb = Math.round(normalized.length / 1024);
         const capReason = isOversizedLine
-          ? `minified line &gt; ${Math.round(ATLAS_MAX_LINE_CHARS / 1024)} KiB`
-          : `${kb.toLocaleString()} KiB &gt; ${Math.round(hiLimit / (1024 * 1024))} MiB syntax cap`;
+          ? `long line &gt; ${Math.round(ATLAS_MAX_LINE_CHARS / 1024)} KiB`
+          : `${kb.toLocaleString()} KiB`;
+        const langLabel = f.ft || f.cat || "text";
         readerMain.innerHTML =
           `<div class="src-notice-bar">` +
-          `<span><strong>VizDoc L4 Bounded Plain Surface</strong> · ${lines.length.toLocaleString()} lines (${capReason}) · WebKit-bounded 64 KiB text nodes · Full file searchable with ⌘F</span>` +
+          `<span><strong>${escHtml(f.p || f.n)}</strong> · ${lines.length.toLocaleString()} lines · ${escHtml(langLabel)} · Plain text (${capReason})</span>` +
           `<button type="button" class="btn" id="src-force-hi-btn">Highlight 500-line chunks</button>` +
           `</div>` +
           `<div class="src-plain-shell"><pre class="src-plain-gutter" id="reader-plain-gutter"></pre><pre class="src-plain-code" id="reader-plain-code"></pre></div>`;
@@ -959,7 +1035,7 @@
         for (let i = renderedCount; i < end; i++) {
           const ln = i + 1;
           const text = lines[i];
-          const isSorry = ds.isDag && /\bsorry\b/.test(text);
+          const isSorry = isLeanFile && /\bsorry\b/.test(text);
           rowsHtml.push(`<tr id="L${ln}"${isSorry ? ' class="src-row-sorry"' : ""}><td class="src-ln">${ln}</td><td class="src-code">${highlightCodeLine(text, f.ft, pyLexState)}</td></tr>`);
         }
         tbody.insertAdjacentHTML("beforeend", rowsHtml.join(""));
@@ -1447,20 +1523,25 @@
 
       const modeKey = isDark ? "dark" : "light";
       const famEntry = ds.ftPalette?.[f.fam];
-      const famCol = famEntry ? famEntry[modeKey] : "#6d767e";
+      const famCol = safeCssColor(famEntry ? famEntry[modeKey] : "#6d767e", "#6d767e");
       const famLbl = famEntry?.label || f.ft || f.cat;
+      const isLean = isLeanDataset(ds);
+      const hasFileAlert = f.st === "sorry" || f.st === "alert";
+      const alertKpiLabel =
+        (typeof ds.alertLabel === "string" && ds.alertLabel.trim()) ||
+        (isLean ? "★ SORRY" : "Alerts");
 
-      readerFamPill.innerHTML = `<span class="dot" style="background:${escHtml(famCol)}"></span><span>${escHtml(famLbl)}</span>`;
+      readerFamPill.innerHTML = `<span class="dot" style="background:${famCol}"></span><span>${escHtml(famLbl)}</span>`;
       readerFamPill.style.color = famCol;
       readerTitle.textContent = f.n;
       readerPath.textContent = `${f.p}  ·  ${ds.groups[f.g]?.label || f.g}  ·  Stratum L${f.l} (${f.sh})`;
       const kpis = [
         `<span class="reader-kpi"><strong>${f.loc.toLocaleString()}</strong><span>LOC</span></span>`,
-        f.sc > 0 ? `<span class="reader-kpi"><strong>${f.sc.toLocaleString()}</strong><span>${ds.isDag ? "Decls" : "Syms"}</span></span>` : "",
+        f.sc > 0 ? `<span class="reader-kpi"><strong>${f.sc.toLocaleString()}</strong><span>${isLean ? "Decls" : "Syms"}</span></span>` : "",
         `<span class="reader-kpi"><strong>↓${f.in} ↑${f.out}</strong><span>Direct</span></span>`,
         f.wsi > 0 ? `<span class="reader-kpi"><strong>${f.wsi}f</strong><span>Blast</span></span>` : "",
-        f.st === "sorry"
-          ? `<span class="reader-kpi is-alert"><strong>★ SORRY</strong></span>`
+        hasFileAlert
+          ? `<span class="reader-kpi is-alert"><strong>${escHtml(alertKpiLabel)}</strong></span>`
           : f.cyc
             ? `<span class="reader-kpi is-alert"><strong>↻ SCC</strong></span>`
             : "",
@@ -1529,8 +1610,8 @@
       } else if (f.syms && f.syms.length > 0) {
         const items = f.syms
           .map(([code, l0, _l1, nm]) => {
-            const c = kCols?.[code] || famCol;
-            return `<button type="button" class="reader-outline-btn is-mono" data-jump-id="L${l0}" data-jump-ln="${l0}"><span style="color:${escHtml(c)};font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(nm || ds.kindLabels?.[code] || "sym")}</span><span style="color:var(--text-muted);flex-shrink:0">L${l0}</span></button>`;
+            const c = safeCssColor(kCols?.[code] || famCol, "currentColor");
+            return `<button type="button" class="reader-outline-btn is-mono" data-jump-id="L${l0}" data-jump-ln="${l0}"><span style="color:${c};font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(nm || ds.kindLabels?.[code] || "sym")}</span><span style="color:var(--text-muted);flex-shrink:0">L${l0}</span></button>`;
           })
           .join("");
         sideBlocks.push(`<div class="reader-sec-block"><h4 class="reader-sec-hdr">Symbol Outline (${f.sc})</h4><div class="reader-outline-list">${items}</div></div>`);
@@ -1558,8 +1639,8 @@
           .slice(0, 16)
           .map(({ f: of, cyc }) => {
             const oEntry = ds.ftPalette?.[of.fam];
-            const oCol = oEntry ? oEntry[modeKey] : "#6d767e";
-            return `<button type="button" class="reader-dep-btn" data-open-file="${of.i}"><span style="display:inline-flex;align-items:center;gap:5px;min-width:0"><span class="dot" style="background:${escHtml(oCol)}"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(of.n)}</span></span><span style="color:${cyc ? "var(--danger)" : "var(--text-muted)"};font-family:var(--font-mono);font-size:10px;flex-shrink:0">${cyc ? "↻ " : ""}${of.loc}L</span></button>`;
+            const oCol = safeCssColor(oEntry ? oEntry[modeKey] : "#6d767e", "#6d767e");
+            return `<button type="button" class="reader-dep-btn" data-open-file="${of.i}"><span style="display:inline-flex;align-items:center;gap:5px;min-width:0"><span class="dot" style="background:${oCol}"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(of.n)}</span></span><span style="color:${cyc ? "var(--danger)" : "var(--text-muted)"};font-family:var(--font-mono);font-size:10px;flex-shrink:0">${cyc ? "↻ " : ""}${of.loc}L</span></button>`;
           })
           .join("");
         return `<div class="reader-sec-block"><h4 class="reader-sec-hdr">${title} (${unique.length})</h4><div class="reader-dep-list">${btns}</div></div>`;
@@ -2383,8 +2464,9 @@
     const playBtn = document.getElementById("btn-play");
 
     function syncTimeUI() {
+      const ds = DATASETS[activeDsKey];
       timeSlider.value = String(Math.round(timeT * 100));
-      timeReadout.textContent = timeT >= 0.995 ? "All Time" : formatTs(DATASETS[activeDsKey], timeT);
+      timeReadout.textContent = timeT >= 0.995 || !ds ? "All Time" : formatTs(ds, timeT);
     }
 
     function redrawAll(animate) {
@@ -2466,6 +2548,18 @@
     const vdTelemetryEl = document.getElementById("vd-telemetry");
     const vdCloseBtn = document.getElementById("vd-close-btn");
     const btnVizdocLod = document.getElementById("btn-vizdoc-lod");
+
+    // Gate internal LOD & VRAM telemetry controls behind ?debug=1
+    const isDebugMode =
+      typeof window !== "undefined" &&
+      window.location &&
+      typeof window.location.search === "string" &&
+      new URLSearchParams(window.location.search).get("debug") === "1";
+    if (isDebugMode) {
+      if (btnVizdocLod) btnVizdocLod.hidden = false;
+      if (readerLodDrawerBtn) readerLodDrawerBtn.hidden = false;
+      if (vdDrawer) vdDrawer.hidden = false;
+    }
 
     const VD_ELEMENT_LABELS = [
       ["title", "Title (H1)"],
@@ -2550,10 +2644,13 @@
     function toggleVizDocDrawer(force) {
       if (!vdDrawer) return;
       const next = typeof force === "boolean" ? force : !vdDrawer.classList.contains("is-open");
+      if (next) vdDrawer.hidden = false;
       vdDrawer.classList.toggle("is-open", next);
       if (next) {
         renderVizDocSliders();
         refreshVizDocTelemetry();
+      } else if (!isDebugMode) {
+        vdDrawer.hidden = true;
       }
     }
 

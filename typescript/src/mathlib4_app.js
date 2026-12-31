@@ -280,22 +280,32 @@
     });
     const totalFiles = Math.max(1, contStats.reduce((sum, x) => sum + x.files, 0));
 
+    const safeCssColor =
+      (global.VizCanvas && global.VizCanvas.safeCssColor) ||
+      ((col, fb = "currentColor") => {
+        const s = typeof col === "string" ? col.trim() : "";
+        return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(s) ||
+          /^var\(\s*--[a-zA-Z0-9_-]{1,48}\s*\)$/.test(s)
+          ? s
+          : fb;
+      });
+
     barEl.innerHTML = contStats
       .map((x) => {
         const pct = (x.files / totalFiles) * 100;
-        const col = pal.isDark ? x.c.dark : x.c.color;
+        const col = safeCssColor(pal.isDark ? x.c.dark : x.c.color, "#64748b");
         const active = state.activeCont === x.idx;
         const dim = state.activeCont != null && !active;
-        return `<div class="dist-seg" data-cont="${x.idx}" title="${escHtml(x.c.label)}: ${x.files.toLocaleString()} modules (${pct.toFixed(1)}%) · ${fmtK(x.loc)} LOC" style="width:${pct.toFixed(2)}%;background:${escHtml(col)};opacity:${dim ? 0.25 : 1};outline:${active ? "2px solid var(--text)" : "none"}"></div>`;
+        return `<div class="dist-seg" data-cont="${x.idx}" title="${escHtml(x.c.label)}: ${x.files.toLocaleString()} modules (${pct.toFixed(1)}%) · ${fmtK(x.loc)} LOC" style="width:${pct.toFixed(2)}%;background:${col};opacity:${dim ? 0.25 : 1};outline:${active ? "2px solid var(--text)" : "none"}"></div>`;
       })
       .join("");
 
     legEl.innerHTML = contStats
       .map((x) => {
         const pct = (x.files / totalFiles) * 100;
-        const col = pal.isDark ? x.c.dark : x.c.color;
+        const col = safeCssColor(pal.isDark ? x.c.dark : x.c.color, "#64748b");
         const active = state.activeCont === x.idx;
-        return `<button type="button" class="dist-item${active ? " is-active" : ""}" data-cont="${x.idx}"><span class="dot" style="background:${escHtml(col)}"></span><span>${escHtml(x.c.short)}</span><span class="dist-pct">${x.files.toLocaleString()} (${pct.toFixed(0)}%)</span></button>`;
+        return `<button type="button" class="dist-item${active ? " is-active" : ""}" data-cont="${x.idx}"><span class="dot" style="background:${col}"></span><span>${escHtml(x.c.short)}</span><span class="dist-pct">${x.files.toLocaleString()} (${pct.toFixed(0)}%)</span></button>`;
       })
       .join("");
 
@@ -875,12 +885,21 @@
     // Right sidebar: declaration outline + quick flagship peers in same area
     const pal = getPalette();
     const sideParts = [];
+    const safeCssColor =
+      (global.VizCanvas && global.VizCanvas.safeCssColor) ||
+      ((col, fb = "currentColor") => {
+        const s = typeof col === "string" ? col.trim() : "";
+        return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(s) ||
+          /^var\(\s*--[a-zA-Z0-9_-]{1,48}\s*\)$/.test(s)
+          ? s
+          : fb;
+      });
     if (f.syms && f.syms.length > 0) {
       const items = f.syms
         .map(([ki, ln, name]) => {
           const em = DATA.entityMeta[ki] || DATA.entityMeta[0];
-          const col = pal.isDark ? em.dark : em.color;
-          return `<button type="button" class="reader-outline-btn is-mono" data-jump-ln="${ln}"><span style="color:${escHtml(col)};font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(name)}</span><span style="color:var(--text-muted);flex-shrink:0">L${ln}</span></button>`;
+          const col = safeCssColor(pal.isDark ? em.dark : em.color, "currentColor");
+          return `<button type="button" class="reader-outline-btn is-mono" data-jump-ln="${ln}"><span style="color:${col};font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(name)}</span><span style="color:var(--text-muted);flex-shrink:0">L${ln}</span></button>`;
         })
         .join("");
       sideParts.push(`<div class="reader-sec-block"><h4 class="reader-sec-hdr">Landmark Declarations (${f.syms.length})</h4><div class="reader-outline-list">${items}</div></div>`);
@@ -889,8 +908,8 @@
       .map((em, idx) => {
         const cnt = f.ents[idx] || 0;
         if (!cnt) return "";
-        const col = pal.isDark ? em.dark : em.color;
-        return `<div style="display:flex;justify-content:space-between;font-size:11.5px;padding:2px 0"><span style="color:${escHtml(col)};font-weight:600">${escHtml(em.label)}</span><span style="font-family:var(--font-mono)">${cnt.toLocaleString()}</span></div>`;
+        const col = safeCssColor(pal.isDark ? em.dark : em.color, "currentColor");
+        return `<div style="display:flex;justify-content:space-between;font-size:11.5px;padding:2px 0"><span style="color:${col};font-weight:600">${escHtml(em.label)}</span><span style="font-family:var(--font-mono)">${cnt.toLocaleString()}</span></div>`;
       })
       .filter(Boolean)
       .join("");

@@ -61,6 +61,7 @@ export interface DocDescriptor {
   dat?: Record<string, unknown>;
   lead?: string;
   isDag?: boolean;
+  alertLabel?: string;
   contentStamp?: string;
 }
 
@@ -103,6 +104,7 @@ export interface DisplayList {
     path: string;
     kind: DocKind;
     ft: string;
+    alertLabel?: string;
     totalLines: number;
     byteLen: number;
     fields: MetaField[];
@@ -280,7 +282,9 @@ export interface TileRibbonOptions {
   ftTag?: string;
   symCount?: number;
   isDag?: boolean;
+  hasAlert?: boolean;
   isSorry?: boolean;
+  alertLabel?: string;
   isCycle?: boolean;
   couplingDeg?: number;
   kindCounts?: number[];

@@ -34,17 +34,76 @@
   const hexA =
     U.hexA ||
     function hexAFallback(hex, a) {
-      const h = (hex || "#64748b").replace("#", "");
-      const n = parseInt(
-        h.length === 3
-          ? h
-              .split("")
-              .map((c) => c + c)
-              .join("")
-          : h,
-        16
-      );
-      return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+      const safeA = Number.isFinite(a) ? Math.max(0, Math.min(1, a)) : 1;
+      const vc = global.VizCanvas;
+      if (vc && typeof vc.parseHex === "function" && typeof vc.hexWithAlpha === "function" && vc.parseHex(hex)) {
+        return vc.hexWithAlpha(hex, safeA);
+      }
+      const h = String(hex || "").trim().replace(/^#/, "");
+      if (/^[0-9a-fA-F]{3}$/.test(h)) {
+        return `rgba(${parseInt(h[0] + h[0], 16)},${parseInt(h[1] + h[1], 16)},${parseInt(h[2] + h[2], 16)},${safeA})`;
+      }
+      if (/^[0-9a-fA-F]{6}$/.test(h)) {
+        const n = parseInt(h, 16);
+        return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${safeA})`;
+      }
+      return `rgba(100,116,139,${safeA})`;
+    };
+
+  const safeCssColor =
+    U.safeCssColor ||
+    function safeCssColorFallback(col, fallback = "currentColor") {
+      const vc = global.VizCanvas;
+      if (vc && typeof vc.safeCssColor === "function") return vc.safeCssColor(col, fallback);
+      const s = typeof col === "string" ? col.trim() : "";
+      if (
+        /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(s) ||
+        /^var\(\s*--[a-zA-Z0-9_-]{1,48}\s*\)$/.test(s)
+      ) {
+        return s;
+      }
+      return fallback;
+    };
+
+  const maxNum =
+    U.maxNum ||
+    function maxNumFallback(arr, fn, minVal = -Infinity) {
+      let best = minVal;
+      if (!Array.isArray(arr)) return best;
+      for (let i = 0; i < arr.length; i++) {
+        const v = fn ? fn(arr[i], i) : arr[i];
+        if (typeof v === "number" && Number.isFinite(v) && v > best) best = v;
+      }
+      return best;
+    };
+
+  const isLeanDataset =
+    U.isLeanDataset ||
+    function isLeanDatasetFallback(ds) {
+      if (!ds || typeof ds !== "object") return false;
+      if (typeof ds.domain === "string") {
+        const d = ds.domain.trim().toLowerCase();
+        return d === "lean" || d === "lean4";
+      }
+      if (typeof ds.primaryLang === "string") {
+        const p = ds.primaryLang.trim().toLowerCase();
+        return p === "lean" || p === "lean4";
+      }
+      if (Array.isArray(ds.files) && ds.files.length > 0) {
+        let leanCount = 0;
+        let codeCount = 0;
+        for (let i = 0; i < ds.files.length; i++) {
+          const f = ds.files[i];
+          if (!f) continue;
+          const ft = String(f.ft || f.fam || "").toLowerCase();
+          if (ft === "lean" || ft === "lean4" || (typeof f.p === "string" && f.p.toLowerCase().endsWith(".lean"))) {
+            leanCount++;
+          }
+          if (f.cat === "code") codeCount++;
+        }
+        if (leanCount > 0 && leanCount >= Math.max(1, codeCount * 0.3)) return true;
+      }
+      return false;
     };
 
   const hoverFill =
@@ -76,7 +135,7 @@
 
   const fileTip =
     U.fileTip ||
-    function fileTipFallback(f, ds) {
+    function fileTipFallback(f, ds, _pal) {
       const g = (ds.groups[f.g] && ds.groups[f.g].label) || f.g;
       return {
         title: f.n,
@@ -88,11 +147,16 @@
   const buildAdjacency =
     U.buildAdjacency ||
     function buildAdjacencyFallback(ds) {
-      if (ds._adj) return ds._adj;
-      const inE = Array.from({ length: ds.files.length }, () => []);
-      const outE = Array.from({ length: ds.files.length }, () => []);
-      for (let i = 0; i < ds.edges.length; i++) {
-        const e = ds.edges[i];
+      if (!ds || !Array.isArray(ds.files)) return { inE: [], outE: [] };
+      const n = ds.files.length;
+      if (ds._adj && ds._adj.inE.length === n) return ds._adj;
+      const inE = Array.from({ length: n }, () => []);
+      const outE = Array.from({ length: n }, () => []);
+      const edges = Array.isArray(ds.edges) ? ds.edges : [];
+      for (let i = 0; i < edges.length; i++) {
+        const e = edges[i];
+        if (!e || typeof e.f !== "number" || typeof e.t !== "number") continue;
+        if (e.f < 0 || e.f >= n || e.t < 0 || e.t >= n) continue;
         outE[e.f].push(e);
         inE[e.t].push(e);
       }
@@ -156,7 +220,17 @@
   }
 
   function shortGroupLabel(lbl) {
-    return (lbl || "").replace(/^fdu-core\//, "").replace(/^Mathlib\./, "M.").replace(/^Project\./, "P.");
+    if (U.shortGroupLabel) return U.shortGroupLabel(lbl);
+    const s = String(lbl || "");
+    const slashParts = s.split("/").filter(Boolean);
+    if (slashParts.length >= 2 && slashParts[0].length <= 16 && s.length > 14) {
+      return slashParts.slice(1).join("/");
+    }
+    const dotParts = s.split(".").filter(Boolean);
+    if (dotParts.length >= 2 && dotParts[0].length <= 12 && s.length > 14) {
+      return dotParts.slice(1).join(".");
+    }
+    return s;
   }
 
   function lerpColor(hex1, hex2, t) {
@@ -181,12 +255,12 @@
       const cats = pal && pal.isDark && ds.catColorsDark ? ds.catColorsDark : ds.catColors;
       return (cats && cats[f.cat]) || pal.accent;
     }
-    if (ds.isDag && f.st === "sorry") return pal.statusError || "#dc2828";
+    if (isLeanDataset(ds) && f.st === "sorry") return pal.statusError || "#dc2828";
     return (ds.groups[f.g] && ds.groups[f.g].color) || pal.accent;
   }
 
-  function enrichTip(f, ds, extraHtml) {
-    const base = fileTip(f, ds);
+  function enrichTip(f, ds, extraHtml, pal) {
+    const base = fileTip(f, ds, pal);
     return {
       title: base.title,
       path: base.path,
@@ -236,6 +310,7 @@
   // ===========================================================================
   A.chronicle_strata = function renderChronicleStrata(ctx, w, h, ds, state, pal) {
     const t = getTimeT(state);
+    const isLean = isLeanDataset(ds);
     const { inE, outE } = buildAdjacency(ds);
     const bySubsystem = !!(state && state.optA);
     const metricLoc = !!(state && state.optB);
@@ -435,7 +510,7 @@
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
       ctx.quadraticCurveTo(mx, my, b.x, b.y);
-      const isRisk = e.cyc || (ds.isDag && (a.f.st === "sorry" || b.f.st === "sorry"));
+      const isRisk = e.cyc || (isLean && (a.f.st === "sorry" || b.f.st === "sorry"));
       ctx.strokeStyle = isRisk ? "#dc2626" : ds.groups[a.f.g].color;
       ctx.globalAlpha = focusIdx != null ? 0.03 : isRisk ? 0.15 : 0.095;
       ctx.lineWidth = Math.min(1.6, 0.55 + Math.log2(e.w + 1) * 0.18);
@@ -507,7 +582,7 @@
 
       bornFiles++;
       bornLoc += f.loc;
-      if (ds.isDag && f.cat === "code") {
+      if (isLean && f.cat === "code") {
         if (f.st === "sorry") leanSorry++;
         else if (f.st === "blocked") leanBlocked++;
         else if (f.st === "external") leanExternal++;
@@ -548,7 +623,7 @@
       }
 
       // Lean open sorry persistent crimson beacon once born
-      if (ds.isDag && f.st === "sorry") {
+      if (isLean && f.st === "sorry") {
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.r + 4.5, 0, Math.PI * 2);
         ctx.strokeStyle = hexA("#dc2626", 0.85);
@@ -581,7 +656,7 @@
       ctx.fillStyle = isFocus ? hoverFill(col, pal) : col;
       ctx.fill();
 
-      if (isFocus || isNbr || (ds.isDag && f.st === "sorry") || p.r >= 4.6) {
+      if (isFocus || isNbr || (isLean && f.st === "sorry") || p.r >= 4.6) {
         ctx.strokeStyle = isFocus ? pal.text : pal.surface;
         ctx.lineWidth = isFocus ? 2.2 : 0.8;
         ctx.stroke();
@@ -595,7 +670,7 @@
     if (focusIdx != null && filePos[focusIdx] && filePos[focusIdx].exists) {
       callouts.push({ p: filePos[focusIdx], accent: getFileColor(filePos[focusIdx].f, ds, state, pal), priority: 3 });
     }
-    if (ds.isDag) {
+    if (isLean) {
       for (const p of hitNodes) {
         if (p.f.st === "sorry") callouts.push({ p, accent: "#dc2626", priority: 2 });
       }
@@ -641,7 +716,7 @@
 
     // Right-aligned live HUD: Lean formalization progress bar OR Birth/Edit pulse counters
     let rightHudLeft = w - padX;
-    if (ds.isDag) {
+    if (isLean) {
       const leanTotal = Math.max(1, leanProved + leanExternal + leanSorry + leanBlocked);
       const barW = Math.min(180, w * 0.16);
       const barX = w - padX - barW;
@@ -999,7 +1074,7 @@
         .map((s, si) => {
           const v = vals[si][k];
           return v > 0
-            ? `<span style="color:${escHtml(s.color)};font-weight:700">■</span> ${escHtml(s.label)}: <b>${metricLoc ? fmtK(v) + " LOC" : v}</b>`
+            ? `<span style="color:${safeCssColor(s.color, "currentColor")};font-weight:700">■</span> ${escHtml(s.label)}: <b>${metricLoc ? fmtK(v) + " LOC" : v}</b>`
             : "";
         })
         .filter(Boolean)
@@ -1051,7 +1126,7 @@
               idx: f.i,
               anchor: { x: best.x - best.r - 3, y: best.y - best.r - 3, w: (best.r + 3) * 2, h: (best.r + 3) * 2 },
               enclosing: enc ? { id: `enc:${enc.gk}`, x: enc.x, y: enc.y, w: enc.w, h: enc.h } : null,
-              tip: enrichTip(f, ds, extra),
+              tip: enrichTip(f, ds, extra, pal),
             };
           }
         }
@@ -1120,15 +1195,27 @@
     // -------------------------------------------------------------------------
     // 1. Select Top 24 Backbone Vertebrae (Entry/Main -> Core -> Bedrock)
     // -------------------------------------------------------------------------
+    const isLean = isLeanDataset(ds);
     const connected = activeFiles.filter((f) => activeDeg[f.i] > 0);
     const pool = connected.length >= 6 ? connected : activeFiles;
     const spineTarget = Math.min(24, pool.length);
+
+    const groupPoolCounts = new Map();
+    let maxTier = 0;
+    for (let i = 0; i < pool.length; i++) {
+      const f = pool[i];
+      groupPoolCounts.set(f.g, (groupPoolCounts.get(f.g) || 0) + 1);
+      const tVal = (ds.groups && ds.groups[f.g] && ds.groups[f.g].tier) ?? 0;
+      if (tVal > maxTier) maxTier = tVal;
+    }
+    const distinctGroupCount = Math.max(1, groupPoolCounts.size);
 
     let spine = [];
     if (!ds.isDag) {
       const scoreFn = (f) => {
         const cb = f.cat === "code" ? 3.6 : f.cat === "test" ? 0.55 : 0.25;
-        const eb = f.z === "engine" ? 1.85 : f.z === "surfaces" ? 1.65 : 0.55;
+        const zRank = ds.zones && ds.zones[f.z] ? (ds.zones[f.z].rank ?? 2) : 2;
+        const eb = zRank <= 1 ? 1.8 : zRank === 2 ? 1.5 : 0.65;
         return (
           cb *
           eb *
@@ -1144,16 +1231,8 @@
       for (const f of ranked) {
         if (spine.length >= spineTarget) break;
         const c = gCap.get(f.g) || 0;
-        const limit =
-          f.g === "core/engine"
-            ? 12
-            : f.g === "core/query"
-              ? 4
-              : f.g === "core/content"
-                ? 3
-                : f.g === "fdu-cli" || f.g === "fdu-py"
-                  ? 2
-                  : 4;
+        const share = (groupPoolCounts.get(f.g) || 1) / Math.max(1, pool.length);
+        const limit = Math.max(2, Math.min(12, Math.ceil(share * spineTarget * 1.65)));
         if (c >= limit && ranked.length > spineTarget + 8) continue;
         spine.push(f);
         gCap.set(f.g, c + 1);
@@ -1168,7 +1247,7 @@
           }
         }
       }
-      // Order top-to-bottom: Entry/Surfaces -> Query -> Engine Orchestrators -> Contract/Facade -> Content -> Pipeline Bedrock
+      // Order top-to-bottom: Entry/Surfaces -> Mid -> Core -> Bedrock
       spine.sort((a, b) => {
         const ta = (ds.groups[a.g] && ds.groups[a.g].tier) ?? 2;
         const tb = (ds.groups[b.g] && ds.groups[b.g].tier) ?? 2;
@@ -1180,20 +1259,23 @@
         return b.loc - a.loc;
       });
     } else {
-      // Lean 4 DAG: span Entry/Main -> Forest (incl. sorry frontier) -> Tiles -> Grid -> Analysis -> Measure -> Topology -> Algebra -> Init.Core Bedrock
+      // Acyclic DAG: span top-tier entry / frontier down to foundational bedrock
       const scoreFn = (f) => {
         const codeM = f.cat === "code" ? 1 : 0.08;
         const bn = Math.sqrt((f.wsi + 1) * (f.wso + 1));
-        const sb = f.st === "sorry" ? 68 : 0;
-        const mb = f.g === "Project.Main" ? 82 : f.g === "Project.Forest" ? 38 : 0;
-        return codeM * (bn * 1.25 + f.in * 3.8 + f.out * 2.8 + f.loc / 18 + sb + mb);
+        const sb = f.st === "sorry" || f.st === "alert" ? 68 : 0;
+        const tier = (ds.groups && ds.groups[f.g] && ds.groups[f.g].tier) ?? 0;
+        const tb = maxTier > 0 && tier >= maxTier ? 64 : maxTier > 1 && tier === maxTier - 1 ? 32 : 0;
+        return codeM * (bn * 1.25 + f.in * 3.8 + f.out * 2.8 + f.loc / 18 + sb + tb);
       };
       const ranked = pool.slice().sort((a, b) => scoreFn(b) - scoreFn(a));
       const gCap = new Map();
+      const baseLimit = Math.max(2, Math.min(4, Math.ceil(spineTarget / Math.max(4, distinctGroupCount)) + 1));
       for (const f of ranked) {
         if (spine.length >= spineTarget) break;
         const c = gCap.get(f.g) || 0;
-        const limit = f.g === "Init.Core" ? 2 : 3;
+        const tier = (ds.groups && ds.groups[f.g] && ds.groups[f.g].tier) ?? 1;
+        const limit = tier === 0 ? 2 : baseLimit;
         if (c >= limit && ranked.length > spineTarget + 10) continue;
         spine.push(f);
         gCap.set(f.g, c + 1);
@@ -1413,9 +1495,11 @@
     ctx.fillText(
       fitText(
         ctx,
-        ds.isDag
-          ? "← LEFT RIBS: FRONTIER · TARGETS · BLUEPRINT DOCS"
-          : "← LEFT RIBS: CONSUMERS · CLI · PY · TESTS · DOCS",
+        isLean
+          ? "← LEFT RIBS: FRONTIER · TARGETS · DOCS"
+          : ds.isDag
+            ? "← LEFT RIBS: TOP LAYERS · ENTRY · DOCS"
+            : "← LEFT RIBS: CONSUMERS · SURFACES · TESTS · DOCS",
         wingHdrMax
       ),
       padX,
@@ -1425,9 +1509,11 @@
     ctx.fillText(
       fitText(
         ctx,
-        ds.isDag
-          ? "RIGHT RIBS: MATHLIB · KERNEL · INFRA · DATA →"
-          : "RIGHT RIBS: IMPLEMENTATIONS · EXPLORATIONS · DATA →",
+        isLean
+          ? "RIGHT RIBS: FOUNDATIONS · INFRA · DATA →"
+          : ds.isDag
+            ? "RIGHT RIBS: CORE · FOUNDATIONS · DATA →"
+            : "RIGHT RIBS: CORE · IMPLEMENTATIONS · DATA →",
         wingHdrMax
       ),
       w - padX,
@@ -1486,7 +1572,7 @@
       ctx.moveTo(sideX, a.cy);
       ctx.quadraticCurveTo(ctrlX, (a.cy + b.cy) / 2, sideX, b.cy);
       const isCycleOrSorry =
-        e.cyc || (ds.isDag && (a.f.st === "sorry" || b.f.st === "sorry"));
+        e.cyc || (isLean && (a.f.st === "sorry" || b.f.st === "sorry"));
       ctx.strokeStyle = isCycleOrSorry
         ? "#dc2626"
         : isDown
@@ -1506,9 +1592,8 @@
     // 5. Draw Left & Right Tapered Horizontal Ribs with Individual File Notches
     // -------------------------------------------------------------------------
     const maxRibCount = Math.max(
-      1,
-      ...ribsLeft.map((r) => r.length),
-      ...ribsRight.map((r) => r.length)
+      maxNum(ribsLeft, (r) => r.length, 1),
+      maxNum(ribsRight, (r) => r.length, 1)
     );
     const notchPos = new Map();
     const ribHits = [];
@@ -1599,7 +1684,7 @@
           ctx.fillStyle = isHov ? hoverFill(col, pal) : col;
           ctx.fillRect(nx - notchW / 2, ny - notchH / 2, notchW, notchH);
 
-          if (isHov || (ds.isDag && f.st === "sorry")) {
+          if (isHov || (isLean && f.st === "sorry")) {
             ctx.strokeStyle = isHov ? pal.text : "#dc2626";
             ctx.lineWidth = isHov ? 1.8 : 1;
             ctx.strokeRect(nx - notchW / 2 - 0.5, ny - notchH / 2 - 0.5, notchW + 1, notchH + 1);
@@ -1777,12 +1862,12 @@
       ctx.strokeStyle =
         rawFocus === f.i
           ? pal.text
-          : ds.isDag && f.st === "sorry"
+          : isLean && f.st === "sorry"
             ? "#dc2626"
             : isFocus
               ? hoverFill(gm.color, pal)
               : hexA(gm.color, 0.75);
-      ctx.lineWidth = rawFocus === f.i ? 2.2 : ds.isDag && f.st === "sorry" ? 1.6 : isFocus ? 1.6 : 1.1;
+      ctx.lineWidth = rawFocus === f.i ? 2.2 : isLean && f.st === "sorry" ? 1.6 : isFocus ? 1.6 : 1.1;
       ctx.stroke();
 
       // Left & right condyle joint sockets
@@ -1821,7 +1906,7 @@
       ctx.fillText(degTxt, vb.x + vb.w - 4, textY);
 
       ctx.font = `${isFocus ? (pal.weightBold || 700) : (pal.weightMedium || 550)} 9.2px ${pal.fontSans}`;
-      ctx.fillStyle = ds.isDag && f.st === "sorry" ? "#dc2626" : pal.text;
+      ctx.fillStyle = isLean && f.st === "sorry" ? "#dc2626" : pal.text;
       ctx.textAlign = "left";
       ctx.fillText(fitText(ctx, stripExt(f.n), vb.w - degW - 10), vb.x + 5, textY);
 
@@ -1929,7 +2014,7 @@
               idx: vb.f.i,
               anchor: { x: vb.x, y: vb.y, w: vb.w, h: vb.h },
               enclosing: { id: "spine-canal", x: spineX0 - canalW + 4, y: spineTop - 3, w: spineW + (canalW - 4) * 2, h: spineH + 6 },
-              tip: enrichTip(vb.f, ds, extra),
+              tip: enrichTip(vb.f, ds, extra, pal),
             };
           }
         }
@@ -1956,7 +2041,7 @@
             id: `spr:${best.f.i}`,
             idx: best.f.i,
             anchor: { x: best.x, y: best.y, w: best.w, h: best.h },
-            tip: enrichTip(best.f, ds, extra),
+            tip: enrichTip(best.f, ds, extra, pal),
           };
         }
         return null;
@@ -1998,80 +2083,132 @@
     }
 
     // -------------------------------------------------------------------------
-    // 1. Define 4 Semantic Axes Mapped From ds.zones (Widescreen X-Geometry!)
+    // 1. Define 4 Semantic Axes Dynamically From ds.zones / ds.groups / Categories
     //    Ordered clockwise around hub so heaviest cross-boundary flows are ADJACENT!
     // -------------------------------------------------------------------------
+    const isLean = isLeanDataset(ds);
     const tilt = Math.max(0.42, Math.min(0.76, Math.atan2(h * 0.4, w * 0.4)));
     // Clockwise from Top-Left (NW): NW (-PI+tilt), NE (-tilt), SE (+tilt), SW (+PI-tilt)
-    const axisSpecs = ds.isDag
-      ? [
-          {
-            id: 0,
-            title: "Trusted Kernel & Mathlib",
-            short: "KERNEL · MATHLIB",
-            color: "#0d9488",
-            angle: -Math.PI + tilt,
-            match: (f) => f.z === "trusted" || f.z === "mathlib",
-          },
-          {
-            id: 1,
-            title: "Project Infrastructure",
-            short: "GRID · TILES",
-            color: "#d97706",
-            angle: -tilt,
-            match: (f) => f.z === "infra",
-          },
-          {
-            id: 2,
-            title: "Active Proof Frontier & Targets",
-            short: "FOREST · MAIN",
-            color: "#dc2626",
-            angle: tilt,
-            match: (f) => f.z === "frontier",
-          },
-          {
-            id: 3,
-            title: "Blueprint Docs & Data",
-            short: "BLUEPRINT · DATA",
-            color: "#16a34a",
-            angle: Math.PI - tilt,
-            match: (f) => f.z === "blueprint" || f.cat === "doc" || f.cat === "data",
-          },
-        ]
-      : [
-          {
-            id: 0,
-            title: "Engine Core (fdu-core)",
-            short: "ENGINE CORE",
-            color: "#c85a32",
-            angle: -Math.PI + tilt,
-            match: (f) => f.z === "engine",
-          },
-          {
-            id: 1,
-            title: "Public Surfaces (CLI · Py · Pkg)",
-            short: "PUBLIC SURFACES",
-            color: "#2563eb",
-            angle: -tilt,
-            match: (f) => f.z === "surfaces",
-          },
-          {
-            id: 2,
-            title: "Docs, Data & Explorations",
-            short: "DOCS · DATA · EXPLOR",
-            color: "#16a34a",
-            angle: tilt,
-            match: (f) => f.z === "docs" || f.z === "evidence",
-          },
-          {
-            id: 3,
-            title: "Tests & Verification",
-            short: "TESTS · VERIFY",
-            color: "#a21caf",
-            angle: Math.PI - tilt,
-            match: (f) => f.z === "verify",
-          },
-        ];
+    const axisAngles = [-Math.PI + tilt, -tilt, tilt, Math.PI - tilt];
+    const axisFallbackColors = ["#c85a32", "#2563eb", "#16a34a", "#7c3aed"];
+
+    function buildDynamicHiveAxes() {
+      const zonesObj = ds.zones && typeof ds.zones === "object" ? ds.zones : {};
+      const zoneCounts = new Map();
+      for (let i = 0; i < activeFiles.length; i++) {
+        const zk = activeFiles[i].z;
+        if (zk && Object.prototype.hasOwnProperty.call(zonesObj, zk)) {
+          zoneCounts.set(zk, (zoneCounts.get(zk) || 0) + 1);
+        }
+      }
+      const rankedZones = Object.keys(zonesObj)
+        .filter((zk) => (zoneCounts.get(zk) || 0) > 0)
+        .sort((a, b) => (zonesObj[a].rank ?? 99) - (zonesObj[b].rank ?? 99) || a.localeCompare(b))
+        .map((zk) => ({
+          keys: [zk],
+          labels: [String(zonesObj[zk].label || zk)],
+          color: zonesObj[zk].color || "",
+          count: zoneCounts.get(zk) || 0,
+        }));
+
+      if (rankedZones.length >= 2) {
+        // Merge smallest adjacent-rank zones down to 4 balanced axes when there are >4 zones
+        while (rankedZones.length > 4) {
+          let bestIdx = 0;
+          let bestSum = Infinity;
+          for (let i = 0; i < rankedZones.length - 1; i++) {
+            const sum = rankedZones[i].count + rankedZones[i + 1].count;
+            if (sum < bestSum) {
+              bestSum = sum;
+              bestIdx = i;
+            }
+          }
+          const left = rankedZones[bestIdx];
+          const right = rankedZones[bestIdx + 1];
+          rankedZones.splice(bestIdx, 2, {
+            keys: left.keys.concat(right.keys),
+            labels: left.labels.concat(right.labels),
+            color: left.count >= right.count ? left.color || right.color : right.color || left.color,
+            count: left.count + right.count,
+          });
+        }
+        // Pad to 4 axes if the repository has only 2 or 3 active zones
+        const unusedZones = Object.keys(zonesObj)
+          .filter((zk) => !(zoneCounts.get(zk) > 0))
+          .sort((a, b) => (zonesObj[a].rank ?? 99) - (zonesObj[b].rank ?? 99));
+        while (rankedZones.length < 4) {
+          const zk = unusedZones.shift();
+          if (zk) {
+            rankedZones.push({
+              keys: [zk],
+              labels: [String(zonesObj[zk].label || zk)],
+              color: zonesObj[zk].color || "",
+              count: 0,
+            });
+          } else {
+            const slotIdx = rankedZones.length;
+            const fallbackTitles = ["Core", "Modules", "Docs & Data", "Tests & Other"];
+            rankedZones.push({
+              keys: [],
+              labels: [fallbackTitles[slotIdx] || `Layer ${slotIdx + 1}`],
+              color: axisFallbackColors[slotIdx],
+              count: 0,
+            });
+          }
+        }
+        return rankedZones.slice(0, 4).map((b, idx) => {
+          const keySet = new Set(b.keys);
+          const title = b.labels.length > 1 ? b.labels.slice(0, 2).join(" & ") : b.labels[0];
+          const short = title.toUpperCase().slice(0, 20);
+          return {
+            id: idx,
+            title,
+            short,
+            color: b.color || axisFallbackColors[idx],
+            angle: axisAngles[idx],
+            match: (f) => keySet.has(f.z),
+          };
+        });
+      }
+
+      // Fallback when ds.zones is absent or has < 2 populated zones: 4 clean category axes
+      return [
+        {
+          id: 0,
+          title: "Source Code",
+          short: "CODE",
+          color: (ds.catColors && ds.catColors.code) || axisFallbackColors[0],
+          angle: axisAngles[0],
+          match: (f) => f.cat === "code",
+        },
+        {
+          id: 1,
+          title: "Tests & Verification",
+          short: "TESTS",
+          color: (ds.catColors && ds.catColors.test) || axisFallbackColors[1],
+          angle: axisAngles[1],
+          match: (f) => f.cat === "test",
+        },
+        {
+          id: 2,
+          title: "Documentation",
+          short: "DOCS",
+          color: (ds.catColors && ds.catColors.doc) || axisFallbackColors[2],
+          angle: axisAngles[2],
+          match: (f) => f.cat === "doc",
+        },
+        {
+          id: 3,
+          title: "Data & Other",
+          short: "DATA · OTHER",
+          color: (ds.catColors && ds.catColors.data) || axisFallbackColors[3],
+          angle: axisAngles[3],
+          match: (f) => f.cat === "data" || f.cat === "other",
+        },
+      ];
+    }
+
+    const axisSpecs = buildDynamicHiveAxes();
 
     const axisFiles = [[], [], [], []];
     const axisOf = new Int8Array(ds.files.length).fill(-1);
@@ -2178,9 +2315,11 @@
     // Top-left & top-right legend (fitted cleanly without overlap at any width)
     ctx.font = `${pal.weightMonoBold || 580} 10px ${pal.fontMono}`;
     ctx.textBaseline = "top";
-    const rightLeg = ds.isDag
+    const rightLeg = isLean
       ? "TEAL = TYPE DEP · BLUE = PROOF DEP · CRIMSON = SORRY-TAINTED"
-      : "TEAL = TYPE/TRAIT · BLUE = IMPORT · CRIMSON = SCC CYCLE";
+      : ds.isDag
+        ? "TEAL = TYPE DEP · BLUE = IMPORT DEP · CRIMSON = ALERT"
+        : "TEAL = TYPE/TRAIT · BLUE = IMPORT · CRIMSON = SCC CYCLE";
     const rightLegW = ctx.measureText(rightLeg).width;
     ctx.textAlign = "right";
     ctx.fillStyle = pal.textMeta;
@@ -2212,11 +2351,12 @@
       if (!pa || !pb) continue;
       const isRisk =
         !!e.cyc ||
-        (ds.isDag &&
+        (isLean &&
           (pa.f.st === "sorry" ||
             pb.f.st === "sorry" ||
             !!(pa.f.ax & 8) ||
-            !!(pb.f.ax & 8)));
+            !!(pb.f.ax & 8))) ||
+        (!isLean && (pa.f.st === "alert" || pb.f.st === "alert"));
       if (pa.a !== pb.a) {
         crossEdges.push({ e, pa, pb, isRisk });
         axisCrossCount[pa.a]++;
@@ -2478,11 +2618,12 @@
           topNbrList.push({ pb, w: e.w, isIn });
           const isRisk =
             !!e.cyc ||
-            (ds.isDag &&
+            (isLean &&
               (pa.f.st === "sorry" ||
                 pb.f.st === "sorry" ||
                 !!(pa.f.ax & 8) ||
-                !!(pb.f.ax & 8)));
+                !!(pb.f.ax & 8))) ||
+            (!isLean && (pa.f.st === "alert" || pb.f.st === "alert"));
           const col = isRisk ? "#dc2626" : isIn ? "#2563eb" : "#ea580c";
           const lw = Math.min(3.0, 1.3 + Math.log2(e.w + 1) * 0.35);
 
@@ -2528,7 +2669,7 @@
       ctx.fillStyle = isFocus ? hoverFill(col, pal) : col;
       ctx.fill();
 
-      if (isFocus || isNbr || (ds.isDag && p.f.st === "sorry") || p.r >= 4.5) {
+      if (isFocus || isNbr || (isLean && p.f.st === "sorry") || p.r >= 4.5) {
         ctx.strokeStyle = isFocus ? pal.text : pal.surface;
         ctx.lineWidth = isFocus ? 2.2 : 0.9;
         ctx.stroke();
@@ -2565,9 +2706,11 @@
     ctx.fillStyle = riskCount > 0 ? "#dc2626" : "#16a34a";
     ctx.fillText(
       riskCount > 0
-        ? ds.isDag
+        ? isLean
           ? `${riskCount} SORRY`
-          : `${riskCount} CYC`
+          : ds.isDag
+            ? `${riskCount} ALERT`
+            : `${riskCount} CYC`
         : "CLEAN",
       cx,
       cy + 16
@@ -2672,14 +2815,14 @@
           if (nodePos[e.t] && nodePos[e.t].a !== best.a) crossOut++;
         }
         const extra =
-          `Axis: <b style="color:${escHtml(spec.color)}">${escHtml(spec.title)}</b> · ` +
+          `Axis: <b style="color:${safeCssColor(spec.color, "currentColor")}">${escHtml(spec.title)}</b> · ` +
           `Radial: <b>${useTopo ? "L" + f.l : "log₁₀=" + Math.log10(f.loc + 1).toFixed(2)}</b> · ` +
           `Cross-axis loom: <b>↓${crossIn} / ↑${crossOut}</b>`;
         return {
           id: `hv:${f.i}`,
           idx: f.i,
           anchor: { x: best.x - best.r - 3, y: best.y - best.r - 3, w: (best.r + 3) * 2, h: (best.r + 3) * 2 },
-          tip: enrichTip(f, ds, extra),
+          tip: enrichTip(f, ds, extra, pal),
         };
       },
       onClick(hit) {
@@ -2984,7 +3127,7 @@
             html: rows
               .map(
                 (r) =>
-                  `<div><span style="color:${escHtml(r.color)}">■</span> ${escHtml(r.label)}: <b>${r.value.toLocaleString()}</b> (${r.pct.toFixed(1)}%)</div>`
+                  `<div><span style="color:${safeCssColor(r.color, "currentColor")}">■</span> ${escHtml(r.label)}: <b>${r.value.toLocaleString()}</b> (${r.pct.toFixed(1)}%)</div>`
               )
               .join(""),
           },
@@ -3385,7 +3528,7 @@
       if (peakIdx > 0 && peakVal >= 2) {
         milestones.push({ idx: peakIdx, label: `Peak Burst (${peakVal}f)`, kind: "peak" });
       }
-      if (ds && ds.isDag) {
+      if (isLeanDataset(ds)) {
         let sorryIdx = -1;
         for (let i = 0; i < records.length; i++) {
           if (records[i].f.st === "sorry") {
@@ -3394,7 +3537,7 @@
           }
         }
         if (sorryIdx >= 0 && sorryIdx !== peakIdx) {
-          milestones.push({ idx: sorryIdx, label: "Sorry Frontier", kind: "port" });
+          milestones.push({ idx: sorryIdx, label: "Sorry Frontier", kind: "highlight" });
         }
       } else {
         const halfTarget = Math.ceil(records.length * 0.5);
@@ -3545,6 +3688,8 @@
         prBars: {
           values: activityBars,
           label: hasTimeSpread ? "File Births + Edits" : "Files / Slice",
+          unit: "",
+          title: hasTimeSpread ? "File Births + Edits" : "Files / Slice",
           color: pal.accent,
         },
         milestones: milestones.length > 0 ? milestones : null,

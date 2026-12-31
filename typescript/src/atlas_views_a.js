@@ -1,9 +1,127 @@
-// Deep Code & Lean Visualization Atlas — Plates 1–4
-// Full-scale high-density Canvas2D renderers operating on ALL 1,234 real fdu files / 9,903 symbols
-// and the full 200-file / 4,554-declaration Lean 4 formalization dataset.
+// Repository Visualization Atlas — Plates 1–4
+// Full-scale high-density Canvas2D renderers for arbitrary repositories and DAGs.
 
 ((global) => {
   const A = (global.AtlasViews = global.AtlasViews || {});
+
+  const RE_HEX_COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+  const NUM_PCT = "[-+]?(?:\\d+\\.?\\d*|\\.\\d+)%?";
+  const HUE_TOK = "[-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:deg|rad|grad|turn)?";
+  const RE_RGB_COMMA = new RegExp(`^rgba?\\(\\s*${NUM_PCT}\\s*,\\s*${NUM_PCT}\\s*,\\s*${NUM_PCT}(?:\\s*,\\s*${NUM_PCT})?\\s*\\)$`, "i");
+  const RE_RGB_SPACE = new RegExp(`^rgba?\\(\\s*${NUM_PCT}\\s+${NUM_PCT}\\s+${NUM_PCT}(?:\\s*\\/\\s*${NUM_PCT})?\\s*\\)$`, "i");
+  const RE_HSL_COMMA = new RegExp(`^hsla?\\(\\s*${HUE_TOK}\\s*,\\s*${NUM_PCT}\\s*,\\s*${NUM_PCT}(?:\\s*,\\s*${NUM_PCT})?\\s*\\)$`, "i");
+  const RE_HSL_SPACE = new RegExp(`^hsla?\\(\\s*${HUE_TOK}\\s+${NUM_PCT}\\s+${NUM_PCT}(?:\\s*\\/\\s*${NUM_PCT})?\\s*\\)$`, "i");
+  const RE_OKLCH = new RegExp(`^oklch\\(\\s*${NUM_PCT}\\s+${NUM_PCT}\\s+${HUE_TOK}(?:\\s*\\/\\s*${NUM_PCT})?\\s*\\)$`, "i");
+  const RE_CSS_VAR = /^var\(\s*--[a-zA-Z0-9_-]{1,48}\s*\)$/;
+  const SAFE_NAMED_COLORS = new Set([
+    "currentcolor",
+    "transparent",
+    "inherit",
+    "black",
+    "white",
+    "gray",
+    "grey",
+    "silver",
+    "red",
+    "maroon",
+    "orange",
+    "yellow",
+    "olive",
+    "lime",
+    "green",
+    "aqua",
+    "teal",
+    "blue",
+    "navy",
+    "fuchsia",
+    "purple",
+  ]);
+
+  function isAllowedCssColor(s) {
+    if (typeof s !== "string") return false;
+    if (!s || s.length > 64 || /[\x00-\x1f\x7f;{}'"`\\<>]/.test(s)) return false;
+    if (SAFE_NAMED_COLORS.has(s.toLowerCase())) return true;
+    return (
+      RE_HEX_COLOR.test(s) ||
+      RE_RGB_COMMA.test(s) ||
+      RE_RGB_SPACE.test(s) ||
+      RE_HSL_COMMA.test(s) ||
+      RE_HSL_SPACE.test(s) ||
+      RE_OKLCH.test(s) ||
+      RE_CSS_VAR.test(s)
+    );
+  }
+
+  function safeCssColor(col, fallback = "currentColor") {
+    const vc = global.VizCanvas;
+    if (vc && typeof vc.safeCssColor === "function") {
+      return vc.safeCssColor(col, fallback);
+    }
+    const fbCand = typeof fallback === "string" ? fallback.trim() : "";
+    const fb = isAllowedCssColor(fbCand) ? fbCand : "currentColor";
+    if (typeof col !== "string") return fb;
+    const s = col.trim();
+    return isAllowedCssColor(s) ? s : fb;
+  }
+
+  function maxNum(arr, fn, minVal = -Infinity) {
+    let best = minVal;
+    if (!Array.isArray(arr)) return best;
+    for (let i = 0; i < arr.length; i++) {
+      const v = fn ? fn(arr[i], i) : arr[i];
+      if (typeof v === "number" && Number.isFinite(v) && v > best) best = v;
+    }
+    return best;
+  }
+
+  function isLeanDataset(ds) {
+    if (!ds || typeof ds !== "object") return false;
+    if (typeof ds.domain === "string") {
+      const d = ds.domain.trim().toLowerCase();
+      return d === "lean" || d === "lean4";
+    }
+    if (typeof ds.primaryLang === "string") {
+      const p = ds.primaryLang.trim().toLowerCase();
+      return p === "lean" || p === "lean4";
+    }
+    if (Array.isArray(ds.files) && ds.files.length > 0) {
+      let leanCount = 0;
+      let codeCount = 0;
+      for (let i = 0; i < ds.files.length; i++) {
+        const f = ds.files[i];
+        if (!f) continue;
+        const ft = String(f.ft || f.fam || "").toLowerCase();
+        if (ft === "lean" || ft === "lean4" || (typeof f.p === "string" && f.p.toLowerCase().endsWith(".lean"))) {
+          leanCount++;
+        }
+        if (f.cat === "code") codeCount++;
+      }
+      if (leanCount > 0 && leanCount >= Math.max(1, codeCount * 0.3)) return true;
+    }
+    return false;
+  }
+
+  function shortGroupLabel(lbl) {
+    const s = String(lbl || "");
+    if (!s) return "";
+    const slashParts = s.split("/").filter(Boolean);
+    if (slashParts.length >= 2 && slashParts[0].length <= 16 && s.length > 14) {
+      return slashParts.slice(1).join("/");
+    }
+    const dotParts = s.split(".").filter(Boolean);
+    if (dotParts.length >= 2 && dotParts[0].length <= 12 && s.length > 14) {
+      return dotParts.slice(1).join(".");
+    }
+    return s;
+  }
+
+  function drawEmptyState(ctx, w, h, pal, msg) {
+    ctx.fillStyle = pal?.textMuted || "#64748b";
+    ctx.font = `${pal?.weightMedium || 550} 12px ${pal?.fontSans || "sans-serif"}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(msg || "No files in dataset.", w / 2, h / 2);
+  }
 
   function fitText(ctx, text, maxW) {
     if (!text || maxW <= 6) return "";
@@ -20,9 +138,39 @@
   }
 
   function hexA(hex, a) {
-    const h = (hex || "#64748b").replace("#", "");
-    const n = parseInt(h.length === 3 ? h.split("").map((c) => c + c).join("") : h, 16);
-    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+    const safeA = Number.isFinite(a) ? Math.max(0, Math.min(1, a)) : 1;
+    const vc = global.VizCanvas;
+    if (vc && typeof vc.parseHex === "function" && typeof vc.hexWithAlpha === "function" && vc.parseHex(hex)) {
+      return vc.hexWithAlpha(hex, safeA);
+    }
+    if (typeof hex === "string") {
+      const s = hex.trim();
+      const mRgb = /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*,\s*([0-9.]+))?\s*\)$/i.exec(s);
+      if (mRgb) {
+        const r = Math.max(0, Math.min(255, Math.round(Number(mRgb[1]))));
+        const g = Math.max(0, Math.min(255, Math.round(Number(mRgb[2]))));
+        const b = Math.max(0, Math.min(255, Math.round(Number(mRgb[3]))));
+        const ba = mRgb[4] != null ? Math.max(0, Math.min(1, Number(mRgb[4]))) : 1;
+        return `rgba(${r},${g},${b},${ba * safeA})`;
+      }
+      const h = s.startsWith("#") ? s.slice(1) : "";
+      if (/^[0-9a-fA-F]{3}$/.test(h)) {
+        return `rgba(${parseInt(h[0] + h[0], 16)},${parseInt(h[1] + h[1], 16)},${parseInt(h[2] + h[2], 16)},${safeA})`;
+      }
+      if (/^[0-9a-fA-F]{4}$/.test(h)) {
+        const ba = parseInt(h[3] + h[3], 16) / 255;
+        return `rgba(${parseInt(h[0] + h[0], 16)},${parseInt(h[1] + h[1], 16)},${parseInt(h[2] + h[2], 16)},${ba * safeA})`;
+      }
+      if (/^[0-9a-fA-F]{6}$/.test(h)) {
+        const n = parseInt(h, 16);
+        return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${safeA})`;
+      }
+      if (/^[0-9a-fA-F]{8}$/.test(h)) {
+        const ba = parseInt(h.slice(6, 8), 16) / 255;
+        return `rgba(${parseInt(h.slice(0, 2), 16)},${parseInt(h.slice(2, 4), 16)},${parseInt(h.slice(4, 6), 16)},${ba * safeA})`;
+      }
+    }
+    return `rgba(100,116,139,${safeA})`;
   }
 
   function rrect(ctx, x, y, w, h, r) {
@@ -66,30 +214,35 @@
       .replace(/'/g, "&#39;");
   }
 
-  function fileTip(f, ds) {
-    const g = ds.groups[f.g]?.label || f.g;
-    const isDark = typeof document !== "undefined" && document.documentElement.getAttribute("data-theme") === "dark";
-    const famEntry = ds.ftPalette?.[f.fam];
+  function fileTip(f, ds, pal) {
+    const g = ds?.groups?.[f.g]?.label || f.g;
+    const isDark = !!(pal && pal.isDark);
+    const isLean = isLeanDataset(ds);
+    const famEntry = ds?.ftPalette?.[f.fam];
     const famLabel = famEntry?.label || (f.ft || f.cat || "Other");
-    const famCol = famEntry ? (isDark ? famEntry.dark : famEntry.light) : "#6d767e";
-    const kCols = (isDark && ds.kindColorsDark) ? ds.kindColorsDark : ds.kindColors;
-    const kLines = ds.kindLabels
-      .map((lbl, idx) => (f.kc[idx] > 0 ? `<span style="color:${escHtml(kCols[idx])};font-weight:700">${f.kc[idx]}</span> ${escHtml(lbl)}` : ""))
+    const famCol = safeCssColor(famEntry ? (isDark ? famEntry.dark : famEntry.light) : "#6d767e", "#6d767e");
+    const kCols = (isDark && ds?.kindColorsDark) ? ds.kindColorsDark : (ds?.kindColors || []);
+    const kLabels = Array.isArray(ds?.kindLabels) ? ds.kindLabels : [];
+    const kLines = kLabels
+      .map((lbl, idx) => (f.kc?.[idx] > 0 ? `<span style="color:${safeCssColor(kCols[idx], "currentColor")};font-weight:700">${f.kc[idx]}</span> ${escHtml(lbl)}` : ""))
       .filter(Boolean)
       .join(" · ");
     const axNames = [];
-    if (ds.isDag) {
+    if (isLean && f.ax) {
       if (f.ax & 1) axNames.push("propext");
       if (f.ax & 2) axNames.push("Classical.choice");
       if (f.ax & 4) axNames.push("Quot.sound");
       if (f.ax & 8) axNames.push("sorryAx");
     }
+    const alertChipLabel =
+      (typeof ds?.alertLabel === "string" && ds.alertLabel.trim()) ||
+      (isLean ? "★ Open sorry" : "Alert");
     const statusChip =
-      f.st === "sorry"
-        ? `<span class="ht-status-chip is-danger">★ Open sorry</span>`
+      f.st === "sorry" || f.st === "alert"
+        ? `<span class="ht-status-chip is-danger">${escHtml(alertChipLabel)}</span>`
         : f.cyc
           ? `<span class="ht-status-chip is-danger">↻ SCC Cycle</span>`
-          : ds.isDag && f.st
+          : isLean && f.st
             ? `<span class="ht-status-chip">${escHtml(f.st)}</span>`
             : `<span class="ht-status-chip">L${f.l} · ${escHtml(f.sh)}</span>`;
 
@@ -98,12 +251,12 @@
       path: `${f.p}  ·  ${g}`,
       html:
         `<div class="ht-fam-row">` +
-        `<span style="display:inline-flex;align-items:center;gap:5px;font-weight:700;font-size:12px;color:${escHtml(famCol)}"><span style="width:8px;height:8px;border-radius:50%;background:${escHtml(famCol)};display:inline-block"></span>${escHtml(famLabel)}</span>` +
+        `<span style="display:inline-flex;align-items:center;gap:5px;font-weight:700;font-size:12px;color:${famCol}"><span style="width:8px;height:8px;border-radius:50%;background:${famCol};display:inline-block"></span>${escHtml(famLabel)}</span>` +
         statusChip +
         `</div>` +
         `<div class="ht-kpis">` +
         `<div class="ht-kpi"><strong>${fmtK(f.loc)}</strong><span>Lines</span></div>` +
-        `<div class="ht-kpi"><strong>${f.sc > 0 ? fmtK(f.sc) : "—"}</strong><span>${ds.isDag ? "Decls" : "Syms"}</span></div>` +
+        `<div class="ht-kpi"><strong>${f.sc > 0 ? fmtK(f.sc) : "—"}</strong><span>${isLean ? "Decls" : "Syms"}</span></div>` +
         `<div class="ht-kpi"><strong>↓${f.in} ↑${f.out}</strong><span>Direct</span></div>` +
         `<div class="ht-kpi"><strong>${f.wsi > 0 ? `${f.wsi}f` : "0"}</strong><span>Blast</span></div>` +
         `</div>` +
@@ -116,11 +269,16 @@
   }
 
   function buildAdjacency(ds) {
-    if (ds._adj) return ds._adj;
-    const inE = Array.from({ length: ds.files.length }, () => []);
-    const outE = Array.from({ length: ds.files.length }, () => []);
-    for (let i = 0; i < ds.edges.length; i++) {
-      const e = ds.edges[i];
+    if (!ds || !Array.isArray(ds.files)) return { inE: [], outE: [] };
+    const n = ds.files.length;
+    if (ds._adj && ds._adj.inE.length === n) return ds._adj;
+    const inE = Array.from({ length: n }, () => []);
+    const outE = Array.from({ length: n }, () => []);
+    const edges = Array.isArray(ds.edges) ? ds.edges : [];
+    for (let i = 0; i < edges.length; i++) {
+      const e = edges[i];
+      if (!e || typeof e.f !== "number" || typeof e.t !== "number") continue;
+      if (e.f < 0 || e.f >= n || e.t < 0 || e.t >= n) continue;
       outE[e.f].push(e);
       inE[e.t].push(e);
     }
@@ -193,17 +351,38 @@
     return true;
   }
 
-  A._util = { fitText, hexA, rrect, fmtK, escHtml, fileTip, buildAdjacency, resolveFileColor, familyColor, hoverFill, isFileActive };
+  A._util = {
+    fitText,
+    hexA,
+    rrect,
+    fmtK,
+    escHtml,
+    safeCssColor,
+    maxNum,
+    isLeanDataset,
+    shortGroupLabel,
+    fileTip,
+    buildAdjacency,
+    resolveFileColor,
+    familyColor,
+    hoverFill,
+    isFileActive,
+  };
 
   // =========================================================================
   // PLATE 1: GENOME & CHROMOSOME SYNTENY BROWSER ("Codebase Karyotype")
-  // All 1,234 files as chromosome bands + real 9,903-symbol line barcodes +
+  // All active files as chromosome bands + line-ordered symbol barcodes +
   // synchronized fan-in/fan-out ridge sparklines + cross-chromosome synteny
   // ribbons + live bottom Magnified Micro-Locus sequence strip on click!
   // =========================================================================
   A.genome = function renderGenome(ctx, w, h, ds, state, pal) {
+    if (!ds || !Array.isArray(ds.files) || ds.files.length === 0) {
+      drawEmptyState(ctx, w, h, pal, "No files in dataset.");
+      return { hitTest: () => null, onClick: () => false };
+    }
+    const isLean = isLeanDataset(ds);
     const { inE, outE } = buildAdjacency(ds);
-    const gKeys = Object.keys(ds.groups).sort((a, b) => (ds.groups[a].tier ?? 2) - (ds.groups[b].tier ?? 2));
+    const gKeys = Object.keys(ds.groups || {}).sort((a, b) => (ds.groups[a].tier ?? 2) - (ds.groups[b].tier ?? 2));
     const byG = new Map(gKeys.map((k) => [k, []]));
     for (const f of ds.files) byG.get(f.g)?.push(f);
     const activeG = gKeys.filter((k) => byG.get(k).length > 0);
@@ -438,12 +617,15 @@
     ctx.strokeRect(8, magY, w - 16, magH - 6);
 
     const mf = ds.files[focusIdx] || ds.files[0];
+    if (!mf) {
+      return { hitTest: () => null, onClick: () => false };
+    }
     ctx.fillStyle = pal.text;
     ctx.font = `${pal.weightBold || 700} 11px ${pal.fontSans}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
     ctx.fillText(
-      `MAGNIFIED LOCUS: ${mf.p}  (${mf.loc.toLocaleString()} LOC · ${mf.sc} ${ds.isDag ? "declarations" : "symbols"} · ↓${mf.in} in / ↑${mf.out} out)`,
+      `MAGNIFIED LOCUS: ${mf.p}  (${mf.loc.toLocaleString()} LOC · ${mf.sc} ${isLean ? "declarations" : "symbols"} · ↓${mf.in} in / ↑${mf.out} out)`,
       18,
       magY + 7
     );
@@ -529,7 +711,7 @@
               tip: {
                 title: sh.name,
                 path: `${mf.p}:${sh.l0}–${sh.l1}`,
-                html: `Kind: <b style="color:${escHtml(ds.kindColors[sh.code])}">${escHtml(ds.kindLabels[sh.code])}</b> · Span: ${sh.l1 - sh.l0 + 1} lines`,
+                html: `Kind: <b style="color:${safeCssColor(ds.kindColors?.[sh.code], "currentColor")}">${escHtml(ds.kindLabels?.[sh.code] || "symbol")}</b> · Span: ${sh.l1 - sh.l0 + 1} lines`,
               },
             };
           }
@@ -542,7 +724,7 @@
               idx: it.f.i,
               anchor: { x: it.x, y: it.y, w: it.w, h: it.h },
               enclosing: { id: `trk:${it.gk}`, x: padL, y: it.trkY, w: plotW, h: it.trkH },
-              tip: fileTip(it.f, ds),
+              tip: fileTip(it.f, ds, pal),
             };
           }
         }
@@ -565,6 +747,11 @@
   //   -> East Pure Bedrock (foundations) + Detached Satellite Halo!
   // =========================================================================
   A.bowtie = function renderBowTie(ctx, w, h, ds, state, pal) {
+    if (!ds || !Array.isArray(ds.files) || ds.files.length === 0) {
+      drawEmptyState(ctx, w, h, pal, "No files in dataset.");
+      return { hitTest: () => null };
+    }
+    const isLean = isLeanDataset(ds);
     const { inE, outE } = buildAdjacency(ds);
     const cx = w / 2;
     const cy = h * 0.53;
@@ -585,9 +772,9 @@
     // Top quantitative ratio ribbon showing exact Bow-Tie mass breakdown!
     const totalF = Math.max(1, activeTotal);
     const segments = [
-      { key: "west", label: ds.isDag ? "Target / Downstream Theorems" : "West Entry & Tests", col: "#2563eb", cnt: activeGroups.west },
+      { key: "west", label: isLean ? "Target / Downstream Theorems" : "West Entry & Consumers", col: "#2563eb", cnt: activeGroups.west },
       { key: "nucleus", label: ds.isDag ? "Bottleneck Spine Nucleus" : "Tangled Core Nucleus (SCC)", col: "#dc2626", cnt: activeGroups.nucleus },
-      { key: "east", label: ds.isDag ? "Mathlib & Axiom Bedrock" : "East Pure Bedrock", col: "#0d9488", cnt: activeGroups.east },
+      { key: "east", label: isLean ? "Foundation & Axiom Bedrock" : "East Pure Bedrock", col: "#0d9488", cnt: activeGroups.east },
       { key: "tendril", label: "Side Bridges", col: "#d97706", cnt: activeGroups.tendril },
       { key: "satellite", label: "Detached Satellites (0-edge)", col: "#64748b", cnt: activeGroups.satellite },
     ];
@@ -807,10 +994,10 @@
     ctx.font = `${pal.weightBold || 700} 11px ${pal.fontSans}`;
     ctx.fillStyle = "#2563eb";
     ctx.textAlign = "left";
-    ctx.fillText(ds.isDag ? "← TARGET & DOWNSTREAM THEOREMS" : "← ENTRY CONSUMERS (CLI · PY · TESTS)", 16, cy - wingOuterR + 18);
+    ctx.fillText(isLean ? "← TARGET & DOWNSTREAM THEOREMS" : "← ENTRY CONSUMERS & LEAVES", 16, cy - wingOuterR + 18);
     ctx.fillStyle = "#0d9488";
     ctx.textAlign = "right";
-    ctx.fillText(ds.isDag ? "MATHLIB & AXIOM BEDROCK →" : "PURE FOUNDATION BEDROCK →", w - 16, cy - wingOuterR + 18);
+    ctx.fillText(isLean ? "FOUNDATION & AXIOM BEDROCK →" : "PURE FOUNDATION BEDROCK →", w - 16, cy - wingOuterR + 18);
 
     // Label top hubs across Nucleus + East/West wings cleanly without collisions (Visibility + Prominence!)
     const placedL = [];
@@ -850,9 +1037,9 @@
     ctx.textAlign = "left";
     ctx.textBaseline = "bottom";
     ctx.fillText(
-      ds.isDag
-        ? "Top/Bottom halos = side bridges & zero-edge blueprint files · Center = bottleneck spine connecting Mathlib bedrock to targets"
-        : "Tip: toggle Docs off in the top bar (or switch to Core crates/) to separate pure Rust code SCCs from doc cross-link clusters",
+      isLean
+        ? "Top/Bottom halos = side bridges & zero-edge files · Center = bottleneck spine connecting foundations to targets"
+        : "Tip: toggle Docs off in the top bar to separate code dependency cycles from documentation cross-link clusters",
       14,
       h - 6
     );
@@ -869,7 +1056,7 @@
               id: `bt:${best.f.i}`,
               idx: best.f.i,
               anchor: { x: best.x - best.r - 3, y: best.y - best.r - 3, w: (best.r + 3) * 2, h: (best.r + 3) * 2 },
-              tip: fileTip(best.f, ds),
+              tip: fileTip(best.f, ds, pal),
             }
           : null;
       },
@@ -880,14 +1067,19 @@
   // PLATE 3: GEOLOGICAL TECTONICS & STRATIGRAPHIC CROSS-SECTION
   // Sedimentary depth strata (L0 Bedrock -> Lmax Apex) × Subsystem columns,
   // micro-stratified symbol-kind masonry bricks, vertical Hub Magma Conduits,
-  // and crimson sorry Seismic Fault Lines!
+  // and fault lines!
   // =========================================================================
   A.tectonics = function renderTectonics(ctx, w, h, ds, state, pal) {
-    const gKeys = Object.keys(ds.groups).sort((a, b) => (ds.groups[a].tier ?? 2) - (ds.groups[b].tier ?? 2));
+    if (!ds || !Array.isArray(ds.files) || ds.files.length === 0) {
+      drawEmptyState(ctx, w, h, pal, "No files in dataset.");
+      return { hitTest: () => null };
+    }
+    const isLean = isLeanDataset(ds);
+    const gKeys = Object.keys(ds.groups || {}).sort((a, b) => (ds.groups[a].tier ?? 2) - (ds.groups[b].tier ?? 2));
     const activeG = gKeys.filter((gk) => ds.files.some((f) => f.g === gk));
 
     // Compress layers cleanly into 6 geological strata (0=Bedrock bottom .. 5=Surface/Apex top)
-    const maxRawL = Math.max(1, ...ds.files.map((f) => f.l));
+    const maxRawL = maxNum(ds.files, (f) => f.l, 1);
     const numStrata = 6;
     const stratumOf = (f) => Math.min(numStrata - 1, Math.round((f.l / maxRawL) * (numStrata - 1)));
 
@@ -915,9 +1107,12 @@
     const colByG = new Map(colMeta.map((c) => [c.gk, c]));
 
     // 1. Draw wavy geological sedimentary strata horizons!
-    const strataNames = ds.isDag
-      ? ["L0 Bedrock", "L1 Algebra", "L2 Measure", "L3 Analysis", "L4 Tiles", "L5–6 Apex"]
-      : ["S0 Bedrock", "S1 Core", "S2 Mid", "S3 Query", "S4 Surface", "S5 Entry"];
+    const strataNames =
+      Array.isArray(ds.strata) && ds.strata.length >= numStrata
+        ? ds.strata.slice(0, numStrata)
+        : ds.isDag
+          ? ["L0 Bedrock", "L1 Low", "L2 Mid-Low", "L3 Mid", "L4 Upper", `L${maxRawL} Apex`]
+          : ["S0 Bedrock", "S1 Core", "S2 Mid", "S3 Upper", "S4 Surface", "S5 Entry"];
 
     for (let s = 0; s < numStrata; s++) {
       const row = numStrata - 1 - s;
@@ -952,7 +1147,7 @@
       ctx.font = `${pal.weightBold || 700} 9.5px ${pal.fontSans}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "bottom";
-      ctx.fillText(fitText(ctx, cm.gm.label.replace(/^Mathlib\.|^Project\.|^fdu-core\//, ""), cm.w - 4), cm.x + cm.w / 2, padT - 9);
+      ctx.fillText(fitText(ctx, shortGroupLabel(cm.gm.label), cm.w - 4), cm.x + cm.w / 2, padT - 9);
       ctx.strokeStyle = pal.borderSubtle;
       ctx.lineWidth = 0.7;
       ctx.beginPath();
@@ -1113,11 +1308,14 @@
       ctx.fillText(lbl, lx + tw / 2, ly + 7.5);
     }
 
-    // 4. Jagged Crimson Seismic Fault Line across Lean `sorry` frontier!
-    if (ds.isDag) {
-      const sorryBricks = ds.files.filter((f) => f.st === "sorry").map((f) => brickPos[f.i]).filter(Boolean);
-      if (sorryBricks.length) {
-        const avgY = sorryBricks.reduce((s, b) => s + b.cy, 0) / sorryBricks.length;
+    // 4. Jagged Crimson Fault Line across open alert / Lean `sorry` frontier!
+    if (isLean || ds.isDag) {
+      const alertBricks = ds.files
+        .filter((f) => f.st === "sorry" || f.st === "alert")
+        .map((f) => brickPos[f.i])
+        .filter(Boolean);
+      if (alertBricks.length) {
+        const avgY = alertBricks.reduce((s, b) => s + b.cy, 0) / alertBricks.length;
         ctx.beginPath();
         ctx.moveTo(padL, avgY);
         for (let x = padL; x <= w - padR; x += 18) {
@@ -1126,7 +1324,10 @@
         ctx.strokeStyle = "#dc2626";
         ctx.lineWidth = 2;
         ctx.stroke();
-        const fTxt = `⚡ SORRY SEISMIC FAULT (${ds.stats.blockedFiles} DOWNSTREAM FILES IN UNSTABLE ZONE ABOVE)`;
+        const blockedCnt = ds.stats?.blockedFiles || 0;
+        const fTxt = isLean
+          ? `⚡ SORRY SEISMIC FAULT (${blockedCnt} DOWNSTREAM FILES IN UNSTABLE ZONE ABOVE)`
+          : `⚡ ALERT FAULT LINE (${alertBricks.length} FLAGGED · ${blockedCnt} DOWNSTREAM)`;
         ctx.font = `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`;
         const ftw = ctx.measureText(fTxt).width + 12;
         const fx = w - padR - ftw - 4;
@@ -1240,7 +1441,7 @@
               idx: b.f.i,
               anchor: { x: b.x, y: b.y, w: b.w, h: b.h },
               enclosing: { id: `pock:${b.pockId}`, x: b.pockX, y: b.pockY, w: b.pockW, h: b.pockH },
-              tip: fileTip(b.f, ds),
+              tip: fileTip(b.f, ds, pal),
             };
           }
         }
@@ -1256,6 +1457,11 @@
   // Manhattan multi-lane signal bus!
   // =========================================================================
   A.pcb = function renderPcb(ctx, w, h, ds, state, pal) {
+    if (!ds || !Array.isArray(ds.files) || ds.files.length === 0) {
+      drawEmptyState(ctx, w, h, pal, "No files in dataset.");
+      return { hitTest: () => null };
+    }
+    const isLean = isLeanDataset(ds);
     const typeOnlyBus = !!state.optA;
     // PCB solder-mask aesthetic (crisp blueprint slate in light mode, rich dark PCB board in dark mode!)
     ctx.fillStyle = pal.isDark ? "#0b1a16" : "#f1f5f9";
@@ -1318,7 +1524,7 @@
         ctx.font = `${pal.weightMonoBold || 580} 10px ${pal.fontMono}`;
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
-        const part = `U${isTop ? idx + 1 : idx + 1 + topG.length}·${gm.label.replace(/^Mathlib\.|^Project\.|^fdu-core\//, "").toUpperCase()}`;
+        const part = `U${isTop ? idx + 1 : idx + 1 + topG.length}·${shortGroupLabel(gm.label).toUpperCase()}`;
         ctx.fillText(fitText(ctx, part, cw - 10), x + 6, y + 11);
 
         // Silicon micro-die cell array inside the IC package (EVERY real file!)
@@ -1450,7 +1656,7 @@
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
     ctx.fillText(
-      `MANHATTAN SIGNAL BUS (${nets.length} HIGH-TRAFFIC INTER-CHIP NETS) · TEAL = TYPE/TRAIT · BLUE = ${ds.isDag ? "PROOF" : "IMPORT"} · RED DASHED = CYCLE`,
+      `MANHATTAN SIGNAL BUS (${nets.length} HIGH-TRAFFIC INTER-CHIP NETS) · TEAL = TYPE/TRAIT · BLUE = ${isLean ? "PROOF" : "IMPORT"} · RED DASHED = CYCLE`,
       padX,
       8
     );
@@ -1487,7 +1693,7 @@
               idx: it.f.i,
               anchor: { x: it.x, y: it.y, w: it.w, h: it.h },
               enclosing: { id: `chip:${it.gk}`, x: it.chipX, y: it.chipY, w: it.chipW, h: it.chipH },
-              tip: fileTip(it.f, ds),
+              tip: fileTip(it.f, ds, pal),
             };
           }
         }

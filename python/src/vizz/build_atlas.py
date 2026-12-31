@@ -250,19 +250,19 @@ __CSS__
       <span class="ctl-lbl">Color Axis</span>
       <select class="select" id="sel-color">
         <option value="group" selected>Subsystem / Domain</option>
-        <option value="filetype">File Type (OKLCH)</option>
+        <option value="filetype">File Type</option>
         <option value="cat">Category (Code, Docs, Data)</option>
         <option value="heat">Coupling (Fan-In / Fan-Out)</option>
         <option value="time">Git Recency (File Age)</option>
-        <option value="status">Cycles and Sorry Status</option>
+        <option value="status">Cycles and Alerts</option>
       </select>
-      <span class="ctl-lbl">Text LOD</span>
+      <span class="ctl-lbl">Preview Detail</span>
       <select class="select" id="sel-lod" title="Resolution threshold for micro-text versus sketch lines on thumbnails and minimaps">
         <option value="retina" selected>Retina Text</option>
         <option value="ultra">Ultra Micro</option>
         <option value="sketch">Editorial Sketch</option>
       </select>
-      <button type="button" class="btn" id="btn-vizdoc-lod" title="Open per-element VizDoc LOD and VRAM telemetry inspector">⚙ VizDoc LOD</button>
+      <button type="button" class="btn" id="btn-vizdoc-lod" hidden title="Open preview detail and telemetry inspector">⚙ Inspector</button>
       <button type="button" class="btn" id="btn-theme">☾ Dark</button>
     </div>
   </div>
@@ -371,7 +371,7 @@ __CSS__
               <option value="ultra">Ultra</option>
               <option value="sketch">Sketch</option>
             </select>
-            <button type="button" class="rail-icon-btn" id="reader-lod-drawer-btn" title="Tune per-element VizDoc LOD &amp; view telemetry">⚙</button>
+            <button type="button" class="rail-icon-btn" id="reader-lod-drawer-btn" hidden title="Tune preview detail and view telemetry">⚙</button>
           </div>
         </div>
         <div class="rail-zoom-bar" id="rail-zoom-bar">
@@ -384,7 +384,7 @@ __CSS__
           <canvas id="reader-minimap-canvas"></canvas>
           <div class="reader-minimap-vp" id="reader-minimap-vp"></div>
         </div>
-        <div class="reader-ribbon-host" id="reader-ribbon-host" title="Synchronized VizDoc minimap · Click/drag to jump · ⌘/Ctrl+Wheel to zoom"></div>
+        <div class="reader-ribbon-host" id="reader-ribbon-host" title="Synchronized file minimap · Click/drag to jump · ⌘/Ctrl+Wheel to zoom"></div>
       </div>
       <div class="reader-main" id="reader-main"></div>
       <aside class="reader-side" id="reader-side"></aside>
@@ -392,16 +392,16 @@ __CSS__
   </div>
 </div>
 
-<!-- Collapsible VizDoc Physical-Pixel LOD & Telemetry Inspector Drawer -->
-<aside class="vizdoc-drawer" id="vizdoc-drawer" aria-label="VizDoc LOD and performance inspector">
+<!-- Collapsible Preview Detail & Telemetry Inspector Drawer (visible via ?debug=1) -->
+<aside class="vizdoc-drawer" id="vizdoc-drawer" hidden aria-label="Preview detail and performance inspector">
   <div class="vd-head">
     <div>
-      <div class="vd-title">VizDoc LOD &amp; Perf Inspector</div>
+      <div class="vd-title">Preview Detail &amp; Telemetry Inspector</div>
       <div class="vd-sub" id="vd-dpr-readout">physPx = cssPx &times; zoom &times; dpr</div>
     </div>
     <button type="button" class="ht-unpin-btn" id="vd-close-btn" title="Close inspector">&times;</button>
   </div>
-  <div class="vd-presets" role="group" aria-label="LOD presets">
+  <div class="vd-presets" role="group" aria-label="Preview detail presets">
     <button type="button" class="btn vd-preset-btn is-active" data-vd-preset="retina">Retina Text</button>
     <button type="button" class="btn vd-preset-btn" data-vd-preset="ultra">Ultra Micro</button>
     <button type="button" class="btn vd-preset-btn" data-vd-preset="sketch">Editorial Sketch</button>

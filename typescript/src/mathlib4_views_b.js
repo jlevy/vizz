@@ -183,6 +183,26 @@
     return pal.isDark ? c.dark : c.color;
   }
 
+  function safeCssColor(col, fallback = "currentColor") {
+    const vc = global.VizCanvas;
+    if (vc && typeof vc.safeCssColor === "function") return vc.safeCssColor(col, fallback);
+    const s = typeof col === "string" ? col.trim() : "";
+    return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(s) ||
+      /^var\(\s*--[a-zA-Z0-9_-]{1,48}\s*\)$/.test(s)
+      ? s
+      : fallback;
+  }
+
+  function maxNum(arr, fn, minVal = -Infinity) {
+    let best = minVal;
+    if (!Array.isArray(arr)) return best;
+    for (let i = 0; i < arr.length; i++) {
+      const v = fn ? fn(arr[i], i) : arr[i];
+      if (typeof v === "number" && Number.isFinite(v) && v > best) best = v;
+    }
+    return best;
+  }
+
   function entBarHtml(ents, data, pal) {
     const arr = ents || [];
     const meta = data.entityMeta || [];
@@ -191,8 +211,8 @@
       .map((em, idx) => {
         const v = arr[idx] || 0;
         if (!v) return "";
-        const col = pal.isDark ? em.dark : em.color;
-        return `<span style="color:${escHtml(col)};font-weight:700">${escHtml(fmtK(v))}</span> ${escHtml(em.short)}`;
+        const col = safeCssColor(pal.isDark ? em.dark : em.color, "currentColor");
+        return `<span style="color:${col};font-weight:700">${escHtml(fmtK(v))}</span> ${escHtml(em.short)}`;
       })
       .filter(Boolean)
       .join(" · ");
@@ -200,8 +220,8 @@
       .map((em, idx) => {
         const v = arr[idx] || 0;
         if (!v) return "";
-        const col = pal.isDark ? em.dark : em.color;
-        return `<span style="width:${((v / tot) * 100).toFixed(1)}%;background:${escHtml(col)};display:inline-block;height:100%"></span>`;
+        const col = safeCssColor(pal.isDark ? em.dark : em.color, "#64748b");
+        return `<span style="width:${((v / tot) * 100).toFixed(1)}%;background:${col};display:inline-block;height:100%"></span>`;
       })
       .join("");
     return `<div style="display:flex;height:5px;width:100%;margin:5px 0 4px;background:var(--border-subtle)">${segs}</div><div style="font-size:11px;line-height:1.45">${chips}</div>`;
@@ -538,7 +558,7 @@
     const colW = (towerBox.w - 16 - colGapT * (nCols - 1)) / nCols;
     const rowH = tBodyH / Math.max(1, nRowsPerCol);
 
-    const maxHubPrs = Math.max(1, ...topHubs.map((hub) => hub.prs || 0));
+    const maxHubPrs = maxNum(topHubs, (hub) => hub.prs || 0, 1);
     const maxLogHubPrs = Math.max(1, Math.log2(maxHubPrs + 1));
 
     topHubs.forEach((hub, idx) => {
@@ -851,8 +871,8 @@
           const sharePct = rowSums[r] > 0 ? ((cnt / rowSums[r]) * 100).toFixed(1) : "0.0";
           const triTag =
             r > c
-              ? `<span style="color:${escHtml(pal.isDark ? "#4fd1b5" : "#0d7c66")};font-weight:700">▼ Lower Triangle</span> (downward DAG: L${aR.avgDepth} → L${aC.avgDepth})`
-              : `<span style="color:${escHtml(pal.isDark ? "#f59e0b" : "#b45309")};font-weight:700">▲ Upper Triangle</span> (upward cross-layer bridge: L${aR.avgDepth} → L${aC.avgDepth})`;
+              ? `<span style="color:${safeCssColor(pal.isDark ? "#4fd1b5" : "#0d7c66", "currentColor")};font-weight:700">▼ Lower Triangle</span> (downward DAG: L${aR.avgDepth} → L${aC.avgDepth})`
+              : `<span style="color:${safeCssColor(pal.isDark ? "#f59e0b" : "#b45309", "currentColor")};font-weight:700">▲ Upper Triangle</span> (upward cross-layer bridge: L${aR.avgDepth} → L${aC.avgDepth})`;
 
           hits.push({
             id: `m3:mc:${r}:${c}`,
@@ -928,19 +948,19 @@
               .slice(0, 6)
               .map(
                 (it) =>
-                  `<span style="display:inline-block;margin:1px 4px 1px 0"><span style="color:${escHtml(colHex)};font-weight:700">${it.cnt}</span> ${escHtml(it.label)}</span>`
+                  `<span style="display:inline-block;margin:1px 4px 1px 0"><span style="color:${safeCssColor(colHex, "currentColor")};font-weight:700">${it.cnt}</span> ${escHtml(it.label)}</span>`
               )
               .join("");
 
-      const orangeCol = pal.isDark ? "#fb923c" : "#ea580c";
-      const blueCol = pal.isDark ? "#60a5fa" : "#2563eb";
+      const orangeCol = safeCssColor(pal.isDark ? "#fb923c" : "#ea580c", "currentColor");
+      const blueCol = safeCssColor(pal.isDark ? "#60a5fa" : "#2563eb", "currentColor");
       const contName = (data.continents && data.continents[area.cont] && data.continents[area.cont].label) || "";
       return {
         title: `Mathlib.${area.label} (Avg L${area.avgDepth})`,
         path: `${contName} · ${area.files.toLocaleString()} modules · Click label to pin/unpin`,
         html:
-          `<div><span style="color:${escHtml(orangeCol)};font-weight:700">↑ Imports (${rowSums[idx].toLocaleString()}):</span> ${fmtList(importsList, orangeCol)}</div>` +
-          `<div style="margin-top:4px"><span style="color:${escHtml(blueCol)};font-weight:700">↓ Imported by (${colSums[idx].toLocaleString()}):</span> ${fmtList(importedByList, blueCol)}</div>` +
+          `<div><span style="color:${orangeCol};font-weight:700">↑ Imports (${rowSums[idx].toLocaleString()}):</span> ${fmtList(importsList, orangeCol)}</div>` +
+          `<div style="margin-top:4px"><span style="color:${blueCol};font-weight:700">↓ Imported by (${colSums[idx].toLocaleString()}):</span> ${fmtList(importedByList, blueCol)}</div>` +
           entBarHtml(area.ents, data, pal),
       };
     };
@@ -1219,7 +1239,7 @@
     const r5In = R * 0.894, r5Out = R * 0.972; // R5: PR Merge Churn beacons (log2(prs + 1))
 
     // Compute normalized angular spans starting at -PI/2 (12 o'clock)
-    const maxLogFiles = Math.max(1, ...activeItems.map((it) => Math.log2((it.files || 1) + 1)));
+    const maxLogFiles = maxNum(activeItems, (it) => Math.log2((it.files || 1) + 1), 1);
     const itemWeight = (it) =>
       pkgMode
         ? 0.68 + 0.32 * (Math.log2((it.files || 1) + 1) / maxLogFiles)
@@ -1337,10 +1357,10 @@
     }
 
     // Quantitative scaling maxima across active leaves
-    const maxLogLoc = Math.max(1, ...leafList.map((l) => Math.log10((l.it.loc || 0) + 1)));
-    const maxLogWs = Math.max(1, ...leafList.map((l) => Math.log10((l.it.maxWs || 0) + 1)));
+    const maxLogLoc = maxNum(leafList, (l) => Math.log10((l.it.loc || 0) + 1), 1);
+    const maxLogWs = maxNum(leafList, (l) => Math.log10((l.it.maxWs || 0) + 1), 1);
     const maxDepth = Math.max(1, (data.stats && data.stats.maxDepth) || 181);
-    const maxLogPr = Math.max(1, ...leafList.map((l) => Math.log2((l.it.prs || 0) + 1)));
+    const maxLogPr = maxNum(leafList, (l) => Math.log2((l.it.prs || 0) + 1), 1);
 
     // ── 1. SUBTLE CONCENTRIC ARCHITECTURAL GUIDE CIRCLES ────────────────────
     ctx.strokeStyle = pal.borderSubtle;
@@ -1368,7 +1388,7 @@
       const focusEdges = activeEdges
         .filter(([u, v]) => u === hovKey || v === hovKey)
         .sort((a, b) => a[2] - b[2]); // heaviest on top!
-      const maxFocusW = Math.max(1, ...focusEdges.map((e) => e[2]));
+      const maxFocusW = maxNum(focusEdges, (e) => e[2], 1);
       const srcLeaf = leafByKey.get(hovKey);
 
       for (const [u, v, cnt] of focusEdges) {
@@ -1395,7 +1415,7 @@
     } else {
       // Faint top 90 highways at rest
       const top90 = activeEdges.slice().sort((a, b) => b[2] - a[2]).slice(0, 90);
-      const maxRestW = Math.max(1, ...top90.map((e) => e[2]));
+      const maxRestW = maxNum(top90, (e) => e[2], 1);
       for (const [u, v, cnt] of top90) {
         const la = leafByKey.get(u);
         const lb = leafByKey.get(v);
@@ -1831,7 +1851,7 @@
           ci,
           loc: allAreas.filter((a) => a.cont === ci).reduce((s, a) => s + (a.loc || 0), 0),
         }));
-        const maxCLoc = Math.max(1, ...cLocs.map((x) => x.loc));
+        const maxCLoc = maxNum(cLocs, (x) => x.loc, 1);
         const bw = panelW - 20;
 
         cLocs.forEach((x, idx) => {
@@ -1987,7 +2007,7 @@
                 .slice(0, 3)
                 .map((p) => `${escHtml(p.name)} (${p.cnt})`)
                 .join(", ");
-              return `<div style="margin-top:2px;font-size:11px"><span style="color:${escHtml(col)};font-weight:700">${arrow} ${lbl} (${arr.length}):</span> ${top3}</div>`;
+              return `<div style="margin-top:2px;font-size:11px"><span style="color:${safeCssColor(col, "currentColor")};font-weight:700">${arrow} ${lbl} (${arr.length}):</span> ${top3}</div>`;
             };
 
             const res = {

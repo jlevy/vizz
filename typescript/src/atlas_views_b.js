@@ -37,16 +37,52 @@
     return String(n);
   }
 
-  function fileTip(f, ds) {
-    if (util().fileTip) return util().fileTip(f, ds);
+  function fileTip(f, ds, pal) {
+    if (util().fileTip) return util().fileTip(f, ds, pal);
     return { title: f.n, path: f.p, html: `${f.loc} LOC` };
+  }
+
+  function maxNum(arr, fn, minVal = -Infinity) {
+    if (util().maxNum) return util().maxNum(arr, fn, minVal);
+    let best = minVal;
+    if (!Array.isArray(arr)) return best;
+    for (let i = 0; i < arr.length; i++) {
+      const v = fn ? fn(arr[i], i) : arr[i];
+      if (typeof v === "number" && Number.isFinite(v) && v > best) best = v;
+    }
+    return best;
+  }
+
+  function isLeanDataset(ds) {
+    if (util().isLeanDataset) return util().isLeanDataset(ds);
+    if (!ds || typeof ds !== "object") return false;
+    if (typeof ds.domain === "string") {
+      const d = ds.domain.trim().toLowerCase();
+      return d === "lean" || d === "lean4";
+    }
+    if (Array.isArray(ds.files) && ds.files.length > 0) {
+      let leanCount = 0;
+      for (let i = 0; i < ds.files.length; i++) {
+        const f = ds.files[i];
+        const ft = String(f?.ft || f?.fam || "").toLowerCase();
+        if (ft === "lean" || ft === "lean4") leanCount++;
+      }
+      if (leanCount > 0) return true;
+    }
+    return false;
   }
 
   function buildAdjacency(ds) {
     if (util().buildAdjacency) return util().buildAdjacency(ds);
-    const inE = Array.from({ length: ds.files.length }, () => []);
-    const outE = Array.from({ length: ds.files.length }, () => []);
-    for (const e of ds.edges) {
+    if (!ds || !Array.isArray(ds.files)) return { inE: [], outE: [] };
+    const n = ds.files.length;
+    const inE = Array.from({ length: n }, () => []);
+    const outE = Array.from({ length: n }, () => []);
+    const edges = Array.isArray(ds.edges) ? ds.edges : [];
+    for (let i = 0; i < edges.length; i++) {
+      const e = edges[i];
+      if (!e || typeof e.f !== "number" || typeof e.t !== "number") continue;
+      if (e.f < 0 || e.f >= n || e.t < 0 || e.t >= n) continue;
       outE[e.f].push(e);
       inE[e.t].push(e);
     }
@@ -64,11 +100,13 @@
   }
 
   function shortGroupLabel(label) {
-    return String(label || "")
-      .replace(/^Mathlib\./, "")
-      .replace(/^Project\./, "")
-      .replace(/^fdu-core\//, "core/")
-      .replace(/^crates\//, "");
+    if (util().shortGroupLabel) return util().shortGroupLabel(label);
+    const s = String(label || "");
+    const slashParts = s.split("/").filter(Boolean);
+    if (slashParts.length >= 2 && slashParts[0].length <= 16 && s.length > 14) {
+      return slashParts.slice(1).join("/");
+    }
+    return s;
   }
 
   // =========================================================================
@@ -79,6 +117,7 @@
   // =========================================================================
   A.watershed = function renderWatershed(ctx, w, h, ds, state, pal) {
     const moduleMode = !!state.optA;
+    const isLean = isLeanDataset(ds);
     const { inE, outE } = buildAdjacency(ds);
 
     const padL = 22;
@@ -90,10 +129,10 @@
 
     // Bathymetric / Topographic basin backdrop (4 subtle hydrological elevation zones)
     const zones = [
-      { f0: 0.0, f1: 0.27, lbl: ds.isDag ? "HEADWATERS · TARGET THEOREMS" : "HEADWATERS · ENTRY & LEAVES" },
-      { f0: 0.27, f1: 0.56, lbl: ds.isDag ? "UPPER BASIN · PROOF MACHINERY" : "TRIBUTARY BASINS · ADAPTERS" },
-      { f0: 0.56, f1: 0.82, lbl: ds.isDag ? "CONFLUENCE · CORE LEMMA DAMS" : "MAIN-STEM · CHOKEPOINT DAMS" },
-      { f0: 0.82, f1: 1.0, lbl: ds.isDag ? "ESTUARY · MATHLIB BEDROCK" : "ESTUARY · PURE BEDROCK" },
+      { f0: 0.0, f1: 0.27, lbl: isLean ? "HEADWATERS · TARGET THEOREMS" : "HEADWATERS · ENTRY & LEAVES" },
+      { f0: 0.27, f1: 0.56, lbl: isLean ? "UPPER BASIN · PROOF MACHINERY" : "TRIBUTARY BASINS · ADAPTERS" },
+      { f0: 0.56, f1: 0.82, lbl: isLean ? "CONFLUENCE · CORE LEMMA DAMS" : "MAIN-STEM · CHOKEPOINT DAMS" },
+      { f0: 0.82, f1: 1.0, lbl: isLean ? "ESTUARY · FOUNDATION BEDROCK" : "ESTUARY · PURE BEDROCK" },
     ];
     for (let zi = 0; zi < zones.length; zi++) {
       const z = zones[zi];
@@ -176,8 +215,8 @@
 
       // Position module basins left-to-right by hydrological drainage score (high avgL / low maxWsi left -> high maxWsi right)
       const list = Array.from(gStats.values());
-      const maxL = Math.max(1, ...list.map((g) => g.avgL));
-      const maxWsiAll = Math.max(1, ...list.map((g) => g.maxWsi));
+      const maxL = maxNum(list, (g) => g.avgL, 1);
+      const maxWsiAll = maxNum(list, (g) => g.maxWsi, 1);
       for (const g of list) {
         const lScore = 1 - g.avgL / (maxL + 0.01);
         const wScore = Math.log2(g.maxWsi + 1) / Math.log2(maxWsiAll + 2);
@@ -207,7 +246,7 @@
       }
 
       const flows = Array.from(flowMap.values()).sort((a, b) => b.weight - a.weight);
-      const maxFW = Math.max(1, ...flows.map((f) => f.weight));
+      const maxFW = maxNum(flows, (f) => f.weight, 1);
       const hovId = state.hoverId;
       const hovMod = hovId?.startsWith("wmod:") ? hovId.slice(5) : null;
 
@@ -308,7 +347,9 @@
                   html:
                     `<b>${m.totalLoc.toLocaleString()} LOC</b> · Peak downstream blast radius: <b>${m.maxWsi} files</b> (${fmtK(m.sumWsl)} LOC)<br/>` +
                     `Cross-basin traffic: <b>↓${m.inW}</b> inbound refs · <b>↑${m.outW}</b> outbound refs` +
-                    (m.sorryCnt ? `<br/><span style="color:#dc2626;font-weight:700">${m.sorryCnt} open sorry file(s) inside this basin</span>` : ""),
+                    (m.sorryCnt
+                      ? `<br/><span style="color:#dc2626;font-weight:700">${m.sorryCnt} ${isLean ? "open sorry file(s)" : "alert file(s)"} inside this basin</span>`
+                      : ""),
                 },
               };
             }
@@ -378,9 +419,9 @@
       curY += sh;
     });
 
-    const maxL = Math.max(1, ...connected.map((f) => f.l || 0));
-    const maxWsi = Math.max(1, ...connected.map((f) => f.wsi || 0));
-    const maxWsl = Math.max(1, ...connected.map((f) => f.wsl || f.loc || 1));
+    const maxL = maxNum(connected, (f) => f.l || 0, 1);
+    const maxWsi = maxNum(connected, (f) => f.wsi || 0, 1);
+    const maxWsl = maxNum(connected, (f) => f.wsl || f.loc || 1, 1);
 
     // Place EVERY connected file deterministically along (hydrological progress X, sub-basin Y)
     const nodePos = new Array(ds.files.length);
@@ -650,7 +691,7 @@
               idx: p.f.i,
               anchor: { x: p.rect.x, y: p.rect.y, w: p.rect.w, h: p.rect.h },
               enclosing: lagoonRect,
-              tip: fileTip(p.f, ds),
+              tip: fileTip(p.f, ds, pal),
             };
           }
         }
@@ -665,7 +706,7 @@
               id: `ws:${best.f.i}`,
               idx: best.f.i,
               anchor: { x: best.x - best.r - 3, y: best.y - best.r - 3, w: (best.r + 3) * 2, h: (best.r + 3) * 2 },
-              tip: fileTip(best.f, ds),
+              tip: fileTip(best.f, ds, pal),
             }
           : null;
       },
@@ -744,7 +785,8 @@
     const cardH = (h - padT - padB - gap * (rows - 1)) / rows;
 
     // Global uniform log scale for Tufte comparability across EVERY card!
-    const maxLogLoc = Math.max(2, ...activeFiles.map((f) => Math.log10(f.loc + 1)));
+    const isLean = isLeanDataset(ds);
+    const maxLogLoc = maxNum(activeFiles, (f) => Math.log10(f.loc + 1), 2);
     const fileHits = [];
     const cardHits = [];
 
@@ -820,7 +862,7 @@
         }
       } else {
         ctx.fillStyle = pal.textMeta;
-        const alertTxt = sorryCnt ? ` · ⚡${sorryCnt} sorry` : cycCnt ? ` · ↻${cycCnt} cyc` : "";
+        const alertTxt = sorryCnt ? (isLean ? ` · ⚡${sorryCnt} sorry` : ` · ⚡${sorryCnt} alert`) : cycCnt ? ` · ↻${cycCnt} cyc` : "";
         ctx.fillText(`${fmtK(totalSym)} sym · ${intE.length} int edges${alertTxt}`, x + 9, subY);
       }
 
@@ -951,7 +993,7 @@
               gk: fh.f.g,
               anchor: { x: fh.x, y: fh.y, w: fh.w, h: fh.h },
               enclosing: { id: `smcard:${fh.f.g}`, x: fh.cardX, y: fh.cardY, w: fh.cardW, h: fh.cardH },
-              tip: fileTip(fh.f, ds),
+              tip: fileTip(fh.f, ds, pal),
             };
           }
         }
@@ -1130,10 +1172,11 @@
     }
 
     // 2. FIVE SYNCHRONIZED CONCENTRIC OUTER DATA RINGS!
-    const maxLogLoc = Math.max(2, ...activeFiles.map((f) => Math.log10(f.loc + 1)));
-    const maxLogSym = Math.max(1, ...activeFiles.map((f) => Math.log2(f.sc + 1)));
-    const maxLogDeg = Math.max(1, ...activeFiles.map((f) => Math.log2((f.in || 0) + (f.out || 0) + 1)));
-    const maxCm = Math.max(1, ...activeFiles.map((f) => f.cm || 0));
+    const isLean = isLeanDataset(ds);
+    const maxLogLoc = maxNum(activeFiles, (f) => Math.log10(f.loc + 1), 2);
+    const maxLogSym = maxNum(activeFiles, (f) => Math.log2(f.sc + 1), 1);
+    const maxLogDeg = maxNum(activeFiles, (f) => Math.log2((f.in || 0) + (f.out || 0) + 1), 1);
+    const maxCm = maxNum(activeFiles, (f) => f.cm || 0, 1);
 
     const hovIdx = state.hoverIdx;
     const drawWedge = (rIn, rOut, a0, a1, col, alpha) => {
@@ -1286,11 +1329,11 @@
       ctx.fillText("5 CONCENTRIC TRAIT RINGS", lx + 12, ly + 11);
 
       const ringDesc = [
-        { num: "R1", col: pal.isDark ? "#fda774" : "#db7837", name: "File Type / Color Axis", sub: "Metabrowser 57-family OKLCH" },
+        { num: "R1", col: pal.isDark ? "#fda774" : "#db7837", name: "File Type / Color Axis", sub: "File Type" },
         { num: "R2", col: pal.accent, name: "File Size Spikes", sub: "log₁₀(LOC) relative mass" },
         { num: "R3", col: pal.ftCode || "#3a8870", name: "Symbol / Decl Density", sub: "log₂(extracted symbols)" },
         { num: "R4", col: pal.statusWarn || "#db7706", name: "Coupling Heat", sub: "fan-in + fan-out thermal" },
-        { num: "R5", col: pal.statusError || "#dc2828", name: ds.isDag ? "Sorry & Blocked Beacons" : "Cycles & Git Churn", sub: ds.isDag ? "Crimson = open sorryAx" : "Red = SCC · Violet = churn" },
+        { num: "R5", col: pal.statusError || "#dc2828", name: isLean ? "Sorry & Blocked Beacons" : "Cycles & Git Churn", sub: isLean ? "Crimson = open sorryAx" : "Red = SCC · Violet = churn" },
       ];
       ringDesc.forEach((rd, idx) => {
         const ry = ly + 32 + idx * 29;
@@ -1416,7 +1459,7 @@
                 side: onRightHalf ? "left" : "right",
                 y: w >= 920 ? 218 : 20,
               },
-              tip: fileTip(lp.f, ds),
+              tip: fileTip(lp.f, ds, pal),
             };
           }
         }

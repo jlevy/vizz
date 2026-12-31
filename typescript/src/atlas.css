@@ -774,6 +774,11 @@ code {
     color var(--transition-fast);
 }
 .btn:hover { background: var(--hover-bg); }
+.btn[hidden],
+.rail-icon-btn[hidden],
+.vizdoc-drawer[hidden] {
+  display: none !important;
+}
 .btn.is-on {
   background: var(--accent-soft);
   border-color: var(--accent-border);

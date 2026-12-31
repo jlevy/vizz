@@ -722,12 +722,17 @@
     return [indent, TINT.PLAIN, false, trimmed];
   }
 
+  function isLeanFt(ft) {
+    const lang = String(ft || "").trim().toLowerCase();
+    return lang === "lean" || lang === "lean4";
+  }
+
   function classifyCodeLine(raw, ft, leanState) {
     const trimmed = raw.trimStart();
     if (!trimmed) return [0, TINT.PLAIN, false, ""];
     const indent = raw.length - trimmed.length;
     const lang = String(ft || "").toLowerCase();
-    if (lang === "lean" || lang === "lean4") {
+    if (isLeanFt(lang)) {
       return scanLeanLine(raw, leanState);
     }
     if (
@@ -1214,6 +1219,7 @@
       }
     } else if (docDesc && Array.isArray(docDesc.syms) && docDesc.syms.length > 0) {
       const sorted = docDesc.syms.slice().sort((a, b) => a[1] - b[1]);
+      const isLeanDoc = isLeanFt(docDesc.ft);
       let cursor = 1;
       for (let i = 0; i < sorted.length; i++) {
         if (cursor > totalLines) break;
@@ -1232,16 +1238,17 @@
             baseH: (l0 - cursor) * 12.5,
           });
         }
+        const isAlertSym = code === 4 && (isLeanDoc || !!docDesc.isDag);
         blocks.push({
           kind: "code_run",
           l0,
           l1,
-          weight: code === 0 || (docDesc.isDag && code === 4) ? 8 : 5,
+          weight: code === 0 || isAlertSym ? 8 : 5,
           lines: [],
           text: name || "",
           symCode: code,
           hasLandmark: true,
-          hasAlert: !!(docDesc.isDag && code === 4),
+          hasAlert: isAlertSym,
           baseH: Math.max(14, (l1 - l0 + 1) * 12.5),
         });
         cursor = l1 + 1;
@@ -1338,7 +1345,7 @@
   function classifyLandmarkKind(rawKind, fallbackTint) {
     const k = String(rawKind || "").trim().toLowerCase();
     if (LANDMARK_ALERT_KINDS.has(k) || fallbackTint === TINT.ALERT) {
-      return { kind: k || "sorry", priority: 3, tint: TINT.ALERT };
+      return { kind: k || "alert", priority: 3, tint: TINT.ALERT };
     }
     if (LANDMARK_PRI3_KINDS.has(k)) {
       return { kind: k, priority: 3, tint: TINT.TYPE };
@@ -1374,13 +1381,21 @@
     return `${tag} ${name}`;
   }
 
-  function extractCodeLandmarkMeta(trimmed, tint) {
+  function extractCodeLandmarkMeta(trimmed, tint, ft) {
     const raw = String(trimmed || "").trim();
     if (!raw) return null;
     if (tint === TINT.ALERT) {
+      if (isLeanFt(ft)) {
+        return {
+          kind: "sorry",
+          name: /\badmit\b/.test(raw) ? "admit" : "sorry",
+          priority: 3,
+          tint: TINT.ALERT,
+        };
+      }
       return {
-        kind: "sorry",
-        name: /\badmit\b/.test(raw) ? "admit" : "sorry",
+        kind: "alert",
+        name: raw.slice(0, 44).trim() || "alert",
         priority: 3,
         tint: TINT.ALERT,
       };
@@ -1463,7 +1478,7 @@
 
     // Format 2: docDesc.syms — atlas format [[code, l0, l1, name]]
     if (desc && Array.isArray(desc.syms)) {
-      const isDag = !!desc.isDag;
+      const isLeanDoc = isLeanFt(desc.ft);
       for (let i = 0; i < desc.syms.length; i++) {
         const s = desc.syms[i];
         if (!Array.isArray(s) || s.length < 4) continue;
@@ -1475,7 +1490,13 @@
         } else if (code === 1) {
           putExplicit(l0, name, "fn", 2, TINT.FN);
         } else if (code === 4) {
-          putExplicit(l0, name, isDag ? "sorry" : "alert", 3, TINT.ALERT);
+          if (isLeanDoc) {
+            putExplicit(l0, name, "sorry", 3, TINT.ALERT);
+          } else if (desc.isDag) {
+            putExplicit(l0, name, "alert", 3, TINT.ALERT);
+          } else {
+            putExplicit(l0, name, "fn", 2, TINT.FN);
+          }
         } else {
           putExplicit(l0, name, "sym", 1, TINT.KEYWORD);
         }
@@ -1518,7 +1539,7 @@
             if (!entry || !entry[2] || !entry[3]) continue;
             const ln = Math.max(1, Math.min(maxLn, blk.l0 + li));
             if (hasExplicitNear(ln) || mergedByLine.has(ln)) continue;
-            const meta = extractCodeLandmarkMeta(entry[3], entry[1]);
+            const meta = extractCodeLandmarkMeta(entry[3], entry[1], desc && desc.ft);
             if (meta && meta.name) {
               mergedByLine.set(ln, {
                 line: ln,
@@ -1623,6 +1644,10 @@
         path: desc.path || desc.p || "",
         kind,
         ft,
+        alertLabel:
+          desc.alertLabel != null && String(desc.alertLabel).trim()
+            ? String(desc.alertLabel).trim()
+            : undefined,
         totalLines,
         byteLen,
         fields: parsed.metaFields,
@@ -2746,7 +2771,7 @@
     const cssW = opts.cssW;
     const cssH = opts.cssH;
     const accent = opts.accentColor || T.accent;
-    const hasAlert = !!(opts.isSorry || dl.meta.stats.alerts > 0);
+    const hasAlert = !!(opts.hasAlert || opts.isSorry || dl.meta.stats.alerts > 0);
     const hasCycle = !!opts.isCycle;
     const gCol = hasAlert ? T.statusError : accent;
 
@@ -2786,7 +2811,11 @@
     ctx.textAlign = "right";
     if (hasAlert) {
       ctx.fillStyle = T.statusError;
-      ctx.fillText("★ SORRY", px + pw - 5, py + 10.5);
+      const alertText =
+        (opts.alertLabel != null && String(opts.alertLabel).trim()) ||
+        (dl.meta && dl.meta.alertLabel != null && String(dl.meta.alertLabel).trim()) ||
+        (isLeanFt(dl.ft) ? "★ SORRY" : "ALERT");
+      ctx.fillText(alertText, px + pw - 5, py + 10.5);
     } else if (hasCycle) {
       ctx.fillStyle = T.statusError;
       ctx.fillText("↻ CYCLE", px + pw - 5, py + 10.5);
@@ -3116,7 +3145,8 @@
       [
         o.isMinimap ? "1" : "0",
         o.showLandmarks === false ? "0" : "1",
-        o.isSorry ? "1" : "0",
+        o.hasAlert || o.isSorry ? "1" : "0",
+        String(o.alertLabel || (displayList.meta && displayList.meta.alertLabel) || ""),
         o.isCycle ? "1" : "0",
         o.isDag ? "1" : "0",
         o.ftTag != null ? String(o.ftTag) : "",
@@ -3996,7 +4026,9 @@
           ftTag: docVisualOpts.ftTag != null ? docVisualOpts.ftTag : o.ftTag,
           symCount: docVisualOpts.symCount != null ? docVisualOpts.symCount : o.symCount,
           isDag: docVisualOpts.isDag != null ? docVisualOpts.isDag : o.isDag,
+          hasAlert: docVisualOpts.hasAlert != null ? docVisualOpts.hasAlert : o.hasAlert,
           isSorry: docVisualOpts.isSorry != null ? docVisualOpts.isSorry : o.isSorry,
+          alertLabel: docVisualOpts.alertLabel != null ? docVisualOpts.alertLabel : o.alertLabel,
           isCycle: docVisualOpts.isCycle != null ? docVisualOpts.isCycle : o.isCycle,
           couplingDeg: docVisualOpts.couplingDeg != null ? docVisualOpts.couplingDeg : o.couplingDeg,
           kindCounts: docVisualOpts.kindCounts != null ? docVisualOpts.kindCounts : o.kindCounts,
@@ -4248,7 +4280,7 @@
           if (docOpts.accentColor) accentColor = docOpts.accentColor;
           if (docOpts.theme) theme = resolveTheme(docOpts.theme);
           if (docOpts.lodPolicy) lodPolicy = docOpts.lodPolicy;
-          for (const k of ["ftTag", "symCount", "isDag", "isSorry", "isCycle", "couplingDeg", "kindCounts", "kindColors", "syms"]) {
+          for (const k of ["ftTag", "symCount", "isDag", "hasAlert", "isSorry", "alertLabel", "isCycle", "couplingDeg", "kindCounts", "kindColors", "syms"]) {
             if (docOpts[k] !== undefined) docVisualOpts[k] = docOpts[k];
           }
         }

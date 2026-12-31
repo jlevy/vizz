@@ -314,24 +314,51 @@
     `^oklch\\(\\s*${NUM_PCT}\\s+${NUM_PCT}\\s+${HUE_TOK}(?:\\s*\\/\\s*${NUM_PCT})?\\s*\\)$`,
     "i"
   );
+  const RE_CSS_VAR = /^var\(\s*--[a-zA-Z0-9_-]{1,48}\s*\)$/;
+  const SAFE_NAMED_COLORS = new Set([
+    "currentcolor",
+    "transparent",
+    "inherit",
+    "black",
+    "white",
+    "gray",
+    "grey",
+    "silver",
+    "red",
+    "maroon",
+    "orange",
+    "yellow",
+    "olive",
+    "lime",
+    "green",
+    "aqua",
+    "teal",
+    "blue",
+    "navy",
+    "fuchsia",
+    "purple",
+  ]);
 
   function isAllowedCssColor(s) {
     if (typeof s !== "string") return false;
     if (!s || s.length > 64 || /[\x00-\x1f\x7f;{}'"`\\<>]/.test(s)) return false;
+    if (SAFE_NAMED_COLORS.has(s.toLowerCase())) return true;
     return (
       RE_HEX_STRICT.test(s) ||
       RE_RGB_COMMA.test(s) ||
       RE_RGB_SPACE.test(s) ||
       RE_HSL_COMMA.test(s) ||
       RE_HSL_SPACE.test(s) ||
-      RE_OKLCH.test(s)
+      RE_OKLCH.test(s) ||
+      RE_CSS_VAR.test(s)
     );
   }
 
   /**
    * Strict allowlist validator for CSS colors (`#hex`, `rgb/rgba(...)`,
-   * `hsl/hsla(...)`, `oklch(...)`). Rejects CSS injection, quotes, semicolons,
-   * `url()`, `expression()`, control characters, and braces.
+   * `hsl/hsla(...)`, `oklch(...)`, `var(--token)`, and safe CSS color keywords).
+   * Rejects CSS injection, quotes, semicolons, `url()`, `expression()`, control
+   * characters, and braces.
    */
   function safeCssColor(raw, fallback) {
     const fbCand = typeof fallback === "string" ? fallback.trim() : "";

@@ -32,9 +32,20 @@
   const hexA =
     U.hexA ||
     function (hex, a) {
-      const h = (hex || "#64748b").replace("#", "");
-      const n = parseInt(h.length === 3 ? h.split("").map((c) => c + c).join("") : h, 16);
-      return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+      const safeA = Number.isFinite(a) ? Math.max(0, Math.min(1, a)) : 1;
+      const vc = global.VizCanvas;
+      if (vc && typeof vc.parseHex === "function" && typeof vc.hexWithAlpha === "function" && vc.parseHex(hex)) {
+        return vc.hexWithAlpha(hex, safeA);
+      }
+      const h = String(hex || "").trim().replace(/^#/, "");
+      if (/^[0-9a-fA-F]{3}$/.test(h)) {
+        return `rgba(${parseInt(h[0] + h[0], 16)},${parseInt(h[1] + h[1], 16)},${parseInt(h[2] + h[2], 16)},${safeA})`;
+      }
+      if (/^[0-9a-fA-F]{6}$/.test(h)) {
+        const n = parseInt(h, 16);
+        return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${safeA})`;
+      }
+      return `rgba(100,116,139,${safeA})`;
     };
 
   const hoverFill =
@@ -75,9 +86,28 @@
         .replace(/'/g, "&#39;");
     };
 
+  const isLeanDataset =
+    U.isLeanDataset ||
+    function (ds) {
+      if (!ds || typeof ds !== "object") return false;
+      if (typeof ds.domain === "string") {
+        const d = ds.domain.trim().toLowerCase();
+        return d === "lean" || d === "lean4";
+      }
+      if (Array.isArray(ds.files)) {
+        for (let i = 0; i < ds.files.length; i++) {
+          const ft = String(ds.files[i]?.ft || ds.files[i]?.fam || "").toLowerCase();
+          if (ft === "lean" || ft === "lean4") return true;
+        }
+      }
+      return false;
+    };
+
+  const BARREL_FILE_RE = /^(?:(?:lib|mod)\.rs|__init__\.py|index\.(?:[mc]?[jt]sx?))$/i;
+
   const fileTip =
     U.fileTip ||
-    function (f, ds) {
+    function (f, ds, _pal) {
       const g = ds.groups[f.g]?.label || f.g;
       return {
         title: f.n,
@@ -89,11 +119,16 @@
   const buildAdjacency =
     U.buildAdjacency ||
     function (ds) {
-      if (ds._adj) return ds._adj;
-      const inE = Array.from({ length: ds.files.length }, () => []);
-      const outE = Array.from({ length: ds.files.length }, () => []);
-      for (let i = 0; i < ds.edges.length; i++) {
-        const e = ds.edges[i];
+      if (!ds || !Array.isArray(ds.files)) return { inE: [], outE: [] };
+      const n = ds.files.length;
+      if (ds._adj && ds._adj.inE.length === n) return ds._adj;
+      const inE = Array.from({ length: n }, () => []);
+      const outE = Array.from({ length: n }, () => []);
+      const edges = Array.isArray(ds.edges) ? ds.edges : [];
+      for (let i = 0; i < edges.length; i++) {
+        const e = edges[i];
+        if (!e || typeof e.f !== "number" || typeof e.t !== "number") continue;
+        if (e.f < 0 || e.f >= n || e.t < 0 || e.t >= n) continue;
         outE[e.f].push(e);
         inE[e.t].push(e);
       }
@@ -994,7 +1029,7 @@
       }
     } else {
       const catMeta = [
-        { key: "code", label: ds.isDag ? "Lean 4 Theories & Proofs" : "Production Source Code", color: ds.catColors?.code || "#c85a32" },
+        { key: "code", label: isLeanDataset(ds) ? "Lean 4 Theories & Proofs" : "Production Source Code", color: ds.catColors?.code || "#c85a32" },
         { key: "test", label: "Test & Verification Suites", color: ds.catColors?.test || "#9333ea" },
         { key: "doc", label: "Markdown Docs & Blueprints", color: ds.catColors?.doc || "#16a34a" },
         { key: "data", label: "JSON / TOML / Schema Data", color: ds.catColors?.data || "#0284c7" },
@@ -1376,7 +1411,7 @@
               idx: it.f.i,
               anchor: { x: it.x, y: it.y, w: it.w, h: it.h },
               enclosing: { id: `bay:${it.bayKey}`, x: it.bayX, y: it.bayY, w: it.bayW, h: it.bayH },
-              tip: fileTip(it.f, ds),
+              tip: fileTip(it.f, ds, pal),
             };
           }
         }
@@ -1471,7 +1506,8 @@
     // 1. Reverse-layer leak: lower rank zone depending on higher rank zone
     // 2. Cross-zone SCC cycle edge
     // 3. Private-internal bypass: test/doc reaching past public ports into non-port internal file of rank-0/1 zone
-    // 4. In Lean DAG: cross-zone sorryAx fault propagation!
+    // 4. Cross-zone alert / Lean sorryAx fault propagation!
+    const isLean = isLeanDataset(ds);
     function classifyEdgeViolation(e) {
       const u = ds.files[e.f];
       const v = ds.files[e.t];
@@ -1480,10 +1516,13 @@
       const rv = ds.zones[v.z]?.rank ?? 0;
       if (e.cyc) return { kind: "cycle", sev: 3, label: "Cross-Boundary Cycle (SCC)" };
       if (ru < rv) return { kind: "reverse", sev: 3, label: "Upward / Reverse-Layer Leak" };
-      if (ds.isDag && (v.st === "sorry" || (v.ax & 8))) {
+      if (isLean && (v.st === "sorry" || (v.ax & 8))) {
         return { kind: "sorry", sev: 3, label: "Cross-Boundary sorryAx Fault Propagation" };
       }
-      if ((u.cat === "test" || u.cat === "doc") && rv <= 1 && !portFileSet.has(v.i) && !/^(lib|mod)\.rs$/.test(v.n)) {
+      if (!isLean && (v.st === "alert" || v.st === "sorry")) {
+        return { kind: "sorry", sev: 3, label: "Cross-Boundary Alert Propagation" };
+      }
+      if ((u.cat === "test" || u.cat === "doc") && rv <= 1 && !portFileSet.has(v.i) && !BARREL_FILE_RE.test(v.n)) {
         return { kind: "bypass", sev: 2, label: "Private-Internal Encapsulation Bypass" };
       }
       if (ds.isDag && ru - rv >= 2) {
@@ -1643,7 +1682,7 @@
         ctx.fillText(`↓${extIn[pf.i]} ext · ↑${extOut[pf.i]} ext`, portWallX + 10, py + 19);
 
         posMap.set(pf.i, { x: encX - 5, y: py + ph / 2, rx: portWallX + portColW - 5, ry: py + ph / 2 });
-        hits.push({ type: "file", id: `bbf:${pf.i}`, idx: pf.i, x: portWallX + 5, y: py, w: portColW - 10, h: ph, enc: { id: "l2-portwall", x: portWallX, y: portWallY, w: portColW, h: portWallH }, tip: fileTip(pf, ds) });
+        hits.push({ type: "file", id: `bbf:${pf.i}`, idx: pf.i, x: portWallX + 5, y: py, w: portColW - 10, h: ph, enc: { id: "l2-portwall", x: portWallX, y: portWallY, w: portColW, h: portWallH }, tip: fileTip(pf, ds, pal) });
       });
 
       // Internal Subsystem Modules inside the rest of the zoomed enclosure!
@@ -1739,7 +1778,7 @@
           ctx.fillText(fitText(ctx, shortName(f.n), chipW - 10), cx + 6, cy + chipH / 2);
 
           posMap.set(f.i, { x: cx + chipW / 2, y: cy + chipH / 2, rx: cx + chipW, ry: cy + chipH / 2 });
-          hits.push({ type: "file", id: `bbf:${f.i}`, idx: f.i, x: cx, y: cy, w: chipW, h: chipH, enc: { id: `l2-mod:${gk}`, x: mx0, y: my0, w: mw, h: mh }, tip: fileTip(f, ds) });
+          hits.push({ type: "file", id: `bbf:${f.i}`, idx: f.i, x: cx, y: cy, w: chipW, h: chipH, enc: { id: `l2-mod:${gk}`, x: mx0, y: my0, w: mw, h: mh }, tip: fileTip(f, ds, pal) });
         }
 
         // Remaining unshown files mapped to module center
@@ -1803,7 +1842,7 @@
           ctx.fillText(`${item.count}e`, dx + dockW - 10, iy + 9);
 
           posMap.set(f.i, { x: isLeft ? dx + dockW - 6 : dx + 6, y: iy + ih / 2 });
-          hits.push({ type: "file", id: `bbf:${f.i}`, idx: f.i, x: dx + 6, y: iy, w: dockW - 12, h: ih, enc: { id: `l2-dock:${isLeft ? "in" : "out"}`, x: dx, y: topY, w: dockW, h: mainH }, tip: fileTip(f, ds) });
+          hits.push({ type: "file", id: `bbf:${f.i}`, idx: f.i, x: dx + 6, y: iy, w: dockW - 12, h: ih, enc: { id: `l2-dock:${isLeft ? "in" : "out"}`, x: dx, y: topY, w: dockW, h: mainH }, tip: fileTip(f, ds, pal) });
         });
       };
 
@@ -2047,7 +2086,7 @@
           ctx.fillText(`↓${extIn[pf.i]} ↑${extOut[pf.i]}`, zx + zw - 14, py + ph / 2);
 
           portAnchors.set(pf.i, { x: zx + zw / 2, y: py + ph / 2 });
-          hits.push({ type: "file", id: `bbp:${pf.i}`, idx: pf.i, zoneKey: zk, x: zx + 10, y: py, w: zw - 20, h: ph, tip: fileTip(pf, ds) });
+          hits.push({ type: "file", id: `bbp:${pf.i}`, idx: pf.i, zoneKey: zk, x: zx + 10, y: py, w: zw - 20, h: ph, tip: fileTip(pf, ds, pal) });
         });
 
         // Encapsulated Internal Modules & Micro-Cells below Port Wall!
@@ -2158,7 +2197,7 @@
                 y: stripY - 1,
                 w: Math.max(3, cellW),
                 h: 8,
-                tip: fileTip(f, ds),
+                tip: fileTip(f, ds, pal),
               });
             }
             ctx.globalAlpha = 1;
@@ -2293,9 +2332,11 @@
       ctx.textAlign = "left";
       ctx.textBaseline = "bottom";
       ctx.fillText(
-        ds.isDag
+        isLean
           ? "LOWER CHANNEL: CROSS-BOUNDARY sorryAx FAULT PROPAGATION & MULTI-LAYER SHORTCUTS (HOVER PILLS TO INSPECT)"
-          : "LOWER CHANNEL: BOUNDARY VIOLATIONS — RED DASHED = CYCLES / REVERSE-LAYER LEAKS · AMBER = PRIVATE INTERNAL BYPASSES",
+          : ds.isDag
+            ? "LOWER CHANNEL: CROSS-BOUNDARY ALERTS & MULTI-LAYER SHORTCUTS (HOVER PILLS TO INSPECT)"
+            : "LOWER CHANNEL: BOUNDARY VIOLATIONS — RED DASHED = CYCLES / REVERSE-LAYER LEAKS · AMBER = PRIVATE INTERNAL BYPASSES",
         padX,
         h - 4
       );
@@ -3196,7 +3237,7 @@
           id: `sc:${best.f.i}`,
           idx: best.f.i,
           anchor: { x: best.x - best.r - 3, y: best.y - best.r - 3, w: (best.r + 3) * 2, h: (best.r + 3) * 2 },
-          tip: fileTip(best.f, ds),
+          tip: fileTip(best.f, ds, pal),
         };
       },
     };
