@@ -3,7 +3,7 @@
 Bundles @vizz/web-kit CSS layers, all seven @vizz/web-kit zero-dependency runtime
 modules (VizDoc, VizCanvas, TooltipDock, CanvasMotion, AtlasShell, CodeRiver,
 PlateRegistry), the dossier stylesheet and interactive plates/app scripts, and the
-extracted ``vizz.dossier/1`` JSON payload into one standalone HTML document.
+extracted ``vizz.dossier/2`` JSON payload into one standalone HTML document.
 """
 
 from __future__ import annotations
@@ -204,7 +204,7 @@ def build_dossier_html(
     include_github: bool = False,
     fonts_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Extract (or load) a ``vizz.dossier/1`` payload and emit standalone HTML."""
+    """Extract (or load) a ``vizz.dossier/2`` payload and emit standalone HTML."""
     if dossier_json_path is not None:
         loaded: Any = json.loads(dossier_json_path.read_text(encoding="utf-8"))
         if not isinstance(loaded, dict):
@@ -243,7 +243,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--dossier-json",
         type=Path,
         default=None,
-        help="Optional pre-extracted vizz.dossier/1 JSON file to render without re-extracting.",
+        help="Optional pre-extracted vizz.dossier/2 (or /1) JSON file to render without re-extracting.",
     )
     parser.add_argument(
         "--fonts-dir",
@@ -256,7 +256,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         dest="include_github",
         action="store_true",
         default=False,
-        help="Query optional GitHub social-proof metadata via `gh repo view`.",
+        help="Query optional GitHub social-proof metadata and open PR readiness via `gh`.",
     )
     parser.add_argument(
         "--no-github",
@@ -278,14 +278,40 @@ def main(argv: Sequence[str] | None = None) -> int:
     size_kib = args.out.resolve().stat().st_size / 1024.0
     kpis_raw = dossier.get("kpis")
     kpis: dict[str, Any] = cast("dict[str, Any]", kpis_raw) if isinstance(kpis_raw, dict) else {}
+    pop_raw = dossier.get("population")
+    pop_dict: dict[str, Any] | None = (
+        cast("dict[str, Any]", pop_raw) if isinstance(pop_raw, dict) else None
+    )
+    pop_metrics_raw = pop_dict.get("metrics") if pop_dict is not None else None
+    pop_metrics: dict[str, Any] | None = (
+        cast("dict[str, Any]", pop_metrics_raw) if isinstance(pop_metrics_raw, dict) else None
+    )
+    ign_note = ""
+    if pop_metrics is not None:
+        ign_raw = pop_metrics.get("ignored")
+        ign_dict: dict[str, Any] | None = (
+            cast("dict[str, Any]", ign_raw) if isinstance(ign_raw, dict) else None
+        )
+        if ign_dict is not None and int(ign_dict.get("files", 0)) > 0:
+            ign_note = f" (+{int(ign_dict['files'])} ignored)"
+    gh_pulls_raw = dossier.get("githubPulls")
+    gh_pulls_dict: dict[str, Any] | None = (
+        cast("dict[str, Any]", gh_pulls_raw) if isinstance(gh_pulls_raw, dict) else None
+    )
+    pr_note = ""
+    if gh_pulls_dict is not None and gh_pulls_dict.get("available"):
+        pulls_list = gh_pulls_dict.get("pulls")
+        if isinstance(pulls_list, list):
+            pr_note = f", {len(cast('list[Any]', pulls_list))} open PRs"
     font_note = "embedded KPress fonts" if resolved_fonts else "system font fallback"
     print(
-        f"Dossier built: {args.out} ({size_kib:.1f} KiB, {font_note}, "
-        f"{kpis.get('totalFiles', 0)} files, {kpis.get('totalSymbols', 0)} symbols, "
+        f"Dossier built ({dossier.get('schema', 'vizz.dossier')}): {args.out} "
+        f"({size_kib:.1f} KiB, {font_note}, "
+        f"{kpis.get('totalFiles', 0)} files{ign_note}, {kpis.get('totalSymbols', 0)} symbols, "
         f"{len(dossier.get('packages') or [])} packages, "
         f"{len(dossier.get('annotations') or [])} spatial annotations, "
         f"{kpis.get('codeEdges', 0)} code edges, "
-        f"{kpis.get('codeCycles', 0)} code cycles)"
+        f"{kpis.get('codeCycles', 0)} code cycles{pr_note})"
     )
     return 0
 

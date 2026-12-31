@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Repo-agnostic three-tier repository orientation dossier extractor (vizz.dossier/1)."""
+"""Repo-agnostic three-tier repository orientation dossier extractor (vizz.dossier/2)."""
 
 from __future__ import annotations
 
@@ -10,14 +10,17 @@ import contextlib
 import fnmatch
 import gzip
 import hashlib
+import heapq
 import json
+import os
 import posixpath
 import re
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -45,13 +48,119 @@ except ImportError:
         profiles,
     )
 
-SCHEMA_VERSION = "vizz.dossier/1"
+SCHEMA_VERSION = "vizz.dossier/2"
 MAX_EMBED_BYTES = 512 * 1024
 MAX_LOCKFILE_EMBED_BYTES = 256 * 1024
 MAX_EMBED_TOTAL_BYTES = 10 * 1024 * 1024
 MAX_SYMBOLS_PER_FILE = 120
+MAX_BARCODE_SYMBOLS = 200
 MAX_PRIORITY_DOCS = 40
+MAX_IGNORED_SCAN_ENTRIES = 50_000
+IGNORED_SCAN_BUDGET_SEC = 2.5
+MAX_DIR_TREE_NODES = 1_100
+MAX_DIR_TREE_DIRS = 450
+MAX_DIR_TREE_IGNORED_CHILDREN = 8
+MAX_BREAKDOWN_TAIL_ITEMS = 20
+LEGEND_LIMIT = 9
+LEGEND_MIN_SHARE_PCT = 1.0
+MAX_RECENT_FILES = 30
+MAX_RECENT_COMMITS = 40
+MAX_COMMIT_TOP_FILES = 25
+MAX_SHOCKWAVES = 8
+SHOCKWAVE_MIN_FILES = 25
+MAX_DEPTH_BINS = 24
 _MANIFEST_NAMES = frozenset({"Cargo.toml", "pyproject.toml", "package.json", "plugin.toml"})
+_PREFERRED_README_NAMES: tuple[str, ...] = ("README.md", "readme.md", "Readme.md")
+_AGENT_COLLECTION_DIRS: frozenset[str] = frozenset(
+    {".agents", ".claude", ".codex", ".tbd", "skills"}
+)
+
+POPULATION_GROUP_SPECS: tuple[tuple[str, str], ...] = (
+    ("docs", "Documentation"),
+    ("code", "Code"),
+    ("data", "Data"),
+    ("archives", "Archives"),
+    ("media", "Media"),
+    ("other", "Other"),
+)
+_POPULATION_EXT_TO_FAM: dict[str, str] = {
+    **metabrowser_palette.MB_EXT_TO_FAM,
+    "markdown": "markdown",
+    "mdx": "markdown",
+    "whl": "archives",
+    "jar": "archives",
+    "war": "archives",
+    "ear": "archives",
+    "dmg": "archives",
+    "deb": "archives",
+    "rpm": "archives",
+    "iso": "archives",
+    "icns": "images",
+    "cur": "images",
+    "eot": "fonts",
+    "aiff": "audio",
+    "mid": "audio",
+    "midi": "audio",
+    "ogv": "videos",
+    "pyw": "python",
+    "hxx": "c-cpp",
+    "cxx": "c-cpp",
+    "hh": "c-cpp",
+}
+RECENCY_TIERS: tuple[tuple[str, str, int | None], ...] = (
+    ("live", "Live (≤90s)", 90),
+    ("hour", "Last hour", 3600),
+    ("day", "Last 24h", 86400),
+    ("week", "Last 7d", 604800),
+    ("month", "Last 30d", 2592000),
+    ("older", "Older (>30d)", None),
+    ("undated", "Undated", None),
+)
+COMMIT_KIND_SPECS: tuple[tuple[str, str, str, str], ...] = (
+    ("feat", "Features", "#0285d5", "#5caef3"),
+    ("fix", "Fixes", "#e13935", "#ff796e"),
+    ("refactor", "Refactors", "#9055ce", "#b386ec"),
+    ("docs", "Docs", "#0070b6", "#2c98eb"),
+    ("test", "Tests", "#00999c", "#00c6ca"),
+    ("perf", "Performance", "#5ab000", "#8fd764"),
+    ("chore", "Chore / CI", "#cc5121", "#ed845f"),
+    ("style", "Style", "#bb7600", "#e79e41"),
+    ("port", "Ports", "#00a1ca", "#2bcdfc"),
+    ("other", "Other", "#6d767e", "#a4acb7"),
+)
+_COMMIT_PREFIX_TO_KIND: dict[str, str] = {
+    "feat": "feat",
+    "feature": "feat",
+    "fix": "fix",
+    "bugfix": "fix",
+    "hotfix": "fix",
+    "refactor": "refactor",
+    "refact": "refactor",
+    "doc": "docs",
+    "docs": "docs",
+    "test": "test",
+    "tests": "test",
+    "chore": "chore",
+    "build": "chore",
+    "ci": "chore",
+    "deps": "chore",
+    "release": "chore",
+    "revert": "chore",
+    "perf": "perf",
+    "style": "style",
+    "fmt": "style",
+    "lint": "style",
+    "port": "port",
+}
+_COMMIT_PREFIX_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*)(?:\([^)]*\))?!?\s*:\s*")
+_LEAN_BLOCK_COMMENT_RE = re.compile(r"/-[\s\S]*?-/")
+_LEAN_LINE_COMMENT_RE = re.compile(r"--[^\n]*")
+_LEAN_SORRY_RE = re.compile(r"\bsorry\b")
+_LEAN_AXIOM_RE = re.compile(r"(?m)^\s*(?:(?:private|protected|local)\s+)*axiom\b")
+_LEAN_DECL_RE = re.compile(
+    r"(?m)^\s*(?:(?:private|protected|noncomputable|partial|unsafe|local|scoped)\s+)*"
+    r"(?:theorem|lemma|def|structure|inductive|class|instance|abbrev|axiom|opaque)\b"
+)
 _EMBED_ROLE_PRIORITY: dict[str, int] = {
     "authored-source": 1,
     "doc": 2,
@@ -612,9 +721,188 @@ def _dark_color(light_hex: str, idx: int) -> str:
     )
 
 
+def _classify_commit_kind(subject: str) -> tuple[str, str]:
+    """Extract conventional commit prefix and canonical kind."""
+    if m := _COMMIT_PREFIX_RE.match(subject.strip()):
+        prefix = m.group(1).lower()
+        return (prefix, _COMMIT_PREFIX_TO_KIND.get(prefix, "other"))
+    return ("", "other")
+
+
+def _parse_git_refs(raw_decorate: str) -> list[dict[str, str]]:
+    """Parse `git log --decorate=full` %D refs into structured `{name, kind}` items."""
+    refs: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for raw_tok in raw_decorate.split(","):
+        tok = raw_tok.strip()
+        if not tok:
+            continue
+        if " -> " in tok:
+            lhs, rhs = tok.split(" -> ", 1)
+            lhs, rhs = lhs.strip(), rhs.strip()
+            if lhs == "HEAD":
+                name = rhs.removeprefix("refs/heads/").removeprefix("refs/remotes/")
+                item = (name or "HEAD", "head")
+            else:
+                continue
+        elif tok == "HEAD":
+            item = ("HEAD", "head")
+        elif tok.startswith("tag: "):
+            name = tok[5:].strip().removeprefix("refs/tags/")
+            item = (name, "tag")
+        elif tok.startswith("refs/remotes/"):
+            name = tok.removeprefix("refs/remotes/")
+            if name.endswith("/HEAD"):
+                continue
+            item = (name, "remote")
+        elif tok.startswith("refs/heads/"):
+            name = tok.removeprefix("refs/heads/")
+            item = (name, "branch")
+        elif tok.startswith("refs/tags/"):
+            name = tok.removeprefix("refs/tags/")
+            item = (name, "tag")
+        else:
+            item = (tok, "branch")
+        if item[0] and item not in seen:
+            seen.add(item)
+            refs.append({"name": item[0], "kind": item[1]})
+    return refs
+
+
+def _collect_recent_commits(repo_root: Path, prefix: str) -> list[dict[str, Any]]:
+    """Fetch up to 40 latest commits with refs and per-file diff stats in one git call."""
+    args = [
+        "log",
+        f"-n{MAX_RECENT_COMMITS}",
+        "-m",
+        "-z",
+        "--no-renames",
+        "--no-show-signature",
+        "--no-textconv",
+        "--no-ext-diff",
+        "--decorate=full",
+        "--raw",
+        "--numstat",
+        "--format=%x00COMMIT%x1f%H%x1f%h%x1f%ct%x1f%aN%x1f%D%x1f%s",
+    ]
+    if prefix:
+        args.extend(["--", "."])
+    out = _run_git(repo_root, args, timeout=15.0)
+    if not out:
+        return []
+
+    results: list[dict[str, Any]] = []
+    seen_shas: set[str] = set()
+    cur_hdr: tuple[str, str, int, str, str, str] | None = None
+    skip_cur = False
+    raw_status: dict[str, str] = {}
+    numstat: dict[str, tuple[int, int]] = {}
+
+    def _flush() -> None:
+        if cur_hdr is None or skip_cur:
+            return
+        full_id, short_id, ts, author, raw_refs, subject = cur_hdr
+        c_prefix, c_kind = _classify_commit_kind(subject)
+        all_paths = list(dict.fromkeys([*raw_status.keys(), *numstat.keys()]))
+        added = modified = deleted = insertions = deletions = 0
+        file_rows: list[dict[str, Any]] = []
+        for rel in all_paths:
+            st = raw_status.get(rel, "M")
+            add_n, del_n = numstat.get(rel, (0, 0))
+            if st == "A":
+                added += 1
+            elif st == "D":
+                deleted += 1
+            else:
+                st = "M"
+                modified += 1
+            insertions += add_n
+            deletions += del_n
+            file_rows.append({"path": rel, "status": st, "add": add_n, "del": del_n})
+        file_rows.sort(key=lambda r: (-(int(r["add"]) + int(r["del"])), str(r["path"])))
+        results.append(
+            {
+                "id": full_id,
+                "shortId": short_id,
+                "subject": subject[:200],
+                "prefix": c_prefix,
+                "kind": c_kind,
+                "author": author,
+                "ts": ts,
+                "refs": _parse_git_refs(raw_refs),
+                "filesChanged": len(all_paths),
+                "added": added,
+                "modified": modified,
+                "deleted": deleted,
+                "insertions": insertions,
+                "deletions": deletions,
+                "topFiles": file_rows[:MAX_COMMIT_TOP_FILES],
+            }
+        )
+
+    tokens = out.split("\x00")
+    i, n_tok = 0, len(tokens)
+    while i < n_tok:
+        tok = tokens[i]
+        if tok == "" and i + 1 < n_tok and tokens[i + 1].startswith("COMMIT\x1f"):
+            _flush()
+            raw_status, numstat = {}, {}
+            parts = tokens[i + 1].split("\x1f", 6)
+            if len(parts) == 7:
+                full_sha = parts[1]
+                if full_sha in seen_shas:
+                    cur_hdr = None
+                    skip_cur = True
+                else:
+                    seen_shas.add(full_sha)
+                    ts = int(parts[3]) if parts[3].isdigit() else 0
+                    cur_hdr = (
+                        full_sha,
+                        parts[2],
+                        ts,
+                        parts[4] or "Unknown",
+                        parts[5],
+                        parts[6].strip(),
+                    )
+                    skip_cur = False
+            else:
+                cur_hdr = None
+                skip_cur = True
+            i += 2
+            continue
+        if cur_hdr is not None and not skip_cur and tok:
+            entry = tok.lstrip("\r\n").rstrip("\r\n")
+            if entry.startswith(":") and i + 1 < n_tok:
+                meta_parts = entry.rsplit(None, 1)
+                raw_code = meta_parts[-1][:1].upper() if meta_parts else "M"
+                st_code = raw_code if raw_code in {"A", "D"} else "M"
+                rel = tokens[i + 1].strip("\r\n")
+                rel = rel[len(prefix) :] if (prefix and rel.startswith(prefix)) else rel
+                if rel:
+                    raw_status[rel] = st_code
+                i += 2
+                continue
+            if "\t" in entry and len(fields := entry.split("\t", 2)) == 3:
+                add_s, del_s, rel = fields
+                rel = rel[len(prefix) :] if (prefix and rel.startswith(prefix)) else rel
+                if rel:
+                    add_n = int(add_s) if add_s.isdigit() else 0
+                    del_n = int(del_s) if del_s.isdigit() else 0
+                    numstat[rel] = (add_n, del_n)
+        i += 1
+    _flush()
+    return results[:MAX_RECENT_COMMITS]
+
+
 def _collect_git_data(
     repo_root: Path, taxonomy: profiles.ResolvedTaxonomy
-) -> tuple[dict[str, Any], dict[str, tuple[int, int, int]], dict[str, Any]]:
+) -> tuple[
+    dict[str, Any],
+    dict[str, tuple[int, int, int]],
+    dict[str, Any],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+]:
     empty: dict[str, Any] = {
         "totalCommits": 0,
         "firstCommitTs": None,
@@ -622,7 +910,13 @@ def _collect_git_data(
         "bucketUnit": "none",
         "authors": [],
         "milestones": [],
-        "river": {"labels": [], "series": [], "deltaSeries": [], "bucketCommits": []},
+        "river": {
+            "labels": [],
+            "series": [],
+            "deltaSeries": [],
+            "bucketCommits": [],
+            "prKindSeries": [],
+        },
     }
     meta: dict[str, Any] = {
         "headSha": "",
@@ -633,7 +927,7 @@ def _collect_git_data(
     }
     probe = _run_git(repo_root, ["rev-parse", "--is-inside-work-tree", "--show-prefix"])
     if not probe or probe.partition("\n")[0].strip() != "true":
-        return (empty, {}, meta)
+        return (empty, {}, meta, [], [])
     prefix = probe.partition("\n")[2].rstrip("\r\n")
 
     meta["headSha"] = (_run_git(repo_root, ["rev-parse", "--short=7", "HEAD"]) or "").strip()
@@ -665,9 +959,11 @@ def _collect_git_data(
         log_args.extend(["--full-history", "--", "."])
     log_out = _run_git(repo_root, log_args, timeout=25.0)
     if not log_out:
-        return (empty, {}, meta)
+        return (empty, {}, meta, [], [])
 
-    commits: list[tuple[str, int, str, list[str], str, dict[str, int], dict[str, int]]] = []
+    commits: list[
+        tuple[str, int, str, list[str], str, dict[str, int], dict[str, int], int, int, int]
+    ] = []
     author_counts: Counter[str] = Counter()
     born: dict[str, int] = {}
     mod: dict[str, int] = {}
@@ -676,6 +972,9 @@ def _collect_git_data(
     cur_hdr: tuple[str, int, str, list[str], str] | None = None
     cur_deltas: defaultdict[str, int] = defaultdict(int)
     cur_churn: defaultdict[str, int] = defaultdict(int)
+    cur_files = 0
+    cur_ins = 0
+    cur_del = 0
     expect_first = False
 
     tokens = log_out.split("\x00")
@@ -684,8 +983,11 @@ def _collect_git_data(
         tok = tokens[i]
         if tok == "" and i + 1 < n_tok and tokens[i + 1].startswith("COMMIT\x1f"):
             if cur_hdr is not None:
-                commits.append((*cur_hdr, dict(cur_deltas), dict(cur_churn)))
+                commits.append(
+                    (*cur_hdr, dict(cur_deltas), dict(cur_churn), cur_files, cur_ins, cur_del)
+                )
             cur_deltas, cur_churn = defaultdict(int), defaultdict(int)
+            cur_files = cur_ins = cur_del = 0
             parts = tokens[i + 1].split("\x1f", 5)
             if len(parts) == 6:
                 ts = int(parts[2]) if parts[2].isdigit() else 0
@@ -707,21 +1009,24 @@ def _collect_git_data(
                 if rel:
                     ts = cur_hdr[1]
                     f_cnt[rel] += 1
+                    cur_files += 1
                     born[rel] = ts if rel not in born else min(born[rel], ts)
                     mod[rel] = ts if rel not in mod else max(mod[rel], ts)
                     add_n, del_n = (
                         (int(add_s) if add_s.isdigit() else 0),
                         (int(del_s) if del_s.isdigit() else 0),
                     )
+                    cur_ins += add_n
+                    cur_del += del_n
                     if add_n or del_n:
                         grp = taxonomy.classify_path(rel)
                         cur_deltas[grp] += add_n - del_n
                         cur_churn[grp] += add_n + del_n
         i += 1
     if cur_hdr is not None:
-        commits.append((*cur_hdr, dict(cur_deltas), dict(cur_churn)))
+        commits.append((*cur_hdr, dict(cur_deltas), dict(cur_churn), cur_files, cur_ins, cur_del))
     if not (total := len(commits)):
-        return (empty, {}, meta)
+        return (empty, {}, meta, [], [])
 
     meta["prMerges"] = pr_merges
     first_ts, last_ts = min(c[1] for c in commits), max(c[1] for c in commits)
@@ -787,7 +1092,7 @@ def _collect_git_data(
             "kind": "init" if idx == 0 else ("pr-merge" if _PR_MERGE_RE.match(subj) else "merge"),
             "bucketIdx": commit_to_bucket.get(idx, 0),
         }
-        for idx, (sha, ts, _a, parents, subj, _d, _ch) in enumerate(commits)
+        for idx, (sha, ts, _a, parents, subj, _d, _ch, _fc, _ins, _del) in enumerate(commits)
         if idx == 0 or _PR_MERGE_RE.match(subj) or (pr_merges == 0 and len(parents) >= 2)
     ]
     if len(milestones) > 24:
@@ -797,16 +1102,23 @@ def _collect_git_data(
     peak: Counter[str] = Counter()
     snaps: list[dict[str, int]] = []
     churn_snaps: list[dict[str, int]] = []
+    kind_snaps: list[Counter[str]] = []
+    kind_totals: Counter[str] = Counter()
     for idxs in b_idxs:
         b_churn: Counter[str] = Counter()
+        b_kinds: Counter[str] = Counter()
         for ci in idxs:
             for grp, delta in commits[ci][5].items():
                 running[grp] = max(0, running[grp] + delta)
                 peak[grp] = max(peak[grp], running[grp])
             for grp, churn in commits[ci][6].items():
                 b_churn[grp] += churn
+            _, c_kind = _classify_commit_kind(commits[ci][4])
+            b_kinds[c_kind] += 1
+            kind_totals[c_kind] += 1
         snaps.append(dict(running))
         churn_snaps.append(dict(b_churn))
+        kind_snaps.append(b_kinds)
 
     chosen_groups = [(gid, pk) for gid, pk in peak.most_common(8) if pk > 0]
     series: list[dict[str, Any]] = []
@@ -834,6 +1146,40 @@ def _collect_git_data(
                 "values": [cs.get(gid, 0) for cs in churn_snaps],
             }
         )
+
+    pr_kind_series: list[dict[str, Any]] = [
+        {
+            "id": kid,
+            "label": klbl,
+            "name": klbl,
+            "colorLight": kcl,
+            "colorDark": kcd,
+            "values": [ks.get(kid, 0) for ks in kind_snaps],
+        }
+        for kid, klbl, kcl, kcd in COMMIT_KIND_SPECS
+        if kind_totals.get(kid, 0) > 0
+    ]
+
+    shockwave_cands = [
+        (fc, ins + dels, ts, sha, idx, ins, dels, subj)
+        for idx, (sha, ts, _a, _p, subj, _d, _ch, fc, ins, dels) in enumerate(commits)
+        if fc >= SHOCKWAVE_MIN_FILES
+    ]
+    shockwave_cands.sort(key=lambda x: (-x[0], -x[1], -x[2], x[3]))
+    shockwaves = [
+        {
+            "idx": commit_to_bucket.get(ci, 0),
+            "shortId": sha,
+            "ts": ts,
+            "files": fc,
+            "insertions": ins,
+            "deletions": dels,
+            "subject": subj[:140],
+        }
+        for fc, _churn, ts, sha, ci, ins, dels, subj in shockwave_cands[:MAX_SHOCKWAVES]
+    ]
+
+    recent_commits = _collect_recent_commits(repo_root, prefix)
     return (
         {
             "totalCommits": total,
@@ -847,10 +1193,13 @@ def _collect_git_data(
                 "series": series,
                 "deltaSeries": delta_series,
                 "bucketCommits": bucket_commits,
+                "prKindSeries": pr_kind_series,
             },
         },
         {p: (born[p], mod[p], f_cnt[p]) for p in f_cnt},
         meta,
+        recent_commits,
+        shockwaves,
     )
 
 
@@ -2710,6 +3059,7 @@ def _build_contents_gz_b64(
     texts: Mapping[str, str],
     roles: Mapping[str, str] | None = None,
     docs_catalog: Sequence[Mapping[str, Any]] | None = None,
+    readme_path: str | None = None,
 ) -> str:
     role_map = roles or {}
     top_doc_rank: dict[str, int] = {}
@@ -2729,6 +3079,8 @@ def _build_contents_gz_b64(
         rel = rec.rel_path
         base = posixpath.basename(rel)
         role = role_map.get(rel, "authored-source")
+        if readme_path is not None and rel == readme_path:
+            return (-1, 0, 0, 0, rel)
         if ("/" not in rel and base not in LOCKFILE_NAMES) or (
             base in _MANIFEST_NAMES and role not in {"fixture", "generated-harness", "test"}
         ):
@@ -2743,19 +3095,25 @@ def _build_contents_gz_b64(
     used_bytes = 2  # JSON object braces "{}"
     for rec in ordered:
         rel, base = rec.rel_path, posixpath.basename(rec.rel_path)
+        is_readme = readme_path is not None and rel == readme_path
         limit = MAX_LOCKFILE_EMBED_BYTES if base in LOCKFILE_NAMES else MAX_EMBED_BYTES
         if posixpath.splitext(base.lower())[1] in BINARY_EXTS or _is_secret_path(rel):
             continue
         is_priority_doc = rel in top_doc_rank
-        if rec.bytes > limit and not is_priority_doc:
+        if is_readme:
+            readme_cap = max(limit, min(2_000_000, MAX_EMBED_TOTAL_BYTES))
+            txt: str | None = (
+                texts.get(rel) if rel in texts else _read_text_safe(rec.path, max_bytes=readme_cap)
+            )
+        elif rec.bytes > limit and not is_priority_doc:
             continue
-        if rec.bytes > limit:
+        elif rec.bytes > limit:
             prefix_cap = max(1024, limit - 96)
             if (raw_txt := texts.get(rel)) is not None:
                 prefix = raw_txt.encode("utf-8")[:prefix_cap].decode("utf-8", errors="ignore")
                 if "\n" in prefix:
                     prefix = prefix.rsplit("\n", 1)[0]
-                txt: str | None = prefix + "\n\n<!-- Truncated for offline dossier archive -->\n"
+                txt = prefix + "\n\n<!-- Truncated for offline dossier archive -->\n"
             else:
                 txt = _read_text_prefix_safe(rec.path, max_bytes=prefix_cap)
         else:
@@ -2773,6 +3131,1117 @@ def _build_contents_gz_b64(
             used_bytes += entry_bytes
     raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     return base64.b64encode(gzip.compress(raw, compresslevel=6, mtime=0)).decode("ascii")
+
+
+_BAR_TYPE_KINDS = frozenset(
+    {
+        "struct",
+        "enum",
+        "union",
+        "trait",
+        "class",
+        "interface",
+        "type_alias",
+        "type",
+        "impl",
+        "inductive",
+        "structure",
+    }
+)
+_BAR_FN_KINDS = frozenset({"function", "fn", "method", "constructor", "def", "macro", "opaque"})
+_BAR_CONST_KINDS = frozenset({"constant", "const", "field", "variable", "var", "static", "axiom"})
+_BAR_MOD_KINDS = frozenset({"namespace", "module", "mod", "import", "use"})
+_BAR_TEST_DOC_KINDS = frozenset({"theorem", "lemma"})
+
+
+def _symbol_bar_code(entity: fdu_graph.NativeEntity, role: str) -> int:
+    """Map one parsed symbol to its 1..5 barcode class (`0` is reserved for empty bins)."""
+    kind = entity.entity_kind.lower()
+    if role == "doc" or kind in _BAR_TEST_DOC_KINDS:
+        return 5
+    if role == "test" and entity.name.lower().startswith("test"):
+        return 5
+    if kind in _BAR_TYPE_KINDS:
+        return 1
+    if kind in _BAR_FN_KINDS:
+        return 2
+    if kind in _BAR_CONST_KINDS:
+        return 3
+    if kind in _BAR_MOD_KINDS:
+        return 4
+    return 2
+
+
+def _compute_symbol_barcode(
+    entities: Sequence[fdu_graph.NativeEntity], physical_loc: int, role: str
+) -> list[int]:
+    """Compute a 20-bin dominant symbol-DNA barcode across equal line slices `0..19`."""
+    if not entities or physical_loc <= 0:
+        return [0] * 20
+    votes: list[Counter[int]] = [Counter() for _ in range(20)]
+    ordered = sorted(entities, key=lambda e: (e.line_start, e.line_end, e.name))[
+        :MAX_BARCODE_SYMBOLS
+    ]
+    for ent in ordered:
+        line = max(1, min(physical_loc, int(ent.line_start)))
+        b_idx = min(19, ((line - 1) * 20) // physical_loc)
+        votes[b_idx][_symbol_bar_code(ent, role)] += 1
+    return [max(v.items(), key=lambda kv: (kv[1], -kv[0]))[0] if v else 0 for v in votes]
+
+
+def _scan_ignored_files(
+    repo_root: Path,
+    tracked_paths: frozenset[str],
+    *,
+    max_entries: int = MAX_IGNORED_SCAN_ENTRIES,
+    budget_sec: float = IGNORED_SCAN_BUDGET_SEC,
+) -> tuple[list[tuple[str, int, int | None]], bool, int]:
+    """Bounded, symlink-safe BFS walk capturing ignored/excluded files without reading content."""
+    t0 = time.monotonic()
+    queue: deque[str] = deque([""])
+    ignored: list[tuple[str, int, int | None]] = []
+    scanned = 0
+    truncated = False
+
+    while queue:
+        if scanned >= max_entries or (time.monotonic() - t0) >= budget_sec:
+            truncated = True
+            break
+        rel_dir = queue.popleft()
+        abs_dir = repo_root / rel_dir if rel_dir else repo_root
+        try:
+            with os.scandir(abs_dir) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            continue
+        for entry in entries:
+            if scanned >= max_entries or (time.monotonic() - t0) >= budget_sec:
+                truncated = True
+                break
+            scanned += 1
+            raw_name = fdu_graph.decode_fs_text(entry.name)
+            if raw_name == ".git":
+                continue
+            try:
+                if entry.is_symlink():
+                    continue
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            rel = f"{rel_dir}/{raw_name}" if rel_dir else raw_name
+            if is_dir:
+                queue.append(rel)
+            elif rel not in tracked_paths:
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                mtime = int(st.st_mtime) if st.st_mtime > 0 else None
+                ignored.append((rel, int(st.st_size), mtime))
+        if truncated:
+            break
+
+    return (ignored, truncated, scanned)
+
+
+def _split_population_ext(basename: str) -> str:
+    """Return lowercase leading-dot extension (or empty string when file has no extension)."""
+    if "." not in basename or basename.endswith("."):
+        return ""
+    if basename.startswith(".") and "." not in basename[1:]:
+        return ""
+    stem = basename[1:] if basename.startswith(".") else basename
+    parts = stem.lower().split(".")
+    if len(parts) >= 3:
+        pair = f"{parts[-2]}.{parts[-1]}"
+        if pair in _POPULATION_EXT_TO_FAM:
+            return f".{pair}"
+    return f".{parts[-1]}"
+
+
+def _classify_population_file(rel_path: str) -> tuple[str | None, str | None, str, str]:
+    """Partition a file into `(group_id, family_id, ext_with_dot, basename)`."""
+    basename = posixpath.basename(rel_path)
+    ext = _split_population_ext(basename)
+    if not ext:
+        return (None, None, "", basename)
+    fam = _POPULATION_EXT_TO_FAM.get(ext[1:])
+    if fam and fam != "other" and fam in metabrowser_palette.MB_FAMILIES:
+        return (metabrowser_palette.MB_FAMILIES[fam]["grp"], fam, ext, basename)
+    return (None, None, ext, basename)
+
+
+def _classify_tree_family(rel_path: str, ft_hint: str = "") -> str:
+    """Resolve MetaBrowser family ID for treemap/recency color coding."""
+    _, fam, _, _ = _classify_population_file(rel_path)
+    if fam is not None:
+        return fam
+    return metabrowser_palette.classify_mb_family(rel_path, ft_hint)
+
+
+def _pop_acc_add(acc: list[int], is_tracked: bool, size: int, loc: int) -> None:
+    if is_tracked:
+        acc[0] += 1
+        acc[1] += size
+        acc[2] += loc
+    else:
+        acc[3] += 1
+        acc[4] += size
+        acc[5] += loc
+
+
+def _pop_acc_merge(dst: list[int], src: Sequence[int]) -> None:
+    for idx in range(6):
+        dst[idx] += src[idx]
+
+
+def _pop_metric_dict(acc: Sequence[int]) -> dict[str, dict[str, int]]:
+    tf, tb, tl, igf, igb, igl = acc
+    return {
+        "tracked": {"files": tf, "bytes": tb, "loc": tl},
+        "ignored": {"files": igf, "bytes": igb, "loc": igl},
+        "total": {"files": tf + igf, "bytes": tb + igb, "loc": tl + igl},
+    }
+
+
+def _build_population(
+    files: Sequence[Mapping[str, Any]],
+    ignored_files: Sequence[tuple[str, int, int | None]],
+    *,
+    truncated: bool,
+    scanned_entries: int,
+) -> dict[str, Any]:
+    """Build MetaBrowser-parity conserved File Overview population, breakdown, and legend."""
+    root_acc = [0, 0, 0, 0, 0, 0]
+    fam_acc: dict[str, list[int]] = {}
+    fam_ext_acc: dict[str, dict[str, list[int]]] = defaultdict(dict)
+    no_ext_acc = [0, 0, 0, 0, 0, 0]
+    no_ext_names: dict[str, list[int]] = {}
+    rem_acc = [0, 0, 0, 0, 0, 0]
+    rem_exts: dict[str, list[int]] = {}
+
+    def _record(rel: str, size: int, loc: int, is_tracked: bool) -> None:
+        _pop_acc_add(root_acc, is_tracked, size, loc)
+        grp, fam, ext, base = _classify_population_file(rel)
+        if not ext:
+            _pop_acc_add(no_ext_acc, is_tracked, size, loc)
+            slot = no_ext_names.setdefault(base, [0, 0, 0, 0, 0, 0])
+            _pop_acc_add(slot, is_tracked, size, loc)
+        elif fam is not None and grp is not None:
+            fslot = fam_acc.setdefault(fam, [0, 0, 0, 0, 0, 0])
+            _pop_acc_add(fslot, is_tracked, size, loc)
+            eslot = fam_ext_acc[fam].setdefault(ext, [0, 0, 0, 0, 0, 0])
+            _pop_acc_add(eslot, is_tracked, size, loc)
+        else:
+            _pop_acc_add(rem_acc, is_tracked, size, loc)
+            rslot = rem_exts.setdefault(ext, [0, 0, 0, 0, 0, 0])
+            _pop_acc_add(rslot, is_tracked, size, loc)
+
+    for f in files:
+        _record(str(f["path"]), int(f["bytes"]), int(f["loc"]), True)
+    for rel, size, _mtime in ignored_files:
+        _record(rel, size, 0, False)
+
+    def _sort_acc_key(item: tuple[str, list[int]]) -> tuple[int, int, str]:
+        k, a = item
+        return (-(a[1] + a[4]), -(a[0] + a[3]), k)
+
+    groups_out: list[dict[str, Any]] = []
+    all_family_entries: list[dict[str, Any]] = []
+    for gid, glabel in POPULATION_GROUP_SPECS:
+        grp_fams = [
+            (fid, acc)
+            for fid, acc in fam_acc.items()
+            if metabrowser_palette.MB_FAMILIES[fid]["grp"] == gid
+        ]
+        if not grp_fams:
+            continue
+        grp_fams.sort(key=_sort_acc_key)
+        grp_acc = [0, 0, 0, 0, 0, 0]
+        fam_list: list[dict[str, Any]] = []
+        for fid, facc in grp_fams:
+            _pop_acc_merge(grp_acc, facc)
+            fi = metabrowser_palette.MB_FAMILIES[fid]
+            exts_sorted = sorted(fam_ext_acc[fid].items(), key=_sort_acc_key)
+            f_entry = {
+                "id": fid,
+                "label": fi["label"],
+                "colorLight": fi["light"],
+                "colorDark": fi["dark"],
+                "metrics": _pop_metric_dict(facc),
+                "extensions": [
+                    {"ext": ext, "metrics": _pop_metric_dict(ea)} for ext, ea in exts_sorted
+                ],
+            }
+            fam_list.append(f_entry)
+            all_family_entries.append(f_entry)
+        groups_out.append(
+            {
+                "id": gid,
+                "label": glabel,
+                "metrics": _pop_metric_dict(grp_acc),
+                "families": fam_list,
+            }
+        )
+
+    no_ext_sorted = sorted(no_ext_names.items(), key=_sort_acc_key)
+    no_ext_head = no_ext_sorted[:MAX_BREAKDOWN_TAIL_ITEMS]
+    no_ext_tail = no_ext_sorted[MAX_BREAKDOWN_TAIL_ITEMS:]
+    no_ext_others: dict[str, Any] | None = None
+    if no_ext_tail:
+        tail_acc = [0, 0, 0, 0, 0, 0]
+        for _, a in no_ext_tail:
+            _pop_acc_merge(tail_acc, a)
+        no_ext_others = {"metrics": _pop_metric_dict(tail_acc), "omittedCount": len(no_ext_tail)}
+
+    rem_sorted = sorted(rem_exts.items(), key=_sort_acc_key)
+    rem_head = rem_sorted[:MAX_BREAKDOWN_TAIL_ITEMS]
+    rem_tail = rem_sorted[MAX_BREAKDOWN_TAIL_ITEMS:]
+    rem_others: dict[str, Any] | None = None
+    if rem_tail:
+        tail_acc = [0, 0, 0, 0, 0, 0]
+        for _, a in rem_tail:
+            _pop_acc_merge(tail_acc, a)
+        rem_others = {"metrics": _pop_metric_dict(tail_acc), "omittedCount": len(rem_tail)}
+
+    root_metrics = _pop_metric_dict(root_acc)
+
+    def _legend_view(measure: str, pop: str) -> dict[str, Any]:
+        total_val = int(root_metrics[pop][measure])
+        sec_measure = "bytes" if measure == "files" else "files"
+        ranked = sorted(
+            all_family_entries,
+            key=lambda fe: (
+                -int(fe["metrics"][pop][measure]),
+                -int(fe["metrics"][pop][sec_measure]),
+                str(fe["id"]),
+            ),
+        )
+        named: list[dict[str, Any]] = []
+        for fe in ranked:
+            val = int(fe["metrics"][pop][measure])
+            if val <= 0 or total_val <= 0:
+                continue
+            if val * 100 < int(LEGEND_MIN_SHARE_PCT) * total_val:
+                continue
+            named.append(
+                {
+                    "id": fe["id"],
+                    "label": fe["label"],
+                    "colorLight": fe["colorLight"],
+                    "colorDark": fe["colorDark"],
+                    "value": val,
+                    "pct": round(100.0 * val / total_val, 1),
+                }
+            )
+            if len(named) >= LEGEND_LIMIT:
+                break
+        other_val = total_val - sum(int(item["value"]) for item in named)
+        other_pct = round(100.0 * other_val / total_val, 1) if total_val > 0 else 0.0
+        return {
+            "total": total_val,
+            "named": named,
+            "other": {"value": other_val, "pct": other_pct},
+        }
+
+    legend = {
+        "limit": LEGEND_LIMIT,
+        "minSharePct": LEGEND_MIN_SHARE_PCT,
+        "files": {
+            "total": _legend_view("files", "total"),
+            "tracked": _legend_view("files", "tracked"),
+        },
+        "bytes": {
+            "total": _legend_view("bytes", "total"),
+            "tracked": _legend_view("bytes", "tracked"),
+        },
+        "loc": {"total": _legend_view("loc", "total"), "tracked": _legend_view("loc", "tracked")},
+    }
+
+    return {
+        "metrics": {
+            "tracked": root_metrics["tracked"],
+            "ignored": root_metrics["ignored"],
+            "total": root_metrics["total"],
+            "truncated": truncated,
+            "scannedEntries": scanned_entries,
+        },
+        "breakdown": {
+            "groups": groups_out,
+            "noExtension": {
+                "metrics": _pop_metric_dict(no_ext_acc),
+                "filenames": [
+                    {"name": nm, "metrics": _pop_metric_dict(a)} for nm, a in no_ext_head
+                ],
+                "others": no_ext_others,
+            },
+            "remainingTypes": {
+                "metrics": _pop_metric_dict(rem_acc),
+                "extensions": [{"ext": ext, "metrics": _pop_metric_dict(a)} for ext, a in rem_head],
+                "others": rem_others,
+            },
+        },
+        "legend": legend,
+    }
+
+
+class _DirAccum:
+    __slots__ = (
+        "bytes",
+        "child_dirs",
+        "direct_files",
+        "family_bytes",
+        "family_files",
+        "files",
+        "ignored_bytes",
+        "ignored_files",
+        "loc",
+        "mtime",
+        "name",
+        "path",
+        "tracked_bytes",
+        "tracked_files",
+        "tracked_loc",
+    )
+
+    def __init__(self, path: str, name: str) -> None:
+        self.path = path
+        self.name = name
+        self.files = 0
+        self.bytes = 0
+        self.loc = 0
+        self.tracked_files = 0
+        self.tracked_bytes = 0
+        self.tracked_loc = 0
+        self.ignored_files = 0
+        self.ignored_bytes = 0
+        self.mtime: int | None = None
+        self.family_bytes: Counter[str] = Counter()
+        self.family_files: Counter[str] = Counter()
+        self.child_dirs: dict[str, _DirAccum] = {}
+        self.direct_files: list[dict[str, Any]] = []
+
+
+def _build_dir_tree(
+    repo_name: str,
+    files: Sequence[Mapping[str, Any]],
+    tracked_mtimes: Mapping[str, int | None],
+    ignored_files: Sequence[tuple[str, int, int | None]],
+    *,
+    max_nodes: int = MAX_DIR_TREE_NODES,
+) -> dict[str, Any]:
+    """Build a bounded, conserved nested directory tree (`<= max_nodes` total nodes)."""
+    root = _DirAccum("", repo_name)
+    by_path: dict[str, _DirAccum] = {"": root}
+
+    def _ensure_chain(dir_path: str) -> list[_DirAccum]:
+        if not dir_path:
+            return [root]
+        chain = [root]
+        cur = root
+        accum = ""
+        for part in dir_path.split("/"):
+            accum = f"{accum}/{part}" if accum else part
+            nxt = cur.child_dirs.get(part)
+            if nxt is None:
+                nxt = _DirAccum(accum, part)
+                cur.child_dirs[part] = nxt
+                by_path[accum] = nxt
+            chain.append(nxt)
+            cur = nxt
+        return chain
+
+    def _add_file(
+        rel: str,
+        size: int,
+        loc: int,
+        fam: str,
+        cl: str,
+        cd: str,
+        mtime: int | None,
+        gitignored: bool,
+        file_idx: int | None,
+    ) -> None:
+        parent_dir = posixpath.dirname(rel)
+        chain = _ensure_chain(parent_dir)
+        for node in chain:
+            node.files += 1
+            node.bytes += size
+            node.loc += loc
+            if gitignored:
+                node.ignored_files += 1
+                node.ignored_bytes += size
+            else:
+                node.tracked_files += 1
+                node.tracked_bytes += size
+                node.tracked_loc += loc
+            if mtime is not None and (node.mtime is None or mtime > node.mtime):
+                node.mtime = mtime
+            node.family_bytes[fam] += size
+            node.family_files[fam] += 1
+        chain[-1].direct_files.append(
+            {
+                "name": posixpath.basename(rel),
+                "path": rel,
+                "bytes": size,
+                "loc": loc,
+                "family": fam,
+                "colorLight": cl,
+                "colorDark": cd,
+                "mtime": mtime,
+                "gitignored": gitignored,
+                "fileIndex": file_idx,
+            }
+        )
+
+    for f in files:
+        rel = str(f["path"])
+        _add_file(
+            rel,
+            int(f["bytes"]),
+            int(f["loc"]),
+            str(f["family"]),
+            str(f["colorLight"]),
+            str(f["colorDark"]),
+            tracked_mtimes.get(rel),
+            False,
+            int(f["i"]),
+        )
+    for rel, size, mtime in ignored_files:
+        fam = _classify_tree_family(rel)
+        fi = metabrowser_palette.MB_FAMILIES.get(fam, metabrowser_palette.MB_FAMILIES["other"])
+        _add_file(rel, size, 0, fam, fi["light"], fi["dark"], mtime, True, None)
+
+    # Phase 1: Select admitted directories up to max_dirs using priority heap.
+    # Gitignored subtrees (e.g. node_modules, .venv, target) expand at most one level
+    # of top-N immediate child folders so caches never crowd out tracked source directories.
+    max_dirs = max(1, min(MAX_DIR_TREE_DIRS, max_nodes))
+    admitted: set[str] = {""}
+    heap: list[tuple[int, int, int, int, str, int]] = []
+
+    def _is_ignored_dir(node: _DirAccum) -> bool:
+        return bool(node.path and node.tracked_files == 0 and node.ignored_files > 0)
+
+    def _push_children(parent: _DirAccum, depth: int, ignored_depth: int) -> None:
+        if ignored_depth >= 1:
+            return
+        parent_ign = _is_ignored_dir(parent)
+        children_iter = list(parent.child_dirs.values())
+        if parent_ign:
+            children_iter.sort(key=lambda c: (-c.bytes, -c.files, c.name))
+            children_iter = children_iter[:MAX_DIR_TREE_IGNORED_CHILDREN]
+        for child in children_iter:
+            child_ign = _is_ignored_dir(child)
+            next_ign_depth = (ignored_depth + 1) if parent_ign else 0
+            is_ign = 1 if child_ign else 0
+            depth_prio = 0 if depth == 1 else 1
+            score = -(child.tracked_bytes * 4 + child.bytes)
+            heapq.heappush(
+                heap, (depth_prio, is_ign, score, -child.files, child.path, next_ign_depth)
+            )
+
+    _push_children(root, 1, 0)
+    while heap and len(admitted) < max_dirs:
+        _, _, _, _, cpath, ign_depth = heapq.heappop(heap)
+        if cpath in admitted:
+            continue
+        admitted.add(cpath)
+        cnode = by_path[cpath]
+        cdepth = cpath.count("/") + 1
+        _push_children(cnode, cdepth + 1, ign_depth)
+
+    # Phase 2: Allocate topFiles slots across admitted directories within total max_nodes
+    file_budget = max(0, max_nodes - len(admitted))
+    admitted_order = sorted(
+        (by_path[p] for p in admitted),
+        key=lambda d: (
+            0 if not d.path else d.path.count("/") + 1,
+            0 if d.tracked_files > 0 else 1,
+            -(d.tracked_bytes * 4 + d.bytes),
+            d.path,
+        ),
+    )
+    chosen_top_files: dict[str, list[dict[str, Any]]] = {}
+    for dnode in admitted_order:
+        if not dnode.direct_files or file_budget <= 0:
+            chosen_top_files[dnode.path] = []
+            continue
+        depth = 0 if not dnode.path else dnode.path.count("/") + 1
+        if _is_ignored_dir(dnode):
+            cap = 4 if depth <= 1 else 2
+        else:
+            cap = 12 if depth <= 1 else (8 if depth <= 3 else 5)
+        dnode.direct_files.sort(key=lambda x: (-int(x["bytes"]), -int(x["loc"]), str(x["name"])))
+        take = min(cap, file_budget, len(dnode.direct_files))
+        chosen_top_files[dnode.path] = dnode.direct_files[:take]
+        file_budget -= take
+
+    def _dominant_family(dnode: _DirAccum) -> tuple[str, str, str]:
+        if dnode.family_bytes:
+            dom = min(
+                dnode.family_bytes.keys(),
+                key=lambda k: (-dnode.family_bytes[k], -dnode.family_files[k], k),
+            )
+        elif dnode.family_files:
+            dom = min(dnode.family_files.keys(), key=lambda k: (-dnode.family_files[k], k))
+        else:
+            dom = "other"
+        fi = metabrowser_palette.MB_FAMILIES.get(dom, metabrowser_palette.MB_FAMILIES["other"])
+        return (dom, fi["light"], fi["dark"])
+
+    def _serialize(dnode: _DirAccum) -> dict[str, Any]:
+        admitted_kids = sorted(
+            (c for c in dnode.child_dirs.values() if c.path in admitted),
+            key=lambda c: (-c.bytes, -c.files, c.name),
+        )
+        omitted_kids = [c for c in dnode.child_dirs.values() if c.path not in admitted]
+        top_files = chosen_top_files.get(dnode.path, [])
+        omitted_files = dnode.direct_files[len(top_files) :]
+
+        rest: dict[str, int] | None = None
+        if omitted_kids or omitted_files:
+            r_dirs = len(omitted_kids)
+            r_files = sum(c.files for c in omitted_kids) + len(omitted_files)
+            r_bytes = sum(c.bytes for c in omitted_kids) + sum(
+                int(x["bytes"]) for x in omitted_files
+            )
+            r_loc = sum(c.loc for c in omitted_kids) + sum(int(x["loc"]) for x in omitted_files)
+            r_tf = sum(c.tracked_files for c in omitted_kids) + sum(
+                1 for x in omitted_files if not x["gitignored"]
+            )
+            r_tb = sum(c.tracked_bytes for c in omitted_kids) + sum(
+                int(x["bytes"]) for x in omitted_files if not x["gitignored"]
+            )
+            r_tl = sum(c.tracked_loc for c in omitted_kids) + sum(
+                int(x["loc"]) for x in omitted_files if not x["gitignored"]
+            )
+            rest = {
+                "dirs": r_dirs,
+                "files": r_files,
+                "bytes": r_bytes,
+                "loc": r_loc,
+                "trackedFiles": r_tf,
+                "trackedBytes": r_tb,
+                "trackedLoc": r_tl,
+            }
+
+        dom, cl, cd = _dominant_family(dnode)
+        return {
+            "name": dnode.name,
+            "path": dnode.path,
+            "files": dnode.files,
+            "bytes": dnode.bytes,
+            "loc": dnode.loc,
+            "trackedFiles": dnode.tracked_files,
+            "trackedBytes": dnode.tracked_bytes,
+            "trackedLoc": dnode.tracked_loc,
+            "ignoredFiles": dnode.ignored_files,
+            "ignoredBytes": dnode.ignored_bytes,
+            "mtime": dnode.mtime,
+            "gitignored": bool(dnode.path and dnode.tracked_files == 0 and dnode.ignored_files > 0),
+            "dominantFamily": dom,
+            "colorLight": cl,
+            "colorDark": cd,
+            "children": [_serialize(c) for c in admitted_kids],
+            "topFiles": top_files,
+            "rest": rest,
+        }
+
+    return _serialize(root)
+
+
+def _recency_tier_for(mtime: int | None, now_ts: int) -> tuple[str, int | None]:
+    if mtime is None or mtime <= 0:
+        return ("undated", None)
+    age = max(0, now_ts - mtime)
+    for tid, _lbl, limit in RECENCY_TIERS:
+        if limit is not None and age <= limit:
+            return (tid, age)
+    return ("older", age)
+
+
+def _build_recency(
+    files: Sequence[Mapping[str, Any]],
+    tracked_mtimes: Mapping[str, int | None],
+    ignored_files: Sequence[tuple[str, int, int | None]],
+    now_ts: int,
+) -> dict[str, Any]:
+    """Build MetaBrowser 6-tier OKLCH file-age freshness buckets + top 30 recent files."""
+    max_mtime = now_ts
+    for mt in tracked_mtimes.values():
+        if mt is not None and mt > max_mtime:
+            max_mtime = mt
+    for _rel, _sz, mt in ignored_files:
+        if mt is not None and mt > max_mtime:
+            max_mtime = mt
+    ref_ts = max_mtime
+
+    buckets: dict[str, list[int]] = {tid: [0, 0, 0, 0] for tid, _, _ in RECENCY_TIERS}
+    recent_cands: list[dict[str, Any]] = []
+
+    for f in files:
+        rel = str(f["path"])
+        size = int(f["bytes"])
+        mt = tracked_mtimes.get(rel)
+        tid, age = _recency_tier_for(mt, ref_ts)
+        b = buckets[tid]
+        b[0] += 1
+        b[1] += size
+        b[2] += 1
+        b[3] += size
+        if mt is not None and age is not None:
+            recent_cands.append(
+                {
+                    "path": rel,
+                    "name": str(f["name"]),
+                    "dir": str(f["dir"]),
+                    "mtime": mt,
+                    "ageSec": age,
+                    "tier": tid,
+                    "bytes": size,
+                    "loc": int(f["loc"]),
+                    "family": str(f["family"]),
+                    "colorLight": str(f["colorLight"]),
+                    "colorDark": str(f["colorDark"]),
+                    "fileIndex": int(f["i"]),
+                }
+            )
+
+    for _rel, size, mt in ignored_files:
+        tid, _age = _recency_tier_for(mt, ref_ts)
+        b = buckets[tid]
+        b[2] += 1
+        b[3] += size
+
+    recent_cands.sort(key=lambda r: (-int(r["mtime"]), str(r["path"])))
+    return {
+        "nowTs": ref_ts,
+        "tiers": [
+            {
+                "id": tid,
+                "label": lbl,
+                "trackedFiles": buckets[tid][0],
+                "trackedBytes": buckets[tid][1],
+                "totalFiles": buckets[tid][2],
+                "totalBytes": buckets[tid][3],
+            }
+            for tid, lbl, _ in RECENCY_TIERS
+        ],
+        "recentFiles": recent_cands[:MAX_RECENT_FILES],
+    }
+
+
+def _build_depth_profile(files: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Build topological depth strata (`L0..Lmax`, up to 24 bins) grouped by top file families."""
+    if not files:
+        return {"labels": [], "totalFiles": [], "totalLoc": [], "series": []}
+    max_layer = max(int(f["layerCode"]) for f in files)
+    if max_layer < MAX_DEPTH_BINS:
+        n_bins = max_layer + 1
+        labels = [f"L{b}" for b in range(n_bins)]
+    else:
+        n_bins = MAX_DEPTH_BINS
+        labels = [*(f"L{b}" for b in range(MAX_DEPTH_BINS - 1)), f"L{MAX_DEPTH_BINS - 1}+"]
+
+    total_files = [0] * n_bins
+    total_loc = [0] * n_bins
+    fam_bins: dict[str, list[int]] = {}
+    fam_totals: Counter[str] = Counter()
+
+    for f in files:
+        b = min(n_bins - 1, max(0, int(f["layerCode"])))
+        floc = int(f["loc"])
+        fam = str(f["family"])
+        total_files[b] += 1
+        total_loc[b] += floc
+        arr = fam_bins.setdefault(fam, [0] * n_bins)
+        arr[b] += floc
+        fam_totals[fam] += floc
+
+    ranked_fams = [fam for fam, tot in fam_totals.most_common() if tot > 0]
+    top_fams = ranked_fams[:8]
+    tail_fams = ranked_fams[8:]
+
+    series: list[dict[str, Any]] = []
+    for fam in top_fams:
+        fi = metabrowser_palette.MB_FAMILIES.get(fam, metabrowser_palette.MB_FAMILIES["other"])
+        series.append(
+            {
+                "id": fam,
+                "label": fi["label"],
+                "name": fi["label"],
+                "colorLight": fi["light"],
+                "colorDark": fi["dark"],
+                "values": fam_bins[fam],
+            }
+        )
+    if tail_fams:
+        other_vals = [sum(fam_bins[fam][b] for fam in tail_fams) for b in range(n_bins)]
+        fi_other = metabrowser_palette.MB_FAMILIES["other"]
+        existing_other = next((s for s in series if s["id"] == "other"), None)
+        if existing_other is not None:
+            existing_other["values"] = [
+                int(existing_other["values"][b]) + other_vals[b] for b in range(n_bins)
+            ]
+        else:
+            series.append(
+                {
+                    "id": "other",
+                    "label": "Other",
+                    "name": "Other",
+                    "colorLight": fi_other["light"],
+                    "colorDark": fi_other["dark"],
+                    "values": other_vals,
+                }
+            )
+    return {
+        "labels": labels,
+        "totalFiles": total_files,
+        "totalLoc": total_loc,
+        "series": series,
+    }
+
+
+_FAILING_CONCLUSIONS = frozenset(
+    {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+)
+_PASSING_CONCLUSIONS = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
+_PENDING_STATUSES = frozenset({"IN_PROGRESS", "QUEUED", "PENDING", "WAITING", "REQUESTED"})
+
+
+def _map_pr_readiness(pr: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, int]]:
+    """Map one `gh pr list` JSON record into MetaBrowser readiness verdict, tone, and label."""
+    rollup = _as_list(pr.get("statusCheckRollup")) or []
+    passing = failing = pending = 0
+    for item in rollup:
+        if (chk := _as_dict(item)) is None:
+            continue
+        concl = str(chk.get("conclusion") or "").upper()
+        status = str(chk.get("status") or "").upper()
+        state = str(chk.get("state") or "").upper()
+        if concl in _FAILING_CONCLUSIONS or state in {"FAILURE", "ERROR"}:
+            failing += 1
+        elif status in _PENDING_STATUSES or state in {"PENDING", "EXPECTED"}:
+            pending += 1
+        elif concl in _PASSING_CONCLUSIONS or state == "SUCCESS":
+            passing += 1
+        else:
+            pending += 1
+    checks = {
+        "passing": passing,
+        "failing": failing,
+        "pending": pending,
+        "total": passing + failing + pending,
+    }
+
+    is_draft = bool(pr.get("isDraft", False))
+    review = str(pr.get("reviewDecision") or "").upper()
+    if is_draft:
+        readiness = {"verdict": "draft", "tone": "muted", "label": "Draft"}
+    elif failing > 0:
+        readiness = {"verdict": "checks_failing", "tone": "danger", "label": "Checks failing"}
+    elif review == "CHANGES_REQUESTED":
+        readiness = {"verdict": "changes_requested", "tone": "danger", "label": "Changes requested"}
+    elif pending > 0:
+        readiness = {"verdict": "checks_pending", "tone": "attention", "label": "Checks pending"}
+    elif review == "REVIEW_REQUIRED":
+        readiness = {"verdict": "review_required", "tone": "attention", "label": "Review required"}
+    elif review == "APPROVED" or (passing > 0 and not review):
+        readiness = {"verdict": "ready", "tone": "success", "label": "Ready to merge"}
+    else:
+        readiness = {"verdict": "checking", "tone": "attention", "label": "Checking"}
+    return (readiness, checks)
+
+
+def _attach_pr_stacks(pulls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Detect chained `baseRefName -> headRefName` stacks across open PRs."""
+    by_head: dict[str, dict[str, Any]] = {}
+    for pr in pulls:
+        head = str(pr.get("headRefName") or "")
+        if head and head not in by_head:
+            by_head[head] = pr
+
+    children_of: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    has_parent: set[int] = set()
+    for pr in pulls:
+        num = int(pr["number"])
+        base = str(pr.get("baseRefName") or "")
+        parent = by_head.get(base)
+        if parent is not None and int(parent["number"]) != num:
+            children_of[int(parent["number"])].append(pr)
+            has_parent.add(num)
+
+    stacks: list[dict[str, Any]] = []
+    visited: set[int] = set()
+    roots = sorted(
+        (
+            pr
+            for pr in pulls
+            if int(pr["number"]) not in has_parent and children_of.get(int(pr["number"]))
+        ),
+        key=lambda p: int(p["number"]),
+    )
+    for root in roots:
+        rnum = int(root["number"])
+        if rnum in visited:
+            continue
+        group_id = f"stack-{rnum}"
+        members: list[int] = []
+        queue: deque[tuple[dict[str, Any], int]] = deque([(root, 1)])
+        while queue:
+            cur, depth = queue.popleft()
+            cnum = int(cur["number"])
+            if cnum in visited:
+                continue
+            visited.add(cnum)
+            cur["stackGroup"] = group_id
+            cur["stackIndex"] = depth
+            members.append(cnum)
+            for child in sorted(children_of.get(cnum, ()), key=lambda p: int(p["number"])):
+                if int(child["number"]) not in visited:
+                    queue.append((child, depth + 1))
+        if len(members) >= 2:
+            stacks.append(
+                {
+                    "id": group_id,
+                    "baseRef": str(root.get("baseRefName") or ""),
+                    "pulls": members,
+                    "count": len(members),
+                }
+            )
+    return stacks
+
+
+def _parse_github_pulls_payload(raw_items: Sequence[Any]) -> dict[str, Any]:
+    """Normalize raw `gh pr list --json ...` items with readiness and native stack metadata."""
+    pulls: list[dict[str, Any]] = []
+    for raw in raw_items:
+        if (item := _as_dict(raw)) is None:
+            continue
+        num = item.get("number")
+        if not isinstance(num, int):
+            continue
+        author_obj = _as_dict(item.get("author"))
+        author = (
+            str(author_obj.get("login") or "unknown")
+            if author_obj is not None
+            else (str(item.get("author")) if isinstance(item.get("author"), str) else "unknown")
+        )
+        raw_labels = _as_list(item.get("labels")) or []
+        labels: list[str] = []
+        for lb in raw_labels:
+            if isinstance(lb, str) and lb:
+                labels.append(lb)
+            elif (ld := _as_dict(lb)) is not None and isinstance(ld.get("name"), str):
+                labels.append(ld["name"])
+        readiness, checks = _map_pr_readiness(item)
+        pulls.append(
+            {
+                "number": num,
+                "title": str(item.get("title") or "")[:200],
+                "author": author,
+                "state": str(item.get("state") or "OPEN").upper(),
+                "isDraft": bool(item.get("isDraft", False)),
+                "createdAt": str(item.get("createdAt") or ""),
+                "updatedAt": str(item.get("updatedAt") or ""),
+                "additions": int(item.get("additions") or 0),
+                "deletions": int(item.get("deletions") or 0),
+                "changedFiles": int(item.get("changedFiles") or 0),
+                "headRefName": str(item.get("headRefName") or ""),
+                "baseRefName": str(item.get("baseRefName") or ""),
+                "labels": labels,
+                "reviewDecision": str(item.get("reviewDecision") or ""),
+                "url": str(item.get("url") or ""),
+                "verdict": readiness["verdict"],
+                "tone": readiness["tone"],
+                "label": readiness["label"],
+                "checks": checks,
+                "stackGroup": None,
+                "stackIndex": None,
+            }
+        )
+    stacks = _attach_pr_stacks(pulls)
+    return {"available": True, "pulls": pulls, "stacks": stacks}
+
+
+def _fetch_github_pulls(repo_root: Path, full_name: str) -> dict[str, Any]:
+    """Query open GitHub PRs via `gh pr list` (fail-soft with short timeout)."""
+    offline: dict[str, Any] = {"available": False, "pulls": [], "stacks": []}
+    if not shutil.which("gh") or "/" not in full_name:
+        return offline
+    fields = (
+        "number,title,author,state,isDraft,createdAt,updatedAt,additions,deletions,"
+        "changedFiles,headRefName,baseRefName,labels,reviewDecision,statusCheckRollup,url"
+    )
+    with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
+        proc = subprocess.run(
+            [
+                "gh",
+                "pr",
+                "list",
+                "-R",
+                full_name,
+                "--limit",
+                "25",
+                "--state",
+                "open",
+                "--json",
+                fields,
+            ],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=6.0,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            parsed = _as_list(json.loads(proc.stdout))
+            if parsed is not None:
+                return _parse_github_pulls_payload(parsed)
+    return offline
+
+
+def _extract_md_headings(text: str) -> list[dict[str, Any]]:
+    """Extract Markdown H1-H3 headings skipping YAML frontmatter and fenced code blocks."""
+    lines = text.splitlines()
+    body_start = 0
+    if lines and lines[0].strip() == "---":
+        for li in range(1, min(len(lines), 40)):
+            if lines[li].strip() == "---":
+                body_start = li + 1
+                break
+    headings: list[dict[str, Any]] = []
+    in_fence = False
+    for li in range(body_start, len(lines)):
+        s = lines[li].strip()
+        if s.startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if hm := _MD_HEADING_RE.match(s):
+            headings.append({"level": len(hm.group(1)), "text": hm.group(2), "line": li + 1})
+    return headings[:80]
+
+
+def _resolve_readme(
+    records: Sequence[fdu_graph.NativeFileRecord],
+    texts: Mapping[str, str],
+    metrics: Mapping[str, fdu_graph.NativeFileMetrics],
+    path_to_idx: Mapping[str, int],
+) -> dict[str, Any] | None:
+    """Resolve root README matching MetaBrowser `folder_discovery.py` casing precedence."""
+    root_readmes = [
+        rec.rel_path
+        for rec in records
+        if "/" not in rec.rel_path and rec.rel_path.casefold() == "readme.md"
+    ]
+    if not root_readmes:
+        return None
+    chosen = next((cand for cand in _PREFERRED_README_NAMES if cand in root_readmes), None)
+    if chosen is None:
+        chosen = min(root_readmes)
+    rec = next(r for r in records if r.rel_path == chosen)
+    txt = texts.get(chosen)
+    if txt is None:
+        txt = _read_text_safe(rec.path, max_bytes=2_000_000) or ""
+    met = metrics[chosen]
+    return {
+        "path": chosen,
+        "name": posixpath.basename(chosen),
+        "fileIndex": path_to_idx[chosen],
+        "wordCount": len(txt.split()),
+        "physicalLoc": met.physical_lines,
+        "headings": _extract_md_headings(txt),
+    }
+
+
+def _build_collections(
+    files: Sequence[Mapping[str, Any]],
+    ignored_files: Sequence[tuple[str, int, int | None]],
+    docs_catalog: Sequence[Mapping[str, Any]],
+    texts: Mapping[str, str],
+    entities_by_path: Mapping[str, Sequence[fdu_graph.NativeEntity]],
+) -> dict[str, Any]:
+    """Build conditional domain collection panels (only populated when detected)."""
+    collections: dict[str, Any] = {}
+
+    # 1. Softschema frontmatter contracts
+    contracts: dict[str, list[str]] = defaultdict(list)
+    for doc in docs_catalog:
+        fm = _as_dict(doc.get("frontmatter"))
+        if not fm:
+            continue
+        cid = str(fm.get("$schema") or fm.get("schema") or fm.get("type") or "").strip()
+        if cid:
+            contracts[cid].append(str(doc["path"]))
+    if contracts:
+        ranked_contracts = sorted(contracts.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+        collections["softschema"] = {
+            "count": sum(len(ps) for _, ps in ranked_contracts),
+            "contracts": [
+                {"id": cid, "count": len(ps), "files": sorted(ps)[:25]}
+                for cid, ps in ranked_contracts[:20]
+            ],
+        }
+
+    # 2. Lean 4 collection (only when .lean / .hlean files exist)
+    lean_files = [f for f in files if str(f["path"]).lower().endswith((".lean", ".hlean"))]
+    if lean_files:
+        lean_loc = 0
+        lean_decls = 0
+        lean_sorries = 0
+        lean_axioms = 0
+        for lf in lean_files:
+            rel = str(lf["path"])
+            lean_loc += int(lf["loc"])
+            ents = entities_by_path.get(rel, ())
+            raw_txt = texts.get(rel, "")
+            stripped = _LEAN_LINE_COMMENT_RE.sub("", _LEAN_BLOCK_COMMENT_RE.sub("", raw_txt))
+            if ents:
+                lean_decls += len(ents)
+                lean_axioms += sum(1 for e in ents if e.entity_kind == "axiom")
+            else:
+                lean_decls += len(_LEAN_DECL_RE.findall(stripped))
+                lean_axioms += len(_LEAN_AXIOM_RE.findall(stripped))
+            lean_sorries += len(_LEAN_SORRY_RE.findall(stripped))
+        collections["lean"] = {
+            "files": len(lean_files),
+            "loc": lean_loc,
+            "declarations": lean_decls,
+            "sorries": lean_sorries,
+            "axioms": lean_axioms,
+        }
+
+    # 3. AI-agent / tooling directories (.agents, .claude, .codex, .tbd, skills)
+    agent_dirs: dict[str, list[int]] = {}
+
+    def _tally_agent(rel: str, size: int) -> None:
+        if "/" not in rel:
+            return
+        top = rel.split("/", 1)[0]
+        if top in _AGENT_COLLECTION_DIRS:
+            slot = agent_dirs.setdefault(top, [0, 0])
+            slot[0] += 1
+            slot[1] += size
+
+    for f in files:
+        _tally_agent(str(f["path"]), int(f["bytes"]))
+    for rel, size, _mt in ignored_files:
+        _tally_agent(rel, size)
+    if agent_dirs:
+        ordered_dirs = sorted(agent_dirs.items(), key=lambda kv: (-kv[1][0], kv[0]))
+        collections["agents"] = {
+            "files": sum(v[0] for _, v in ordered_dirs),
+            "bytes": sum(v[1] for _, v in ordered_dirs),
+            "dirs": [{"name": nm, "files": v[0], "bytes": v[1]} for nm, v in ordered_dirs],
+        }
+
+    return collections
 
 
 def _select_symbols(entities: Sequence[fdu_graph.NativeEntity]) -> list[dict[str, Any]]:
@@ -2799,7 +4268,7 @@ def _select_symbols(entities: Sequence[fdu_graph.NativeEntity]) -> list[dict[str
 def extract_dossier(
     repo_root: Path, *, overlay_path: Path | None = None, include_github: bool = False
 ) -> dict[str, Any]:
-    """Extract a complete `vizz.dossier/1` JSON-serializable orientation dossier."""
+    """Extract a complete `vizz.dossier/2` JSON-serializable orientation dossier."""
     root = repo_root.resolve(strict=True)
     if not root.is_dir():
         raise FileNotFoundError(f"Repository root is not a directory: {root}")
@@ -2813,6 +4282,7 @@ def extract_dossier(
 
     texts: dict[str, str] = {}
     roles: dict[str, str] = {}
+    tracked_mtimes: dict[str, int | None] = {}
     for rec in records:
         txt = ""
         if (
@@ -2822,8 +4292,19 @@ def extract_dossier(
         ):
             txt = texts[rec.rel_path] = loaded
         roles[rec.rel_path] = _classify_role(rec.rel_path, txt[:512])
+        try:
+            st = rec.path.stat()
+            tracked_mtimes[rec.rel_path] = int(st.st_mtime) if st.st_mtime > 0 else None
+        except OSError:
+            tracked_mtimes[rec.rel_path] = None
 
-    git_hist, file_git, git_meta = _collect_git_data(root, taxonomy)
+    ignored_files, ignored_truncated, ignored_scanned = _scan_ignored_files(
+        root, frozenset(rel_paths)
+    )
+    readme = _resolve_readme(records, texts, snapshot.metrics_by_path, path_to_idx)
+    readme_rel = str(readme["path"]) if readme is not None else "README.md"
+
+    git_hist, file_git, git_meta, recent_commits, shockwaves = _collect_git_data(root, taxonomy)
     packages, file_to_pkg, exported_all, maturin_bridges = _discover_packages(
         root, records, roles, texts, snapshot.metrics_by_path
     )
@@ -2840,7 +4321,7 @@ def extract_dossier(
             None,
         )
         or next((str(p["summary"]) for p in packages if not p["private"] and p["summary"]), None)
-        or _extract_lead(texts.get("README.md", ""), "README.md")
+        or _extract_lead(texts.get(readme_rel, ""), readme_rel)
         or next(
             (str(p["summary"]) for p in packages if p["summary"] and p["ecosystem"] != "docs"), ""
         )
@@ -2924,6 +4405,7 @@ def extract_dossier(
                 "bytes": rec.bytes,
                 "symbolCount": len(ents),
                 "symbols": _select_symbols(ents),
+                "bar": _compute_symbol_barcode(ents, ploc, role),
                 "inCode": in_c,
                 "outCode": out_c,
                 "inAll": len(all_in[i]),
@@ -3058,31 +4540,36 @@ def extract_dossier(
             "releases": int(git_meta["tagCount"]),
         },
     }
-    if include_github and (gh := _fetch_github_meta(root, full_name)) is not None:
-        repo_meta["visibility"] = str(gh.get("visibility") or "unknown").lower()
-        for gk, rk in (
-            ("description", "description"),
-            ("url", "url"),
-            ("createdAt", "createdAt"),
-            ("pushedAt", "updatedAt"),
-        ):
-            if isinstance(gh.get(gk), str) and gh[gk]:
-                repo_meta[rk] = gh[gk]
-        if (default_br := _as_dict(gh.get("defaultBranchRef"))) is not None and isinstance(
-            default_br.get("name"), str
-        ):
-            repo_meta["defaultBranch"] = default_br["name"]
-        issues_tbl = _as_dict(gh.get("issues")) or {}
-        prs_tbl = _as_dict(gh.get("pullRequests")) or {}
-        repo_meta["social"] = {
-            "available": True,
-            "stars": int(gh.get("stargazerCount") or 0),
-            "forks": int(gh.get("forkCount") or 0),
-            "openIssues": int(issues_tbl.get("totalCount") or 0),
-            "openPrs": int(prs_tbl.get("totalCount") or 0),
-            "releases": int(git_meta["tagCount"]),
-        }
+    github_pulls: dict[str, Any] = {"available": False, "pulls": [], "stacks": []}
+    if include_github:
+        if (gh := _fetch_github_meta(root, full_name)) is not None:
+            repo_meta["visibility"] = str(gh.get("visibility") or "unknown").lower()
+            for gk, rk in (
+                ("description", "description"),
+                ("url", "url"),
+                ("createdAt", "createdAt"),
+                ("pushedAt", "updatedAt"),
+            ):
+                if isinstance(gh.get(gk), str) and gh[gk]:
+                    repo_meta[rk] = gh[gk]
+            if (default_br := _as_dict(gh.get("defaultBranchRef"))) is not None and isinstance(
+                default_br.get("name"), str
+            ):
+                repo_meta["defaultBranch"] = default_br["name"]
+            issues_tbl = _as_dict(gh.get("issues")) or {}
+            prs_tbl = _as_dict(gh.get("pullRequests")) or {}
+            repo_meta["social"] = {
+                "available": True,
+                "stars": int(gh.get("stargazerCount") or 0),
+                "forks": int(gh.get("forkCount") or 0),
+                "openIssues": int(issues_tbl.get("totalCount") or 0),
+                "openPrs": int(prs_tbl.get("totalCount") or 0),
+                "releases": int(git_meta["tagCount"]),
+            }
+        github_pulls = _fetch_github_pulls(root, full_name)
 
+    now_dt = datetime.now(UTC)
+    now_ts = int(now_dt.timestamp())
     seams = _build_seams(packages, files, code_edges, private_piercings, texts)
     docs_catalog = _build_docs_catalog(
         records, roles, texts, snapshot.metrics_by_path, doc_edges, packages
@@ -3090,15 +4577,36 @@ def extract_dossier(
     audit = _build_complexity_audit(packages, files, code_edges, private_piercings, texts)
     diagnostics = _build_diagnostics(kpis, packages, files, docs_catalog, audit, overlay, texts)
     annotations = _build_annotations(packages, files, docs_catalog, audit, kpis, overlay)
+    population = _build_population(
+        files,
+        ignored_files,
+        truncated=ignored_truncated,
+        scanned_entries=ignored_scanned,
+    )
+    dir_tree = _build_dir_tree(repo_name, files, tracked_mtimes, ignored_files)
+    recency = _build_recency(files, tracked_mtimes, ignored_files, now_ts)
+    depth_profile = _build_depth_profile(files)
+    collections = _build_collections(
+        files, ignored_files, docs_catalog, texts, snapshot.entities_by_path
+    )
 
     return {
         "schema": SCHEMA_VERSION,
-        "generatedAt": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        "generatedAt": now_dt.isoformat().replace("+00:00", "Z"),
         "repo": repo_meta,
         "kpis": kpis,
         "languages": languages,
         "roles": roles_out,
+        "population": population,
+        "dirTree": dir_tree,
+        "recency": recency,
         "gitHistory": git_hist,
+        "recentCommits": recent_commits,
+        "shockwaves": shockwaves,
+        "depthProfile": depth_profile,
+        "githubPulls": github_pulls,
+        "readme": readme,
+        "collections": collections,
         "packages": packages,
         "seams": seams,
         "profile": {
@@ -3115,13 +4623,19 @@ def extract_dossier(
         "annotations": annotations,
         "diagnostics": diagnostics,
         "overlay": overlay,
-        "fileContentsGzB64": _build_contents_gz_b64(records, texts, roles, docs_catalog),
+        "fileContentsGzB64": _build_contents_gz_b64(
+            records,
+            texts,
+            roles,
+            docs_catalog,
+            readme_path=str(readme["path"]) if readme is not None else None,
+        ),
     }
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Extract a vizz.dossier/1 JSON orientation dossier."
+        description="Extract a vizz.dossier/2 JSON orientation dossier."
     )
     parser.add_argument("repo_path", type=Path, help="Path to local repository or folder.")
     parser.add_argument("--out", type=Path, required=True, help="Output dossier JSON path.")

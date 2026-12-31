@@ -1,4 +1,4 @@
-"""Tests for the repo-agnostic vizz.dossier/1 extractor."""
+"""Tests for the repo-agnostic vizz.dossier/2 extractor."""
 
 from __future__ import annotations
 
@@ -6,9 +6,11 @@ import base64
 import copy
 import gzip
 import json
+import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +37,16 @@ REQUIRED_TOP_KEYS = {
     "kpis",
     "languages",
     "roles",
+    "population",
+    "dirTree",
+    "recency",
     "gitHistory",
+    "recentCommits",
+    "shockwaves",
+    "depthProfile",
+    "githubPulls",
+    "readme",
+    "collections",
     "packages",
     "seams",
     "profile",
@@ -75,10 +86,10 @@ def vizz_dossier() -> dict[str, Any]:
 
 def test_vizz_schema_and_kpis(vizz_dossier: dict[str, Any]) -> None:
     assert REQUIRED_TOP_KEYS.issubset(vizz_dossier.keys())
-    assert vizz_dossier["schema"] == "vizz.dossier/1"
+    assert vizz_dossier["schema"] == "vizz.dossier/2"
     # Verify full JSON round-trip
     roundtripped = json.loads(json.dumps(vizz_dossier))
-    assert roundtripped["schema"] == "vizz.dossier/1"
+    assert roundtripped["schema"] == "vizz.dossier/2"
 
     repo = vizz_dossier["repo"]
     assert repo["name"] == "vizz"
@@ -351,7 +362,7 @@ def test_synthetic_mini_repo_all_detectors(tmp_path: Path) -> None:
 
     # Non-git extraction first: verifies graceful non-git fallback
     d = ed.extract_dossier(repo, overlay_path=None, include_github=False)
-    assert d["schema"] == "vizz.dossier/1"
+    assert d["schema"] == "vizz.dossier/2"
     assert d["overlay"] is None
     assert d["repo"]["license"] == "MIT"
     assert d["kpis"]["ciJobs"] == 2
@@ -412,7 +423,7 @@ def test_synthetic_mini_repo_all_detectors(tmp_path: Path) -> None:
     out_json = tmp_path / "out" / "mini.dossier.json"
     rc = ed.main([str(repo), "--out", str(out_json), "--no-github"])
     assert rc == 0
-    assert json.loads(out_json.read_text(encoding="utf-8"))["schema"] == "vizz.dossier/1"
+    assert json.loads(out_json.read_text(encoding="utf-8"))["schema"] == "vizz.dossier/2"
 
     # Quick real git commit test on the synthetic repo
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
@@ -631,7 +642,7 @@ def test_rust_mod_no_synthetic_cycles_and_heuristic_ids(tmp_path: Path) -> None:
 def test_fdu_repo_agnostic_portability_smoke() -> None:
     d = ed.extract_dossier(FDU_ROOT, overlay_path=None, include_github=False)
     assert REQUIRED_TOP_KEYS.issubset(d.keys())
-    assert d["schema"] == "vizz.dossier/1"
+    assert d["schema"] == "vizz.dossier/2"
     assert d["overlay"] is None
     assert d["repo"]["name"] == "fdu"
     assert d["repo"]["license"] == "MIT"
@@ -803,3 +814,685 @@ def test_docs_hygiene_chunk_classification_and_embed_priority(
     # Budget is tight enough that not all bulky code modules fit, proving doc priority won
     embedded_mods = [p for p in embedded if p.startswith("src/module_")]
     assert len(embedded_mods) < 6
+
+
+def _count_dir_tree_nodes(node: dict[str, Any]) -> int:
+    return 1 + len(node["topFiles"]) + sum(_count_dir_tree_nodes(c) for c in node["children"])
+
+
+def _assert_dir_tree_conserved(node: dict[str, Any]) -> None:
+    rest = node["rest"]
+    rf = rest["files"] if rest else 0
+    rb = rest["bytes"] if rest else 0
+    rl = rest["loc"] if rest else 0
+    rtf = rest["trackedFiles"] if rest else 0
+    rtb = rest["trackedBytes"] if rest else 0
+    rtl = rest["trackedLoc"] if rest else 0
+    assert sum(c["files"] for c in node["children"]) + len(node["topFiles"]) + rf == node["files"]
+    assert (
+        sum(c["bytes"] for c in node["children"]) + sum(f["bytes"] for f in node["topFiles"]) + rb
+        == node["bytes"]
+    )
+    assert (
+        sum(c["loc"] for c in node["children"]) + sum(f["loc"] for f in node["topFiles"]) + rl
+        == node["loc"]
+    )
+    assert (
+        sum(c["trackedFiles"] for c in node["children"])
+        + sum(1 for f in node["topFiles"] if not f["gitignored"])
+        + rtf
+        == node["trackedFiles"]
+    )
+    assert (
+        sum(c["trackedBytes"] for c in node["children"])
+        + sum(f["bytes"] for f in node["topFiles"] if not f["gitignored"])
+        + rtb
+        == node["trackedBytes"]
+    )
+    assert (
+        sum(c["trackedLoc"] for c in node["children"])
+        + sum(f["loc"] for f in node["topFiles"] if not f["gitignored"])
+        + rtl
+        == node["trackedLoc"]
+    )
+    for child in node["children"]:
+        _assert_dir_tree_conserved(child)
+
+
+def _assert_population_conserved(pop: dict[str, Any]) -> None:
+    pm = pop["metrics"]
+    bd = pop["breakdown"]
+    for scope in ("tracked", "ignored", "total"):
+        for measure in ("files", "bytes", "loc"):
+            assert pm["tracked"][measure] + pm["ignored"][measure] == pm["total"][measure]
+            grp_sum = sum(g["metrics"][scope][measure] for g in bd["groups"])
+            no_ext = bd["noExtension"]["metrics"][scope][measure]
+            rem = bd["remainingTypes"]["metrics"][scope][measure]
+            assert grp_sum + no_ext + rem == pm[scope][measure], f"mismatch on {scope}.{measure}"
+
+    # Verify group -> family -> extension conservation
+    for g in bd["groups"]:
+        for scope in ("tracked", "ignored", "total"):
+            for measure in ("files", "bytes", "loc"):
+                assert (
+                    sum(fam["metrics"][scope][measure] for fam in g["families"])
+                    == g["metrics"][scope][measure]
+                )
+        for fam in g["families"]:
+            for scope in ("tracked", "ignored", "total"):
+                for measure in ("files", "bytes", "loc"):
+                    assert (
+                        sum(ext["metrics"][scope][measure] for ext in fam["extensions"])
+                        == fam["metrics"][scope][measure]
+                    )
+
+    # Verify noExtension and remainingTypes head + others conservation
+    for bucket_key, items_key in (("noExtension", "filenames"), ("remainingTypes", "extensions")):
+        bucket = bd[bucket_key]
+        others = bucket["others"]
+        for scope in ("tracked", "ignored", "total"):
+            for measure in ("files", "bytes", "loc"):
+                head_sum = sum(item["metrics"][scope][measure] for item in bucket[items_key])
+                tail_val = others["metrics"][scope][measure] if others else 0
+                assert head_sum + tail_val == bucket["metrics"][scope][measure]
+
+
+def test_v2_population_conservation_all_groups_and_legend(tmp_path: Path) -> None:
+    repo = tmp_path / "pop_repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "docs").mkdir()
+    (repo / "data").mkdir()
+    (repo / "media").mkdir()
+    (repo / "archives").mkdir()
+    (repo / "logs").mkdir()
+    (repo / "build").mkdir()
+    (repo / "tail_noext").mkdir()
+    (repo / "tail_ext").mkdir()
+
+    (repo / ".gitignore").write_text("build/\n*.log\n*.tar.gz\n", encoding="utf-8")
+    (repo / "README.md").write_text("# Population Repo\n\nOverview.\n", encoding="utf-8")
+    (repo / "docs" / "notes.md").write_text("# Notes\n\nMore prose.\n", encoding="utf-8")
+    (repo / "src" / "main.py").write_text("def run():\n    return 42\n", encoding="utf-8")
+    (repo / "data" / "config.json").write_text('{"a": 1, "b": 2}\n', encoding="utf-8")
+    (repo / "media" / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
+    (repo / "archives" / "pkg.zip").write_bytes(b"PK\x03\x04" + b"\x00" * 48)
+    (repo / "Makefile").write_text("all:\n\techo hi\n", encoding="utf-8")
+
+    # Ignored files across groups (including archives & log-files under "other" group)
+    (repo / "logs" / "app.log").write_text("INFO started\n" * 20, encoding="utf-8")
+    (repo / "build" / "bundle.tar.gz").write_bytes(b"\x1f\x8b" + b"\x00" * 120)
+    (repo / "build" / "out.bin").write_bytes(b"\x01\x02" * 80)
+
+    # Create >20 distinct no-extension filenames and >20 unfamilied extensions to test `others` folding
+    for idx in range(23):
+        (repo / "tail_noext" / f"NOEXT_{idx:02d}").write_text(f"v={idx}\n", encoding="utf-8")
+        (repo / "tail_ext" / f"item_{idx:02d}.x{idx:02d}").write_text(
+            f"d={idx}\n", encoding="utf-8"
+        )
+
+    # Symlink must be safely skipped by secondary inventory walk
+    (repo / "link_outside").symlink_to(tmp_path)
+
+    d = ed.extract_dossier(repo, include_github=False)
+    pop = d["population"]
+    _assert_population_conserved(pop)
+
+    pm = pop["metrics"]
+    assert pm["tracked"]["files"] == d["kpis"]["totalFiles"]
+    assert pm["tracked"]["loc"] == d["kpis"]["totalLoc"]
+    assert pm["ignored"]["files"] == 3
+    assert pm["ignored"]["loc"] == 0
+    assert pm["truncated"] is False
+    assert pm["scannedEntries"] >= pm["total"]["files"]
+
+    # Exact 6 display groups in MetaBrowser order
+    group_ids = [g["id"] for g in pop["breakdown"]["groups"]]
+    assert group_ids == ["docs", "code", "data", "archives", "media", "other"]
+
+    # Tail folding for noExtension & remainingTypes
+    assert len(pop["breakdown"]["noExtension"]["filenames"]) == 20
+    assert pop["breakdown"]["noExtension"]["others"] is not None
+    assert pop["breakdown"]["noExtension"]["others"]["omittedCount"] >= 3
+    assert len(pop["breakdown"]["remainingTypes"]["extensions"]) == 20
+    assert pop["breakdown"]["remainingTypes"]["others"] is not None
+    assert pop["breakdown"]["remainingTypes"]["others"]["omittedCount"] >= 3
+
+    # Legend conservation and constraints across all 6 precomputed views
+    leg = pop["legend"]
+    assert leg["limit"] == 9
+    assert leg["minSharePct"] == 1.0
+    for measure in ("files", "bytes", "loc"):
+        for scope in ("total", "tracked"):
+            view = leg[measure][scope]
+            assert view["total"] == pm[scope][measure]
+            assert len(view["named"]) <= 9
+            assert (
+                sum(item["value"] for item in view["named"]) + view["other"]["value"]
+                == view["total"]
+            )
+            for item in view["named"]:
+                assert item["value"] * 100 >= view["total"]
+                assert item["colorLight"].startswith("#")
+                assert item["colorDark"].startswith("#")
+
+    # Bounded entry cap triggers `truncated=True` deterministically
+    _, trunc, scanned = ed._scan_ignored_files(repo, frozenset(), max_entries=10, budget_sec=5.0)
+    assert trunc is True
+    assert scanned == 10
+
+
+def test_v2_dir_tree_conservation_and_node_cap(vizz_dossier: dict[str, Any]) -> None:
+    tree = vizz_dossier["dirTree"]
+    assert tree["path"] == ""
+    assert tree["name"] == "vizz"
+    assert tree["files"] == vizz_dossier["population"]["metrics"]["total"]["files"]
+    assert tree["bytes"] == vizz_dossier["population"]["metrics"]["total"]["bytes"]
+    assert tree["trackedFiles"] == vizz_dossier["population"]["metrics"]["tracked"]["files"]
+    assert tree["ignoredFiles"] == vizz_dossier["population"]["metrics"]["ignored"]["files"]
+    assert _count_dir_tree_nodes(tree) <= 3_000
+    assert len(json.dumps(tree, separators=(",", ":")).encode("utf-8")) < 350 * 1024
+    _assert_dir_tree_conserved(tree)
+
+    # Stress test hard node cap + `rest` conservation on a large synthetic tree (4,000 tracked + 2,000 ignored)
+    synth_files = [
+        {
+            "i": idx,
+            "path": f"pkg_{idx // 10:03d}/mod_{idx % 10}.py",
+            "name": f"mod_{idx % 10}.py",
+            "dir": f"pkg_{idx // 10:03d}",
+            "bytes": 100 + idx,
+            "loc": 10 + (idx % 20),
+            "family": "python",
+            "colorLight": "#0285d5",
+            "colorDark": "#5caef3",
+        }
+        for idx in range(4000)
+    ]
+    synth_mtimes = {str(f["path"]): 1_700_000_000 + int(f["i"]) for f in synth_files}
+    synth_ignored = [
+        (f"node_modules/dep_{idx // 10:03d}/file_{idx % 10}.js", 500 + idx, 1_700_000_000)
+        for idx in range(2000)
+    ]
+    capped = ed._build_dir_tree("bigrepo", synth_files, synth_mtimes, synth_ignored, max_nodes=400)
+    assert _count_dir_tree_nodes(capped) <= 400
+    assert capped["files"] == 6000
+    assert capped["trackedFiles"] == 4000
+    assert capped["ignoredFiles"] == 2000
+    assert capped["rest"] is not None
+    assert capped["rest"]["dirs"] > 0
+    _assert_dir_tree_conserved(capped)
+
+
+def test_v2_recency_six_tiers_and_recent_files(tmp_path: Path) -> None:
+    repo = tmp_path / "recency_repo"
+    repo.mkdir()
+    (repo / ".gitignore").write_text("ignored.tmp\n", encoding="utf-8")
+
+    now = int(time.time())
+    spec = [
+        ("live.py", now - 20, "live"),
+        ("hour.py", now - 1200, "hour"),
+        ("day.py", now - 7200, "day"),
+        ("week.py", now - 200_000, "week"),
+        ("month.py", now - 1_500_000, "month"),
+        ("older.py", now - 5_000_000, "older"),
+    ]
+    for fname, mtime, _tier in spec:
+        p = repo / fname
+        p.write_text(f"X = {mtime}\n", encoding="utf-8")
+        os.utime(p, (mtime, mtime))
+
+    ign = repo / "ignored.tmp"
+    ign.write_text("ignored\n", encoding="utf-8")
+    os.utime(ign, (now - 5_000_000, now - 5_000_000))
+    os.utime(repo / ".gitignore", (now - 5_000_000, now - 5_000_000))
+
+    d = ed.extract_dossier(repo, include_github=False)
+    rec = d["recency"]
+    assert rec["nowTs"] >= now
+    tiers = rec["tiers"]
+    assert [t["id"] for t in tiers] == ["live", "hour", "day", "week", "month", "older", "undated"]
+    by_id = {t["id"]: t for t in tiers}
+    assert by_id["live"]["trackedFiles"] == 1
+    assert by_id["hour"]["trackedFiles"] == 1
+    assert by_id["day"]["trackedFiles"] == 1
+    assert by_id["week"]["trackedFiles"] == 1
+    assert by_id["month"]["trackedFiles"] == 1
+    assert by_id["older"]["trackedFiles"] == 2  # older.py + .gitignore
+    assert by_id["older"]["totalFiles"] == 3  # + ignored.tmp
+
+    pm = d["population"]["metrics"]
+    assert sum(t["trackedFiles"] for t in tiers) == pm["tracked"]["files"]
+    assert sum(t["totalFiles"] for t in tiers) == pm["total"]["files"]
+    assert sum(t["trackedBytes"] for t in tiers) == pm["tracked"]["bytes"]
+    assert sum(t["totalBytes"] for t in tiers) == pm["total"]["bytes"]
+
+    recent = rec["recentFiles"]
+    assert len(recent) <= 30
+    assert recent[0]["path"] == "live.py"
+    assert recent[0]["tier"] == "live"
+    assert recent[1]["path"] == "hour.py"
+    assert [r["mtime"] for r in recent] == sorted((r["mtime"] for r in recent), reverse=True)
+
+
+def test_v2_git_telemetry_commits_shockwaves_pr_kinds_and_depth_profile(tmp_path: Path) -> None:
+    repo = tmp_path / "git_v2"
+    (repo / "src").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "dev@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Dev User"], cwd=repo, check=True)
+
+    # Commit 1: 28 files -> shockwave (>= 25 files), feat kind, plus 3-layer import chain
+    (repo / "src" / "leaf.py").write_text("VAL = 1\n", encoding="utf-8")
+    (repo / "src" / "mid.py").write_text(
+        "from src import leaf\nY = leaf.VAL + 1\n", encoding="utf-8"
+    )
+    (repo / "src" / "top.py").write_text("from src import mid\nZ = mid.Y + 1\n", encoding="utf-8")
+    for idx in range(25):
+        (repo / "src" / f"extra_{idx:02d}.py").write_text(f"N = {idx}\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "commit", "-q", "-m", "feat(core): initial 28-file scaffold"], cwd=repo, check=True
+    )
+
+    # Commit 2: fix kind with add, modify, and delete
+    (repo / "src" / "leaf.py").write_text("VAL = 2\n", encoding="utf-8")
+    (repo / "src" / "extra_00.py").unlink()
+    (repo / "src" / "added.py").write_text("A = 9\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "commit", "-q", "-m", "fix: adjust leaf and rotate file"], cwd=repo, check=True
+    )
+
+    # Commit 3: docs kind + tag
+    (repo / "README.md").write_text("# Git V2\n\nDocs.\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "docs: add readme"], cwd=repo, check=True)
+    subprocess.run(["git", "tag", "v0.1.0"], cwd=repo, check=True)
+    subprocess.run(["git", "branch", "side-branch"], cwd=repo, check=True)
+
+    d = ed.extract_dossier(repo, include_github=False)
+
+    # recentCommits
+    rc = d["recentCommits"]
+    assert len(rc) == 3
+    assert [c["kind"] for c in rc] == ["docs", "fix", "feat"]
+    assert [c["prefix"] for c in rc] == ["docs", "fix", "feat"]
+    head_refs = {(r["name"], r["kind"]) for r in rc[0]["refs"]}
+    assert ("main", "head") in head_refs
+    assert ("v0.1.0", "tag") in head_refs
+    assert ("side-branch", "branch") in head_refs
+
+    fix_commit = rc[1]
+    assert fix_commit["filesChanged"] == 3
+    assert fix_commit["added"] == 1
+    assert fix_commit["modified"] == 1
+    assert fix_commit["deleted"] == 1
+    status_by_path = {f["path"]: f["status"] for f in fix_commit["topFiles"]}
+    assert status_by_path["src/added.py"] == "A"
+    assert status_by_path["src/leaf.py"] == "M"
+    assert status_by_path["src/extra_00.py"] == "D"
+    assert len(rc[2]["topFiles"]) == 25  # capped at 25 topFiles even when 28 files changed
+
+    # shockwaves
+    sw = d["shockwaves"]
+    assert len(sw) == 1
+    assert sw[0]["files"] == 28
+    assert 0 <= sw[0]["idx"] < len(d["gitHistory"]["river"]["labels"])
+    assert "initial 28-file scaffold" in sw[0]["subject"]
+
+    # prKindSeries aligned 1-to-1 with river.labels and conserved against bucketCommits
+    river = d["gitHistory"]["river"]
+    pr_kinds = river["prKindSeries"]
+    assert {s["id"] for s in pr_kinds} == {"feat", "fix", "docs"}
+    for bi, b_commits in enumerate(river["bucketCommits"]):
+        assert sum(s["values"][bi] for s in pr_kinds) == b_commits
+
+    # depthProfile
+    dp = d["depthProfile"]
+    assert dp["labels"][0] == "L0"
+    assert len(dp["labels"]) >= 3
+    assert len(dp["labels"]) <= 24
+    assert sum(dp["totalFiles"]) == d["kpis"]["totalFiles"]
+    assert sum(dp["totalLoc"]) == d["kpis"]["totalLoc"]
+    for bi, bin_loc in enumerate(dp["totalLoc"]):
+        assert sum(s["values"][bi] for s in dp["series"]) == bin_loc
+
+
+def test_v2_readme_precedence_and_tier0_archive_guarantee(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Verify deterministic precedence: README.md > readme.md > Readme.md > lexicographic fallback
+    def _fake_rec(rel: str) -> ed.fdu_graph.NativeFileRecord:
+        return ed.fdu_graph.NativeFileRecord(rel_path=rel, path=tmp_path / rel, bytes=10)
+
+    def _fake_met() -> ed.fdu_graph.NativeFileMetrics:
+        return ed.fdu_graph.NativeFileMetrics(
+            bytes=10, physical_lines=2, blank_lines=0, nonblank_lines=2
+        )
+
+    for cands, expected in (
+        (["Readme.md", "readme.md", "README.md"], "README.md"),
+        (["Readme.md", "readme.md", "rEaDmE.md"], "readme.md"),
+        (["rEaDmE.md", "Readme.md"], "Readme.md"),
+        (["rEaDmE.md", "ReAdMe.md"], "ReAdMe.md"),
+    ):
+        recs = [_fake_rec(c) for c in cands]
+        res = ed._resolve_readme(
+            recs,
+            dict.fromkeys(cands, "# Hi\n"),
+            {c: _fake_met() for c in cands},
+            {c: i for i, c in enumerate(cands)},
+        )
+        assert res is not None and res["path"] == expected
+
+    # Real repo with lowercase readme.md larger than MAX_EMBED_BYTES stays Tier-0 #1 & untruncated
+    repo = tmp_path / "readme_prio"
+    (repo / "src").mkdir(parents=True)
+    readme_body = "# Priority Readme\n\n## Section One\n\n" + (
+        "Important overview sentence.\n" * 80
+    )
+    (repo / "readme.md").write_text(readme_body, encoding="utf-8")
+    for idx in range(5):
+        (repo / "src" / f"big_{idx}.py").write_text(f"S = {'x' * 50!r}\n" * 40, encoding="utf-8")
+
+    monkeypatch.setattr(ed, "MAX_EMBED_BYTES", 800)
+    monkeypatch.setattr(ed, "MAX_EMBED_TOTAL_BYTES", 6000)
+    d = ed.extract_dossier(repo, include_github=False)
+
+    assert d["readme"] is not None
+    assert d["readme"]["path"] == "readme.md"
+    assert d["readme"]["name"] == "readme.md"
+    assert d["readme"]["wordCount"] > 100
+    assert d["readme"]["physicalLoc"] > 80
+    assert [h["text"] for h in d["readme"]["headings"]] == ["Priority Readme", "Section One"]
+    assert d["files"][d["readme"]["fileIndex"]]["path"] == "readme.md"
+
+    embedded = _decode_embedded(d["fileContentsGzB64"])
+    assert "readme.md" in embedded
+    assert embedded["readme.md"] == readme_body
+    assert "Truncated for offline dossier archive" not in embedded["readme.md"]
+
+
+def test_v2_collections_softschema_lean_and_agents(tmp_path: Path) -> None:
+    # 1. Plain minimal repo has empty collections
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "app.py").write_text("X = 1\n", encoding="utf-8")
+    d_plain = ed.extract_dossier(plain, include_github=False)
+    assert d_plain["collections"] == {}
+    assert d_plain["readme"] is None
+
+    # 2. Repo with softschema frontmatter, Lean 4 proofs, and agent/tooling dirs
+    rich = tmp_path / "rich"
+    (rich / "docs").mkdir(parents=True)
+    (rich / "proofs").mkdir()
+    (rich / ".agents" / "skills").mkdir(parents=True)
+    (rich / ".claude").mkdir()
+    (rich / ".tbd").mkdir()
+    (rich / "skills").mkdir()
+
+    (rich / "docs" / "spec_a.md").write_text(
+        "---\nschema: softschema.spec/1\ntitle: Spec A\n---\n# Spec A\n", encoding="utf-8"
+    )
+    (rich / "docs" / "spec_b.md").write_text(
+        "---\n$schema: softschema.spec/1\ntitle: Spec B\n---\n# Spec B\n", encoding="utf-8"
+    )
+    (rich / "docs" / "adr.md").write_text(
+        "---\ntype: architecture-decision\n---\n# ADR 1\n", encoding="utf-8"
+    )
+    (rich / "proofs" / "Basic.lean").write_text(
+        "axiom base_ax : True\n"
+        "-- sorry in a line comment must not count\n"
+        "/- sorry in a block comment must not count -/\n"
+        "theorem t1 : True := by\n"
+        "  sorry\n",
+        encoding="utf-8",
+    )
+    (rich / "proofs" / "Helper.lean").write_text(
+        "def helper (n : Nat) : Nat := n + 1\n", encoding="utf-8"
+    )
+    (rich / ".agents" / "skills" / "demo.md").write_text("# Skill\n", encoding="utf-8")
+    (rich / ".claude" / "settings.json").write_text("{}\n", encoding="utf-8")
+    (rich / ".tbd" / "config.yml").write_text("version: 1\n", encoding="utf-8")
+    (rich / "skills" / "guide.md").write_text("# Guide\n", encoding="utf-8")
+
+    d = ed.extract_dossier(rich, include_github=False)
+    col = d["collections"]
+
+    assert "softschema" in col
+    assert col["softschema"]["count"] == 3
+    contracts_by_id = {c["id"]: c for c in col["softschema"]["contracts"]}
+    assert contracts_by_id["softschema.spec/1"]["count"] == 2
+    assert contracts_by_id["architecture-decision"]["count"] == 1
+
+    assert "lean" in col
+    assert col["lean"]["files"] == 2
+    assert col["lean"]["loc"] > 0
+    assert col["lean"]["declarations"] >= 3
+    assert col["lean"]["sorries"] == 1
+    assert col["lean"]["axioms"] >= 1
+
+    assert "agents" in col
+    assert col["agents"]["files"] >= 4
+    agent_dir_names = {entry["name"] for entry in col["agents"]["dirs"]}
+    assert {".agents", ".claude", ".tbd", "skills"}.issubset(agent_dir_names)
+
+
+def test_v2_symbol_dna_barcode(tmp_path: Path) -> None:
+    repo = tmp_path / "dna"
+    (repo / "src").mkdir(parents=True)
+    (repo / "tests").mkdir()
+    (repo / "README.md").write_text("# DNA\n\nNo code symbols.\n", encoding="utf-8")
+    (repo / "src" / "model.py").write_text(
+        "class Widget:\n"
+        "    x: int = 1\n" + ("\n" * 18) + "def build_widget() -> Widget:\n"
+        "    return Widget()\n" + ("\n" * 18) + "def render_widget(w: Widget) -> str:\n"
+        "    return str(w)\n",
+        encoding="utf-8",
+    )
+    (repo / "tests" / "test_model.py").write_text(
+        "def test_build():\n    assert True\n\ndef test_render():\n    assert True\n",
+        encoding="utf-8",
+    )
+
+    d = ed.extract_dossier(repo, include_github=False)
+    by_path = {f["path"]: f for f in d["files"]}
+    for f in d["files"]:
+        assert isinstance(f["bar"], list)
+        assert len(f["bar"]) == 20
+        assert all(isinstance(v, int) and 0 <= v <= 5 for v in f["bar"])
+
+    assert by_path["README.md"]["bar"] == [0] * 20
+    model_bar = by_path["src/model.py"]["bar"]
+    assert 1 in model_bar  # class Widget
+    assert 2 in model_bar  # build_widget / render_widget
+    assert 5 in by_path["tests/test_model.py"]["bar"]  # test_* functions
+
+
+def test_v2_github_pulls_readiness_and_native_stacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "gh_repo"
+    repo.mkdir()
+    (repo / "README.md").write_text("# GH Test\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "dev@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Dev"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "remote", "add", "origin", "https://github.com/org/demo.git"], cwd=repo, check=True
+    )
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "feat: init"], cwd=repo, check=True)
+
+    # Offline mode emits unavailable githubPulls cleanly
+    d_off = ed.extract_dossier(repo, include_github=False)
+    assert d_off["githubPulls"] == {"available": False, "pulls": [], "stacks": []}
+
+    mock_prs = [
+        {
+            "number": 10,
+            "title": "feat: layer 1",
+            "author": {"login": "alice"},
+            "state": "OPEN",
+            "isDraft": False,
+            "createdAt": "2026-12-20T00:00:00Z",
+            "updatedAt": "2026-12-25T00:00:00Z",
+            "additions": 100,
+            "deletions": 10,
+            "changedFiles": 3,
+            "headRefName": "feat/l1",
+            "baseRefName": "main",
+            "labels": [{"name": "stack"}],
+            "reviewDecision": "APPROVED",
+            "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}],
+            "url": "https://github.com/org/demo/pull/10",
+        },
+        {
+            "number": 11,
+            "title": "feat: layer 2",
+            "author": {"login": "alice"},
+            "state": "OPEN",
+            "isDraft": False,
+            "createdAt": "2026-12-21T00:00:00Z",
+            "updatedAt": "2026-12-25T01:00:00Z",
+            "additions": 80,
+            "deletions": 5,
+            "changedFiles": 2,
+            "headRefName": "feat/l2",
+            "baseRefName": "feat/l1",
+            "labels": [],
+            "reviewDecision": "REVIEW_REQUIRED",
+            "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}],
+            "url": "https://github.com/org/demo/pull/11",
+        },
+        {
+            "number": 12,
+            "title": "feat: layer 3",
+            "author": {"login": "alice"},
+            "state": "OPEN",
+            "isDraft": True,
+            "createdAt": "2026-12-22T00:00:00Z",
+            "updatedAt": "2026-12-25T02:00:00Z",
+            "additions": 40,
+            "deletions": 2,
+            "changedFiles": 1,
+            "headRefName": "feat/l3",
+            "baseRefName": "feat/l2",
+            "labels": [],
+            "reviewDecision": "",
+            "statusCheckRollup": [],
+            "url": "https://github.com/org/demo/pull/12",
+        },
+        {
+            "number": 13,
+            "title": "fix: failing ci",
+            "author": {"login": "bob"},
+            "state": "OPEN",
+            "isDraft": False,
+            "createdAt": "2026-12-23T00:00:00Z",
+            "updatedAt": "2026-12-25T03:00:00Z",
+            "additions": 12,
+            "deletions": 4,
+            "changedFiles": 1,
+            "headRefName": "fix/ci",
+            "baseRefName": "main",
+            "labels": [],
+            "reviewDecision": "APPROVED",
+            "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "FAILURE"}],
+            "url": "https://github.com/org/demo/pull/13",
+        },
+        {
+            "number": 14,
+            "title": "fix: pending checks",
+            "author": {"login": "bob"},
+            "state": "OPEN",
+            "isDraft": False,
+            "createdAt": "2026-12-23T00:00:00Z",
+            "updatedAt": "2026-12-25T04:00:00Z",
+            "additions": 8,
+            "deletions": 1,
+            "changedFiles": 1,
+            "headRefName": "fix/pending",
+            "baseRefName": "main",
+            "labels": [],
+            "reviewDecision": "",
+            "statusCheckRollup": [{"status": "IN_PROGRESS", "conclusion": ""}],
+            "url": "https://github.com/org/demo/pull/14",
+        },
+        {
+            "number": 15,
+            "title": "refactor: changes requested",
+            "author": {"login": "carol"},
+            "state": "OPEN",
+            "isDraft": False,
+            "createdAt": "2026-12-23T00:00:00Z",
+            "updatedAt": "2026-12-25T05:00:00Z",
+            "additions": 30,
+            "deletions": 20,
+            "changedFiles": 2,
+            "headRefName": "refactor/x",
+            "baseRefName": "main",
+            "labels": [],
+            "reviewDecision": "CHANGES_REQUESTED",
+            "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}],
+            "url": "https://github.com/org/demo/pull/15",
+        },
+        {
+            "number": 16,
+            "title": "chore: fresh pr checking",
+            "author": {"login": "carol"},
+            "state": "OPEN",
+            "isDraft": False,
+            "createdAt": "2026-12-23T00:00:00Z",
+            "updatedAt": "2026-12-25T06:00:00Z",
+            "additions": 4,
+            "deletions": 0,
+            "changedFiles": 1,
+            "headRefName": "chore/fresh",
+            "baseRefName": "main",
+            "labels": [],
+            "reviewDecision": "",
+            "statusCheckRollup": [],
+            "url": "https://github.com/org/demo/pull/16",
+        },
+    ]
+
+    real_run = subprocess.run
+
+    def _fake_run(cmd: Any, *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if isinstance(cmd, list) and cmd and cmd[0] == "gh":
+            if len(cmd) >= 2 and cmd[1] == "pr":
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(mock_prs), stderr="")
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="skip repo view")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(ed.shutil, "which", lambda name: "/usr/bin/gh" if name == "gh" else None)
+    monkeypatch.setattr(ed.subprocess, "run", _fake_run)
+
+    d_on = ed.extract_dossier(repo, include_github=True)
+    gp = d_on["githubPulls"]
+    assert gp["available"] is True
+    by_num = {p["number"]: p for p in gp["pulls"]}
+
+    assert (by_num[10]["verdict"], by_num[10]["tone"]) == ("ready", "success")
+    assert (by_num[11]["verdict"], by_num[11]["tone"]) == ("review_required", "attention")
+    assert (by_num[12]["verdict"], by_num[12]["tone"]) == ("draft", "muted")
+    assert (by_num[13]["verdict"], by_num[13]["tone"]) == ("checks_failing", "danger")
+    assert (by_num[14]["verdict"], by_num[14]["tone"]) == ("checks_pending", "attention")
+    assert (by_num[15]["verdict"], by_num[15]["tone"]) == ("changes_requested", "danger")
+    assert (by_num[16]["verdict"], by_num[16]["tone"]) == ("checking", "attention")
+
+    # 3-PR chained stack detected cleanly
+    assert len(gp["stacks"]) == 1
+    assert gp["stacks"][0] == {
+        "id": "stack-10",
+        "baseRef": "main",
+        "pulls": [10, 11, 12],
+        "count": 3,
+    }
+    assert (by_num[10]["stackGroup"], by_num[10]["stackIndex"]) == ("stack-10", 1)
+    assert (by_num[11]["stackGroup"], by_num[11]["stackIndex"]) == ("stack-10", 2)
+    assert (by_num[12]["stackGroup"], by_num[12]["stackIndex"]) == ("stack-10", 3)
+    assert by_num[13]["stackGroup"] is None
+    assert by_num[13]["stackIndex"] is None
