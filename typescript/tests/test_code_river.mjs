@@ -332,8 +332,33 @@ test("CodeRiver tooltip HTML escapes hostile labels, blocks CSS color injection,
   }
   assert.ok(swHit && swHit.tip, "expected shockwave hit in XSS test");
   assert.ok(!String(swHit.tip.html || "").includes("<img src=y"), `unescaped shockwave title: ${swHit.tip.html}`);
+  assert.ok(!String(swHit.tip.path || "").includes(".lean"), `generic shockwave tooltip must not hardcode .lean: ${swHit.tip.path}`);
+  assert.equal(swHit.tip.path, "99 files touched in a single commit");
   assert.ok(swHit.structuredTip && swHit.structuredTip.shockwave);
   assert.equal(swHit.structuredTip.shockwave.files, 99);
+
+  // Verify explicit unit/event override (e.g. Mathlib4 .lean files / PR)
+  const leanCtx = createMockCtx();
+  const leanApi = CodeRiver.renderRiver(
+    leanCtx,
+    { x: 10, y: 10, w: 600, h: 280 },
+    {
+      series: [{ id: "s0", label: "Theorems", color: "#2563eb", values: [100, 200, 300] }],
+      labels: ["2024", "2025", "2026"],
+      mode: "stacked",
+      pal,
+      overlays: {
+        shockwaves: [{ idx: 1, month: "2025", files: 420, title: "Module migration", unit: ".lean files", event: "PR" }],
+      },
+    }
+  );
+  let leanSwHit = null;
+  for (let gy = leanApi.plotRect.y + 120; gy <= leanApi.plotRect.y + leanApi.plotRect.h && !leanSwHit; gy += 3) {
+    const probe = leanApi.hitTest(leanApi.plotRect.x + leanApi.plotRect.w * 0.5, gy);
+    if (probe && String(probe.id || "").includes(":sw:")) leanSwHit = probe;
+  }
+  assert.ok(leanSwHit && leanSwHit.tip);
+  assert.equal(leanSwHit.tip.path, "420 .lean files touched in a single PR");
 });
 
 test("CodeRiver handles ragged series, null entries, NaN/Infinity values, unknown mode, and tiny rects safely", () => {

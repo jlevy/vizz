@@ -275,7 +275,10 @@
       overlays: {
         prBars: showPrBars ? { values: tl.monthlyPrs, label: "Merged PRs / Month", color: pal.accent } : null,
         milestones: showMilestones ? tl.milestones : null,
-        shockwaves: showShockwaves ? tl.shockwaves : null,
+        shockwaves:
+          showShockwaves && Array.isArray(tl.shockwaves)
+            ? tl.shockwaves.map((sw) => ({ ...sw, unit: ".lean files", event: "PR" }))
+            : null,
         currents: showCurrents ? currents : null,
       },
     });

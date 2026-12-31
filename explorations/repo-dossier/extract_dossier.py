@@ -1031,20 +1031,38 @@ def _collect_git_data(
         [t for t in (_run_git(repo_root, ["tag", "--list"]) or "").splitlines() if t.strip()]
     )
 
-    log_args = [
-        "log",
-        "--reverse",
-        "-z",
-        "--no-renames",
-        "--no-show-signature",
-        "--no-textconv",
-        "--no-ext-diff",
-        "--format=%x00COMMIT%x1f%h%x1f%ct%x1f%aN%x1f%P%x1f%s",
-        "--numstat",
-    ]
-    if prefix:
-        log_args.extend(["--full-history", "--", "."])
-    log_out = _run_git(repo_root, log_args, timeout=25.0)
+    commit_count_str = (_run_git(repo_root, ["rev-list", "--count", "HEAD"], timeout=5.0) or "").strip()
+    total_head_commits = int(commit_count_str) if commit_count_str.isdigit() else 0
+
+    def _build_log_args(*, first_parent: bool) -> list[str]:
+        args = ["log"]
+        if first_parent:
+            args.append("--first-parent")
+        args.extend(
+            [
+                "--reverse",
+                "-z",
+                "--no-renames",
+                "--no-show-signature",
+                "--no-textconv",
+                "--no-ext-diff",
+                "--format=%x00COMMIT%x1f%h%x1f%ct%x1f%aN%x1f%P%x1f%s",
+                "--numstat",
+            ]
+        )
+        if prefix:
+            args.extend(["--full-history", "--", "."])
+        return args
+
+    # On large repos (>1,500 commits), walk mainline (--first-parent) directly to avoid
+    # blowing past the numstat timeout on intermediate branch diffs; otherwise try full
+    # history first and fall back to --first-parent if it times out.
+    if total_head_commits > 1500:
+        log_out = _run_git(repo_root, _build_log_args(first_parent=True), timeout=45.0)
+    else:
+        log_out = _run_git(repo_root, _build_log_args(first_parent=False), timeout=25.0)
+        if not log_out:
+            log_out = _run_git(repo_root, _build_log_args(first_parent=True), timeout=45.0)
     if not log_out:
         return (empty, {}, meta, [], [])
 
