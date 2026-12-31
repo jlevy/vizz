@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 from vizz.deps.cache import DepsCache
-from vizz.deps.http_pool import HttpResponse, RateLimitedHttpPool
+from vizz.deps.http_pool import HttpResponse, RateLimitedHttpPool, is_non_public_host
 from vizz.deps.models import DepNode, DepsGraph, DepsOptions
 from vizz.deps.parsers_python import _resolve_target_platform, _select_wheel
 
@@ -451,12 +451,33 @@ def _find_dist_info_metadata_in_cd(cd_bytes: bytes) -> tuple[int, int, int, int]
     return fallback_hit
 
 
+MAX_METADATA_BYTES = 4 * 1024 * 1024  # 4 MiB ceiling against crafted ZIP deflate bombs
+
+
+def _is_safe_wheel_url(url: str) -> bool:
+    """Require HTTPS and block loopback, localhost, link-local, or private IP targets."""
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() != "https":
+        return False
+    host = parsed.hostname or ""
+    return bool(host) and not is_non_public_host(host)
+
+
 def _decompress_zip_entry(raw_data: bytes, comp_method: int) -> str | None:
     if comp_method == 0:
+        if len(raw_data) > MAX_METADATA_BYTES:
+            return None
         uncompressed = raw_data
     elif comp_method == 8:
         try:
-            uncompressed = zlib.decompress(raw_data, -15)
+            decomp = zlib.decompressobj(-15)
+            uncompressed = decomp.decompress(raw_data, MAX_METADATA_BYTES + 1)
+            if len(uncompressed) > MAX_METADATA_BYTES or decomp.unconsumed_tail:
+                return None
+            tail = decomp.flush()
+            if len(uncompressed) + len(tail) > MAX_METADATA_BYTES:
+                return None
+            uncompressed += tail
         except zlib.error:
             return None
     else:
@@ -625,9 +646,16 @@ def fetch_wheel_metadata_via_range(
         except _NETWORK_ERRORS:
             return None, bytes_transferred
         _charge(cd_resp)
-        if cd_resp.status not in (200, 206) or len(cd_resp.body) < cd_size:
+        if cd_resp.status == 200:
+            if len(cd_resp.body) < cd_offset + cd_size:
+                return None, bytes_transferred
+            cd_bytes = cd_resp.body[cd_offset : cd_offset + cd_size]
+        elif cd_resp.status == 206:
+            if len(cd_resp.body) < cd_size:
+                return None, bytes_transferred
+            cd_bytes = cd_resp.body[:cd_size]
+        else:
             return None, bytes_transferred
-        cd_bytes = cd_resp.body[:cd_size]
 
     meta_entry = _find_dist_info_metadata_in_cd(cd_bytes)
     if meta_entry is None:
@@ -695,13 +723,11 @@ def fetch_wheel_metadata_via_range(
         except _NETWORK_ERRORS:
             return None, bytes_transferred
         _charge(resp3)
-        if resp3.status in (200, 206) and len(resp3.body) >= comp_size:
-            raw_payload = (
-                resp3.body[payload_start : payload_start + comp_size]
-                if resp3.status == 200
-                else resp3.body[:comp_size]
-            )
+        if resp3.status == 200 and len(resp3.body) >= payload_start + comp_size:
+            raw_payload = resp3.body[payload_start : payload_start + comp_size]
             return _decompress_zip_entry(raw_payload, comp_method), bytes_transferred
+        if resp3.status == 206 and len(resp3.body) >= comp_size:
+            return _decompress_zip_entry(resp3.body[:comp_size], comp_method), bytes_transferred
 
     return None, bytes_transferred
 
@@ -989,8 +1015,7 @@ def _enrich_cargo_tier2(
             if options.check_updates:
                 if latest_ver is not None:
                     node.latest_version = latest_ver
-                    if node.is_default is None:
-                        node.is_default = node.version == latest_ver
+                    node.is_default = node.version == latest_ver
                 stats.updates_checked += 1
 
             if options.check_yanked:
@@ -1213,6 +1238,13 @@ def _enrich_pypi_tier2(
             node: DepNode,
         ) -> tuple[DepNode, dict[str, Any] | None, bool, str | None]:
             assert node.wheel_url is not None
+            if not _is_safe_wheel_url(node.wheel_url):
+                return (
+                    node,
+                    None,
+                    False,
+                    f"Skipping unsafe wheel URL for {node.purl} (requires public HTTPS host)",
+                )
             meta_url = f"{node.wheel_url}.metadata"
             try:
                 resp = pool.request("GET", meta_url)
@@ -1537,8 +1569,7 @@ def _enrich_pypi_tier2(
         for node in pkg_nodes:
             if latest_ver is not None:
                 node.latest_version = latest_ver
-                if node.is_default is None:
-                    node.is_default = node.version == latest_ver
+                node.is_default = node.version == latest_ver
             stats.updates_checked += 1
 
 
@@ -1825,8 +1856,7 @@ def _enrich_npm_tier2(
             for node in pkg_nodes:
                 if latest_ver is not None:
                     node.latest_version = latest_ver
-                    if node.is_default is None:
-                        node.is_default = node.version == latest_ver
+                    node.is_default = node.version == latest_ver
                 stats.updates_checked += 1
 
 

@@ -778,6 +778,58 @@ def test_tier2_npm_immutable_sizes_install_script_platform_bytes_and_latest(
 # ── 5. Tier-2 Strict Offline Guarantee ────────────────────────────────────────
 
 
+def test_tier2_blocks_unsafe_wheel_url_and_zip_bomb(tmp_path: Path) -> None:
+    import zlib
+
+    from vizz.deps.tier2 import MAX_METADATA_BYTES, _decompress_zip_entry
+
+    # 1. Deflate bomb (> MAX_METADATA_BYTES) is rejected cleanly without full allocation
+    comp = zlib.compressobj(level=9, wbits=-15)
+    bomb = comp.compress(b"A" * (MAX_METADATA_BYTES + 8192)) + comp.flush()
+    assert _decompress_zip_entry(bomb, 8) is None
+
+    # 2. Untrusted wheel_url pointing at cloud metadata / HTTP / localhost triggers warning and 0 calls
+    calls: list[str] = []
+
+    class _NoCallTransport:
+        def request(
+            self,
+            method: str,
+            url: str,
+            *,
+            headers: Mapping[str, str],
+            body: bytes | None,
+            timeout: float,
+        ) -> HttpResponse:
+            del method, headers, body, timeout
+            calls.append(url)
+            return HttpResponse(status=200, headers={}, body=b"oops", wire_bytes=4)
+
+    purl = make_purl("pypi", "evilpkg", "1.0.0")
+    g = DepsGraph(
+        generated_at="2026-12-31T00:00:00Z",
+        nodes={
+            purl: DepNode(
+                purl=purl,
+                ecosystem="pypi",
+                name="evilpkg",
+                version="1.0.0",
+                wheel_url="http://169.254.169.254/latest/meta-data/evil.whl",
+            )
+        },
+    )
+    pool = RateLimitedHttpPool(transport=_NoCallTransport(), sleep_fn=lambda _s: None)
+    stats = enrich_graph_tier2(
+        g,
+        cache=DepsCache(tmp_path / "cache"),
+        pool=pool,
+        options=DepsOptions(enrich_sizes=True),
+    )
+    pool.close()
+    assert all("169.254.169.254" not in u for u in calls)
+    assert any("unsafe wheel URL" in w for w in stats.warnings)
+
+
 def test_tier2_offline_strict_zero_http_calls(tmp_path: Path) -> None:
     def fail_transport(_m: str, _u: str, _h: Mapping[str, str], _b: bytes | None) -> HttpResponse:
         raise AssertionError("Transport must NEVER be called when options.offline=True")

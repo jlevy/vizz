@@ -365,7 +365,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 font_cache=args.font_cache.resolve() if args.font_cache is not None else None,
                 fonts_dir=args.fonts_dir.resolve() if args.fonts_dir is not None else None,
             )
-        except (ValueError, FileNotFoundError, OSError) as exc:
+        except (ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
         size_kib = out_path.stat().st_size / 1024.0
@@ -404,7 +404,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 json.dumps(dossier, separators=(",", ":"), ensure_ascii=False) + "\n",
                 encoding="utf-8",
             )
-        except (ValueError, FileNotFoundError, OSError) as exc:
+        except (ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
         kpis_raw = dossier.get("kpis")
@@ -451,7 +451,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 fonts_dir=args.fonts_dir,
                 open_browser=bool(args.open),
             )
-        except (ValueError, FileNotFoundError, OSError) as exc:
+        except (ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
 
@@ -1061,7 +1061,7 @@ def _run_deps_command(args: argparse.Namespace) -> int:
                     f"{m.get('totalEdges', 0)} edges, "
                     f"{len(graph.lockfiles)} lockfile(s))"
                 )
-        except (ValueError, FileNotFoundError, OSError) as exc:
+        except (ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
         return 0
@@ -1084,7 +1084,7 @@ def _run_deps_command(args: argparse.Namespace) -> int:
                 font_cache=args.font_cache.resolve() if args.font_cache is not None else None,
                 fonts_dir=args.fonts_dir.resolve() if args.fonts_dir is not None else None,
             )
-        except (ValueError, FileNotFoundError, OSError) as exc:
+        except (ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
         size_kib = out_path.stat().st_size / 1024.0
@@ -1119,7 +1119,7 @@ def _run_deps_command(args: argparse.Namespace) -> int:
                 fonts_dir=args.fonts_dir.resolve() if args.fonts_dir is not None else None,
                 open_browser=bool(args.open),
             )
-        except (ValueError, FileNotFoundError, OSError) as exc:
+        except (ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
 
@@ -1133,7 +1133,7 @@ def _run_deps_command(args: argparse.Namespace) -> int:
                 fail_on_cool_off=bool(args.fail_on_cool_off),
                 allow_incomplete=bool(args.allow_incomplete),
             )
-        except (ValueError, FileNotFoundError, OSError) as exc:
+        except (ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
         for w in graph.warnings:
@@ -1197,6 +1197,18 @@ def _run_deps_command(args: argparse.Namespace) -> int:
                         json.dumps(payload_dict, separators=(",", ":"), ensure_ascii=False) + "\n",
                         encoding="utf-8",
                     )
+                    explore_spec = str(args.spec)
+                    explore_use_uv = not bool(args.no_uv)
+
+                    def _refresh_explore(
+                        _root: Path, refresh_opts: deps.DepsOptions
+                    ) -> deps.DepsGraph:
+                        return deps.resolve_remote_package(
+                            explore_spec,
+                            options=refresh_opts,
+                            use_uv_cli=explore_use_uv,
+                        )
+
                     return serve.serve_repository(
                         repo_root=Path(tmp_dir),
                         host=args.host,
@@ -1204,6 +1216,7 @@ def _run_deps_command(args: argparse.Namespace) -> int:
                         mode="deps",
                         deps_options=opts,
                         deps_json=tmp_json,
+                        deps_refresher=_refresh_explore,
                         fontset=args.fontset,
                         font_cache=(
                             args.font_cache.resolve() if args.font_cache is not None else None
@@ -1234,7 +1247,7 @@ def _run_deps_command(args: argparse.Namespace) -> int:
                 f"{payload_dict['metrics'].get('totalEdges', 0)} edges)"
             )
             return 0
-        except (ValueError, FileNotFoundError, OSError) as exc:
+        except (ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
 

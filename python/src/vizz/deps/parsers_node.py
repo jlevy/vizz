@@ -1298,15 +1298,19 @@ def _discover_yarn_workspace_manifests(root_dir: Path) -> list[tuple[str, Path, 
             if not cand.is_dir():
                 continue
             resolved = cand.resolve()
+            resolved_root = root_dir.resolve()
+            if not resolved.is_relative_to(resolved_root):
+                continue
             if resolved in seen_dirs:
                 continue
-            if any(part in _SKIP_CONFIG_DIRS for part in cand.relative_to(root_dir).parts):
+            rel_path = resolved.relative_to(resolved_root)
+            if any(part in _SKIP_CONFIG_DIRS for part in rel_path.parts):
                 continue
             member_pj = _read_package_json(cand)
             if not member_pj:
                 continue
             seen_dirs.add(resolved)
-            rel_posix = cand.relative_to(root_dir).as_posix()
+            rel_posix = rel_path.as_posix()
             manifests.append((rel_posix, cand, member_pj))
     return manifests
 
