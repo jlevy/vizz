@@ -2991,7 +2991,7 @@
         anatomySection.querySelectorAll("[data-wall-axis]").forEach((b) => {
           const on = normalizeColorAxis(b.getAttribute("data-wall-axis")) === norm;
           b.classList.toggle("is-active", on);
-          b.setAttribute("aria-pressed", String(on));
+          b.setAttribute("aria-checked", String(on));
         });
       }
       paintOpenTimelineViews("layout");
@@ -3849,7 +3849,7 @@
         sec.querySelectorAll("[data-terrain-yaxis]").forEach((b) => {
           const on = b.getAttribute("data-terrain-yaxis") === y;
           b.classList.toggle("is-active", on);
-          b.setAttribute("aria-pressed", String(on));
+          b.setAttribute("aria-checked", String(on));
         });
       }
       if (isViewOpen("complexity_terrain")) paintView("complexity_terrain", "layout");
@@ -5822,7 +5822,7 @@
     if (anatomyEl) {
       const wallPanelHtml = renderViewPanelHtml(
         "mnemonic_wall",
-        `<div class="dossier-plate"><div class="plate-toolbar"><div class="plate-toolbar-group"><div class="axis-pills">${WALL_AXES.map((a) => `<button type="button" class="dossier-pill${state.colorAxis === a.id ? " is-active" : ""}" data-wall-axis="${a.id}">${esc(a.label)}</button>`).join("")}</div><select class="lod-select" id="wall-lod-sel" aria-label="Preview detail level"><option value="retina" selected>Retina</option><option value="ultra">Ultra</option><option value="sketch">Sketch</option></select><div class="bay-breadcrumb" id="bay-breadcrumb"></div></div><div class="plate-toolbar-group"><button type="button" class="dossier-pill${state.includeHarness ? " is-warn-active" : " is-off"}" data-wall-toggle="includeHarness">Harness (${fmtNum(kpis.harnessFiles)})</button><button type="button" class="dossier-pill${state.includeFixtures ? " is-warn-active" : " is-off"}" data-wall-toggle="includeFixtures">Fixtures (${fmtNum(kpis.fixtureFiles)})</button></div></div><div class="dossier-stage stage-wall" id="stage-mnemonic_wall"><canvas id="canvas-mnemonic_wall"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Folded page = Doc</span><span>Dashed header = Config/Schema</span><span>Symbol bar = Code symbols</span><span>Click bay header or symbol · ⌘/Ctrl+Scroll zoom</span></div><span>${fmtNum(files.length)} indexed file${pl(files.length)}</span></div></div>`,
+        `<div class="dossier-plate"><div class="plate-toolbar"><div class="plate-toolbar-group"><div class="seg-group axis-pills" role="radiogroup" aria-label="Color axis">${WALL_AXES.map((a) => `<button type="button" class="seg-btn${state.colorAxis === a.id ? " is-active" : ""}" role="radio" aria-checked="${state.colorAxis === a.id}" data-wall-axis="${a.id}">${esc(a.label)}</button>`).join("")}</div><select class="lod-select" id="wall-lod-sel" aria-label="Preview detail level"><option value="retina" selected>Retina</option><option value="ultra">Ultra</option><option value="sketch">Sketch</option></select><div class="bay-breadcrumb" id="bay-breadcrumb"></div></div><div class="plate-toolbar-group"><button type="button" class="dossier-pill${state.includeHarness ? " is-warn-active" : " is-off"}" data-wall-toggle="includeHarness">Harness (${fmtNum(kpis.harnessFiles)})</button><button type="button" class="dossier-pill${state.includeFixtures ? " is-warn-active" : " is-off"}" data-wall-toggle="includeFixtures">Fixtures (${fmtNum(kpis.fixtureFiles)})</button></div></div><div class="dossier-stage stage-wall" id="stage-mnemonic_wall"><canvas id="canvas-mnemonic_wall"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Folded page = Doc</span><span>Dashed header = Config/Schema</span><span>Symbol bar = Code symbols</span><span>Click bay header or symbol · ⌘/Ctrl+Scroll zoom</span></div><span>${fmtNum(files.length)} indexed file${pl(files.length)}</span></div></div>`,
         { actionsHtml: `${renderViewZoomHtml("mnemonic_wall")}${renderViewExpandHtml("mnemonic_wall")}` }
       );
       const karyoPanelHtml = renderViewPanelHtml(
