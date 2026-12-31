@@ -949,6 +949,7 @@ def build_directory_deps_payload(
         cache_dir=cache_dir,
         cool_off_days=raw_cool_off,
         use_cargo_metadata=False,
+        use_local_git=False,
     )
     try:
         graph = deps.extract_deps(resolved_root, options=options)

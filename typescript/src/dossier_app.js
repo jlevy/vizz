@@ -6870,17 +6870,38 @@
                 headers: { Accept: "application/json" },
               })
             )
-              .then((resp) => (resp && resp.ok ? resp.json() : null))
+              .then((resp) => {
+                if (!resp) throw new Error("No response from server");
+                if (!resp.ok) {
+                  return Promise.resolve(resp.json ? resp.json() : null)
+                    .catch(() => null)
+                    .then((body) => {
+                      const msg =
+                        (body && typeof body.error === "string" && body.error) ||
+                        `HTTP ${resp.status}`;
+                      throw new Error(msg);
+                    });
+                }
+                return resp.json();
+              })
               .then((nextPayload) => {
                 if (disposed || !nextPayload || typeof nextPayload !== "object") return;
                 dossier.externalDeps = nextPayload;
                 searchIndex = buildSearchIndex(dossier, { depsApp: DepsAppMod });
                 const metaEl = $("supply-chain-meta");
                 if (metaEl) metaEl.innerHTML = renderSupplyChainMetaHtml(nextPayload);
+                renderAtlasSidebar();
                 const h = ensureDepsWorkbenchMounted(false);
                 if (h && typeof h.updatePayload === "function") h.updatePayload(nextPayload);
               })
-              .catch(() => {})
+              .catch((err) => {
+                if (disposed) return;
+                const metaEl = $("supply-chain-meta");
+                if (metaEl) {
+                  const errMsg = err && err.message ? String(err.message) : "Advisory refresh failed";
+                  metaEl.innerHTML = `${renderSupplyChainMetaHtml(dossier.externalDeps)} · <span class="badge badge-warn">${esc(errMsg)}</span>`;
+                }
+              })
               .finally(() => {
                 refreshingSupplyChainAdvisories = false;
                 if (!disposed) {
