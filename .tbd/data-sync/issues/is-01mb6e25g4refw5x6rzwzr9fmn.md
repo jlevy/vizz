@@ -5,16 +5,20 @@ title: Research cross-ecosystem dependency graph extraction, rate-limited cachin
 kind: task
 status: in_progress
 priority: 2
-version: 3
+version: 5
+spec_path: docs/specs/plan-2026-12-31-cross-ecosystem-dependency-visualization.md
 delegate: antigravity-c080debd@spud10
 labels:
   - research
   - dependencies
-dependencies: []
+dependencies:
+  - type: blocks
+    target: is-01mb6gxhw3wkr494bz7ftma0j5
+parent_id: is-01mb6gxdqpbyz8054sxa7x60zk
 hold: null
 hold_until: null
 created_at: 2026-12-31T16:13:53.024Z
-updated_at: 2026-12-31T16:42:42.449Z
+updated_at: 2026-12-31T17:03:47.581Z
 started_at: 2026-12-31T16:13:53.741Z
 ---
 Research and spike approaches for extracting, caching, enriching (metadata + CVEs), and visualizing transitive runtime and dev dependency graphs across Cargo (Rust), uv/PyPI (Python), and pnpm/npm (Node) using package-manager resolution APIs, direct registry protocols, deps.dev, and OSV.dev.
