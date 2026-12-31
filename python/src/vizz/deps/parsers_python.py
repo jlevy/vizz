@@ -1,0 +1,548 @@
+"""Python / uv lockfile dependency graph extractor.
+
+Parses ``uv.lock`` (``version = 1``) plus sibling ``pyproject.toml`` using stdlib
+``tomllib``. Handles dynamic-version editable roots omitting ``version``, PEP 503
+name normalization, multi-version universal forks, exact three-way root scope
+separation (``runtime`` / ``optional[extra]`` / ``dev`` or ``build``), PEP 508
+markers, upload timestamps, wheel URLs, and single target-platform wheel size
+selection.
+"""
+
+from __future__ import annotations
+
+import platform
+import re
+import sys
+import tomllib
+from collections import defaultdict
+from pathlib import Path
+from typing import Any, cast
+
+from vizz.deps.models import (
+    DepEdge,
+    DepNode,
+    EdgeScope,
+    make_purl,
+    normalize_iso_microseconds,
+    normalize_pypi_name,
+)
+
+_PEP508_HEAD_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*(.*)$")
+_SYS_PLATFORM_EQ_RE = re.compile(r"""sys_platform\s*==\s*['"]([A-Za-z0-9_.-]+)['"]""")
+_SYS_PLATFORM_NE_RE = re.compile(r"""sys_platform\s*!=\s*['"]([A-Za-z0-9_.-]+)['"]""")
+_OS_NAME_EQ_RE = re.compile(r"""os_name\s*==\s*['"]([A-Za-z0-9_.-]+)['"]""")
+
+
+def _as_dict(val: Any) -> dict[str, Any]:
+    return cast(dict[str, Any], val) if isinstance(val, dict) else {}
+
+
+def _as_list(val: Any) -> list[Any]:
+    return cast(list[Any], val) if isinstance(val, list) else []
+
+
+def _rel_lockfile(lock_path: Path, repo_root: Path) -> str:
+    try:
+        return lock_path.resolve().relative_to(repo_root.resolve()).as_posix()
+    except ValueError:
+        return lock_path.name
+
+
+def _resolve_target_platform(target_platform: str | None) -> tuple[str, str, bool]:
+    """Normalize a target platform string (or host) to ``(os_family, arch, prefer_musl)``.
+
+    ``os_family`` is one of ``"macosx"``, ``"linux"``, ``"win"``.
+    ``arch`` is one of ``"arm64"``, ``"x86_64"``.
+    """
+    if target_platform:
+        low = target_platform.strip().lower()
+        prefer_musl = "musl" in low
+        if any(tok in low for tok in ("darwin", "macos", "macosx")):
+            os_fam = "macosx"
+        elif any(tok in low for tok in ("win32", "win64", "win_", "windows", "msvc")):
+            os_fam = "win"
+        else:
+            os_fam = "linux"
+        if any(tok in low for tok in ("arm64", "aarch64")):
+            arch = "arm64"
+        elif any(tok in low for tok in ("x86_64", "amd64", "x64")):
+            arch = "x86_64"
+        else:
+            arch = "arm64" if os_fam == "macosx" else "x86_64"
+        return os_fam, arch, prefer_musl
+
+    plat = sys.platform.lower()
+    mach = platform.machine().lower()
+    if plat == "darwin":
+        os_fam = "macosx"
+    elif plat.startswith("win"):
+        os_fam = "win"
+    else:
+        os_fam = "linux"
+    arch = "arm64" if mach in ("arm64", "aarch64") else "x86_64"
+    return os_fam, arch, False
+
+
+def _marker_allows_target(marker: str, os_fam: str) -> bool:
+    """Conservatively check simple ``sys_platform`` / ``os_name`` markers against target OS."""
+    expected_sys = {"macosx": "darwin", "linux": "linux", "win": "win32"}.get(os_fam, "linux")
+    expected_os = "nt" if os_fam == "win" else "posix"
+
+    branches = re.split(r"\bor\b", marker)
+    for branch in branches:
+        branch_ok = True
+        for m in _SYS_PLATFORM_EQ_RE.finditer(branch):
+            if m.group(1) != expected_sys:
+                branch_ok = False
+                break
+        if branch_ok:
+            for m in _SYS_PLATFORM_NE_RE.finditer(branch):
+                if m.group(1) == expected_sys:
+                    branch_ok = False
+                    break
+        if branch_ok:
+            for m in _OS_NAME_EQ_RE.finditer(branch):
+                if m.group(1) != expected_os:
+                    branch_ok = False
+                    break
+        if branch_ok:
+            return True
+    return False
+
+
+def _score_wheel(url: str, *, os_fam: str, arch: str, prefer_musl: bool) -> int:
+    """Score a wheel URL for single target-platform selection (higher is better)."""
+    filename = url.rsplit("/", 1)[-1]
+    if not filename.endswith(".whl"):
+        return -1000
+    stem = filename[:-4]
+    parts = stem.split("-")
+    if len(parts) < 3:
+        return 0
+    py_tag, abi_tag, plat_tag = parts[-3], parts[-2], parts[-1]
+
+    if plat_tag == "any":
+        return 1000
+
+    is_freethreaded = bool(re.search(r"cp3\d+t$", abi_tag))
+    ft_penalty = -200 if is_freethreaded else 0
+
+    host_cp = f"cp{sys.version_info.major}{sys.version_info.minor}"
+    if abi_tag in (host_cp, "abi3", "none"):
+        abi_bonus = 40
+    elif abi_tag.startswith("cp3"):
+        abi_bonus = 20
+    else:
+        abi_bonus = 0
+
+    if os_fam == "macosx":
+        if "macosx" in plat_tag:
+            if arch == "arm64":
+                if "arm64" in plat_tag:
+                    return 900 + abi_bonus + ft_penalty
+                if "universal2" in plat_tag:
+                    return 850 + abi_bonus + ft_penalty
+            elif arch == "x86_64":
+                if "x86_64" in plat_tag:
+                    return 900 + abi_bonus + ft_penalty
+                if "universal2" in plat_tag:
+                    return 850 + abi_bonus + ft_penalty
+    elif os_fam == "linux":
+        want_arch = "aarch64" if arch == "arm64" else "x86_64"
+        if want_arch in plat_tag:
+            if prefer_musl and "musllinux" in plat_tag:
+                return 900 + abi_bonus + ft_penalty
+            if not prefer_musl and ("manylinux" in plat_tag or "linux_" in plat_tag):
+                return 900 + abi_bonus + ft_penalty
+            if "musllinux" in plat_tag or "manylinux" in plat_tag:
+                return 820 + abi_bonus + ft_penalty
+    elif os_fam == "win":
+        want_win = "win_arm64" if arch == "arm64" else "win_amd64"
+        if want_win in plat_tag:
+            return 900 + abi_bonus + ft_penalty
+
+    if "manylinux" in plat_tag and "x86_64" in plat_tag:
+        return 300 + abi_bonus + ft_penalty
+    if "macosx" in plat_tag and "arm64" in plat_tag:
+        return 280 + abi_bonus + ft_penalty
+    if py_tag.startswith("py"):
+        return 150 + ft_penalty
+    return 100 + ft_penalty
+
+
+def _select_wheel(
+    wheels: list[dict[str, Any]],
+    *,
+    os_fam: str,
+    arch: str,
+    prefer_musl: bool,
+) -> dict[str, Any] | None:
+    if not wheels:
+        return None
+    best_wheel: dict[str, Any] | None = None
+    best_score = -10_000
+    for w in wheels:
+        url = str(w.get("url") or "")
+        score = _score_wheel(url, os_fam=os_fam, arch=arch, prefer_musl=prefer_musl)
+        if score > best_score:
+            best_score = score
+            best_wheel = w
+    return best_wheel
+
+
+def _extract_pyproject_info(
+    pyproject_path: Path,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Read sibling ``pyproject.toml`` metadata and direct requirement specifiers."""
+    if not pyproject_path.is_file():
+        return {}, {}
+    try:
+        with pyproject_path.open("rb") as f:
+            data = tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}, {}
+
+    project = _as_dict(data.get("project"))
+    reqs: dict[str, str] = {}
+
+    def record_spec_list(items: Any) -> None:
+        for item in _as_list(items):
+            if not isinstance(item, str):
+                continue
+            head = item.split(";", 1)[0].strip()
+            m = _PEP508_HEAD_RE.match(head)
+            if not m:
+                continue
+            norm = normalize_pypi_name(m.group(1))
+            spec = m.group(2).strip()
+            if spec and norm not in reqs:
+                reqs[norm] = spec
+
+    record_spec_list(project.get("dependencies"))
+    for deps in _as_dict(project.get("optional-dependencies")).values():
+        record_spec_list(deps)
+    for deps in _as_dict(data.get("dependency-groups")).values():
+        record_spec_list(deps)
+    return project, reqs
+
+
+def _classify_uv_source(source: dict[str, Any], *, is_workspace: bool) -> str:
+    if is_workspace:
+        return "workspace"
+    if "registry" in source:
+        return "registry"
+    if "git" in source:
+        return "git"
+    if "path" in source or "directory" in source or "editable" in source:
+        return "path"
+    if "url" in source:
+        return "url"
+    return "registry"
+
+
+def _extract_pkg_req_map(pkg: dict[str, Any]) -> dict[str, str]:
+    """Read requirement specifiers recorded under ``[package.metadata]`` in ``uv.lock``."""
+    out: dict[str, str] = {}
+    meta = _as_dict(pkg.get("metadata"))
+    if not meta:
+        return out
+    for raw_entry in _as_list(meta.get("requires-dist")):
+        entry = _as_dict(raw_entry)
+        name_val = entry.get("name")
+        spec_val = entry.get("specifier")
+        if isinstance(name_val, str) and isinstance(spec_val, str) and spec_val:
+            out[normalize_pypi_name(name_val)] = spec_val
+    for entries in _as_dict(meta.get("requires-dev")).values():
+        for raw_entry in _as_list(entries):
+            entry = _as_dict(raw_entry)
+            name_val = entry.get("name")
+            spec_val = entry.get("specifier")
+            if isinstance(name_val, str) and isinstance(spec_val, str) and spec_val:
+                out.setdefault(normalize_pypi_name(name_val), spec_val)
+    return out
+
+
+def parse_uv_lock(
+    lock_path: Path,
+    *,
+    repo_root: Path,
+    target_platform: str | None = None,
+) -> tuple[list[str], dict[str, DepNode], list[DepEdge], list[str]]:
+    """Parse ``uv.lock`` (v1) and sibling ``pyproject.toml`` into a normalized graph."""
+    warnings: list[str] = []
+    rel_lock = _rel_lockfile(lock_path, repo_root)
+    os_fam, arch, prefer_musl = _resolve_target_platform(target_platform)
+
+    with lock_path.open("rb") as f:
+        lock_data = tomllib.load(f)
+
+    lock_version = lock_data.get("version")
+    if lock_version != 1:
+        warnings.append(
+            f"Unexpected uv.lock version {lock_version!r} in {rel_lock}; parsing best-effort"
+        )
+
+    requires_python_global = (
+        str(lock_data["requires-python"])
+        if isinstance(lock_data.get("requires-python"), str)
+        else None
+    )
+
+    project_tbl, pyproject_reqs = _extract_pyproject_info(lock_path.parent / "pyproject.toml")
+    pyproject_name = (
+        normalize_pypi_name(str(project_tbl["name"]))
+        if isinstance(project_tbl.get("name"), str)
+        else None
+    )
+
+    manifest_tbl = _as_dict(lock_data.get("manifest"))
+    manifest_members = {
+        normalize_pypi_name(str(m))
+        for m in _as_list(manifest_tbl.get("members"))
+        if isinstance(m, str)
+    }
+
+    raw_packages: list[dict[str, Any]] = [
+        cast(dict[str, Any], p)
+        for p in _as_list(lock_data.get("package"))
+        if isinstance(p, dict) and cast(dict[str, Any], p).get("name")
+    ]
+
+    nodes: dict[str, DepNode] = {}
+    roots: list[str] = []
+    by_name: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
+
+    for pkg in raw_packages:
+        norm_name = normalize_pypi_name(str(pkg["name"]))
+        raw_ver = pkg.get("version")
+        version = str(raw_ver).strip() if isinstance(raw_ver, str) and raw_ver.strip() else "local"
+        purl = make_purl("pypi", norm_name, version)
+
+        source = _as_dict(pkg.get("source"))
+        is_ws = "editable" in source or "virtual" in source or norm_name in manifest_members
+        if is_ws and purl not in roots:
+            roots.append(purl)
+
+        wheels: list[dict[str, Any]] = [
+            cast(dict[str, Any], w) for w in _as_list(pkg.get("wheels")) if isinstance(w, dict)
+        ]
+        sdist_raw = pkg.get("sdist")
+        sdist: dict[str, Any] | None = (
+            cast(dict[str, Any], sdist_raw) if isinstance(sdist_raw, dict) else None
+        )
+        selected_wheel = _select_wheel(wheels, os_fam=os_fam, arch=arch, prefer_musl=prefer_musl)
+
+        wheel_url: str | None = None
+        artifact_bytes: int | None = None
+        published_at: str | None = None
+
+        if selected_wheel is not None:
+            w_url = selected_wheel.get("url")
+            if isinstance(w_url, str):
+                wheel_url = w_url
+            w_size = selected_wheel.get("size")
+            if isinstance(w_size, int):
+                artifact_bytes = w_size
+            w_ut = selected_wheel.get("upload-time")
+            if isinstance(w_ut, str):
+                published_at = normalize_iso_microseconds(w_ut)
+        elif sdist is not None:
+            s_size = sdist.get("size")
+            if isinstance(s_size, int):
+                artifact_bytes = s_size
+
+        if published_at is None:
+            artifacts: list[dict[str, Any]] = [*wheels, *([sdist] if sdist is not None else [])]
+            for art in artifacts:
+                ut = art.get("upload-time")
+                if isinstance(ut, str) and ut:
+                    published_at = normalize_iso_microseconds(ut)
+                    break
+
+        res_markers = [
+            str(m)
+            for m in _as_list(pkg.get("resolution-markers"))
+            if isinstance(m, str) and m.strip()
+        ]
+        active_platform = (
+            any(_marker_allows_target(m, os_fam) for m in res_markers) if res_markers else True
+        )
+        active_platform_bytes: int | None = (
+            artifact_bytes
+            if (active_platform and artifact_bytes is not None)
+            else (0 if not active_platform else None)
+        )
+
+        description: str | None = None
+        source_repo: str | None = None
+        licenses: list[str] = []
+        requires_python: str | None = requires_python_global if is_ws else None
+
+        if is_ws and pyproject_name == norm_name:
+            if isinstance(project_tbl.get("description"), str):
+                description = str(project_tbl["description"]).strip() or None
+            if isinstance(project_tbl.get("requires-python"), str):
+                requires_python = str(project_tbl["requires-python"]).strip() or requires_python
+            lic = project_tbl.get("license")
+            if isinstance(lic, str) and lic.strip():
+                licenses = [lic.strip()]
+            elif isinstance(lic, dict):
+                lic_text = cast(dict[str, Any], lic).get("text")
+                if isinstance(lic_text, str) and lic_text.strip():
+                    licenses = [lic_text.strip()]
+            urls = _as_dict(project_tbl.get("urls"))
+            for key in ("Repository", "Source", "Homepage", "repository", "source", "homepage"):
+                uval = urls.get(key)
+                if isinstance(uval, str) and uval.strip():
+                    source_repo = uval.strip()
+                    break
+
+        if purl not in nodes:
+            nodes[purl] = DepNode(
+                purl=purl,
+                ecosystem="pypi",
+                name=norm_name,
+                version=version,
+                is_root=is_ws,
+                is_workspace=is_ws,
+                artifact_bytes=artifact_bytes,
+                active_platform_bytes=active_platform_bytes,
+                active_platform=active_platform,
+                published_at=published_at,
+                licenses=licenses,
+                source_repo=source_repo,
+                source_kind=_classify_uv_source(source, is_workspace=is_ws),
+                lockfiles=[rel_lock],
+                wheel_url=wheel_url,
+                description=description,
+                requires_python=requires_python,
+            )
+        else:
+            existing = nodes[purl]
+            existing.is_root = existing.is_root or is_ws
+            existing.is_workspace = existing.is_workspace or is_ws
+            existing.active_platform = existing.active_platform or active_platform
+            if existing.active_platform and existing.artifact_bytes is not None:
+                existing.active_platform_bytes = existing.artifact_bytes
+
+        by_name[norm_name].append((purl, pkg))
+
+    if not roots and pyproject_name and pyproject_name in by_name:
+        for purl, _ in by_name[pyproject_name]:
+            nodes[purl].is_root = True
+            nodes[purl].is_workspace = True
+            if purl not in roots:
+                roots.append(purl)
+
+    def resolve_dep_targets(dep_entry: dict[str, Any]) -> list[str]:
+        norm = normalize_pypi_name(str(dep_entry["name"]))
+        cands = by_name.get(norm, [])
+        if not cands:
+            return []
+        dep_ver = dep_entry.get("version")
+        if isinstance(dep_ver, str) and dep_ver.strip():
+            ver_clean = dep_ver.strip()
+            narrowed = [
+                (p, pk)
+                for p, pk in cands
+                if (str(pk.get("version") or "").strip() or "local") == ver_clean
+            ]
+            if narrowed:
+                cands = narrowed
+        dep_src = dep_entry.get("source")
+        if len(cands) > 1 and isinstance(dep_src, dict):
+            narrowed = [(p, pk) for p, pk in cands if pk.get("source") == dep_src]
+            if narrowed:
+                cands = narrowed
+        dep_marker = dep_entry.get("marker")
+        if len(cands) > 1 and isinstance(dep_marker, str) and dep_marker.strip():
+            m_str = dep_marker.strip()
+            narrowed = [
+                (p, pk) for p, pk in cands if m_str in _as_list(pk.get("resolution-markers"))
+            ]
+            if narrowed:
+                cands = narrowed
+        return [p for p, _ in cands]
+
+    edges_by_key: dict[tuple[str, str, EdgeScope, str, str], DepEdge] = {}
+
+    def add_edge(edge: DepEdge) -> None:
+        key = edge.dedup_key()
+        prev = edges_by_key.get(key)
+        if prev is None:
+            edges_by_key[key] = edge
+        else:
+            if prev.requirement is None and edge.requirement is not None:
+                prev.requirement = edge.requirement
+            if prev.extra is None and edge.extra is not None:
+                prev.extra = edge.extra
+
+    for pkg in raw_packages:
+        src_name = normalize_pypi_name(str(pkg["name"]))
+        raw_ver = pkg.get("version")
+        src_ver = str(raw_ver).strip() if isinstance(raw_ver, str) and raw_ver.strip() else "local"
+        src_purl = make_purl("pypi", src_name, src_ver)
+
+        req_map = _extract_pkg_req_map(pkg)
+        if nodes[src_purl].is_root and pyproject_name == src_name:
+            for k, v in pyproject_reqs.items():
+                req_map.setdefault(k, v)
+
+        def emit_dep_list(
+            dep_list: Any,
+            *,
+            scope: EdgeScope,
+            extra_name: str | None = None,
+            _src_purl: str = src_purl,
+            _req_map: dict[str, str] = req_map,
+        ) -> None:
+            for raw_entry in _as_list(dep_list):
+                if not isinstance(raw_entry, dict):
+                    continue
+                dep_entry = cast(dict[str, Any], raw_entry)
+                if not dep_entry.get("name"):
+                    continue
+                dep_norm = normalize_pypi_name(str(dep_entry["name"]))
+                marker_raw = dep_entry.get("marker")
+                condition = (
+                    str(marker_raw).strip()
+                    if isinstance(marker_raw, str) and marker_raw.strip()
+                    else None
+                )
+                req = _req_map.get(dep_norm)
+                entry_extra = extra_name
+                if entry_extra is None and dep_entry.get("extra"):
+                    raw_ex = dep_entry["extra"]
+                    if isinstance(raw_ex, list):
+                        ex_items = _as_list(raw_ex)
+                        if ex_items:
+                            entry_extra = ",".join(str(x) for x in ex_items)
+                    elif isinstance(raw_ex, str):
+                        entry_extra = raw_ex
+                for tgt_purl in resolve_dep_targets(dep_entry):
+                    add_edge(
+                        DepEdge(
+                            source=_src_purl,
+                            target=tgt_purl,
+                            scope=scope,
+                            requirement=req,
+                            condition=condition,
+                            extra=entry_extra,
+                        )
+                    )
+
+        emit_dep_list(pkg.get("dependencies"), scope="runtime")
+
+        for extra_key, dep_list in _as_dict(pkg.get("optional-dependencies")).items():
+            emit_dep_list(dep_list, scope="optional", extra_name=str(extra_key))
+
+        for group_key, dep_list in _as_dict(pkg.get("dev-dependencies")).items():
+            grp = str(group_key)
+            grp_scope: EdgeScope = "build" if grp.lower() == "build" else "dev"
+            grp_extra = grp if grp.lower() not in ("dev", "build") else None
+            emit_dep_list(dep_list, scope=grp_scope, extra_name=grp_extra)
+
+    return sorted(set(roots)), nodes, list(edges_by_key.values()), warnings
+
+
+__all__ = ["parse_uv_lock"]

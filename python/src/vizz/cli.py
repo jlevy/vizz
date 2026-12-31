@@ -15,6 +15,7 @@ from vizz import (
     __version__,
     atomic_write,
     build_mathlib4_atlas,
+    deps,
     extract_fdu_graph,
     fonts,
     serve,
@@ -339,6 +340,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Override local font cache directory.",
     )
 
+    _add_deps_subparser(sub)
+
     args = parser.parse_args(argv)
     if args.command in ("build", "dossier"):
         try:
@@ -453,6 +456,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "fonts":
         return _run_fonts_command(args)
+
+    if args.command == "deps":
+        return _run_deps_command(args)
 
     return 2
 
@@ -579,6 +585,314 @@ def _run_fonts_command(args: argparse.Namespace) -> int:
         else:
             print(f"already uncached: {res.fontset_id}")
         return 0
+
+    return 2
+
+
+def _add_common_deps_flags(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--ecosystems",
+        type=str,
+        default="cargo,pypi,npm",
+        help="Comma-separated ecosystems to inspect (cargo,pypi,npm).",
+    )
+    p.add_argument(
+        "--target",
+        type=str,
+        default=None,
+        help="Optional target triple or platform hint (e.g., aarch64-apple-darwin).",
+    )
+    p.add_argument(
+        "--offline",
+        action="store_true",
+        help="Read lockfiles and local cache only; make zero network calls.",
+    )
+    p.add_argument(
+        "--refresh-advisories",
+        action="store_true",
+        help="Force a fresh OSV vulnerability batch check while keeping cached package metadata.",
+    )
+    p.add_argument(
+        "--refresh",
+        action="store_true",
+        help="Bypass cache TTLs and re-fetch metadata and advisories.",
+    )
+    p.add_argument(
+        "--no-scorecard",
+        action="store_true",
+        help="Skip optional deps.dev OpenSSF Scorecard projectbatch lookups.",
+    )
+    p.add_argument(
+        "--no-cargo-metadata",
+        action="store_true",
+        help="Parse Cargo.lock and Cargo.toml directly without invoking `cargo metadata`.",
+    )
+    p.add_argument(
+        "--cool-off-days",
+        type=int,
+        default=14,
+        help="Supply-chain release cool-off window in days (default: 14).",
+    )
+    p.add_argument(
+        "--exempt-pkg",
+        action="append",
+        default=[],
+        help="Exempt a first-party package name or PURL from cool-off checks (repeatable).",
+    )
+    p.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="Override local dependency cache directory (default: ~/.cache/vizz/deps).",
+    )
+
+
+def _add_deps_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    p_deps = sub.add_parser(
+        "deps",
+        help="Extract, cache, audit, and export cross-ecosystem dependency graphs (Rust, Python, Node).",
+    )
+    deps_sub = p_deps.add_subparsers(dest="deps_command", required=True)
+
+    p_dext = deps_sub.add_parser(
+        "extract",
+        help="Extract a normalized vizz.deps/1, CycloneDX 1.6, or SPDX 2.3 JSON graph.",
+    )
+    p_dext.add_argument(
+        "path",
+        nargs="?",
+        type=Path,
+        default=Path.cwd(),
+        help="Repository or folder root to scan for lockfiles (defaults to current directory).",
+    )
+    p_dext.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="Output JSON file path (omit or pass '-' to write to stdout).",
+    )
+    p_dext.add_argument(
+        "--export",
+        dest="export_format",
+        choices=("vizz", "cyclonedx", "spdx"),
+        default="vizz",
+        help="Output format: 'vizz' (vizz.deps/1, default), 'cyclonedx' (1.6), or 'spdx' (2.3).",
+    )
+    _add_common_deps_flags(p_dext)
+
+    p_daudit = deps_sub.add_parser(
+        "audit",
+        help="Audit dependencies for open OSV advisories and supply-chain cool-off violations.",
+    )
+    p_daudit.add_argument(
+        "path",
+        nargs="?",
+        type=Path,
+        default=Path.cwd(),
+        help="Repository or folder root to audit (defaults to current directory).",
+    )
+    p_daudit.add_argument(
+        "--fail-on",
+        choices=("critical", "high", "moderate", "low", "any"),
+        default=None,
+        help="Exit with code 1 if any advisory meets or exceeds this severity.",
+    )
+    p_daudit.add_argument(
+        "--fail-on-cool-off",
+        action="store_true",
+        help="Exit with code 1 if any non-exempt package is newer than --cool-off-days.",
+    )
+    p_daudit.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="Emit structured JSON audit report.",
+    )
+    _add_common_deps_flags(p_daudit)
+
+    p_dcache = deps_sub.add_parser(
+        "cache",
+        help="Inspect, prune, or clear vizz's local dependency cache.",
+    )
+    dcache_sub = p_dcache.add_subparsers(dest="cache_command", required=True)
+
+    p_dc_status = dcache_sub.add_parser(
+        "status", help="Show cache directory size and entry counts."
+    )
+    p_dc_status.add_argument(
+        "--cache-dir", type=Path, default=None, help="Override cache directory."
+    )
+    p_dc_status.add_argument(
+        "--json", dest="as_json", action="store_true", help="Emit JSON output."
+    )
+
+    p_dc_prune = dcache_sub.add_parser("prune", help="Remove cached entries older than a duration.")
+    p_dc_prune.add_argument(
+        "--older-than",
+        type=str,
+        default="30d",
+        help="Remove entries older than this duration (e.g. '30d', '12h', '7d'; default: 30d).",
+    )
+    p_dc_prune.add_argument(
+        "--cache-dir", type=Path, default=None, help="Override cache directory."
+    )
+    p_dc_prune.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON output.")
+
+    p_dc_clear = dcache_sub.add_parser("clear", help="Remove all cached dependency entries.")
+    p_dc_clear.add_argument(
+        "--cache-dir", type=Path, default=None, help="Override cache directory."
+    )
+    p_dc_clear.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON output.")
+
+
+def _parse_ecosystems_arg(raw: str) -> tuple[deps.Ecosystem, ...]:
+    parts = [p.strip().lower() for p in raw.split(",") if p.strip()]
+    if not parts:
+        return deps.VALID_ECOSYSTEMS
+    result: list[deps.Ecosystem] = []
+    for part in parts:
+        if part not in deps.VALID_ECOSYSTEMS:
+            raise ValueError(
+                f"Unknown ecosystem {part!r}; expected a comma-separated subset of cargo,pypi,npm."
+            )
+        eco: deps.Ecosystem = part
+        if eco not in result:
+            result.append(eco)
+    return tuple(result)
+
+
+def _deps_options_from_args(args: argparse.Namespace) -> deps.DepsOptions:
+    ecosystems = _parse_ecosystems_arg(str(args.ecosystems))
+    exempt_raw = getattr(args, "exempt_pkg", []) or []
+    return deps.DepsOptions(
+        ecosystems=ecosystems,
+        target_platform=args.target,
+        offline=bool(args.offline),
+        refresh=bool(args.refresh),
+        refresh_advisories=bool(args.refresh_advisories),
+        include_scorecard=not bool(args.no_scorecard),
+        cool_off_days=int(args.cool_off_days),
+        first_party_exceptions=tuple(str(x) for x in exempt_raw if str(x).strip()),
+        cache_dir=args.cache_dir.resolve() if args.cache_dir is not None else None,
+        use_cargo_metadata=not bool(args.no_cargo_metadata),
+    )
+
+
+def _run_deps_command(args: argparse.Namespace) -> int:
+    cmd = str(args.deps_command)
+
+    if cmd == "cache":
+        cache_cmd = str(args.cache_command)
+        cache_dir = args.cache_dir.resolve() if args.cache_dir is not None else None
+        cache = deps.DepsCache(cache_dir)
+        if cache_cmd == "status":
+            st = cache.status()
+            if args.as_json:
+                print(json.dumps(st, indent=2, ensure_ascii=False))
+                return 0
+            print(f"Cache: {st['root']}")
+            print(f"Files: {st['totalFiles']} ({_fmt_font_bytes(int(st['totalBytes']))})")
+            ns_map_raw = st.get("namespaces")
+            if isinstance(ns_map_raw, dict):
+                ns_map = cast("dict[str, Any]", ns_map_raw)
+                for ns, info_raw in sorted(ns_map.items()):
+                    if isinstance(info_raw, dict):
+                        info = cast("dict[str, Any]", info_raw)
+                        print(
+                            f"  {ns:16s} {int(info.get('files', 0)):5d} files  "
+                            f"{_fmt_font_bytes(int(info.get('bytes', 0))):>10s}"
+                        )
+            return 0
+        if cache_cmd == "prune":
+            try:
+                secs = deps.parse_duration_seconds(str(args.older_than))
+            except ValueError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 2
+            res = cache.prune(secs)
+            if args.as_json:
+                print(json.dumps(res, indent=2, ensure_ascii=False))
+                return 0
+            print(
+                f"Pruned {res['removedFiles']} file(s) "
+                f"({_fmt_font_bytes(int(res['removedBytes']))}) older than {args.older_than}"
+            )
+            return 0
+        if cache_cmd == "clear":
+            res = cache.clear()
+            if args.as_json:
+                print(json.dumps(res, indent=2, ensure_ascii=False))
+                return 0
+            print(
+                f"Cleared {res['removedFiles']} file(s) "
+                f"({_fmt_font_bytes(int(res['removedBytes']))}) from {cache.root}"
+            )
+            return 0
+        return 2
+
+    if cmd == "extract":
+        try:
+            opts = _deps_options_from_args(args)
+            graph = deps.extract_deps(args.path.resolve(), options=opts)
+            if args.export_format == "cyclonedx":
+                payload: dict[str, Any] = deps.export_cyclonedx(graph)
+            elif args.export_format == "spdx":
+                payload = deps.export_spdx(graph)
+            else:
+                payload = graph.to_dict()
+            serialized = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+            if args.out is None or str(args.out) == "-":
+                sys.stdout.write(serialized)
+            else:
+                out_path = args.out.resolve()
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write.write_text_atomic(out_path, serialized, encoding="utf-8")
+                m = graph.metrics
+                print(
+                    f"Wrote {out_path} ({args.export_format}, "
+                    f"{m.get('externalNodes', 0)} external pkgs, "
+                    f"{m.get('totalEdges', 0)} edges, "
+                    f"{len(graph.lockfiles)} lockfile(s))"
+                )
+        except (ValueError, FileNotFoundError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        return 0
+
+    if cmd == "audit":
+        try:
+            opts = _deps_options_from_args(args)
+            graph = deps.extract_deps(args.path.resolve(), options=opts)
+            passed, report = deps.evaluate_audit(
+                graph,
+                fail_on=args.fail_on,
+                fail_on_cool_off=bool(args.fail_on_cool_off),
+            )
+        except (ValueError, FileNotFoundError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if args.as_json:
+            print(json.dumps(report, indent=2, ensure_ascii=False))
+        else:
+            status_lbl = "PASS" if passed else "FAIL"
+            print(
+                f"Dependency Audit: {status_lbl} "
+                f"({report['totalExternalNodes']} external pkgs, "
+                f"{report['matchingVulnerabilitiesCount']} matching advisories, "
+                f"{report['coolOffViolationsCount']} cool-off violation(s))"
+            )
+            for item in report["matchingVulnerabilities"]:
+                scope_lbl = "runtime" if item["runtimeReachable"] else "dev-only"
+                print(
+                    f"  [{item['severity']:8s}] {item['advisoryId']}  "
+                    f"{item['purl']} ({scope_lbl})  {item['summary']}"
+                )
+            for item in report["coolOffViolations"]:
+                print(
+                    f"  [COOL-OFF] {item['purl']}  age={item['releaseAgeDays']}d  "
+                    f"published={item['publishedAt']}"
+                )
+        return 0 if passed else 1
 
     return 2
 
