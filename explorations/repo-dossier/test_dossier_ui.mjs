@@ -4071,24 +4071,98 @@ test("vz-et13: complexity_terrain badge/pill hit-test, Review Lens scroll/highli
     band3.dispatchEvent({ type: "click", target: fakePostureBtn });
     assert.equal(app.state.postureFilter, "boundary-friction");
 
+    const margCol = doc.getElementById("marginalia-col");
+    const margHead = doc.getElementById("marginalia-head");
+    margHead.offsetHeight = 58;
+    margCol.offsetTop = 3340;
+    margCol.clientHeight = 584;
+    margCol.scrollHeight = 1800;
+    margCol.scrollTop = 900;
+    const margScrollCalls = [];
+    margCol.scrollTo = (arg) => {
+      margScrollCalls.push(arg);
+      if (arg && typeof arg.top === "number") margCol.scrollTop = arg.top;
+    };
+    margCol.getBoundingClientRect = () => ({ top: 200, bottom: 784, left: 800, right: 1160, width: 360, height: 584 });
+    const attachNoteRects = () => {
+      doc._marginNotes.forEach((n, idx) => {
+        const rel = 62 + idx * 140;
+        n.offsetTop = 3340 + rel; // simulate document.body offsetParent (pre-fix bug!)
+        n.offsetHeight = 124;
+        n.getBoundingClientRect = () => ({
+          top: 200 + rel - (margCol.scrollTop || 0),
+          bottom: 200 + rel - (margCol.scrollTop || 0) + 124,
+          left: 800, right: 1160, width: 360, height: 124,
+        });
+      });
+    };
+    attachNoteRects();
+
     terrainCanvas.dispatchEvent({ type: "click", clientX: nonCycAnnItem.badgeX, clientY: nonCycAnnItem.badgeY });
     assert.equal(app.state.postureFilter, "all", "clicking a filtered-out annotation badge resets posture filter to reveal the note");
     assert.equal(readerBg.classList.contains("is-open"), false, "clicking a non-cycle annotation badge must NOT open File Reader");
     assert.equal(app.state.selectedAnnotationId, "ann-essential");
+    attachNoteRects();
     const matchedEssential = doc._marginNotes.find((n) => n.getAttribute("data-ann-id") === "ann-essential");
     assert.ok(matchedEssential && matchedEssential.classList.contains("is-selected") && matchedEssential.classList.contains("is-active"));
-    assert.equal(matchedEssential._scrollIntoViewCalls.length, 1);
-    assert.deepEqual(matchedEssential._scrollIntoViewCalls[0], { behavior: "smooth", block: "nearest" });
+    assert.equal(matchedEssential._scrollIntoViewCalls.length, 0, "must scroll marginaliaCol directly without jolting outer window via scrollIntoView");
+    assert.ok(margScrollCalls.length >= 1, "must invoke marginaliaCol.scrollTo");
 
-    // Clicking the cycle annotation focal callout pill on inline Band 3 ALSO scrolls to & highlights the cycle sidenote (no single-file jump!)
+    // Simulate scrolled down to bottom (scrollTop=900) and click circled ① (code-cycles) -> must scroll marginaliaCol cleanly back to top (0), NEVER slamming to bottom!
+    margCol.scrollTop = 900;
+    margScrollCalls.length = 0;
     terrainCanvas.dispatchEvent({ type: "click", clientX: labelCx, clientY: labelCy });
     assert.equal(readerBg.classList.contains("is-open"), false, "clicking a cycle annotation callout pill must NOT open single-file Reader");
     assert.equal(app.state.selectedAnnotationId, "code-cycles");
     const matchedCycleNote = doc._marginNotes.find((n) => n.getAttribute("data-ann-id") === "code-cycles");
     assert.ok(matchedCycleNote && matchedCycleNote.classList.contains("is-selected") && matchedCycleNote.classList.contains("is-active"));
     assert.equal(matchedEssential.classList.contains("is-selected"), false, "previous note selection must clear");
-    assert.equal(matchedCycleNote._scrollIntoViewCalls.length, 1);
-    assert.deepEqual(matchedCycleNote._scrollIntoViewCalls[0], { behavior: "smooth", block: "nearest" });
+    assert.equal(matchedCycleNote._scrollIntoViewCalls.length, 0, "must NOT use scrollIntoView on marginalia note");
+    assert.equal(margScrollCalls.length, 1);
+    assert.equal(margScrollCalls[0].behavior, "smooth");
+    assert.equal(margScrollCalls[0].top, 0, "clicking circled ① must scroll marginaliaCol back to note ① at top=0 (not slam to bottom via body-relative offsetTop)");
+
+    // 2c-ii. Verify Terrain Y-Axis radiogroup uses Mass (LOC) | Churn | Depth with strictly ONE active radio at a time (zero stale aria-pressed="true")
+    assert.ok(band3Html.includes("Mass (LOC)"), "default Terrain Y-Axis label must read Mass (LOC), not Coupling");
+    assert.ok(!band3Html.includes('data-terrain-yaxis="coupling" aria-pressed='), "Terrain Y-Axis must use aria-checked radio semantics, never stale aria-pressed");
+    const yBtns = ["coupling", "churn", "depth"].map((id) => {
+      const b = doc.createElement("button");
+      b.setAttribute("data-terrain-yaxis", id);
+      b.setAttribute("role", "radio");
+      b.setAttribute("aria-checked", String(id === "coupling"));
+      if (id === "coupling") b.classList.add("is-active");
+      return b;
+    });
+    const origBand3Qsa = band3.querySelectorAll.bind(band3);
+    band3.querySelectorAll = (sel) => (sel === "[data-terrain-yaxis]" ? yBtns : origBand3Qsa(sel));
+    const clickChurn = doc.createElement("button");
+    clickChurn.setAttribute("data-terrain-yaxis", "churn");
+    clickChurn.closest = (sel) => (sel === "[data-terrain-yaxis]" ? clickChurn : null);
+    band3.dispatchEvent({ type: "click", target: clickChurn });
+    assert.equal(app.state.terrainYAxis, "churn");
+    assert.deepEqual(
+      yBtns.map((b) => [b.getAttribute("data-terrain-yaxis"), b.classList.contains("is-active"), b.getAttribute("aria-checked"), b.getAttribute("aria-pressed")]),
+      [
+        ["coupling", false, "false", null],
+        ["churn", true, "true", null],
+        ["depth", false, "false", null],
+      ],
+      "switching Terrain Y-Axis to Churn must leave strictly 1 active radio button with zero stale aria-pressed"
+    );
+    // Return to Mass (LOC) so subsequent coordinate assertions use the initial layout
+    const clickMass = doc.createElement("button");
+    clickMass.setAttribute("data-terrain-yaxis", "coupling");
+    clickMass.closest = (sel) => (sel === "[data-terrain-yaxis]" ? clickMass : null);
+    band3.dispatchEvent({ type: "click", target: clickMass });
+    assert.equal(app.state.terrainYAxis, "coupling");
+    assert.deepEqual(
+      yBtns.map((b) => [b.getAttribute("data-terrain-yaxis"), b.classList.contains("is-active"), b.getAttribute("aria-checked")]),
+      [
+        ["coupling", true, "true"],
+        ["churn", false, "false"],
+        ["depth", false, "false"],
+      ]
+    );
 
     // 2d. Clicking `Inspect Cycle Links ->` inside the cycle Review Lens sidenote opens #cycle-inspector-popover with SCC switcher tabs
     const fakeInspectBtn = doc.createElement("button");
