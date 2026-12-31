@@ -33,9 +33,10 @@ CLI commands:
 
 | Command | Purpose |
 | --- | --- |
-| `vizz serve [path]` | Launch loopback HTTP server for the live God-View Dossier (`--overlay`, `--github`, `--fontset`, `--mode mathlib`) |
-| `vizz build [path]` | Build a self-contained offline HTML dossier (alias: `vizz dossier`; `--out`, `--overlay`, `--github`, `--content-mode`) |
-| `vizz extract [path]` | Emit `vizz.dossier/2` JSON (`--format dossier`, default) or `fdu.graph/1` fixtures (`--format graph`) |
+| `vizz serve [path]` | Launch loopback HTTP server for the live God-View Dossier (`--overlay`, `--github`, `--deps`, `--fontset`, `--mode mathlib`) |
+| `vizz build [path]` | Build a self-contained offline HTML dossier (alias: `vizz dossier`; `--out`, `--overlay`, `--github`, `--deps`, `--content-mode`) |
+| `vizz extract [path]` | Emit `vizz.dossier/2` JSON (`--format dossier`, default, with optional `--deps`) or `fdu.graph/1` fixtures (`--format graph`) |
+| `vizz deps <subcmd>` | Extract, build, serve, explore, cache, or audit cross-ecosystem dependency graphs (`extract`, `build`, `serve`, `explore`, `cache`, `audit`) across Rust (Cargo), Python (`uv`, Poetry, PDM), Node (`pnpm`, `npm`, Yarn, Bun), and Lean 4 (Lake, Reservoir) |
 | `vizz mathlib [repo]` | Build the six-plate Lean 4 Mathlib4 Code River and multi-granularity atlas |
 | `vizz fonts <subcmd>` | List, inspect, or pull offline `Fontset/v1` caches (`vizz fonts pull public`) |
 
@@ -73,6 +74,11 @@ total) organized into seven analytical bands:
    headings, commits, and PRs, and a full-height synchronized **Source Reader** backed
    by `VizDoc`.
 
+Passing opt-in `--deps` to `vizz serve` or `vizz build` adds **Band 08 · Supply Chain**
+(interactive transitive dependency tree, six Canvas2D dependency plates, license and
+cool-off summaries, and OSV advisory inspection; pass `--deps-offline` to read only
+lockfiles and the local cache without network calls).
+
 ## Multi-Language Repository Layout
 
 See [docs/architecture.md](docs/architecture.md) for the full multi-channel package
@@ -80,12 +86,12 @@ layout and roadmap.
 
 | Path | Role |
 | --- | --- |
-| `python/` | PyPI package, Python library, and `vizz` CLI (`serve`, `build`, `extract`, `mathlib`, `fonts`), depending on `fdu >= 0.8.0` |
-| `typescript/` | Standalone browser/Node libraries (`@vizz/web-kit`), OKLCH `atlas.css` and `dossier.css`, 17 Dossier plates, 6 Mathlib4 plates, and Node contract tests |
+| `python/` | PyPI package, Python library, and `vizz` CLI (`serve`, `build`, `extract`, `deps`, `mathlib`, `fonts`), depending on `fdu >= 0.8.0` |
+| `typescript/` | Standalone browser/Node libraries (`@vizz/web-kit`), OKLCH stylesheets (`atlas.css`, `dossier.css`, `deps.css`), 17 Dossier plates, 6 dependency plates, 6 Mathlib4 plates, and Node contract tests |
 | `plugins/` | First-class host plugins (`plugins/metabrowser-atlas/` and `plugins/metabrowser-vizdoc/`) |
 | `explorations/` | Low-friction sandbox for visual prototypes and example dossier overlays |
 | `demos/` | Showcase recipes and demo entry points (`make demo`, `make serve`) |
-| `docs/` | Design system, visual principles, VizDoc architecture spec, repo architecture, and plans |
+| `docs/` | Design system, visual principles, VizDoc architecture spec, repo architecture, research briefs, and plans |
 
 ## Design Principles and Specifications
 
@@ -97,6 +103,12 @@ layout and roadmap.
 - [VizDoc Architecture Specification](docs/architecture/vizdoc-architecture.md):
   standalone five-scale Retina document rendering (`vizdoc-ir/1`, physical-pixel
   `LodPolicy`, `SurfaceBudget`, `L0`–`L4` renderers, and `metabrowser` plugin contract).
+- [Cross-Ecosystem Dependency Plan](docs/specs/plan-2026-12-31-cross-ecosystem-dependency-visualization.md):
+  `vizz.deps/1` schema, lockfile extractors, rate-limited cache and enrichment pipeline,
+  CycloneDX and SPDX export, and interactive workbench design.
+- [Cross-Ecosystem Dependency Research](docs/research/research-2026-12-31-dependency-graph-ecosystems.md):
+  empirical lockfile, registry API, pagination, and Lean 4 Reservoir measurements
+  backing the dependency subsystem.
 - [Repository Architecture](docs/architecture.md): multi-language layout, artifact
   channels, and graduation workflow from `explorations/` to packages.
 - [Supply-Chain Security](SUPPLY-CHAIN-SECURITY.md): 14-day dependency cool-off,

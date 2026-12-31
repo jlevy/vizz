@@ -15,7 +15,7 @@ import json
 import re
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from vizz import fonts
 from vizz.atomic_write import write_text_atomic
@@ -27,6 +27,9 @@ from vizz.html_assets import (
     load_atlas_css,
     resolve_embedded_font_css,
 )
+
+if TYPE_CHECKING:
+    from vizz.deps.models import DepsOptions
 
 WEB_KIT_SCRIPTS: tuple[str, ...] = (
     "vizdoc.js",
@@ -50,6 +53,19 @@ DOSSIER_SCRIPTS: tuple[str, ...] = (
     "dossier_plates.js",
     "dossier_app.js",
 )
+
+DOSSIER_DEPS_SCRIPTS: tuple[str, ...] = (
+    "deps_plates.js",
+    "deps_app.js",
+)
+
+
+def dossier_script_names(*, include_deps: bool = False) -> tuple[str, ...]:
+    """Return ordered JS asset filenames for Dossier HTML (with optional Band 08 deps UI)."""
+    if not include_deps:
+        return (*WEB_KIT_SCRIPTS, *DOSSIER_SCRIPTS)
+    before_app = tuple(fn for fn in DOSSIER_SCRIPTS if fn != "dossier_app.js")
+    return (*WEB_KIT_SCRIPTS, *before_app, *DOSSIER_DEPS_SCRIPTS, "dossier_app.js")
 
 
 def _safe_inline_script(source: str) -> str:
@@ -80,7 +96,14 @@ def _render_dossier_document(
     head_styles: str,
     body_scripts: str,
     html_attrs: str = "",
+    include_supply_chain_band: bool = False,
 ) -> str:
+    supply_chain_band = (
+        '\n      <section class="dossier-band" id="band-supply-chain" '
+        'aria-labelledby="h-supply-chain"></section>'
+        if include_supply_chain_band
+        else ""
+    )
     return f"""<!DOCTYPE html>
 <html lang="en" data-theme="light"{html_attrs}>
 <head>
@@ -103,7 +126,7 @@ def _render_dossier_document(
       <section class="dossier-band" id="band-anatomy" aria-labelledby="h-anatomy"></section>
       <section class="dossier-band" id="band-dependencies" aria-labelledby="h-dependencies"></section>
       <section class="dossier-band" id="band-evolution" aria-labelledby="h-evolution"></section>
-      <section class="dossier-band band-docs" id="band-docs" aria-labelledby="h-docs"></section>
+      <section class="dossier-band band-docs" id="band-docs" aria-labelledby="h-docs"></section>{supply_chain_band}
       <footer class="dossier-footer" id="dossier-footer"></footer>
     </main>
   </div>
@@ -196,6 +219,7 @@ def render_dossier_html(
     assets_dir: Path | None = None,
 ) -> str:
     """Assemble the standalone offline One-Page Repository Orientation Dossier HTML."""
+    has_deps = isinstance(dossier.get("externalDeps"), dict)
     root = assets_dir if assets_dir is not None else WEB_DIR
     css_parts: list[str] = [
         "/* === @vizz/web-kit layered CSS === */\n" + load_atlas_css(root),
@@ -208,10 +232,14 @@ def render_dossier_html(
     css_parts.append(
         "/* === dossier.css === */\n" + (root / "dossier.css").read_text(encoding="utf-8")
     )
+    if has_deps:
+        css_parts.append(
+            "/* === deps.css === */\n" + (root / "deps.css").read_text(encoding="utf-8")
+        )
     combined_css = _safe_inline_style("\n\n".join(css_parts))
 
     js_parts: list[str] = []
-    for rel in (*WEB_KIT_SCRIPTS, *DOSSIER_SCRIPTS):
+    for rel in dossier_script_names(include_deps=has_deps):
         js_parts.append(f"/* === {rel} === */\n" + (root / rel).read_text(encoding="utf-8"))
     combined_js = _safe_inline_script("\n\n;\n".join(js_parts))
 
@@ -229,6 +257,7 @@ def render_dossier_html(
         page_title=_dossier_page_title(dossier),
         head_styles=f"<style>\n{combined_css}\n</style>",
         body_scripts=body_scripts,
+        include_supply_chain_band=has_deps,
     )
 
 
@@ -248,6 +277,7 @@ def render_live_dossier_html(
     element and emits only external ``<script src="...">`` tags so strict
     ``script-src 'self'`` Content-Security-Policy headers are satisfied.
     """
+    has_deps = isinstance(dossier.get("externalDeps"), dict)
     entry = fonts.resolve_fontset(fontset, cache_dir=font_cache)
     use_legacy_inline = (
         entry.status == "not_cached"
@@ -276,11 +306,13 @@ def render_live_dossier_html(
             font_tag,
             '<link rel="stylesheet" href="/assets/dossier.css">',
         ]
+        if has_deps:
+            style_tags.append('<link rel="stylesheet" href="/assets/deps.css">')
 
     resolved_scripts = (
         list(script_urls)
         if script_urls is not None
-        else [f"/assets/{fn}" for fn in (*WEB_KIT_SCRIPTS, *DOSSIER_SCRIPTS)]
+        else [f"/assets/{fn}" for fn in dossier_script_names(include_deps=has_deps)]
     )
     json_blob = escape_json_script(json.dumps(dossier, ensure_ascii=False, separators=(",", ":")))
     script_tags = [
@@ -292,6 +324,7 @@ def render_live_dossier_html(
         head_styles="\n".join(style_tags),
         body_scripts="\n".join(script_tags),
         html_attrs=f' data-app-font="{html.escape(entry.id, quote=True)}"',
+        include_supply_chain_band=has_deps,
     )
 
 
@@ -303,6 +336,8 @@ def build_dossier_html(
     dossier_json_path: Path | None = None,
     include_github: bool = False,
     content_mode: ContentMode = "full",
+    include_deps: bool = False,
+    deps_options: DepsOptions | None = None,
     fontset: str | Path | None = None,
     font_cache: Path | None = None,
     fonts_dir: Path | None = None,
@@ -318,12 +353,21 @@ def build_dossier_html(
         dossier: dict[str, Any] = cast("dict[str, Any]", loaded)
         if content_mode == "none" and dossier.get("fileContentsGzB64"):
             dossier = {**dossier, "fileContentsGzB64": ""}
+        if include_deps and not isinstance(dossier.get("externalDeps"), dict):
+            from vizz import deps as deps_mod
+
+            dossier = {
+                **dossier,
+                "externalDeps": deps_mod.extract_deps(repo_root, options=deps_options).to_dict(),
+            }
     else:
         dossier = extract_dossier(
             repo_root,
             overlay_path=overlay_path,
             include_github=include_github,
             content_mode=content_mode,
+            include_deps=include_deps,
+            deps_options=deps_options,
         )
     html_text = render_dossier_html(
         dossier, fontset=fontset, font_cache=font_cache, fonts_dir=fonts_dir
@@ -396,6 +440,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_false",
         help="Skip GitHub CLI metadata queries (offline mode, default).",
     )
+    parser.add_argument(
+        "--deps",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Embed cross-ecosystem external dependencies as Band 08 · Supply Chain (default: --no-deps).",
+    )
+    parser.add_argument(
+        "--deps-offline",
+        action="store_true",
+        help="Read lockfiles and local cache only for --deps; make zero network calls.",
+    )
+    parser.add_argument(
+        "--deps-cache-dir",
+        type=Path,
+        default=None,
+        help="Override local dependency cache directory when --deps is enabled.",
+    )
     args = parser.parse_args(argv)
 
     resolved_fonts_dir = args.fonts_dir.resolve() if args.fonts_dir else None
@@ -403,6 +464,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     _font_css, font_note = resolve_embedded_font_css(
         fontset=args.fontset, font_cache=resolved_cache, fonts_dir=resolved_fonts_dir
     )
+    deps_opts: DepsOptions | None = None
+    if args.deps:
+        from vizz.deps.models import DepsOptions as _DepsOptions
+
+        deps_opts = _DepsOptions(
+            offline=bool(args.deps_offline),
+            cache_dir=args.deps_cache_dir.resolve() if args.deps_cache_dir is not None else None,
+        )
     dossier = build_dossier_html(
         args.repo.resolve(),
         args.out.resolve(),
@@ -410,6 +479,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         dossier_json_path=args.dossier_json.resolve() if args.dossier_json else None,
         include_github=args.include_github,
         content_mode=cast("ContentMode", args.content_mode),
+        include_deps=bool(args.deps),
+        deps_options=deps_opts,
         fontset=args.fontset,
         font_cache=resolved_cache,
         fonts_dir=resolved_fonts_dir,

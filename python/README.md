@@ -14,6 +14,27 @@ vizz mathlib /path/to/mathlib4 --out dist/mathlib4.html   # 6-plate Lean 4 atlas
 vizz fonts list                                           # manage offline Fontset/v1 cache
 ```
 
+Pass `--deps` to `vizz serve`, `vizz build`, or `vizz extract` to embed `externalDeps`
+(`vizz.deps/1`) and mount **Band 08 · Supply Chain** inside the God-View Dossier.
+Without `--deps`, dossier extraction and builds stay offline.
+Add `--deps-offline` alongside `--deps` to read only lockfiles and the local dependency
+cache with zero network requests.
+
+## Dependency Graph Commands
+
+`vizz deps` extracts, enriches, caches, audits, exports, and visualizes dependency
+graphs across Rust (Cargo), Python (`uv`, Poetry, PDM), Node (`pnpm`, `npm`, Yarn, Bun),
+and Lean 4 (Lake, Reservoir):
+
+```shell
+vizz deps extract . --out deps.json --export vizz         # vizz.deps/1, cyclonedx, or spdx JSON
+vizz deps build . --out dist/deps.html                    # standalone offline HTML workbench
+vizz deps serve .                                         # live loopback workbench with OSV refresh
+vizz deps explore cargo:clap                              # inspect remote cargo, pypi, npm, or lean pkg
+vizz deps audit . --fail-on high --fail-on-cool-off       # advisory and release cool-off policy gate
+vizz deps cache status                                    # inspect, prune, or clear local deps cache
+```
+
 ## Local Development
 
 Run from the repository root:

@@ -7,9 +7,14 @@ metabrowser Python-sidekick hooks:
     to ``root_dir``, enforces fail-closed ``.gitignore`` and sensitive-secret filtering
     even when ``use_fdu=False`` or native ``fdu`` falls back, and retains server-side
     ``allowed_files`` and ``synthetic_files`` outside the client-facing JSON payload.
+  - ``build_directory_deps_payload`` / ``handle_deps_request``: extracts a strictly
+    offline ``vizz.deps/1`` dependency graph (``offline=True``,
+    ``use_cargo_metadata=False``) with zero network calls, zero subprocess invocations,
+    and host-path sanitization on warnings and errors.
   - ``AtlasSidekickSession`` and module-level ``[[data_hook]]`` handlers
-    (``handle_dataset_request``, ``handle_file_request``): hold indexed allowlists and
-    synthesized ``lean:`` file bodies strictly server-side per root directory.
+    (``handle_dataset_request``, ``handle_file_request``, ``handle_deps_request``): hold
+    indexed allowlists and synthesized ``lean:`` file bodies strictly server-side per
+    root directory.
   - ``read_plugin_file``: enforces ``vizz.serve`` path containment, server-side
     allowlist / ``lean:`` synthetic lookup, TOCTOU-free ``dir_fd`` + ``O_NOFOLLOW``
     opens (with symmetric ``max_bytes`` enforcement on non-POSIX fallbacks), binary
@@ -40,8 +45,9 @@ from typing import Any, TypedDict, cast
 
 import fdu
 
-from vizz import __version__, atlas_data, extract_fdu_graph, metabrowser_palette, serve
+from vizz import __version__, atlas_data, deps, extract_fdu_graph, metabrowser_palette, serve
 from vizz._assets import web_dir
+from vizz.deps import DepsOptions
 
 ATLAS_PAYLOAD_SCHEMA = "vizz.metabrowser-atlas/1"
 DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024  # 2 MiB ceiling matching vizz.serve
@@ -49,6 +55,30 @@ _MAX_GITIGNORE_BYTES = 1 * 1024 * 1024
 _DEFAULT_SESSION_MAX_ROOTS = 16
 
 _FLAT_ASSET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_ABS_POSIX_ROOTS = (
+    "Users",
+    "home",
+    "Volumes",
+    "private",
+    "var",
+    "tmp",
+    "etc",
+    "opt",
+    "srv",
+    "root",
+    "mnt",
+    "media",
+    "proc",
+    "sys",
+    "run",
+    "Library",
+    "Applications",
+    "System",
+)
+_ABS_POSIX_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_.:/-])/(?:" + "|".join(_ABS_POSIX_ROOTS) + r")(?:/[^\s'\"`,;:\])}>]*)*"
+)
+_ABS_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:\\[^\s'\"`,;:\])}>]*")
 
 _SENSITIVE_DIR_NAMES = frozenset({".git", "secrets"})
 _SENSITIVE_EXACT_NAMES = frozenset(
@@ -757,6 +787,203 @@ def build_directory_atlas_payload(
     return build_directory_atlas_state(root_dir, use_fdu=use_fdu)["payload"]
 
 
+def _resolve_deps_root_directory(root_dir: Path) -> Path:
+    """Resolve ``root_dir`` strictly and raise path-redacted ``PluginAccessError`` on failure."""
+    raw_root = cast(object, root_dir)
+    if not isinstance(raw_root, Path):
+        raise PluginAccessError(
+            "Invalid target directory",
+            status=HTTPStatus.BAD_REQUEST,
+        )
+    try:
+        resolved_root = raw_root.resolve(strict=True)
+    except FileNotFoundError:
+        raise PluginAccessError(
+            "Target directory does not exist",
+            status=HTTPStatus.NOT_FOUND,
+        ) from None
+    except PermissionError:
+        raise PluginAccessError(
+            "Permission denied",
+            status=HTTPStatus.FORBIDDEN,
+        ) from None
+    except OSError:
+        raise PluginAccessError(
+            "Target directory is unavailable",
+            status=HTTPStatus.FORBIDDEN,
+        ) from None
+
+    if not resolved_root.is_dir():
+        raise PluginAccessError(
+            "Target path is not a directory",
+            status=HTTPStatus.BAD_REQUEST,
+        )
+    return resolved_root
+
+
+def _sanitize_deps_warning(
+    message: str,
+    *,
+    root_dir: Path,
+    resolved_root: Path,
+    cache_dir: Path | None,
+) -> str:
+    """Strip host-specific absolute filesystem paths from a dependency warning string."""
+    replacements: list[tuple[str, str]] = []
+    for base in (resolved_root, root_dir):
+        base_str = str(base)
+        base_posix = base.as_posix().rstrip("/")
+        if base_str and base_str != os.sep:
+            replacements.append((base_str.rstrip(os.sep) + os.sep, ""))
+            replacements.append((base_str, "<root>"))
+        if base_posix and base_posix != "/":
+            replacements.append((base_posix + "/", ""))
+            replacements.append((base_posix, "<root>"))
+
+    if cache_dir is not None:
+        cache_candidates: list[Path] = [cache_dir]
+        try:
+            cache_candidates.insert(0, cache_dir.expanduser().resolve())
+        except OSError:
+            cache_candidates.insert(0, cache_dir.expanduser())
+        for cbase in cache_candidates:
+            c_str = str(cbase)
+            c_posix = cbase.as_posix().rstrip("/")
+            if c_str and c_str != os.sep:
+                replacements.append((c_str.rstrip(os.sep) + os.sep, "<cache>/"))
+                replacements.append((c_str, "<cache>"))
+            if c_posix and c_posix != "/":
+                replacements.append((c_posix + "/", "<cache>/"))
+                replacements.append((c_posix, "<cache>"))
+
+    seen_patterns: set[str] = set()
+    ordered: list[tuple[str, str]] = []
+    for needle, repl in sorted(replacements, key=lambda pair: len(pair[0]), reverse=True):
+        if needle and needle not in seen_patterns:
+            seen_patterns.add(needle)
+            ordered.append((needle, repl))
+
+    sanitized = message
+    for needle, repl in ordered:
+        sanitized = sanitized.replace(needle, repl)
+    sanitized = _ABS_POSIX_PATH_RE.sub("<path>", sanitized)
+    return _ABS_WIN_PATH_RE.sub("<path>", sanitized)
+
+
+def _sanitize_deps_payload(
+    payload: dict[str, Any],
+    *,
+    root_dir: Path,
+    resolved_root: Path,
+    cache_dir: Path | None,
+) -> dict[str, Any]:
+    """Sanitize all warning lists in a ``vizz.deps/1`` payload against host path leakage."""
+
+    def _clean_list(raw: Any) -> list[str]:
+        if not isinstance(raw, list):
+            return []
+        return [
+            _sanitize_deps_warning(
+                str(item),
+                root_dir=root_dir,
+                resolved_root=resolved_root,
+                cache_dir=cache_dir,
+            )
+            for item in cast(list[Any], raw)
+        ]
+
+    if "warnings" in payload and isinstance(payload["warnings"], list):
+        payload["warnings"] = _clean_list(payload["warnings"])
+
+    raw_metrics = payload.get("metrics")
+    if isinstance(raw_metrics, dict):
+        metrics = cast(dict[str, Any], raw_metrics)
+        raw_enrich = metrics.get("enrichmentStats")
+        if isinstance(raw_enrich, dict):
+            enrich = cast(dict[str, Any], raw_enrich)
+            if isinstance(enrich.get("warnings"), list):
+                enrich["warnings"] = _clean_list(enrich["warnings"])
+            raw_t2 = enrich.get("tier2")
+            if isinstance(raw_t2, dict):
+                t2 = cast(dict[str, Any], raw_t2)
+                if isinstance(t2.get("warnings"), list):
+                    t2["warnings"] = _clean_list(t2["warnings"])
+        raw_t2_top = metrics.get("tier2Stats")
+        if isinstance(raw_t2_top, dict):
+            t2_top = cast(dict[str, Any], raw_t2_top)
+            if isinstance(t2_top.get("warnings"), list):
+                t2_top["warnings"] = _clean_list(t2_top["warnings"])
+
+    return payload
+
+
+def build_directory_deps_payload(
+    root_dir: Path,
+    *,
+    cache_dir: Path | None = None,
+    cool_off_days: int = 14,
+) -> dict[str, Any]:
+    """Extract a strictly offline ``vizz.deps/1`` dependency payload for ``root_dir``.
+
+    Enforces ``offline=True`` and ``use_cargo_metadata=False`` so MetaBrowser's
+    sidekick makes zero network requests and invokes zero subprocesses, and sanitizes
+    all warning strings so host-specific absolute paths are never leaked.
+    """
+    resolved_root = _resolve_deps_root_directory(root_dir)
+
+    raw_cool_off = cast(object, cool_off_days)
+    if isinstance(raw_cool_off, bool) or not isinstance(raw_cool_off, int) or raw_cool_off < 0:
+        raise PluginAccessError(
+            "Invalid cool-off window",
+            status=HTTPStatus.BAD_REQUEST,
+        )
+
+    if cache_dir is not None and not isinstance(cast(object, cache_dir), Path):
+        raise PluginAccessError(
+            "Invalid cache directory",
+            status=HTTPStatus.BAD_REQUEST,
+        )
+
+    options = DepsOptions(
+        offline=True,
+        cache_dir=cache_dir,
+        cool_off_days=raw_cool_off,
+        use_cargo_metadata=False,
+    )
+    try:
+        graph = deps.extract_deps(resolved_root, options=options)
+    except PluginAccessError:
+        raise
+    except PermissionError:
+        raise PluginAccessError(
+            "Permission denied while extracting dependencies",
+            status=HTTPStatus.FORBIDDEN,
+        ) from None
+    except FileNotFoundError:
+        raise PluginAccessError(
+            "Target directory does not exist",
+            status=HTTPStatus.NOT_FOUND,
+        ) from None
+    except NotADirectoryError:
+        raise PluginAccessError(
+            "Target path is not a directory",
+            status=HTTPStatus.BAD_REQUEST,
+        ) from None
+    except (OSError, ValueError):
+        raise PluginAccessError(
+            "Unable to extract dependency graph",
+            status=HTTPStatus.FORBIDDEN,
+        ) from None
+
+    payload = graph.to_dict()
+    return _sanitize_deps_payload(
+        payload,
+        root_dir=root_dir,
+        resolved_root=resolved_root,
+        cache_dir=cache_dir,
+    )
+
+
 def _open_repo_file_fallback(
     repo_root: Path,
     parts: tuple[str, ...],
@@ -1079,6 +1306,20 @@ def handle_file_request(
         rel_path,
         use_fdu=use_fdu,
         max_bytes=max_bytes,
+    )
+
+
+def handle_deps_request(
+    root_dir: Path,
+    *,
+    cache_dir: Path | None = None,
+    cool_off_days: int = 14,
+) -> dict[str, Any]:
+    """``[[data_hook]]`` entrypoint for offline dependency graph extraction."""
+    return build_directory_deps_payload(
+        root_dir,
+        cache_dir=cache_dir,
+        cool_off_days=cool_off_days,
     )
 
 

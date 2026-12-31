@@ -97,6 +97,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=False,
         help="Query optional GitHub metadata and open PR readiness via `gh` (default: --no-github).",
     )
+    _add_dossier_deps_flags(p_build)
 
     p_ext = sub.add_parser(
         "extract",
@@ -139,6 +140,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=False,
         help="Query optional GitHub metadata and open PR readiness via `gh` (for --format dossier, default: --no-github).",
     )
+    _add_dossier_deps_flags(p_ext, context_note="for --format dossier")
     p_ext.add_argument(
         "--no-fdu",
         action="store_true",
@@ -234,6 +236,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=False,
         help="Query optional GitHub metadata and open PR readiness via `gh` (for --mode dossier, default: --no-github).",
     )
+    _add_dossier_deps_flags(p_serve, context_note="for --mode dossier")
     p_serve.add_argument(
         "--data-json",
         type=Path,
@@ -352,6 +355,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if args.out is not None
                 else (Path.cwd() / "dist" / f"{repo_root.name}-dossier.html").resolve()
             )
+            deps_opts = _dossier_deps_options_from_args(args)
             dossier = build_dossier_html(
                 repo_root,
                 out_path,
@@ -361,6 +365,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ),
                 include_github=bool(args.github),
                 content_mode=cast("ContentMode", args.content_mode),
+                include_deps=bool(args.deps),
+                deps_options=deps_opts,
                 fontset=args.fontset,
                 font_cache=args.font_cache.resolve() if args.font_cache is not None else None,
                 fonts_dir=args.fonts_dir.resolve() if args.fonts_dir is not None else None,
@@ -383,6 +389,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.format == "graph":
             if args.overlay is not None:
                 p_ext.error("--overlay is only supported with --format dossier")
+            if args.deps or args.deps_offline or args.deps_cache_dir is not None:
+                p_ext.error("--deps options are only supported with --format dossier")
             out_dir = (args.out if args.out is not None else Path.cwd() / "fixtures").resolve()
             extract_fdu_graph.extract_all(
                 repo_root=args.path.resolve(),
@@ -392,11 +400,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         try:
             out_json = (args.out if args.out is not None else Path.cwd() / "dossier.json").resolve()
+            deps_opts = _dossier_deps_options_from_args(args)
             dossier = extract_dossier(
                 args.path.resolve(),
                 overlay_path=args.overlay.resolve() if args.overlay is not None else None,
                 include_github=bool(args.github),
                 content_mode=cast("ContentMode", args.content_mode),
+                include_deps=bool(args.deps),
+                deps_options=deps_opts,
             )
             out_json.parent.mkdir(parents=True, exist_ok=True)
             atomic_write.write_text_atomic(
@@ -436,7 +447,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             p_serve.error("--data-json is only supported with --mode mathlib")
         if args.overlay is not None and args.mode != "dossier":
             p_serve.error("--overlay is only supported with --mode dossier")
+        if (
+            args.deps or args.deps_offline or args.deps_cache_dir is not None
+        ) and args.mode != "dossier":
+            p_serve.error("--deps options are only supported with --mode dossier")
         try:
+            deps_opts = _dossier_deps_options_from_args(args)
             return serve.serve_repository(
                 repo_root=args.path.resolve(),
                 host=args.host,
@@ -449,6 +465,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 fontset=args.fontset,
                 font_cache=args.font_cache.resolve() if args.font_cache is not None else None,
                 fonts_dir=args.fonts_dir,
+                include_deps=bool(args.deps),
+                deps_options=deps_opts,
                 open_browser=bool(args.open),
             )
         except (ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
@@ -588,6 +606,39 @@ def _run_fonts_command(args: argparse.Namespace) -> int:
         return 0
 
     return 2
+
+
+def _add_dossier_deps_flags(p: argparse.ArgumentParser, *, context_note: str = "") -> None:
+    suffix = f" ({context_note}, default: --no-deps)." if context_note else " (default: --no-deps)."
+    p.add_argument(
+        "--deps",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(f"Embed cross-ecosystem external dependency graph as Band 08 · Supply Chain{suffix}"),
+    )
+    p.add_argument(
+        "--deps-offline",
+        action="store_true",
+        help="Read lockfiles and local cache only for --deps; make zero network calls.",
+    )
+    p.add_argument(
+        "--deps-cache-dir",
+        type=Path,
+        default=None,
+        help="Override local dependency cache directory when --deps is enabled.",
+    )
+
+
+def _dossier_deps_options_from_args(args: argparse.Namespace) -> deps.DepsOptions | None:
+    if not bool(args.deps):
+        return None
+    cache_dir: Path | None = (
+        args.deps_cache_dir.resolve() if args.deps_cache_dir is not None else None
+    )
+    return deps.DepsOptions(
+        offline=bool(args.deps_offline),
+        cache_dir=cache_dir,
+    )
 
 
 def _add_common_deps_flags(p: argparse.ArgumentParser) -> None:

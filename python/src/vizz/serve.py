@@ -49,6 +49,7 @@ from vizz.build_deps import (
 from vizz.build_dossier import (
     DOSSIER_SCRIPTS,
     WEB_KIT_SCRIPTS,
+    dossier_script_names,
     render_live_dossier_html,
 )
 from vizz.extract_dossier import _is_secret_path, extract_dossier
@@ -1228,6 +1229,7 @@ class _ServerState:
         font_cache: Path | None = None,
         fonts_dir: Path | None,
         web_root: Path,
+        include_deps: bool = False,
         deps_options: deps.DepsOptions | None = None,
         deps_json: Path | None = None,
         deps_refresher: DepsRefresher | None = None,
@@ -1242,6 +1244,7 @@ class _ServerState:
         self.font_cache = font_cache
         self.fonts_dir = fonts_dir
         self.web_root = web_root
+        self.include_deps = include_deps
         self.deps_options = deps_options
         self.deps_json = deps_json
         self.deps_refresher = deps_refresher
@@ -1317,6 +1320,19 @@ class _ServerState:
             deps_bytes=dataset_bytes,
         )
 
+    def _render_dossier_live_html(self, dataset: dict[str, Any]) -> str:
+        has_deps = isinstance(dataset.get("externalDeps"), dict)
+        return render_live_dossier_html(
+            dataset,
+            fontset=self.fontset,
+            font_cache=self.font_cache,
+            fonts_dir=self.fonts_dir,
+            script_urls=[
+                f"/assets/{LIVE_BRIDGE_ASSET_NAME}",
+                *(f"/assets/{fn}" for fn in dossier_script_names(include_deps=has_deps)),
+            ],
+        )
+
     def _build_snapshot(self) -> _DatasetSnapshot:
         fdu_version = str(getattr(fdu, "__version__", "unknown"))
         if self.mode == "deps":
@@ -1329,24 +1345,25 @@ class _ServerState:
                 ).to_dict()
             return self._build_deps_snapshot(payload)
 
+        deps_payload: dict[str, Any] | None = None
+        deps_bytes: bytes | None = None
         if self.mode == "dossier":
             dataset = extract_dossier(
                 self.repo_root,
                 overlay_path=self.overlay_path,
                 include_github=self.query_github,
                 content_mode="none",
+                include_deps=self.include_deps,
+                deps_options=self.deps_options if self.include_deps else None,
             )
-            html = render_live_dossier_html(
-                dataset,
-                fontset=self.fontset,
-                font_cache=self.font_cache,
-                fonts_dir=self.fonts_dir,
-                script_urls=[
-                    f"/assets/{LIVE_BRIDGE_ASSET_NAME}",
-                    *(f"/assets/{fn}" for fn in DOSSIER_JS_FILES),
-                ],
-            )
-            datasets_list = ["dossier"]
+            raw_ext_deps = dataset.get("externalDeps") if self.include_deps else None
+            if isinstance(raw_ext_deps, dict):
+                deps_payload = validate_deps_payload(raw_ext_deps, source="dossier.externalDeps")
+                deps_bytes = json.dumps(
+                    deps_payload, separators=(",", ":"), ensure_ascii=False
+                ).encode("utf-8")
+            html = self._render_dossier_live_html(dataset)
+            datasets_list = ["dossier", "deps"] if deps_payload is not None else ["dossier"]
             raw_dossier_files = dataset.get("files")
             dossier_files: list[Any] = (
                 cast(list[Any], raw_dossier_files) if isinstance(raw_dossier_files, list) else []
@@ -1414,6 +1431,8 @@ class _ServerState:
             "datasets": datasets_list,
             "fileCount": file_count,
         }
+        if self.mode == "dossier" and deps_payload is not None:
+            meta["depsOffline"] = self.deps_offline
         dataset_bytes = json.dumps(dataset, separators=(",", ":"), ensure_ascii=False).encode(
             "utf-8"
         )
@@ -1427,6 +1446,8 @@ class _ServerState:
             html_bytes=html_bytes,
             allowed_files=allowed_files,
             synthetic_files=synthetic_files,
+            deps_payload=deps_payload,
+            deps_bytes=deps_bytes,
         )
 
     def get_snapshot(self) -> _DatasetSnapshot:
@@ -1525,6 +1546,32 @@ class _ServerState:
 
                 if self.mode == "deps":
                     fresh = self._build_deps_snapshot(refreshed_payload)
+                    with self._state_lock:
+                        self._snapshot = fresh
+                elif self.mode == "dossier":
+                    refreshed_bytes = json.dumps(
+                        refreshed_payload, separators=(",", ":"), ensure_ascii=False
+                    ).encode("utf-8")
+                    with self._state_lock:
+                        prev = self._snapshot
+                    updated_dataset: dict[str, Any] = {
+                        **prev.dataset,
+                        "externalDeps": refreshed_payload,
+                    }
+                    updated_dataset_bytes = json.dumps(
+                        updated_dataset, separators=(",", ":"), ensure_ascii=False
+                    ).encode("utf-8")
+                    updated_html_bytes = self._render_dossier_live_html(updated_dataset).encode(
+                        "utf-8"
+                    )
+                    fresh = replace(
+                        prev,
+                        dataset=updated_dataset,
+                        dataset_bytes=updated_dataset_bytes,
+                        html_bytes=updated_html_bytes,
+                        deps_payload=refreshed_payload,
+                        deps_bytes=refreshed_bytes,
+                    )
                     with self._state_lock:
                         self._snapshot = fresh
                 else:
@@ -2295,6 +2342,7 @@ def create_server(
     fontset: str | Path | None = None,
     font_cache: Path | None = None,
     fonts_dir: Path | None = None,
+    include_deps: bool = False,
     deps_options: deps.DepsOptions | None = None,
     deps_json: Path | None = None,
     deps_refresher: DepsRefresher | None = None,
@@ -2340,6 +2388,9 @@ def create_server(
         if not resolved_overlay_path.is_file():
             raise FileNotFoundError(f"Overlay JSON file not found: {resolved_overlay_path}")
 
+    if include_deps and mode != "dossier":
+        raise ValueError("include_deps is only supported when mode='dossier'")
+
     resolved_deps_json: Path | None = None
     if deps_json is not None:
         if mode != "deps":
@@ -2364,6 +2415,7 @@ def create_server(
         font_cache=font_cache,
         fonts_dir=fonts_dir,
         web_root=web_root,
+        include_deps=include_deps,
         deps_options=deps_options,
         deps_json=resolved_deps_json,
         deps_refresher=deps_refresher,
@@ -2406,6 +2458,7 @@ def serve_repository(
     fontset: str | Path | None = None,
     font_cache: Path | None = None,
     fonts_dir: Path | None = None,
+    include_deps: bool = False,
     deps_options: deps.DepsOptions | None = None,
     deps_json: Path | None = None,
     deps_refresher: DepsRefresher | None = None,
@@ -2426,6 +2479,7 @@ def serve_repository(
         fontset=fontset,
         font_cache=font_cache,
         fonts_dir=fonts_dir,
+        include_deps=include_deps,
         deps_options=deps_options,
         deps_json=deps_json,
         deps_refresher=deps_refresher,
