@@ -343,10 +343,10 @@ both `window.VizDoc` and `module.exports`, paired with a thin Node ESM facade
 - *TypeScript source compiled via Vite/esbuild:* Adds Node build toolchain and
   supply-chain surface inside an exploration directory.
 
-**Rationale:** Keeps `fdu`’s supply-chain footprint untouched, lets `build_atlas.py`
-inline `vizdoc.js` directly into single-file offline HTML artifacts, lets Node run
-`test_vizdoc.mjs` directly with zero compilation step, and lets `metabrowser` load
-`vizdoc.js` directly via `extra_scripts` in `plugin.toml`.
+**Rationale:** Keeps `fdu`’s supply-chain footprint untouched, lets `build_dossier.py`
+and `build_mathlib4_atlas.py` inline `vizdoc.js` directly into single-file offline HTML
+artifacts, lets Node run `test_vizdoc.mjs` directly with zero compilation step, and lets
+`metabrowser` load `vizdoc.js` directly via `extra_scripts` in `plugin.toml`.
 
 ## Security Considerations
 

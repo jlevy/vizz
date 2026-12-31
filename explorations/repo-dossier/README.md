@@ -1,96 +1,67 @@
-# Repository Orientation Dossier
+# Repository Orientation Dossier Overlay and Reference
 
-> **Promoted to core `vizz`:** The Dossier Python engine and builder live in
-> [`python/src/vizz/extract_dossier.py`](../../python/src/vizz/extract_dossier.py) and
-> [`python/src/vizz/build_dossier.py`](../../python/src/vizz/build_dossier.py), the
-> stylesheet and interactive plates live in [`typescript/src/`](../../typescript/src/)
-> (`dossier.css`, `dossier_app.js`, `dossier_plate*.js`), and the CI-gated test suites
-> live in [`python/tests/test_dossier.py`](../../python/tests/test_dossier.py) and
-> [`typescript/tests/test_dossier_ui.mjs`](../../typescript/tests/test_dossier_ui.mjs).
-> This directory retains the example `vizz_overlay.json` overlay for `make demo` and
-> `make serve`.
+This directory holds the curated example overlay ([vizz_overlay.json](vizz_overlay.json))
+used by `make demo` and `make serve` to dogfood `vizz` against its own repository.
 
-Standalone one-page repository orientation dossier dogfooding `vizz`, `fdu >= 0.8.0`,
-and all seven `@vizz/web-kit` modules (`VizDoc`, `VizCanvas`, `TooltipDock`,
-`CanvasMotion`, `AtlasShell`, `CodeRiver`, and `PlateRegistry`).
+The Dossier engine, builder, web assets, and CI-gated test suites live in core `vizz`:
+
+- Extraction and HTML assembly:
+  [python/src/vizz/extract_dossier.py](../../python/src/vizz/extract_dossier.py),
+  [python/src/vizz/build_dossier.py](../../python/src/vizz/build_dossier.py),
+  [python/src/vizz/serve.py](../../python/src/vizz/serve.py)
+- Stylesheet, 17 Canvas2D plates, and application shell:
+  [typescript/src/dossier.css](../../typescript/src/dossier.css),
+  [typescript/src/dossier_app.js](../../typescript/src/dossier_app.js), and
+  `typescript/src/dossier_plate*.js`
+- Contract tests:
+  [python/tests/test_dossier.py](../../python/tests/test_dossier.py) and
+  [typescript/tests/test_dossier_ui.mjs](../../typescript/tests/test_dossier_ui.mjs)
 
 See [the research brief](../../docs/research/research-2026-12-25-repo-orientation-dossier.md)
-for the 11-dimension orientation taxonomy, empirical dogfood audit, and three-tier signal
-model.
+for the 11-dimension orientation taxonomy and three-tier signal model.
 
-## Architecture
+## Two-Layer Data Model
 
-- **Pure structural base layer:** `extract_dossier.py` emits a `vizz.dossier/2` JSON
-  payload from deterministic `fdu`, Git, AST, manifest, and documentation analysis.
-  Per-file records carry strictly objective telemetry rather than directory-wide
-  verdicts.
-- **Uneven spatial review lens:** `annotations[]` attaches nuanced assessments only
-  where structural contours warrant attention (private cross-package piercings, unwired
-  exports, high-tangle hubs, wrapper ceremony, documentation drift, or code cycles).
-  Tier 2 heuristic annotations fire automatically with zero overlay on any repository,
-  verified against `jlevy/vizz`, `jlevy/fdu`, and `jlevy/metabrowser`.
-  An optional `vizz.dossier.overlay/2` JSON file layers commit-stamped Tier 3 curated
+- **Deterministic base layer (`vizz.dossier/2`):** `extract_dossier.py` computes
+  per-file, per-package, symbol, dependency, and Git-history telemetry from `fdu`, Git,
+  AST, manifest, and documentation analysis. Per-file records remain strictly objective.
+- **Uneven spatial review lens (`vizz.dossier.overlay/2`):** Heuristic annotations fire
+  automatically on any repository where structural contours warrant attention (cycles,
+  private cross-package piercings, unwired exports, monoliths, documentation drift). An
+  optional overlay file such as `vizz_overlay.json` adds commit-stamped curated
   annotations and supersedes overlapping heuristic entries via `replaces`.
-- **Self-contained offline bundle:** `build_dossier.py` packages `@vizz/web-kit`, the
-  dossier plates, and a gzipped offline file archive (bounded at 10 MiB, prioritizing
-  root manifests and the top 40 prominent prose documents) into a single HTML file.
-  By default, MetaBrowser’s **`Public`** fontset (`Public Sans`, `Arimo` `0–9` numerals,
-  `Gelasio`, `Google Sans Code`) is embedded as base64 `@font-face` rules from
-  `~/.cache/vizz/fonts` or `~/.cache/metabrowser/fonts` (select any fontset via
-  `--fontset <id>` or `VIZZ_FONTSET`, and populate offline with `vizz fonts pull public`).
-  Legacy `--fonts-dir` and `ATLAS_FONTS_DIR` remain supported as a deprecated KPress
-  fallback.
 
-## Six Visual Bands and Interactive Surfaces
+## Seven Analytical Bands
 
-1. **Editorial Masthead and Reading Spine:** Mission summary, signal provenance badges,
-   delivery modes, KPI telemetry ribbon, role and language stratigraphy, and jump spine.
-2. **System-Boundary Blueprint:** Package cards, delivery modes, supply-chain metadata,
-   and cross-package seams distinguishing declared seams, clean build hooks, and private
-   internal piercings.
-3. **Complexity Contour Terrain and Tufte Sidenotes:** Structural complexity landscape
-   paired with unevenly distributed margin sidenotes anchored to `annotations[]`.
-4. **Object-Mnemonic Contact Sheet with Click-a-Bay Zoom:** Scaled visual thumbnails
-   grouped by subsystem bay with click-a-bay zoom and calm Level-2 hover previews.
-5. **Sweeping Elliptical Bow-Tie Gravity Well:** Code-layer dependency topology
-   isolating code DAGs and SCC cycles from Markdown navigation loops.
-6. **Evolution CodeRiver and Folded-Paper Docs Contact Strip:** Subsystem commit
-   streamgraph across Git history paired with prominence-ranked prose documentation
-   thumbnails (excluding data dumps and legal license boilerplate).
-7. **Instant Search and Level-3 `VizDoc` Reader:** Press `⌘K` (or `/`) to search every
-   file, parsed symbol, and documentation heading, then open any item in the continuous
-   full-height `VizDoc` reader with synchronized minimap ribbon and dependency outline.
+1. **Executive Orientation, Population, LOC, and Unified CodeRiver:** Tracked vs.
+   ignored file overview, semantic `fdu` Lines of Code table, 6-axis CodeRiver with PR
+   merge-line lineage and shockwaves, drillable folder treemap, and file-age freshness.
+2. **System Boundaries:** Proportional package blueprint, directed `N×N` coupling
+   matrix, and component signal backplane.
+3. **Structural Complexity and Review Lens:** Density-contour scatter terrain (`Mass
+   (LOC)`, `Churn`, `Depth`) with clickable review sidenotes, cycle inspector popover,
+   geological tectonics cross-section, and subsystem small-multiples X-ray.
+4. **Anatomy:** Codebase contact sheet with click-a-bay zoom and legible symbol maps,
+   karyotype genome tracks, and five-ring radial tree-of-code.
+5. **Gravity and Blast Radius:** Bow-tie gravity well, hydrological watershed basin,
+   four-axis hive plot, and vertebral spine.
+6. **Evolution Activity:** Recent commits with inline diffs, open PRs and stacks,
+   subsystem mini-river multiples, and temporal evolution chronicle enclaves.
+7. **Documentation and Source Reader:** Rendered `README.md` with TOC, folded-paper
+   documentation strip, `⌘K` search, and continuous `VizDoc` Source Reader.
 
 ## Usage
 
 ```shell
-# Serve the live God-View Dossier for this repo with curated overlay
+# Serve the live God-View Dossier for this repo with vizz_overlay.json
 make serve
 
-# Build the standalone offline HTML dossier into dist/vizz-dossier.html
+# Build standalone dist/vizz-dossier.html
 make demo
 
-# Serve or build a zero-overlay dossier for any local Git repository
+# Run on any local Git repository
 vizz serve /path/to/repo
 vizz build /path/to/repo --out dist/repo-dossier.html
-
-# Optional: add a curated vizz.dossier.overlay/2 file, select a fontset, or fetch GitHub metadata
-vizz build /path/to/repo \
-  --overlay /path/to/overlay.json \
-  --fontset public \
-  --out dist/repo-dossier.html --github
-```
-
-Run `vizz fonts pull public` (or `make fonts-pull`) once if `~/.cache/metabrowser/fonts`
-is not already populated. Set `VIZZ_FONTSET` or `VIZZ_FONT_CACHE` in the environment to
-override defaults without passing flags every time.
-
-## Tests
-
-```shell
-UV_CONFIG_FILE=$(pwd)/python/uv.toml uv run --project python --locked \
-  pytest -v python/tests/test_dossier.py
-node --test typescript/tests/test_dossier_ui.mjs
 ```
 
 <!-- This document follows common-doc-guidelines.md.
