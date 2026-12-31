@@ -5,11 +5,12 @@
  *   2. styles/layout.css     — Reset, page framing, sticky deck, hero, distribution bar & editorial plates
  *   3. styles/components.css — Controls, anchored tooltips, modals, VizDoc Reader, syntax tokens & reduced motion
  *
- * Design-system source of truth (colocated with styles per design-principles.md):
- *   - Color system: Light & Dark OKLCH UI, syntax, and 57-family file-type tokens
- *     aligned with metabrowser (src/metabrowser/static/styles.css + color_oklch.py).
- *   - Geometry: Square architectural surfaces (--radius-chrome/document: 0); rounded
- *     corners reserved strictly for semantic filter pills (999px) and compact tags (3px).
+ * Design-system source of truth (colocated with styles per docs/design-system.md):
+ *   - Color system: Light & Dark OKLCH UI, syntax, file-age, git-ref, and 57-family
+ *     file-type tokens aligned with metabrowser (src/metabrowser/static/styles.css + color_oklch.py).
+ *   - Geometry: Square architectural surfaces (--radius-chrome/document: 0) and square
+ *     color swatches (--swatch-radius: 0); rounded corners reserved strictly for semantic
+ *     filter pills / joined choosers (999px) and compact tags (3px).
  *   - Motion: Restrained 150ms fast hover / 180ms reveal transitions; zero pointer
  *     jiggle on anchored tooltips; prefers-reduced-motion honored at bottom of file.
  */
@@ -24,9 +25,12 @@
   --surface-raised: oklch(98.44% 0.0015 247.84); /* --sidebar-bg / --header-bg */
   --surface-plate: oklch(100% 0 89.9);     /* --viz-surface */
   --hover-bg: oklch(95.4% 0 89.9);         /* --hover-bg */
+  --chip-hover-overlay: oklch(0% 0 0 / 0.06); /* unified clickable chip hover overlay */
   --border: oklch(91.6% 0 89.9);           /* --viz-border */
   --border-strong: oklch(87.2% 0.009 258.3); /* --viz-border-strong */
   --border-subtle: oklch(92.8% 0.006 264.5); /* --viz-border-subtle */
+  --chrome-rest-border: transparent;
+  --chrome-hover-border: var(--border);
 
   /* ── Metabrowser Text Hierarchy (Light Theme) ───────────────────────── */
   --text: oklch(18.2% 0 89.9);             /* --viz-text */
@@ -35,19 +39,62 @@
 
   /* ── Metabrowser Accent, Link & Semantic Status Tokens ──────────────── */
   --accent: oklch(54.14% 0.1337 246.71);   /* --link */
-  --on-accent: #ffffff;                    /* WCAG AA+ ink on --accent */
+  --link: var(--accent);
+  --on-accent: oklch(100% 0 89.9);         /* WCAG AA+ ink on solid --accent */
+  --highlight-bg: color-mix(in srgb, var(--accent) 10%, transparent); /* active selection fill */
+  --highlight-bar: var(--link);
+  --modal-scrim: color-mix(in srgb, var(--text) 28%, transparent);
   --accent-soft: oklch(93.46% 0.0305 255.11); /* --viz-toggle-on-bg / --status-info-bg */
   --accent-border: oklch(71.9% 0.113 254.1); /* --viz-toggle-on-border */
   --lean: oklch(60.80% 0.1801 263.14);     /* metabrowser Lean family OKLCH light */
   --lean-soft: oklch(93.13% 0.0327 272.26); /* --viz-panel-badge-bg */
   --lean-border: oklch(83.6% 0.061 274.1);
-  --danger: oklch(57.9% 0.214 27.2);       /* --status-error */
-  --warn: oklch(66.88% 0.1588 57.96);      /* --status-warning */
+
+  /* Semantic status text inks (WCAG AA on --surface, hue-invariant across themes) */
+  --danger: oklch(55% 0.2 27.2);           /* --status-error-text */
+  --warn: oklch(54% 0.17 50);              /* --status-warning-text (hue 50° matches dark) */
   --ok: oklch(51% 0.15 149.18);            /* --status-success-text */
+  --status-error-text: var(--danger);
+  --status-warning-text: var(--warn);
+  --status-success-text: var(--ok);
+
+  /* Semantic status graphical fills (bars, dots, beacons) */
+  --status-error-fill: oklch(57.9% 0.214 27.2);
+  --status-warning-fill: oklch(66.88% 0.1588 57.96);
+  --status-success-fill: oklch(62.3% 0.1688 149.18);
+
+  /* ── Metabrowser File-Age, Size & Git Ref Tokens (Light Theme) ──────── */
+  --file-age-live: oklch(71% 0.15 72);     /* Live (<=90s), warm amber 22° past warning */
+  --file-age-sec: var(--file-age-live);
+  --file-age-min: oklch(72% 0.23 97.5);    /* Last hour */
+  --file-age-hr: oklch(64% 0.2 104);       /* Last 24h */
+  --file-age-day: oklch(56% 0.14 107.1);   /* Last 7d */
+  --file-age-wk: oklch(50% 0.07 107.8);    /* Last 30d */
+  --file-age-old: oklch(48% 0.012 106.6);  /* Older (>30d) */
+  --file-age-fill-live: oklch(71% 0.15 72 / 0.22);
+  --file-age-fill-sec: var(--file-age-fill-live);
+  --file-age-fill-min: oklch(78.6% 0.159 97.5 / 0.28);
+  --file-age-fill-hr: oklch(71.4% 0.138 104 / 0.24);
+  --file-age-fill-day: oklch(62% 0.097 107.1 / 0.19);
+  --file-age-fill-wk: oklch(54.8% 0.047 107.8 / 0.14);
+  --file-age-fill-old: oklch(51.6% 0.006 106.6 / 0.10);
+
+  --size-color: oklch(54.2% 0.093 269.1);
+  --size-color-bold: oklch(44.9% 0.108 268);
+
+  --git-status-added: oklch(48% 0.09 149.18);
+  --git-status-deleted: oklch(50% 0.12 27.2);
+  --git-status-modified: oklch(52.5% 0.107 84);
+  --git-status-renamed: oklch(50% 0.1 259.52);
+  --git-ref-remote: oklch(50% 0.08 259.52);
+  --git-ref-local: oklch(50% 0.065 205);
+  --git-ref-tag: oklch(50% 0.14 71.1);
+  --git-ref-bg: oklch(95% 0.005 240);
+  --git-ref-font-size: calc(0.85 * var(--nav-font-size));
 
   /* ── Metabrowser File-Type Semantic Tokens (Light Theme) ────────────── */
   --ft-code: oklch(57% 0.085 170.8);       /* --ft-code */
-  --ft-md: oklch(53.00% 0.1386 246.71);    /* metabrowser Markdown family OKLCH light */
+  --ft-md: oklch(53.00% 0.1386 246.71);    /* metabrowser Markdown family OKLCH light (file-type-registry-v5) */
   --ft-yaml: oklch(68.2% 0.134 58.5);      /* --ft-yaml (data/config orange) */
   --ft-jsonl: oklch(53.8% 0.139 286);      /* --ft-jsonl (indigo / verification) */
   --ft-text: oklch(56.1% 0.016 244.4);     /* --ft-text / --muted */
@@ -64,11 +111,20 @@
   --tok-comment: oklch(52% 0.0147 244.44);
   --code-bg: oklch(97.6% 0.004 247.9);
 
-  /* ── Metabrowser Elevation Stops ────────────────────────────────────── */
+  /* ── Metabrowser Elevation Stops (4-Stop Stack incl. --shadow-pinned) ─ */
   --shadow-sm: 0 1px 2px oklch(0% 0 0 / 0.04);
-  --shadow-md: 0 2px 6px oklch(0% 0 0 / 0.10);
-  --shadow-lg: 0 4px 16px oklch(0% 0 0 / 0.14);
+  --shadow-md: 0 2px 6px oklch(0% 0 0 / 0.12);
+  --shadow-lg: 0 4px 12px oklch(0% 0 0 / 0.12);
   --shadow-pinned: 0 6px 22px oklch(0% 0 0 / 0.18);
+
+  /* ── Unified Slim Scrollbar Tokens (Light Theme) ────────────────────── */
+  --scrollbar-thumb: oklch(80.5% 0 89.9);
+  --scrollbar-thumb-hover: oklch(72.4% 0 89.9);
+  --scrollbar-thumb-border: transparent;
+  --scrollbar-width: 7px;
+  --scrollbar-width-main: 10px;
+  --scrollbar-thumb-border-width: 2px;
+  --scrollbar-thumb-radius: var(--radius-pill);
 
   /* ── Typography — MetaBrowser Fontset/v1 Design System ("Serif Is for Documents") ─
    *   Default fontset: MetaBrowser's `Public` (Public Sans + Arimo 0–9 numerals,
@@ -100,15 +156,22 @@
   --tabular-numerals: tabular-nums;
   --font-mono-stretch: 100%;
   --font-mono-features: "liga" 0, "calt" 0;
+  --text-box-trim: trim-both cap alphabetic;
 
-  /* Type scale & monospace optical normalization (MetaBrowser static/styles.css) */
+  /* Type scale, prose measure & monospace optical normalization (MetaBrowser static/styles.css) */
   --body-font-size: 14px;
+  --tooltip-font-size: 14px;
   --nav-font-size: 13px;
   --ui-small-font-size: 12px;
+  --kbd-font-size: 12px;
+  --micro-font-size: 10px;
+  --page-title-font-size: 24px;
   --label-caps-scale: 0.91;
   --label-font-size: calc(var(--ui-small-font-size) * var(--label-caps-scale));
   --document-body-font-size: 15px;
   --kpress-host-font-size-base: var(--document-body-font-size);
+  --doc-max-chars: 68;
+  --doc-measure: calc(var(--document-body-font-size) * var(--doc-max-chars) * var(--doc-char-advance));
   --prose-line-height: 1.58;
   --kpress-line-height-normal: var(--prose-line-height);
   --mono-block-font-size: 12px;
@@ -139,12 +202,38 @@
   --space-5: 22px;
   --space-6: 30px;
 
-  /* ── Border-Radius Policy (Metabrowser): Square Surfaces, Semantic Pills ─ */
+  /* ── Geometry, Swatches, Chips, Dimming & Focus Ring Tokens ─────────── */
   --radius-chrome: 0;
   --radius-document: 0;
   --radius-tag: 3px;
   --radius-btn: 3px;
   --radius-pill: 999px;
+  --radius-circle: 50%;
+  --swatch-size: 8px;
+  --swatch-radius: var(--radius-chrome);
+  --chip-height: 24px;
+  --chip-border: 1px;
+  --chip-padding-y: 3px;
+  --chip-check-size: 12px;
+  --dimmed-opacity: 0.45;
+  --dimmed-content-opacity: var(--dimmed-opacity);
+
+  --focus-ring-width: 2px;
+  --focus-ring-color: var(--accent);
+  --focus-ring-offset: -2px;
+  --focus-ring-offset-outset: 2px;
+
+  /* ── Workbench Z-Index Layer Scale ──────────────────────────────────── */
+  --z-pane: 20;
+  --z-deck: 70;
+  --z-sidebar: 140;
+  --z-plate-modal: 190;
+  --z-hover-panel: 220;
+  --z-cycle-inspector: 240;
+  --z-reader: 260;
+  --z-cmdk: 300;
+  --z-drawer: 310;
+  --z-tooltip: 350;
 
   /* ── Motion & Data-Mark Hover Tokens (Metabrowser static/styles.css) ───
    *   --transition-fast:            150ms ease  (buttons, tabs, chips, links, chrome)
@@ -185,6 +274,7 @@
   --surface-raised: oklch(23.7% 0.018 269.4); /* --header-bg */
   --surface-plate: oklch(20.6% 0.014 270.6); /* --viz-surface */
   --hover-bg: oklch(32.72% 0.0235 266.85); /* --hover-bg */
+  --chip-hover-overlay: oklch(100% 0 0 / 0.12);
   --border: oklch(35.9% 0.021 264.3);      /* --border / --viz-border */
   --border-strong: oklch(43.4% 0.025 261.4); /* --viz-border-strong */
   --border-subtle: oklch(35.1% 0.019 261.4); /* --viz-border-subtle */
@@ -205,6 +295,35 @@
   --danger: oklch(72% 0.18 27.2);          /* --status-error-text */
   --warn: oklch(78% 0.15 50);              /* --status-warning-text */
   --ok: oklch(72% 0.16 149.18);            /* --status-success-text */
+  --status-error-fill: oklch(72% 0.18 27.2);
+  --status-warning-fill: oklch(78% 0.15 50);
+  --status-success-fill: oklch(72% 0.16 149.18);
+
+  /* ── Metabrowser File-Age, Size & Git Ref Tokens (Dark Theme) ───────── */
+  --file-age-live: oklch(82% 0.135 72);
+  --file-age-min: oklch(89% 0.136 97.5);
+  --file-age-hr: oklch(86% 0.121 104);
+  --file-age-day: oklch(80.6% 0.088 107.1);
+  --file-age-wk: oklch(74.1% 0.043 107.8);
+  --file-age-old: oklch(69.7% 0.006 106.6);
+  --file-age-fill-live: oklch(75.1% 0.126 72 / 0.26);
+  --file-age-fill-min: oklch(85.9% 0.161 97.5 / 0.36);
+  --file-age-fill-hr: oklch(81.4% 0.149 104 / 0.30);
+  --file-age-fill-day: oklch(73% 0.116 107.1 / 0.24);
+  --file-age-fill-wk: oklch(61.7% 0.053 107.8 / 0.18);
+  --file-age-fill-old: oklch(55.2% 0.007 106.6 / 0.12);
+
+  --size-color: oklch(75% 0.059 269.1);
+  --size-color-bold: oklch(82.3% 0.077 268);
+
+  --git-status-added: oklch(78% 0.09 149.18);
+  --git-status-deleted: oklch(78% 0.12 27.2);
+  --git-status-modified: oklch(79% 0.16 84);
+  --git-status-renamed: oklch(74% 0.1 259.52);
+  --git-ref-remote: oklch(74% 0.1 259.52);
+  --git-ref-local: oklch(74% 0.1 205);
+  --git-ref-tag: oklch(76% 0.14 71.1);
+  --git-ref-bg: oklch(26% 0.008 240);
 
   /* ── Metabrowser File-Type Semantic Tokens (Dark Theme) ─────────────── */
   --ft-code: oklch(72% 0.10 170.8);
@@ -225,13 +344,17 @@
   --tok-comment: oklch(74.1% 0.019 256.7);
   --code-bg: oklch(25% 0.017 264.2);
 
+  /* ── Unified Slim Scrollbar Tokens (Dark Theme) ─────────────────────── */
+  --scrollbar-thumb: oklch(46.2% 0.021 264.3);
+  --scrollbar-thumb-hover: oklch(54.9% 0.026 264.3);
+
   /* ── Dark Motion & Hover Filter Override (Metabrowser static/styles.css) */
   --viz-data-mark-hover-filter: brightness(1.3) saturate(1.25);
 
   /* ── Metabrowser Elevation Stops (Dark Theme) ───────────────────────── */
   --shadow-sm: 0 1px 2px oklch(0% 0 0 / 0.30);
   --shadow-md: 0 2px 8px oklch(0% 0 0 / 0.35);
-  --shadow-lg: 0 8px 24px oklch(0% 0 0 / 0.45);
+  --shadow-lg: 0 8px 24px oklch(0% 0 0 / 0.40);
   --shadow-pinned: 0 10px 28px oklch(0% 0 0 / 0.55);
 }
 /* ══════════════════════════════════════════════════════════════════════════
@@ -254,8 +377,7 @@ html, body {
 
 code {
   font-family: var(--font-mono);
-  font-size: 0.9em;
-  font-size-adjust: var(--mono-block-font-size-adjust);
+  font-size: calc(var(--inline-code-scale, 0.92) * 1em);
   font-weight: var(--mb-mono-body-weight);
   font-feature-settings: var(--font-mono-features);
   background: var(--bg-subtle);
@@ -264,11 +386,73 @@ code {
   border-radius: var(--radius-chrome);
 }
 
+pre code {
+  font-size: inherit;
+  font-size-adjust: none;
+}
+
+/* Zero-specificity focus ring base for unstyled buttons and summaries */
+:where(button:focus-visible, summary:focus-visible) {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}
+
+:where(a:not([class]):focus-visible, input[type="checkbox"]:focus-visible) {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset-outset);
+}
+
+/* Unified slim scrollbars (Chromium 121+/WebKit safe via @supports gate) */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+}
+
+*::-webkit-scrollbar {
+  width: var(--scrollbar-width);
+  height: var(--scrollbar-width);
+  background: transparent;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  background-clip: content-box;
+  border: var(--scrollbar-thumb-border-width) solid var(--scrollbar-thumb-border);
+  border-radius: var(--scrollbar-thumb-radius);
+  transition: background-color var(--transition-fast);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+@media (forced-colors: active) {
+  :root {
+    --scrollbar-thumb: ButtonText;
+    --scrollbar-thumb-hover: Highlight;
+    --scrollbar-thumb-border: Canvas;
+    --chrome-rest-border: Canvas;
+    --chrome-hover-border: Highlight;
+  }
+}
+
 /* ── Sticky Multi-Axis Control Deck (Metabrowser Header Pane) ──────────── */
 .deck {
   position: sticky;
   top: 0;
-  z-index: 60;
+  z-index: var(--z-deck);
   background: color-mix(in srgb, var(--surface-raised) 96%, transparent);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border);
@@ -622,51 +806,93 @@ code {
   .rail-icon-btn,
   .rail-zbtn,
   .ht-unpin-btn,
-  .minimap-lod-sel
+  .minimap-lod-sel,
+  .vd-preset-btn
 ):focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .seg {
   display: inline-flex;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-chrome);
-  padding: 2px;
-  gap: 2px;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  background: var(--surface);
+  border: var(--chip-border) solid var(--border);
+  border-radius: var(--radius-pill);
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
   transition: background-color var(--transition-theme), border-color var(--transition-theme);
 }
 
 .seg-btn {
   appearance: none;
-  border: 1px solid transparent;
+  border: 0;
   background: transparent;
   color: var(--text-sec);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: var(--ui-small-font-size);
   font-weight: var(--weight-medium);
-  font-variant-numeric: tabular-nums;
-  padding: 3px 10px;
-  border-radius: var(--radius-btn);
+  font-variant-numeric: var(--tabular-numerals);
+  block-size: calc(var(--chip-height) - 2 * var(--chip-border));
+  padding: 0 10px;
+  border-radius: 0;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   white-space: nowrap;
+  box-shadow: none;
   transition:
     color var(--transition-fast),
     background-color var(--transition-fast),
-    border-color var(--transition-fast),
-    box-shadow var(--transition-fast);
+    border-color var(--transition-fast);
+}
+
+.seg > .seg-btn:first-child {
+  border-start-start-radius: calc(var(--radius-pill) - var(--chip-border));
+  border-end-start-radius: calc(var(--radius-pill) - var(--chip-border));
+}
+
+.seg > .seg-btn:last-child {
+  border-start-end-radius: calc(var(--radius-pill) - var(--chip-border));
+  border-end-end-radius: calc(var(--radius-pill) - var(--chip-border));
+}
+
+.seg > .seg-btn:not([hidden]) ~ .seg-btn:not([hidden]) {
+  border-left: 1px solid var(--border-subtle);
 }
 
 .seg-btn:hover { color: var(--text); background: var(--hover-bg); }
-.seg-btn.is-active {
-  background: var(--surface);
-  color: var(--text);
-  border-color: var(--border-strong);
-  box-shadow: var(--shadow-sm);
+.seg-btn:is(.is-active, [aria-checked="true"], [aria-pressed="true"], [aria-selected="true"]) {
+  background: var(--highlight-bg);
+  color: var(--accent);
+  font-weight: var(--weight-medium);
+  box-shadow: none;
+}
+
+.seg > .seg-btn:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  position: relative;
+  z-index: 1;
+}
+
+.seg-btn:disabled,
+.seg-btn:disabled:hover,
+.seg-btn[aria-disabled="true"],
+.seg-btn[aria-disabled="true"]:hover {
+  background: transparent;
+  color: var(--text-muted);
+  opacity: var(--dimmed-opacity);
+  cursor: default;
+  transition: none;
+}
+
+.seg[hidden],
+.seg-btn[hidden] {
+  display: none;
 }
 
 .ctl-group {
@@ -703,7 +929,7 @@ code {
   appearance: none;
   border: 1px solid var(--border);
   background: var(--surface);
-  color: var(--text-muted);
+  color: var(--text-sec);
   font-family: inherit;
   font-size: 11.5px;
   font-weight: var(--weight-medium);
@@ -713,7 +939,7 @@ code {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  opacity: 0.45;
+  opacity: 1;
   transition:
     opacity var(--transition-fast),
     color var(--transition-fast),
@@ -721,15 +947,32 @@ code {
     background-color var(--transition-fast);
 }
 
-.cat-pill:hover { opacity: 0.85; background: var(--hover-bg); border-color: var(--border-strong); }
-.cat-pill.is-on {
+.cat-pill:hover { opacity: 1; background: var(--hover-bg); border-color: var(--border); color: var(--text); }
+.cat-pill:is(.is-on, [aria-pressed="true"]) {
   opacity: 1;
-  color: var(--text);
-  border-color: var(--border-strong);
-  box-shadow: var(--shadow-sm);
+  background: var(--highlight-bg);
+  color: var(--accent);
+  border-color: var(--border);
+  box-shadow: none;
+}
+.cat-pill:disabled,
+.cat-pill:disabled:hover,
+.cat-pill[aria-disabled="true"],
+.cat-pill[aria-disabled="true"]:hover {
+  background: var(--surface);
+  color: var(--text-muted);
+  opacity: var(--dimmed-opacity);
+  cursor: default;
+  transition: none;
 }
 
-.dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+.dot {
+  width: var(--swatch-size);
+  height: var(--swatch-size);
+  border-radius: var(--swatch-radius);
+  display: inline-block;
+  flex-shrink: 0;
+}
 
 .time-ctl {
   display: inline-flex;
@@ -802,34 +1045,59 @@ code {
 
 .zoom-ctl {
   display: inline-flex;
-  align-items: center;
-  border: 1px solid var(--border-strong);
+  align-items: stretch;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chrome);
   background: var(--surface);
+  overflow: hidden;
+}
+
+.zoom-ctl > :not([hidden]) ~ :not([hidden]) {
+  border-left: 1px solid var(--border-subtle);
 }
 
 .zoom-btn {
   appearance: none;
   border: 0;
-  border-right: 1px solid var(--border);
+  border-radius: var(--radius-chrome);
   background: transparent;
   color: var(--text);
   font-family: inherit;
-  font-size: 12px;
-  font-weight: var(--weight-bold);
+  font-size: var(--ui-small-font-size);
+  font-weight: var(--weight-medium);
   padding: 3px 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
-  transition: background-color var(--transition-fast);
+  transition: background-color var(--transition-fast), color var(--transition-fast);
 }
-.zoom-btn:last-child { border-right: 0; }
 .zoom-btn:hover { background: var(--hover-bg); }
+.zoom-btn:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  position: relative;
+  z-index: 1;
+}
+.zoom-btn:disabled,
+.zoom-btn:disabled:hover {
+  background: transparent;
+  color: var(--text-muted);
+  opacity: var(--dimmed-opacity);
+  cursor: default;
+  transition: none;
+}
 
 .zoom-pct {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-sans);
   font-size: 11px;
   font-weight: var(--weight-bold);
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: var(--tabular-numerals);
   color: var(--text-sec);
   padding: 0 7px;
-  border-right: 1px solid var(--border);
   min-width: 44px;
   text-align: center;
 }
@@ -839,7 +1107,7 @@ code {
   position: fixed;
   left: 0;
   top: 0;
-  z-index: 220;
+  z-index: var(--z-hover-panel);
   pointer-events: none;
   display: flex;
   align-items: stretch;
@@ -1026,8 +1294,8 @@ code {
 .reader-bg {
   position: fixed;
   inset: 0;
-  z-index: 260;
-  background: color-mix(in srgb, var(--text) 32%, transparent);
+  z-index: var(--z-reader);
+  background: var(--modal-scrim);
   backdrop-filter: blur(3px);
   display: flex;
   align-items: center;
@@ -1237,7 +1505,12 @@ code {
 
 .rail-mode-seg {
   display: inline-flex;
-  border: 1px solid var(--border-strong);
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+  border: var(--chip-border) solid var(--border);
+  border-radius: var(--radius-pill);
   background: var(--surface);
   overflow: hidden;
 }
@@ -1245,19 +1518,55 @@ code {
 .rail-mode-btn {
   appearance: none;
   border: 0;
-  border-right: 1px solid var(--border);
+  border-radius: 0;
   background: transparent;
-  color: var(--text-muted);
+  color: var(--text-sec);
   font-family: var(--font-sans);
-  font-size: 9.5px;
-  font-weight: var(--weight-bold);
-  padding: 2px 5px;
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+  font-variant-numeric: var(--tabular-numerals);
+  block-size: calc(22px - 2 * var(--chip-border));
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color var(--transition-fast), color var(--transition-fast);
 }
-.rail-mode-btn:last-child { border-right: 0; }
+.rail-mode-seg > .rail-mode-btn:first-child {
+  border-start-start-radius: calc(var(--radius-pill) - var(--chip-border));
+  border-end-start-radius: calc(var(--radius-pill) - var(--chip-border));
+}
+.rail-mode-seg > .rail-mode-btn:last-child {
+  border-start-end-radius: calc(var(--radius-pill) - var(--chip-border));
+  border-end-end-radius: calc(var(--radius-pill) - var(--chip-border));
+}
+.rail-mode-seg > .rail-mode-btn:not([hidden]) ~ .rail-mode-btn:not([hidden]) {
+  border-left: 1px solid var(--border-subtle);
+}
 .rail-mode-btn:hover { background: var(--hover-bg); color: var(--text); }
-.rail-mode-btn.is-active { background: var(--accent-soft); color: var(--accent); }
+.rail-mode-btn:is(.is-active, [aria-checked="true"], [aria-pressed="true"], [aria-selected="true"]) {
+  background: var(--highlight-bg);
+  color: var(--accent);
+  font-weight: var(--weight-medium);
+}
+.rail-mode-btn:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  position: relative;
+  z-index: 1;
+}
+.rail-mode-btn:disabled,
+.rail-mode-btn:disabled:hover,
+.rail-mode-btn[aria-disabled="true"],
+.rail-mode-btn[aria-disabled="true"]:hover {
+  background: transparent;
+  color: var(--text-muted);
+  opacity: var(--dimmed-opacity);
+  cursor: default;
+  transition: none;
+}
 
 .rail-icon-btn {
   appearance: none;
@@ -1311,10 +1620,10 @@ code {
 }
 
 .rail-zpct {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 10px;
-  font-weight: var(--mb-mono-bold-weight);
-  font-variant-numeric: tabular-nums;
+  font-weight: var(--weight-bold);
+  font-variant-numeric: var(--tabular-numerals);
   color: var(--text-sec);
   min-width: 30px;
   text-align: right;
@@ -1390,7 +1699,7 @@ code {
   position: fixed;
   top: 56px;
   right: 14px;
-  z-index: 310;
+  z-index: var(--z-drawer);
   width: min(320px, calc(100vw - 24px));
   max-height: calc(100vh - 76px);
   overflow-y: auto;
@@ -1442,17 +1751,59 @@ code {
 .vd-presets {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 4px;
+  gap: 0;
+  padding: 0;
+  border: var(--chip-border) solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  overflow: hidden;
 }
 .vd-preset-btn {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-sec);
   font-size: 11px;
-  padding: 4px 5px;
+  font-weight: var(--weight-medium);
+  block-size: calc(var(--chip-height) - 2 * var(--chip-border));
+  padding: 0 6px;
+  justify-content: center;
   text-align: center;
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast);
 }
-.vd-preset-btn.is-active {
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
+.vd-presets > .vd-preset-btn {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-sec);
+}
+.vd-presets > .vd-preset-btn:first-child {
+  border-start-start-radius: calc(var(--radius-pill) - var(--chip-border));
+  border-end-start-radius: calc(var(--radius-pill) - var(--chip-border));
+}
+.vd-presets > .vd-preset-btn:last-child {
+  border-start-end-radius: calc(var(--radius-pill) - var(--chip-border));
+  border-end-end-radius: calc(var(--radius-pill) - var(--chip-border));
+}
+.vd-presets > .vd-preset-btn:not([hidden]) ~ .vd-preset-btn:not([hidden]) {
+  border-left: 1px solid var(--border-subtle);
+}
+.vd-presets > .vd-preset-btn:hover {
+  background: var(--hover-bg);
+  color: var(--text);
+}
+.vd-presets > .vd-preset-btn:is(.is-active, [aria-checked="true"], [aria-pressed="true"], [aria-selected="true"]) {
+  background: var(--highlight-bg);
   color: var(--accent);
+  font-weight: var(--weight-medium);
+}
+.vd-presets > .vd-preset-btn:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  position: relative;
+  z-index: 1;
 }
 
 .vd-sliders {
@@ -1477,9 +1828,9 @@ code {
   accent-color: var(--accent);
 }
 .vd-row-val {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 10px;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: var(--tabular-numerals);
   color: var(--text-muted);
   text-align: right;
   white-space: nowrap;
@@ -1499,9 +1850,10 @@ code {
 }
 .vd-metric strong {
   display: block;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 11px;
-  font-variant-numeric: tabular-nums;
+  font-weight: var(--weight-bold);
+  font-variant-numeric: var(--tabular-numerals);
   color: var(--text);
 }
 .vd-metric span {
@@ -1766,7 +2118,7 @@ code {
   font-size: var(--document-body-font-size);
   font-weight: var(--mb-prose-body-weight);
   color: var(--text);
-  max-width: 74ch;
+  max-width: var(--doc-measure);
   line-height: var(--prose-line-height);
 }
 .md-reader h1 {
@@ -1986,8 +2338,8 @@ code {
 .modal-bg {
   position: fixed;
   inset: 0;
-  z-index: 180;
-  background: color-mix(in srgb, var(--text) 28%, transparent);
+  z-index: var(--z-plate-modal);
+  background: var(--modal-scrim);
   backdrop-filter: blur(4px);
   display: flex;
   align-items: center;
@@ -2042,6 +2394,17 @@ code {
 }
 
 .modal-stage canvas { width: 100%; height: 100%; display: block; }
+
+@media (forced-colors: active) {
+  .seg-btn:is(.is-active, [aria-checked="true"], [aria-pressed="true"], [aria-selected="true"]),
+  .rail-mode-btn:is(.is-active, [aria-checked="true"], [aria-pressed="true"], [aria-selected="true"]),
+  .vd-presets > .vd-preset-btn:is(.is-active, [aria-checked="true"], [aria-pressed="true"], [aria-selected="true"]),
+  .cat-pill:is(.is-on, [aria-pressed="true"]) {
+    background-color: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

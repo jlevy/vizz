@@ -375,7 +375,7 @@ function renderSafeTooltip(spec) {
         const col = b.color ? safeCssColor(b.color) : "";
         const styleAttr = col ? ` style="color:${col}"` : "";
         const dot = col
-          ? `<span style="width:7px;height:7px;border-radius:50%;background:${col};display:inline-block;margin-right:4px;vertical-align:middle"></span>`
+          ? `<span style="width:var(--swatch-size,8px);height:var(--swatch-size,8px);border-radius:var(--swatch-radius,0);background:${col};display:inline-block;margin-right:4px;vertical-align:middle"></span>`
           : "";
         return `<span class="ht-status-chip${tone}"${styleAttr}>${dot}${escHtml(b.label)}</span>`;
       })
@@ -464,7 +464,14 @@ export function readHostTheme(doc) {
     const trimmed = raw == null ? "" : String(raw).trim();
     return trimmed || fallback;
   };
-  const c = (prop, fallbackHex) => normalizeCssColorToHex(v(prop, ""), fallbackHex);
+  const vAny = (props, fallback) => {
+    for (const prop of props) {
+      const val = v(prop, "");
+      if (val) return val;
+    }
+    return fallback;
+  };
+  const cAny = (props, fallbackHex) => normalizeCssColorToHex(vAny(props, ""), fallbackHex);
   const wt = (prop, fallback) => {
     const n = Math.round(parseFloat(v(prop, "")));
     return Number.isFinite(n) && n >= 100 && n <= 900 ? n : fallback;
@@ -490,23 +497,26 @@ export function readHostTheme(doc) {
     weightMonoNormal: wt("--mb-mono-body-weight", 400),
     weightMonoBold: wt("--mb-mono-bold-weight", 580),
     fontEpoch: Number(globalThis.__metabrowserFontEpoch) || 0,
-    surface: c("--surface", isDark ? "#1f232d" : "#ffffff"),
-    surfaceRaised: c("--surface-raised", isDark ? "#1b1e27" : "#f8fafc"),
-    bg: c("--bg", isDark ? "#15171e" : "#fafafa"),
-    bgSubtle: c("--bg-subtle", isDark ? "#1d2029" : "#f3f4f6"),
-    hoverBg: c("--hover-bg", isDark ? "#2d3340" : "#f1f5f9"),
-    border: c("--border", isDark ? "#373d48" : "#cbd5e1"),
-    borderStrong: c("--border-strong", isDark ? "#49515f" : "#94a3b8"),
-    borderSubtle: c("--border-subtle", isDark ? "#353b45" : "#e2e8f0"),
-    text: c("--text", isDark ? "#e7ebef" : "#121212"),
-    textMeta: c("--text-sec", isDark ? "#b9c0cb" : "#384252"),
-    textMuted: c("--text-muted", isDark ? "#a4acb7" : "#64748b"),
-    accent: c("--accent", isDark ? "#68b5f8" : "#1474b8"),
-    accentSoft: c("--accent-soft", isDark ? "#183356" : "#dcebfe"),
-    codeBg: c("--code-bg", isDark ? "#262b36" : "#f5f7fa"),
-    statusError: c("--danger", isDark ? "#ff7064" : "#dc2828"),
-    statusWarn: c("--warn", isDark ? "#ff9858" : "#db7706"),
-    statusOk: c("--ok", isDark ? "#67d28a" : "#15803d"),
+    surface: cAny(["--viz-surface", "--surface", "--bg"], isDark ? "#1f232d" : "#ffffff"),
+    surfaceRaised: cAny(
+      ["--viz-surface-raised", "--surface-raised", "--sidebar-bg", "--header-bg"],
+      isDark ? "#1b1e27" : "#f8fafc"
+    ),
+    bg: cAny(["--bg", "--viz-surface"], isDark ? "#15171e" : "#fafafa"),
+    bgSubtle: cAny(["--viz-surface-sunken", "--bg-subtle", "--header-bg"], isDark ? "#1d2029" : "#f3f4f6"),
+    hoverBg: cAny(["--hover-bg", "--viz-surface-hover"], isDark ? "#2d3340" : "#f1f5f9"),
+    border: cAny(["--viz-border", "--border"], isDark ? "#373d48" : "#cbd5e1"),
+    borderStrong: cAny(["--viz-border-strong", "--border-strong", "--border"], isDark ? "#49515f" : "#94a3b8"),
+    borderSubtle: cAny(["--viz-border-subtle", "--border-subtle", "--border"], isDark ? "#353b45" : "#e2e8f0"),
+    text: cAny(["--viz-text", "--text"], isDark ? "#e7ebef" : "#121212"),
+    textMeta: cAny(["--viz-text-meta", "--text-sec", "--text"], isDark ? "#b9c0cb" : "#384252"),
+    textMuted: cAny(["--muted", "--viz-text-muted", "--text-muted"], isDark ? "#a4acb7" : "#64748b"),
+    accent: cAny(["--link", "--accent"], isDark ? "#68b5f8" : "#1474b8"),
+    accentSoft: cAny(["--highlight-bg", "--status-info-bg", "--accent-soft"], isDark ? "#183356" : "#dcebfe"),
+    codeBg: cAny(["--code-bg", "--viz-surface-sunken"], isDark ? "#262b36" : "#f5f7fa"),
+    statusError: cAny(["--status-error-text", "--danger"], isDark ? "#ff7064" : "#cc2929"),
+    statusWarn: cAny(["--status-warning-text", "--warn"], isDark ? "#ff9858" : "#b35507"),
+    statusOk: cAny(["--status-success-text", "--ok"], isDark ? "#67d28a" : "#15803d"),
   };
 }
 

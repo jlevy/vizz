@@ -540,8 +540,8 @@ test("createThemeController normalizes real styles/tokens.css oklch(...) values 
         if (mode === "light") {
           assert.equal(pal.surface, "#ffffff");
           assert.equal(pal.accent, "#1474b8");
-          assert.equal(pal.statusError, "#dc2828");
-          assert.equal(pal.statusWarn, "#db7706");
+          assert.equal(pal.statusError, VC.oklchToHex(0.55, 0.2, 27.2));
+          assert.equal(pal.statusWarn, VC.oklchToHex(0.54, 0.17, 50));
           assert.equal(pal.statusOk, VC.oklchToHex(0.51, 0.15, 149.18));
           assert.equal(pal.statusSuccess, pal.statusOk);
         } else {
@@ -2204,4 +2204,145 @@ test("_LIVE_API_BRIDGE_JS hardens localStorage restoration against hostile/corru
     { type: "vizz:fontset-change", detail: { id: "plex", epoch: 1 } },
     { type: "metabrowser:fontset-change", detail: { id: "plex", epoch: 1 } },
   ]);
+});
+
+// ── Design-System Alignment & Chooser Contract Guardrails (vz-hhoo) ────────
+
+test("tokens.css satisfies OKLCH purity, WCAG status hue invariance, and MetaBrowser canonical token map", () => {
+  const tokens = fs.readFileSync(path.join(SRC_DIR, "styles", "tokens.css"), "utf8");
+  const noComments = tokens.replace(/\/\*[\s\S]*?\*\//g, "");
+
+  // Zero raw #hex literals anywhere in tokens.css (including --on-accent)
+  const hexLiterals = noComments.match(/#[0-9a-fA-F]{3,8}\b/g) || [];
+  assert.deepEqual(hexLiterals, [], `tokens.css must not contain raw #hex literals: ${hexLiterals.join(", ")}`);
+
+  // Light status text inks: WCAG AA + cross-theme hue invariance (--warn at 54% L hue 50°)
+  assert.match(noComments, /--danger:\s*oklch\(55%\s+0\.2\s+27\.2\)/);
+  assert.match(noComments, /--warn:\s*oklch\(54%\s+0\.17\s+50\)/);
+  assert.match(noComments, /--ok:\s*oklch\(51%\s+0\.15\s+149\.18\)/);
+  assert.match(noComments, /--on-accent:\s*oklch\(100%\s+0\s+89\.9\)/);
+
+  // Required MetaBrowser canonical tokens, aliases, and z-index stack
+  for (const requiredTok of [
+    "--link:",
+    "--highlight-bg:",
+    "--modal-scrim:",
+    "--chip-hover-overlay:",
+    "--status-error-fill:",
+    "--status-warning-fill:",
+    "--status-success-fill:",
+    "--swatch-size:",
+    "--swatch-radius:",
+    "--chip-height:",
+    "--chip-border:",
+    "--chip-padding-y:",
+    "--chip-check-size:",
+    "--dimmed-opacity:",
+    "--focus-ring-width:",
+    "--focus-ring-color:",
+    "--focus-ring-offset:",
+    "--focus-ring-offset-outset:",
+    "--tooltip-font-size:",
+    "--micro-font-size:",
+    "--kbd-font-size:",
+    "--page-title-font-size:",
+    "--text-box-trim:",
+    "--doc-max-chars:",
+    "--doc-measure:",
+    "--file-age-live:",
+    "--git-ref-remote: oklch(50% 0.08 259.52)",
+    "--git-ref-local: oklch(50% 0.065 205)",
+    "--git-ref-font-size: calc(0.85 * var(--nav-font-size))",
+    "--size-color:",
+    "--size-color-bold:",
+    "--z-pane:",
+    "--z-deck:",
+    "--z-sidebar:",
+    "--z-plate-modal:",
+    "--z-hover-panel:",
+    "--z-cycle-inspector:",
+    "--z-reader:",
+    "--z-cmdk:",
+    "--z-drawer:",
+    "--z-tooltip:",
+    "--shadow-pinned:",
+  ]) {
+    assert.ok(noComments.includes(requiredTok), `tokens.css missing ${requiredTok}`);
+  }
+});
+
+test("components.css, layout.css, and dossier.css satisfy joined chooser, zoom group, swatch, measure, scrollbar, and forced-colors contracts", () => {
+  const layout = fs.readFileSync(path.join(SRC_DIR, "styles", "layout.css"), "utf8");
+  const components = fs.readFileSync(path.join(SRC_DIR, "styles", "components.css"), "utf8");
+  const dossier = fs.readFileSync(
+    path.resolve(SRC_DIR, "..", "..", "explorations", "repo-dossier", "dossier.css"),
+    "utf8"
+  );
+
+  const layoutClean = layout.replace(/\/\*[\s\S]*?\*\//g, "");
+  const compClean = components.replace(/\/\*[\s\S]*?\*\//g, "");
+  const dossierClean = dossier.replace(/\/\*[\s\S]*?\*\//g, "");
+
+  // layout.css: inline code scale, pre code reset, zero-specificity focus base, @supports scrollbar gate, forced-colors
+  assert.match(layoutClean, /code\s*\{[^}]*font-size:\s*calc\(var\(--inline-code-scale,\s*0\.92\)\s*\*\s*1em\)/);
+  assert.ok(!/code\s*\{[^}]*font-size-adjust:\s*var\(--mono-block-font-size-adjust\)/.test(layoutClean));
+  assert.match(layoutClean, /pre code\s*\{[^}]*font-size:\s*inherit/);
+  assert.ok(layoutClean.includes(":where(button:focus-visible, summary:focus-visible)"));
+  assert.ok(layoutClean.includes("@supports not selector(::-webkit-scrollbar)"));
+  assert.ok(layoutClean.includes("@media (forced-colors: active)"));
+
+  // components.css: joined pill choosers (.seg, .rail-mode-seg, .vd-presets)
+  assert.match(compClean, /\.seg\s*\{[^}]*border-radius:\s*var\(--radius-pill\)[^}]*padding:\s*0;[^}]*gap:\s*0;/);
+  assert.match(compClean, /\.seg-btn\s*\{[^}]*font-weight:\s*var\(--weight-medium\)/);
+  assert.ok(compClean.includes(".seg > .seg-btn:not([hidden]) ~ .seg-btn:not([hidden])"));
+  assert.ok(compClean.includes("calc(var(--radius-pill) - var(--chip-border))"));
+  assert.match(compClean, /\.seg > \.seg-btn:focus-visible\s*\{[^}]*outline-offset:\s*var\(--focus-ring-offset\)[^}]*z-index:\s*1/);
+  assert.match(compClean, /\.rail-mode-seg\s*\{[^}]*border-radius:\s*var\(--radius-pill\)/);
+  assert.match(compClean, /\.rail-mode-btn\s*\{[^}]*font-size:\s*11px[^}]*font-weight:\s*var\(--weight-medium\)/);
+  assert.ok(compClean.includes(".rail-mode-seg > .rail-mode-btn:not([hidden]) ~ .rail-mode-btn:not([hidden])"));
+  assert.match(compClean, /\.vd-presets\s*\{[^}]*gap:\s*0;[^}]*padding:\s*0;[^}]*border-radius:\s*var\(--radius-pill\)/);
+  assert.ok(compClean.includes(".vd-presets > .vd-preset-btn:not([hidden]) ~ .vd-preset-btn:not([hidden])"));
+
+  // components.css: square .zoom-ctl, square .dot swatch, --doc-measure, sans telemetry, forced-colors
+  assert.match(compClean, /\.zoom-ctl\s*\{[^}]*align-items:\s*stretch[^}]*border-radius:\s*var\(--radius-chrome\)/);
+  assert.ok(compClean.includes(".zoom-ctl > :not([hidden]) ~ :not([hidden])"));
+  assert.match(compClean, /\.zoom-pct\s*\{[^}]*font-family:\s*var\(--font-sans\)/);
+  assert.match(compClean, /\.vd-metric strong\s*\{[^}]*font-family:\s*var\(--font-sans\)/);
+  assert.match(compClean, /\.dot\s*\{[^}]*border-radius:\s*var\(--swatch-radius\)/);
+  assert.match(compClean, /\.md-reader\s*\{[^}]*max-width:\s*var\(--doc-measure\)/);
+  assert.ok(!compClean.includes("74ch"), "components.css must use var(--doc-measure) instead of 74ch");
+  assert.ok(compClean.includes("@media (forced-colors: active)"));
+
+  // dossier.css: zero hardcoded numeric font-weights, zero -webkit-font-smoothing, zero raw #hex, zero stale --pop-seg-hover-filter
+  assert.ok(!dossierClean.includes("-webkit-font-smoothing"), "dossier.css must not declare -webkit-font-smoothing");
+  assert.deepEqual(dossierClean.match(/font-weight\s*:\s*\d+/g) || [], [], "dossier.css must not hardcode numeric font-weight");
+  assert.deepEqual(dossierClean.match(/#[0-9a-fA-F]{3,8}\b/g) || [], [], "dossier.css must not contain raw #hex literals");
+  assert.ok(!dossierClean.includes("--pop-seg-hover-filter"), "dossier.css must remove stale --pop-seg-hover-filter");
+
+  // dossier.css: Severe Bug #1 fixed + joined .seg-group & .reader-rail-toggle + constant weight on .reader-fit-btn
+  assert.ok(
+    !/\.river-mode-row[^{]*\{[^}]*gap:\s*5px/.test(dossierClean),
+    ".river-mode-row / .river-metric-row must not carry gap: 5px"
+  );
+  assert.match(dossierClean, /\.seg-group\s*\{[^}]*gap:\s*0;[^}]*padding:\s*0;/);
+  assert.match(dossierClean, /\.seg-group \.seg-btn[\s\S]*?font-weight:\s*var\(--weight-medium\)/);
+  assert.ok(dossierClean.includes(".seg-group > .seg-btn:not([hidden]) ~ .seg-btn:not([hidden])"));
+  assert.ok(dossierClean.includes(".seg-group > .seg-btn:first-child"));
+  assert.ok(dossierClean.includes(".reader-rail-toggle > :is(button, .seg-btn):not([hidden]) ~ :is(button, .seg-btn):not([hidden])"));
+  assert.ok(
+    !/\.reader-fit-btn:is\(\.is-active, \[aria-pressed="true"\]\)\s*\{[^}]*font-weight:\s*var\(--weight-bold\)/.test(dossierClean),
+    ".reader-fit-btn active state must stay --weight-medium (never jump to --weight-bold)"
+  );
+
+  // dossier.css: unified square zoom groups, square swatches, sans readouts, --doc-measure, @supports scrollbar gate, forced-colors
+  assert.ok(dossierClean.includes(":is(.zoom-ctl-group, .rail-zoom-group, .band-zoom-group) > :not([hidden]) ~ :not([hidden])"));
+  assert.match(dossierClean, /\.ft-dot\s*\{[^}]*border-radius:\s*var\(--swatch-radius\)/);
+  assert.match(dossierClean, /\.river-pr-file-dot\s*\{[^}]*border-radius:\s*var\(--swatch-radius\)/);
+  assert.match(dossierClean, /\.loc-swatch\s*\{[^}]*border-radius:\s*var\(--swatch-radius\)/);
+  assert.match(dossierClean, /\.readme-body > \*\s*\{[^}]*max-width:\s*var\(--doc-measure\)/);
+  assert.ok(!dossierClean.includes("74ch"), "dossier.css must use var(--doc-measure) instead of 74ch");
+  assert.ok(dossierClean.includes("@supports not selector(::-webkit-scrollbar)"));
+  const withoutSupports = dossierClean.replace(/@supports not selector\(::-webkit-scrollbar\)\s*\{[\s\S]*?\}\s*\}/g, "");
+  assert.ok(!withoutSupports.includes("scrollbar-width:"), "dossier.css must gate every scrollbar-width inside @supports");
+  assert.ok(dossierClean.includes("@media (forced-colors: active)"));
 });

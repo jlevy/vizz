@@ -50,11 +50,11 @@ layout and roadmap.
 
 ## Design Principles and Specifications
 
-- [Visual Design Principles](docs/design-principles.md): seven visual and interaction
-  invariants (zoomability, proportional prominence, visibility, calm 2-slot stage
-  docking with velocity-gated safe-triangle reachability, identity-preserving hover and
-  unified motion, `Source Sans 3` / `PT Serif` typography, and `metabrowser` OKLCH
-  colors).
+- [Vizz Design System](docs/design-system.md): normative token specification,
+  MetaBrowser inheritance and alias map, plugin host token contract, typography,
+  control families, and Canvas2D visualization extensions.
+- [Visual Design Principles](docs/design-principles.md): twelve design, interaction,
+  typography, and performance invariants shared across MetaBrowser, `vizz`, and `fdu`.
 - [VizDoc Architecture Specification](docs/architecture/vizdoc-architecture.md):
   standalone five-scale Retina document rendering (`vizdoc-ir/1`, physical-pixel
   `LodPolicy`, `SurfaceBudget`, `L0`–`L4` renderers, and `metabrowser` plugin contract).
