@@ -2253,3 +2253,231 @@ def test_large_repo_embed_prioritizes_chart_heroes_over_giant_docs(tmp_path: Pat
     # Priority docs also stay embedded (capped cleanly) without consuming all 16 MiB
     embedded_docs = [k for k in embedded if k.startswith("reports/")]
     assert len(embedded_docs) >= 20
+
+
+def _git_commit_at(repo: Path, message: str, iso_date: str) -> None:
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test Dev",
+        "GIT_AUTHOR_EMAIL": "dev@example.test",
+        "GIT_COMMITTER_NAME": "Test Dev",
+        "GIT_COMMITTER_EMAIL": "dev@example.test",
+        "GIT_AUTHOR_DATE": iso_date,
+        "GIT_COMMITTER_DATE": iso_date,
+    }
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, env=env, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-q", "-m", message],
+        cwd=repo,
+        check=True,
+        env=env,
+        capture_output=True,
+    )
+
+
+def test_river_module_classifier_and_src_pkg_grouping(tmp_path: Path) -> None:
+    """Standard container prefixes map to real compilation units instead of collapsing into other/."""
+    cases = {
+        "src/app_core/server.py": "src/app_core",
+        "src/app_core/sub/handler.py": "src/app_core",
+        "src/main.rs": "src",
+        "packages/web/src/index.ts": "packages/web",
+        "crates/engine-core/src/scan/walk.rs": "crates/engine-core",
+        "apps/desktop/src/main.ts": "apps/desktop",
+        "plugins/viewer/index.js": "plugins/viewer",
+        "lib/parser/lex.py": "lib/parser",
+        "services/auth/handler.go": "services/auth",
+        "python/src/demo_pkg/cli.py": "python/src/demo_pkg",
+        "python/tests/test_cli.py": "python/tests",
+        "typescript/src/chart.js": "typescript/src",
+        "typescript/tests/test_chart.mjs": "typescript/tests",
+        "explorations/demo-exp/app.js": "explorations/demo-exp",
+        "cmd/server/main.go": "cmd/server",
+        "internal/cache/store.go": "internal/cache",
+        "docs/guide.md": "docs",
+        "tests/test_smoke.py": "tests",
+        "devtools/check.py": "devtools",
+        "README.md": "root",
+        ".github/workflows/ci.yml": "other",
+    }
+    for rel, expected in cases.items():
+        assert ed._classify_river_module(rel) == expected, f"{rel} -> expected {expected}"
+
+    # End-to-end git repo with src/<pkg>/ alongside plugins/, apps/, docs/, tests/
+    repo = tmp_path / "src_pkg_repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    (repo / "src" / "app_core").mkdir(parents=True)
+    (repo / "plugins" / "viewer").mkdir(parents=True)
+    (repo / "apps" / "desktop").mkdir(parents=True)
+    (repo / "docs").mkdir()
+    (repo / "tests").mkdir()
+
+    (repo / "src" / "app_core" / "server.py").write_text(
+        "def start() -> int:\n    return 200\n" * 15, encoding="utf-8"
+    )
+    (repo / "plugins" / "viewer" / "index.js").write_text(
+        "export const render = () => 1;\n" * 8, encoding="utf-8"
+    )
+    (repo / "apps" / "desktop" / "main.ts").write_text(
+        "export function boot(): void {}\n" * 6, encoding="utf-8"
+    )
+    (repo / "docs" / "guide.md").write_text("# Guide\n\nIntro line.\n", encoding="utf-8")
+    (repo / "tests" / "test_server.py").write_text(
+        "def test_ok():\n    assert True\n", encoding="utf-8"
+    )
+    _git_commit_at(repo, "feat: initial layout (#1)", "2026-01-01T10:00:00Z")
+
+    (repo / "src" / "app_core" / "router.py").write_text(
+        "def route(path: str) -> str:\n    return path\n" * 10, encoding="utf-8"
+    )
+    _git_commit_at(repo, "feat: add router (#2)", "2026-01-03T10:00:00Z")
+
+    d = ed.extract_dossier(repo, include_github=False)
+    river = d["gitHistory"]["river"]
+    series_ids = [s["id"] for s in river["series"]]
+    mod_series_ids = [s["id"] for s in river["moduleSeries"]]
+    assert series_ids == mod_series_ids
+    assert "src/app_core" in series_ids
+    assert "plugins/viewer" in series_ids
+    assert "apps/desktop" in series_ids
+    assert "other" not in series_ids
+    assert len(river["deltaSeries"]) == len(river["series"])
+
+    # PR lineage subsystems align with the real module unit
+    pr_lin = d["gitHistory"]["prLineage"]
+    assert "src/app_core/router.py" in pr_lin["paths"]
+    idx = pr_lin["paths"].index("src/app_core/router.py")
+    assert pr_lin["subsystems"][idx] == "src/app_core"
+    assert pr_lin["languages"][idx] == "python"
+
+    # Long-tail capping: 11 distinct top-level modules -> top 8 + genuine "other" tail
+    tail_repo = tmp_path / "tail_repo"
+    tail_repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tail_repo, check=True)
+    for idx in range(1, 12):
+        mod_dir = tail_repo / f"mod_{idx:02d}"
+        mod_dir.mkdir()
+        (mod_dir / "work.py").write_text("X = 1\n" * (20 - idx), encoding="utf-8")
+    _git_commit_at(tail_repo, "feat: add 11 modules", "2026-02-01T10:00:00Z")
+    d_tail = ed.extract_dossier(tail_repo, include_github=False)
+    t_river = d_tail["gitHistory"]["river"]
+    t_ids = [s["id"] for s in t_river["series"]]
+    assert len(t_ids) == ed.MAX_RIVER_MODULES + 1
+    assert t_ids[-1] == "other"
+    assert "mod_01" in t_ids and "mod_08" in t_ids
+    assert "mod_09" not in t_ids and "mod_11" not in t_ids
+    # Tail sum matches mod_09 (11L) + mod_10 (10L) + mod_11 (9L) = 30L
+    other_ser = next(s for s in t_river["series"] if s["id"] == "other")
+    assert other_ser["values"][-1] == 30
+
+
+def test_river_language_series_emission_and_tail_cap(tmp_path: Path) -> None:
+    """gitHistory.river.languageSeries tracks cumulative LOC per language on the shared bucket grid."""
+    repo = tmp_path / "multi_lang_repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    (repo / "src").mkdir()
+
+    (repo / "src" / "engine.rs").write_text("pub fn run() -> i32 { 1 }\n" * 20, encoding="utf-8")
+    (repo / "src" / "app.ts").write_text("export const x: number = 1;\n" * 12, encoding="utf-8")
+    (repo / "src" / "tool.py").write_text("def main():\n    return 0\n" * 8, encoding="utf-8")
+    _git_commit_at(repo, "feat: rust ts py core", "2026-01-01T10:00:00Z")
+
+    (repo / "src" / "widget.js").write_text("export const w = 2;\n" * 10, encoding="utf-8")
+    (repo / "src" / "theme.css").write_text(".box { margin: 0; }\n" * 6, encoding="utf-8")
+    (repo / "README.md").write_text("# Demo\n\nOverview.\n" * 4, encoding="utf-8")
+    _git_commit_at(repo, "docs: add js css markdown", "2026-01-10T10:00:00Z")
+
+    d = ed.extract_dossier(repo, include_github=False)
+    river = d["gitHistory"]["river"]
+    lang_series = river["languageSeries"]
+    assert lang_series, "expected non-empty gitHistory.river.languageSeries"
+    by_id = {s["id"]: s for s in lang_series}
+    for lid, expected_label in (
+        ("rust", "Rust"),
+        ("typescript", "TypeScript"),
+        ("python", "Python"),
+        ("javascript", "JavaScript"),
+        ("css", "CSS"),
+        ("markdown", "Markdown"),
+    ):
+        assert lid in by_id, f"missing languageSeries entry {lid}"
+        entry = by_id[lid]
+        assert entry["name"] == expected_label
+        assert entry["colorLight"].startswith("#")
+        assert entry["colorDark"].startswith("#")
+        assert len(entry["values"]) == len(river["labels"])
+        assert entry["values"][-1] > 0
+
+    # Verify >8 distinct languages cap cleanly into top 8 + Other tail
+    many_repo = tmp_path / "many_lang_repo"
+    many_repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=many_repo, check=True)
+    ext_specs = [
+        ("a.rs", 20),
+        ("b.py", 18),
+        ("c.ts", 16),
+        ("d.js", 14),
+        ("e.go", 12),
+        ("f.css", 10),
+        ("g.html", 9),
+        ("h.md", 8),
+        ("i.sql", 6),
+        ("j.rb", 4),
+    ]
+    for fname, n_lines in ext_specs:
+        (many_repo / fname).write_text("line\n" * n_lines, encoding="utf-8")
+    _git_commit_at(many_repo, "feat: ten languages", "2026-03-01T10:00:00Z")
+    d_many = ed.extract_dossier(many_repo, include_github=False)
+    many_langs = d_many["gitHistory"]["river"]["languageSeries"]
+    assert len(many_langs) == ed.MAX_RIVER_LANGUAGES + 1
+    assert many_langs[-1]["id"] == "other"
+    assert many_langs[-1]["name"] == "Other"
+    assert many_langs[-1]["values"][-1] == 10
+
+
+def test_dynamic_build_seam_without_hardcoded_vizdoc_path(tmp_path: Path) -> None:
+    """extract_dossier.py must not hardcode typescript/src/vizdoc.js and must resolve build seams dynamically."""
+    src_text = Path(ed.__file__).read_text(encoding="utf-8")
+    assert "typescript/src/vizdoc.js" not in src_text
+
+    repo = tmp_path / "dynamic_seam_repo"
+    (repo / "pypkg" / "src" / "demoapp").mkdir(parents=True)
+    (repo / "frontend" / "src").mkdir(parents=True)
+    (repo / "pypkg" / "pyproject.toml").write_text(
+        '[project]\nname = "demoapp"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (repo / "pypkg" / "hatch_build.py").write_text(
+        'from pathlib import Path\n'
+        'def bundle(root: Path) -> Path:\n'
+        '    return root.parent / "frontend" / "src"\n',
+        encoding="utf-8",
+    )
+    (repo / "pypkg" / "src" / "demoapp" / "web_assets.py").write_text(
+        'from pathlib import Path\n'
+        'def locate(root: Path) -> Path:\n'
+        '    return root / "frontend/src"\n',
+        encoding="utf-8",
+    )
+    (repo / "frontend" / "package.json").write_text(
+        json.dumps({"name": "@demo/frontend", "version": "0.1.0", "private": True}),
+        encoding="utf-8",
+    )
+    (repo / "frontend" / "src" / "main.ts").write_text(
+        "export function startApp(): number { return 1; }\n", encoding="utf-8"
+    )
+    (repo / "frontend" / "src" / "util.ts").write_text(
+        "export const helper = (): number => 2;\n", encoding="utf-8"
+    )
+
+    d = ed.extract_dossier(repo, include_github=False)
+    idx_to_path = {f["i"]: f["path"] for f in d["files"]}
+    build_seams = {
+        (idx_to_path[e["f"]], idx_to_path[e["t"]])
+        for e in d["edges"]["code"]
+        if e["k"] == "build-seam"
+    }
+    assert ("pypkg/hatch_build.py", "frontend/src/main.ts") in build_seams
+    assert ("pypkg/src/demoapp/web_assets.py", "frontend/src/main.ts") in build_seams
+

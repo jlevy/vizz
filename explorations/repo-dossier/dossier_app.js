@@ -52,11 +52,11 @@
     { id: "doc-link", label: "Doc Links", defaultOn: false },
   ];
   const GLOBAL_COLOR_AXES = [
-    { id: "filetype", label: "File Type (OKLCH)" },
+    { id: "filetype", label: "File Type" },
     { id: "role", label: "Role" },
     { id: "subsystem", label: "Subsystem" },
     { id: "coupling", label: "Coupling Heat" },
-    { id: "age", label: "File Age (6-tier)" },
+    { id: "age", label: "File Age" },
     { id: "status", label: "Status / Posture" },
   ];
   const WALL_AXES = [
@@ -85,28 +85,27 @@
   ]);
   const ATLAS_VIEWS = Object.freeze([
     { id: "overview_population", bandId: "band-overview", title: "File Overview & Compact Treemap", shortSub: "Tracked vs. ignored · 6-group breakdown", defaultOpen: true, kind: "dom+plate", plateId: "treemap_compact" },
-    { id: "loc_summary", bandId: "band-overview", title: "Lines of Code · fdu Semantic Summary", shortSub: "Code · Comments · Blank · Role & ext breakdown", defaultOpen: true, kind: "dom", plateId: null },
-    { id: "overview_river", bandId: "band-overview", title: "Living CodeRiver · Evolution Storyline", shortSub: "Categories & subsystems over git history · scrub to replay", defaultOpen: true, kind: "river", plateId: "overview_river" },
-    { id: "treemap_full", bandId: "band-overview", title: "Full Drillable Squarified Treemap", shortSub: "Multi-level folder drill · Bytes/Files/LOC", defaultOpen: false, kind: "plate", plateId: "treemap_full" },
-    { id: "recency_age", bandId: "band-overview", title: "File-Age Freshness & Recent Burst", shortSub: "6-tier OKLCH recency ramp · top 30 files", defaultOpen: false, kind: "dom", plateId: null },
+    { id: "loc_summary", bandId: "band-overview", title: "Lines of Code & Documentation", shortSub: "Code · Comments · Blank · Role & ext breakdown", defaultOpen: true, kind: "dom", plateId: null },
+    { id: "overview_river", bandId: "band-overview", title: "CodeRiver · Evolution Storyline", shortSub: "Categories · Languages · Modules · Churn Δ · PR Kinds · Import Depth", defaultOpen: true, kind: "river", plateId: "overview_river" },
+    { id: "treemap_full", bandId: "band-overview", title: "Full Drillable Folder Treemap", shortSub: "Multi-level folder drill · Bytes/Files/LOC", defaultOpen: false, kind: "plate", plateId: "treemap_full" },
+    { id: "recency_age", bandId: "band-overview", title: "File-Age Freshness & Recent Burst", shortSub: "Recency · top 30 recently modified files", defaultOpen: false, kind: "dom", plateId: null },
     { id: "arch_blueprint", bandId: "band-architecture", title: "System-Boundary Blueprint", shortSub: "Package enclosures · strata · seam arcs", defaultOpen: true, kind: "plate", plateId: "arch_blueprint" },
-    { id: "coupling_matrix", bandId: "band-architecture", title: "Directed N×N Coupling Matrix", shortSub: "Log-OKLCH directed heatmap · fan-in/out", defaultOpen: false, kind: "plate", plateId: "coupling_matrix" },
-    { id: "pcb_backplane", bandId: "band-architecture", title: "PCB / VLSI Manhattan Backplane", shortSub: "IC die packages · orthogonal signal bus", defaultOpen: false, kind: "plate", plateId: "pcb_backplane" },
-    { id: "complexity_terrain", bandId: "band-complexity", title: "Complexity Contour Terrain & Review Lens", shortSub: "KDE contours · uneven spatial annotations", defaultOpen: true, kind: "plate", plateId: "complexity_terrain" },
+    { id: "coupling_matrix", bandId: "band-architecture", title: "Directed Coupling Matrix", shortSub: "Import matrix · fan-in/out", defaultOpen: false, kind: "plate", plateId: "coupling_matrix" },
+    { id: "pcb_backplane", bandId: "band-architecture", title: "Component Signal Backplane", shortSub: "Package blocks · routed dependency bus", defaultOpen: false, kind: "plate", plateId: "pcb_backplane" },
+    { id: "complexity_terrain", bandId: "band-complexity", title: "Complexity Contour Terrain & Review Lens", shortSub: "Density contours · spatial review annotations", defaultOpen: true, kind: "plate", plateId: "complexity_terrain" },
     { id: "geological_tectonics", bandId: "band-complexity", title: "Geological Tectonics Cross-Section", shortSub: "6 depth strata · magma conduits · fault lines", defaultOpen: false, kind: "plate", plateId: "geological_tectonics" },
     { id: "subsystem_xray_multiples", bandId: "band-complexity", title: "Subsystem Small-Multiples X-Ray", shortSub: "Global-scale skylines · corner N×N matrices", defaultOpen: false, kind: "plate", plateId: "subsystem_xray_multiples" },
-    { id: "mnemonic_wall", bandId: "band-anatomy", title: "Object-Mnemonic Contact Sheet", shortSub: "VizDoc L1 specimens · click-a-bay zoom", defaultOpen: true, kind: "plate", plateId: "mnemonic_wall" },
-    { id: "karyotype_genome", bandId: "band-anatomy", title: "Codebase Karyotype / Genome", shortSub: "20-bin Symbol-DNA tracks · micro-locus strip", defaultOpen: false, kind: "plate", plateId: "karyotype_genome" },
-    { id: "itol_radial_tree", bandId: "band-anatomy", title: "iTOL 5-Ring Radial Tree-of-Code", shortSub: "Cladogram · 5 trait rings · hollow chords", defaultOpen: false, kind: "plate", plateId: "itol_radial_tree" },
-    { id: "bowtie_loom", bandId: "band-dependencies", title: "Bow-Tie Gravity Well & Blast Radius", shortSub: "Core spine · 5 edge layers · live BFS", defaultOpen: true, kind: "plate", plateId: "bowtie_loom" },
-    { id: "watershed_basin", bandId: "band-dependencies", title: "Hydrological Watershed River Basin", shortSub: "Strahler streams · chokepoint dams", defaultOpen: false, kind: "plate", plateId: "watershed_basin" },
-    { id: "radial_hive_plot", bandId: "band-dependencies", title: "Radial 4-Axis Hive Plot & Loom", shortSub: "Zero-jitter X-cross · inter-axis ribbons", defaultOpen: false, kind: "plate", plateId: "radial_hive_plot" },
+    { id: "mnemonic_wall", bandId: "band-anatomy", title: "Codebase Contact Sheet", shortSub: "Code previews · click-a-bay zoom", defaultOpen: true, kind: "plate", plateId: "mnemonic_wall" },
+    { id: "karyotype_genome", bandId: "band-anatomy", title: "Codebase Karyotype / Genome", shortSub: "Symbol profile tracks · micro-locus strip", defaultOpen: false, kind: "plate", plateId: "karyotype_genome" },
+    { id: "itol_radial_tree", bandId: "band-anatomy", title: "5-Ring Radial Tree-of-Code", shortSub: "Directory tree · 5 trait rings · import chords", defaultOpen: false, kind: "plate", plateId: "itol_radial_tree" },
+    { id: "bowtie_loom", bandId: "band-dependencies", title: "Bow-Tie Gravity Well & Blast Radius", shortSub: "Core spine · 5 edge layers · transitive impact", defaultOpen: true, kind: "plate", plateId: "bowtie_loom" },
+    { id: "watershed_basin", bandId: "band-dependencies", title: "Hydrological Watershed River Basin", shortSub: "Dependency streams · chokepoint bridges", defaultOpen: false, kind: "plate", plateId: "watershed_basin" },
+    { id: "radial_hive_plot", bandId: "band-dependencies", title: "Radial 4-Axis Hive Plot & Loom", shortSub: "4-axis dependency layout · inter-axis ribbons", defaultOpen: false, kind: "plate", plateId: "radial_hive_plot" },
     { id: "vertebral_spine", bandId: "band-dependencies", title: "Architectural Vertebral Spine & Ribs", shortSub: "Load-bearing hub spine · category ribs", defaultOpen: false, kind: "plate", plateId: "vertebral_spine" },
-    { id: "code_river", bandId: "band-evolution", title: "Scrubbable CodeRiver Streamgraph", shortSub: "Categories · Subsystems · Churn Δ · PR Kinds · Depth", defaultOpen: true, kind: "river", plateId: "code_river" },
     { id: "commits_pulls", bandId: "band-evolution", title: "Recent Commits, Open PRs & Stacks", shortSub: "Ref chips · inline diffs · PR readiness", defaultOpen: true, kind: "dom", plateId: null },
     { id: "subsystem_mini_rivers", bandId: "band-evolution", title: "Subsystem Mini-River Multiples", shortSub: "Synchronized sparklines · linked crosshair", defaultOpen: false, kind: "plate", plateId: "subsystem_mini_rivers" },
     { id: "chronicle_strata", bandId: "band-evolution", title: "Temporal Evolution Chronicle Enclaves", shortSub: "Growth rings · birth ripples · synapses", defaultOpen: false, kind: "plate", plateId: "chronicle_strata" },
-    { id: "docs_readme", bandId: "band-docs", title: "Authoritative README, Docs Strip & Collections", shortSub: "KPress README · folded-paper miniatures", defaultOpen: true, kind: "dom", plateId: null },
+    { id: "docs_readme", bandId: "band-docs", title: "Authoritative README, Docs Strip & Collections", shortSub: "README · folded-paper miniatures", defaultOpen: true, kind: "dom", plateId: null },
   ]);
   const LOC_SCOPES = [
     { id: "code", label: "Source Code" },
@@ -122,6 +121,16 @@
     { id: "cumulative", label: "Cumulative LOC" },
     { id: "delta", label: "Commit Churn Δ" },
   ];
+  const RIVER_CUMULATIVE_MODES = [
+    { id: "silhouette", label: "Stream" },
+    { id: "stacked", label: "Stacked" },
+    { id: "normalized", label: "100% Share" },
+  ];
+  const RIVER_DELTA_MODES = [
+    { id: "silhouette", label: "Stream" },
+    { id: "wiggle", label: "Wiggle" },
+    { id: "stacked", label: "Stacked" },
+  ];
   const RIVER_MODES = [
     { id: "silhouette", label: "Stream" },
     { id: "wiggle", label: "Wiggle" },
@@ -130,21 +139,21 @@
   ];
   const RIVER_METRICS = [
     { id: "categories", label: "Categories" },
-    { id: "cumulative", label: "Subsystems" },
+    { id: "languages", label: "Languages" },
+    { id: "cumulative", label: "Modules" },
     { id: "delta", label: "Churn Δ" },
     { id: "prkinds", label: "PR Kinds" },
     { id: "depth", label: "Import Depth" },
   ];
-  const OVERVIEW_RIVER_METRICS = [
-    { id: "categories", label: "Categories" },
-    { id: "cumulative", label: "Subsystems" },
-    { id: "delta", label: "Churn Δ" },
-  ];
-  const OVERVIEW_RIVER_MODES = [
-    { id: "silhouette", label: "Stream" },
-    { id: "stacked", label: "Stacked" },
-    { id: "normalized", label: "100% Share" },
-  ];
+  const normalizeRiverMetricId = (raw) => {
+    const k = String(raw || "").trim().toLowerCase();
+    if (k === "modules" || k === "subsystems") return "cumulative";
+    if (k === "churn") return "delta";
+    return k;
+  };
+  const getAllowedRiverModes = (metricId) => (
+    normalizeRiverMetricId(metricId) === "delta" ? RIVER_DELTA_MODES : RIVER_CUMULATIVE_MODES
+  );
   const RIVER_PR_CAPS = [25, 50, 100, 250, 500, 0];
   const LOD_ELEMENT_SPECS = [
     { key: "title", label: "Title" },
@@ -261,12 +270,7 @@
     return FAMILY_SHORT_TAG[key] || (key ? key.slice(0, 4).toUpperCase() : "CODE");
   };
   const shortPkgChipName = (pkg) => {
-    const id = String((pkg && pkg.id) || "").toLowerCase();
-    if (id === "metabrowser-atlas") return "Vizz Atlas Plugin";
-    if (id === "metabrowser-vizdoc") return "VizDoc Plugin";
     const raw = String((pkg && (pkg.name || pkg.id)) || "");
-    if (/^vizz repository & lean 4 atlas$/i.test(raw)) return "Vizz Atlas Plugin";
-    if (/^vizdoc multi-scale ribbon$/i.test(raw)) return "VizDoc Plugin";
     const amp = raw.indexOf(" & ");
     if (amp >= 4) return raw.slice(0, amp).trim();
     return raw;
@@ -1329,7 +1333,11 @@
     };
 
     const hasInitCategories = !!(ghInit.river && Array.isArray(ghInit.river.categorySeries) && ghInit.river.categorySeries.length > 0);
+    const hasInitLanguages = !!(ghInit.river && Array.isArray(ghInit.river.languageSeries) && ghInit.river.languageSeries.length > 0);
     const initPrCount = (ghInit.prLineage && Array.isArray(ghInit.prLineage.prs)) ? ghInit.prLineage.prs.length : 0;
+    const initShockwaveCount = Array.isArray(dossier.shockwaves)
+      ? dossier.shockwaves.filter((sw) => sw && sw.idx != null && sw.idx >= 0).length
+      : 0;
     const state = {
       showReviewLens: true, selectedPackageId: null, hoveredPackageId: null, hoveredAnnotationId: null, selectedAnnotationId: null, hoveredNoteY: null,
       measure: hasPopulation ? "bytes" : "loc", showIgnored: true, band1Lens: "summary", treemapPath: "",
@@ -1340,16 +1348,16 @@
       activeViewId: "overview_population",
       sidebarCollapsed: loadSidebarCollapsed(),
       sidebarMobileOpen: false,
-      band2Lens: "arch_blueprint", band3Lens: "complexity_terrain", band4Lens: "mnemonic_wall", band5Lens: "bowtie_loom", band6Lens: "code_river",
+      band2Lens: "arch_blueprint", band3Lens: "complexity_terrain", band4Lens: "mnemonic_wall", band5Lens: "bowtie_loom", band6Lens: "subsystem_mini_rivers",
       terrainYAxis: "coupling",
       includeAllRoles: false, postureFilter: "all", colorAxis: "filetype", lodMode: "retina",
       timePlayheadT: 1, timeCutoffTs: null, timePlaying: false,
       viewZoom: 1, panX: 0, panY: 0, focusedBayId: null, focusedBayLabel: "", focusedBayCount: 0,
       includeHarness: false, includeFixtures: false,
       edgeLayers: Object.fromEntries(EDGE_LAYERS.map((l) => [l.id, l.defaultOn])),
-      focusedFileIdx: null, riverMode: "silhouette", riverMetric: hasInitCategories ? "categories" : "cumulative", miniRiverMetric: "cumulative", riverSoloId: null,
+      focusedFileIdx: null, riverMode: "silhouette", riverMetric: hasInitCategories ? "categories" : (hasInitLanguages ? "languages" : "cumulative"), miniRiverMetric: "cumulative", riverSoloId: null,
       riverHoverBucket: null, riverHoverSeries: null,
-      showRiverPrs: initPrCount > 0, riverPrCap: 250,
+      showRiverPrs: initPrCount > 0, riverPrCap: 250, showRiverShockwaves: initShockwaveCount > 0,
       hoveredRiverPrId: null, pinnedRiverPrId: null, hoveredRiverPrFilePath: null,
       commitsShowAll: false, expandedCommitIds: new Set(),
       readerRailMode: "ribbon", lodDrawerOpen: false, lodPreset: "retina", lodRules: cloneLodRules("retina"),
@@ -1708,7 +1716,7 @@
           })),
           note: priv > 0
             ? "Warning: private internal symbols imported across package boundary."
-            : (cnt > 0 ? "Click to open the top coupled file in the Level-3 Reader." : "No direct code edges recorded in this direction."),
+            : (cnt > 0 ? "Click to open the top coupled file in the Source Reader." : "No direct code edges recorded in this direction."),
         });
       }
       if (hit.type === "symbol" && hit.symbol && hit.file) {
@@ -1725,7 +1733,7 @@
             { label: sf.family || sf.role || "code", tone: "neutral", color: fileAccent(sf) },
           ],
           kpis: kpisSym,
-          note: `Click to jump directly to ${sym.n || "symbol"} at line ${line} in the Level-3 VizDoc Reader.`,
+          note: `Click to jump directly to ${sym.n || "symbol"} at line ${line} in the Source Reader.`,
         });
       }
       if (hit.type === "river-subsystem") {
@@ -2699,10 +2707,6 @@
         paintOverviewRiver(tr);
         return;
       }
-      if (viewId === "code_river") {
-        paintRiver(tr);
-        return;
-      }
       if (viewId === "docs_readme") {
         observeOrPaintDocThumbs(false);
         renderReadmeBodyIfReady();
@@ -2840,7 +2844,7 @@
       "complexity_terrain", "geological_tectonics", "subsystem_xray_multiples",
       "mnemonic_wall", "karyotype_genome", "itol_radial_tree",
       "bowtie_loom", "watershed_basin", "radial_hive_plot", "vertebral_spine",
-      "code_river", "subsystem_mini_rivers", "chronicle_strata",
+      "subsystem_mini_rivers", "chronicle_strata",
     ];
     const deferredPlaybackViews = new Set();
 
@@ -2899,7 +2903,7 @@
       if (po.fromPlayback) {
         for (const vid of TIMELINE_VIEW_IDS) {
           if (!isViewOpen(vid)) continue;
-          const needsContinuous = vid === "overview_river" || vid === "code_river" || vid === "subsystem_mini_rivers" || vid === "chronicle_strata";
+          const needsContinuous = vid === "overview_river" || vid === "subsystem_mini_rivers" || vid === "chronicle_strata";
           if (!needsContinuous && !cutoffChanged) continue;
           if (!isViewNearViewport(vid)) { deferredPlaybackViews.add(vid); continue; }
           deferredPlaybackViews.delete(vid);
@@ -3285,7 +3289,6 @@
 
     const paintView = (viewId, tr) => {
       if (viewId === "overview_river") { paintOverviewRiver(tr || "none"); return; }
-      if (viewId === "code_river") { paintRiver(tr || "none"); return; }
       const host = viewHosts.get(viewId);
       if (host) host.paint(tr || "none");
       else {
@@ -3597,7 +3600,7 @@
       band3: "complexity_terrain",
       band4: "mnemonic_wall",
       band5: "bowtie_loom",
-      band6: "code_river",
+      band6: "subsystem_mini_rivers",
     });
     const plateModalEl = $("plate-modal");
     let modalHost = null, modalRiverPainter = null, modalRiverCanvas = null, lastModalRiverRes = null, modalCleanups = [], lastModalTriggerEl = null;
@@ -3638,20 +3641,20 @@
     function paintModal(transition) {
       if (!modalOpen) return;
       if (modalHost) { modalHost.paint(transition || "none"); return; }
-      if ((state.modalView === "code_river" || state.modalView === "overview_river") && modalRiverCanvas && modalRiverPainter) {
+      if (state.modalView === "overview_river" && modalRiverCanvas && modalRiverPainter) {
         lastModalRiverRes = paintRiverInto(modalRiverCanvas, modalRiverPainter, transition || "none");
       }
     }
 
     function resolveModalConfig(viewIdOrBandId) {
       const target = LEGACY_BAND_TO_VIEW[viewIdOrBandId] || viewIdOrBandId;
-      if (target === "code_river" || target === "overview_river") {
+      if (target === "overview_river" || target === "code_river") {
         return {
-          viewId: target,
-          plateId: target,
-          bandKey: target === "overview_river" ? "band-overview" : "band-evolution",
+          viewId: "overview_river",
+          plateId: "overview_river",
+          bandKey: "band-overview",
           isRiver: true,
-          title: target === "overview_river" ? "Living CodeRiver · Evolution Storyline" : "Scrubbable CodeRiver Streamgraph",
+          title: "CodeRiver · Evolution Storyline",
         };
       }
       if (target === "treemap_compact" || target === "overview_population") {
@@ -3697,7 +3700,7 @@
       const plateDef = !cfg.isRiver && plateReg ? plateReg.get(cfg.plateId) : null;
       const viewMeta = VIEW_BY_ID.get(cfg.viewId);
       const titleTxt = cfg.title || (viewMeta && viewMeta.title) || (plateDef && plateDef.title) || "Plate Focus";
-      plateModalEl.innerHTML = `<div class="plate-modal-backdrop" id="plate-modal-backdrop"></div><div class="plate-modal-card"><div class="plate-modal-head"><h3 class="plate-modal-title" id="plate-modal-title">${esc(titleTxt)}</h3><div class="plate-modal-actions">${cfg.isRiver ? renderRiverPrControlsHtml("modal-river") : `<div class="band-zoom-group" id="modal-zoom-group"><button type="button" id="modal-zoom-out" aria-label="Zoom out">&minus;</button><span id="modal-zoom-pct">100%</span><button type="button" id="modal-zoom-in" aria-label="Zoom in">+</button><button type="button" id="modal-zoom-reset">Reset</button></div>`}<button type="button" class="icon-btn" id="plate-modal-close" aria-label="Close full-screen focus">&times;</button></div></div><div class="plate-modal-stage" id="plate-modal-stage"><canvas id="canvas-plate-modal"></canvas></div>${cfg.isRiver ? `<div class="river-pinned-pr-bar" id="modal-river-pinned-pr" hidden></div>` : ""}<div class="plate-modal-foot"><span>${cfg.isRiver ? "Hover PR rail for merge lineage · Click PR marker to pin · Click file dot to open Reader · Click stream to solo" : "Hover marks for live VizDoc preview · Shift+Click to pin · ⌘/Ctrl+Scroll zoom · Drag to pan"}</span><span>Press <span class="kbd-hint">ESC</span> to close</span></div></div>`;
+      plateModalEl.innerHTML = `<div class="plate-modal-backdrop" id="plate-modal-backdrop"></div><div class="plate-modal-card"><div class="plate-modal-head"><h3 class="plate-modal-title" id="plate-modal-title">${esc(titleTxt)}</h3><div class="plate-modal-actions">${cfg.isRiver ? renderRiverOverlayControlsHtml("modal-river") : `<div class="band-zoom-group" id="modal-zoom-group"><button type="button" id="modal-zoom-out" aria-label="Zoom out">&minus;</button><span id="modal-zoom-pct">100%</span><button type="button" id="modal-zoom-in" aria-label="Zoom in">+</button><button type="button" id="modal-zoom-reset">Reset</button></div>`}<button type="button" class="icon-btn" id="plate-modal-close" aria-label="Close full-screen focus">&times;</button></div></div><div class="plate-modal-stage" id="plate-modal-stage"><canvas id="canvas-plate-modal"></canvas></div>${cfg.isRiver ? `<div class="river-pinned-pr-bar" id="modal-river-pinned-pr" hidden></div>` : ""}<div class="plate-modal-foot"><span>${cfg.isRiver ? "Hover PR rail for merge lineage · Click PR marker to pin · Click file dot to open Reader · Click stream to solo" : "Hover marks for live code preview · Shift+Click to pin · ⌘/Ctrl+Scroll zoom · Drag to pan"}</span><span>Press <span class="kbd-hint">ESC</span> to close</span></div></div>`;
       plateModalEl.classList.add("is-open");
       plateModalEl.setAttribute("aria-hidden", "false");
 
@@ -3883,9 +3886,8 @@
       return false;
     };
 
-    // ── Shared CodeRiver State, Painting & Interaction (Band 1 Overview + Band 6 Evolution) ─
+    // ── Unified Flagship CodeRiver State, Painting & Interaction (Band 1) ─
     let overviewRiverCanvas = null, overviewRiverPainter = null, overviewRiverReadout = null, overviewRiverPinnedEl = null, lastOverviewRiverRes = null;
-    let riverCanvas = null, riverPainter = null, riverReadout = null, riverPinnedEl = null, lastRiverRes = null;
     let lastRiverSeries = [];
     let activeRiverScrub = null;
     addListener(window, "mouseup", () => {
@@ -3902,9 +3904,15 @@
         prs: Array.isArray(plObj.prs) ? plObj.prs : [],
         paths: Array.isArray(plObj.paths) ? plObj.paths : [],
         categories: Array.isArray(plObj.categories) ? plObj.categories : [],
+        languages: Array.isArray(plObj.languages) ? plObj.languages : [],
         subsystems: Array.isArray(plObj.subsystems) ? plObj.subsystems : [],
         fileModT: Array.isArray(plObj.fileModT) ? plObj.fileModT : [],
       };
+    }
+
+    function getShockwavesCount() {
+      if (!Array.isArray(dossier.shockwaves)) return 0;
+      return dossier.shockwaves.filter((sw) => sw && sw.idx != null && sw.idx >= 0).length;
     }
 
     function findPrById(prId) {
@@ -3948,8 +3956,25 @@
       return `<div class="river-pr-ctl-group" id="${prefix}-pr-ctl-group"><button type="button" class="dossier-pill river-pr-toggle${isOn ? " is-active" : ""}${tot === 0 ? " is-off" : ""}" id="${prefix}-prs-toggle" data-river-prs-toggle="1" aria-pressed="${isOn}"${tot === 0 ? " disabled" : ""}>${esc(formatRiverPrToggleLabel())}</button><select class="lod-select river-pr-cap-select" id="${prefix}-pr-cap" data-river-pr-cap="1" aria-label="Visible pull requests cap"${capDisabled ? " disabled hidden" : ""}>${capOpts}</select></div>`;
     }
 
+    function renderRiverShockwavesToggleHtml(prefix) {
+      const swTot = getShockwavesCount();
+      const swOn = !!(state.showRiverShockwaves && swTot > 0);
+      return `<button type="button" class="dossier-pill river-sw-toggle${swOn ? " is-active" : ""}${swTot === 0 ? " is-off" : ""}" id="${prefix}-shockwaves-toggle" data-river-shockwaves-toggle="1" aria-pressed="${swOn}"${swTot === 0 ? " disabled" : ""}>Shockwaves · ${fmtNum(swTot)}</button>`;
+    }
+
+    function renderRiverOverlayControlsHtml(prefix) {
+      return `${renderRiverPrControlsHtml(prefix)}${renderRiverShockwavesToggleHtml(prefix)}`;
+    }
+
+    function renderRiverModeButtonsHtml(metricId, activeMode) {
+      const modes = getAllowedRiverModes(metricId);
+      const cur = modes.some((m) => m.id === activeMode) ? activeMode : modes[0].id;
+      return modes.map((m) => `<button type="button" class="seg-btn${cur === m.id ? " is-active" : ""}" data-river-mode="${m.id}" aria-pressed="${cur === m.id}">${esc(m.label)}</button>`).join("");
+    }
+
     function resolveRiverPrSeriesIds(cfg, prLin) {
       if (cfg.isCategories) return prLin.categories;
+      if (cfg.isLanguages) return prLin.languages.length ? prLin.languages : null;
       if (cfg.effectiveMetric === "cumulative" || cfg.isChurn) return prLin.subsystems;
       return null;
     }
@@ -4002,7 +4027,7 @@
     function syncPinnedPrBars() {
       const html = renderPinnedPrBarHtml();
       const modalPinned = $("modal-river-pinned-pr");
-      for (const el of [overviewRiverPinnedEl, riverPinnedEl, modalPinned]) {
+      for (const el of [overviewRiverPinnedEl, modalPinned]) {
         if (!el) continue;
         if (html) {
           el.hidden = false;
@@ -4016,7 +4041,7 @@
 
     function syncPinnedPrChipHighlight() {
       const modalPinned = $("modal-river-pinned-pr");
-      for (const el of [overviewRiverPinnedEl, riverPinnedEl, modalPinned]) {
+      for (const el of [overviewRiverPinnedEl, modalPinned]) {
         if (!el || typeof el.querySelectorAll !== "function") continue;
         el.querySelectorAll("[data-river-pr-file]").forEach((btn) => {
           const on = state.hoveredRiverPrFilePath != null && btn.getAttribute("data-river-pr-file") === state.hoveredRiverPrFilePath;
@@ -4026,11 +4051,17 @@
     }
 
     function isRiverMetricDisabled(id) {
+      const norm = normalizeRiverMetricId(id);
       const gh = dossier.gitHistory || {}, riv = gh.river || {}, dp = dossier.depthProfile || {};
-      if (id === "categories") return !(Array.isArray(riv.categorySeries) && riv.categorySeries.length > 0);
-      if (id === "delta") return !(Array.isArray(riv.deltaSeries) && riv.deltaSeries.length > 0);
-      if (id === "prkinds") return !(Array.isArray(riv.prKindSeries) && riv.prKindSeries.length > 0);
-      if (id === "depth") return !(Array.isArray(dp.series) && dp.series.length > 0 && Array.isArray(dp.labels) && dp.labels.length > 0);
+      if (norm === "categories") return !(Array.isArray(riv.categorySeries) && riv.categorySeries.length > 0);
+      if (norm === "languages") return !(Array.isArray(riv.languageSeries) && riv.languageSeries.length > 0);
+      if (norm === "cumulative") {
+        const mods = Array.isArray(riv.moduleSeries) && riv.moduleSeries.length > 0 ? riv.moduleSeries : riv.series;
+        return !(Array.isArray(mods) && mods.length > 0);
+      }
+      if (norm === "delta") return !(Array.isArray(riv.deltaSeries) && riv.deltaSeries.length > 0);
+      if (norm === "prkinds") return !(Array.isArray(riv.prKindSeries) && riv.prKindSeries.length > 0);
+      if (norm === "depth") return !(Array.isArray(dp.series) && dp.series.length > 0 && Array.isArray(dp.labels) && dp.labels.length > 0);
       return false;
     }
 
@@ -4038,27 +4069,36 @@
       const gh = dossier.gitHistory || {}, riv = gh.river || {};
       const dp = dossier.depthProfile || {};
       const hasCategories = Array.isArray(riv.categorySeries) && riv.categorySeries.length > 0;
+      const hasLanguages = Array.isArray(riv.languageSeries) && riv.languageSeries.length > 0;
+      const modSeries = Array.isArray(riv.moduleSeries) && riv.moduleSeries.length > 0
+        ? riv.moduleSeries
+        : (Array.isArray(riv.series) ? riv.series : []);
       const hasDelta = Array.isArray(riv.deltaSeries) && riv.deltaSeries.length > 0;
       const hasPrKinds = Array.isArray(riv.prKindSeries) && riv.prKindSeries.length > 0;
       const hasDepth = Array.isArray(dp.series) && dp.series.length > 0 && Array.isArray(dp.labels) && dp.labels.length > 0;
-      const m = state.riverMetric === "churn" ? "delta" : state.riverMetric;
+      const m = normalizeRiverMetricId(state.riverMetric);
       const effectiveMetric = (m === "categories" && hasCategories) ? "categories"
+        : (m === "languages" && hasLanguages) ? "languages"
         : (m === "depth" && hasDepth) ? "depth"
         : (m === "prkinds" && hasPrKinds) ? "prkinds"
         : (m === "delta" && hasDelta) ? "delta"
         : "cumulative";
       const isCategories = effectiveMetric === "categories";
+      const isLanguages = effectiveMetric === "languages";
       const isDepth = effectiveMetric === "depth";
       const isPrKinds = effectiveMetric === "prkinds";
       const isChurn = effectiveMetric === "delta";
+      const allowedModes = getAllowedRiverModes(effectiveMetric);
+      const effectiveMode = allowedModes.some((md) => md.id === state.riverMode) ? state.riverMode : allowedModes[0].id;
       const rawSeries = isCategories ? riv.categorySeries
+        : isLanguages ? riv.languageSeries
         : isDepth ? dp.series
         : isPrKinds ? riv.prKindSeries
         : isChurn ? riv.deltaSeries
-        : (Array.isArray(riv.series) ? riv.series : []);
+        : modSeries;
       const labels = isDepth ? dp.labels : (Array.isArray(riv.labels) ? riv.labels : []);
       return {
-        gh, riv, dp, effectiveMetric, isCategories, isDepth, isPrKinds, isChurn,
+        gh, riv, dp, effectiveMetric, effectiveMode, isCategories, isLanguages, isDepth, isPrKinds, isChurn,
         labels,
         bucketCommits: isDepth ? [] : (Array.isArray(riv.bucketCommits) ? riv.bucketCommits : []),
         unit: isPrKinds ? "commits" : isChurn ? "Δ LOC" : "LOC",
@@ -4074,15 +4114,14 @@
     }
 
     function updateRiverReadout(hit) {
-      const targets = [overviewRiverReadout, riverReadout].filter(Boolean);
-      if (!targets.length) return;
+      if (!overviewRiverReadout) return;
       const cfg = activeRiverConfig(), gh = cfg.gh, authors = Array.isArray(gh.authors) ? gh.authors : [], ms = Array.isArray(gh.milestones) ? gh.milestones : [];
       const soloNote = state.riverSoloId ? ` · Solo: <strong>${esc(state.riverSoloId)}</strong> (click to unsolo)` : "";
       let html;
       if (hit && hit.isPrFileDot && hit.pr) {
         const prTag = hit.pr.num != null ? `PR #${hit.pr.num}` : (hit.pr.shortId ? `Merge ${hit.pr.shortId}` : "PR");
         const prevN = hit.structuredTip && hit.structuredTip.pullRequest ? Number(hit.structuredTip.pullRequest.prevCount) || 0 : 0;
-        html = `<span><strong>${esc(hit.filePath || "")}</strong> · ${esc(prTag)} · ${fmtNum(prevN)} prior edit${pl(prevN)}${soloNote}</span><span class="readout-hint">Click dot to open in VizDoc File Reader</span>`;
+        html = `<span><strong>${esc(hit.filePath || "")}</strong> · ${esc(prTag)} · ${fmtNum(prevN)} prior edit${pl(prevN)}${soloNote}</span><span class="readout-hint">Click dot to open in Source Reader</span>`;
       } else if (hit && hit.isPullRequest && hit.pr) {
         const prTag = hit.pr.num != null ? `PR #${hit.pr.num}` : (hit.pr.shortId ? `Merge ${hit.pr.shortId}` : "PR");
         const cCnt = Math.max(1, Number(hit.pr.commitCount) || 1);
@@ -4096,6 +4135,7 @@
         const metricTxt = cfg.isPrKinds ? `${fmtNum(hit.structuredTip.total)} commits`
           : cfg.isDepth ? `${fmtNum(hit.structuredTip.total)} LOC at ${esc(hit.structuredTip.label)}`
           : cfg.isChurn ? `${fmtNum(hit.structuredTip.total)} Δ LOC churn`
+          : cfg.isLanguages ? `${fmtNum(hit.structuredTip.total)} LOC by language`
           : cfg.isCategories ? `${fmtNum(hit.structuredTip.total)} categorized LOC`
           : `${fmtNum(hit.structuredTip.total)} net LOC`;
         const commitsTxt = bCommits != null ? ` · ${fmtNum(bCommits)} commit${pl(bCommits)}` : "";
@@ -4105,13 +4145,13 @@
       } else {
         html = `<span>Authors: ${formatAuthorsSummary(authors)}${soloNote}</span><span class="readout-hint">${ms.length} milestone${pl(ms.length)} · Drag plot to scrub timeline · Click stream to solo</span>`;
       }
-      for (const el of targets) el.innerHTML = html;
+      overviewRiverReadout.innerHTML = html;
     }
 
     function paintRiverInto(targetCanvas, targetPainter, transition) {
       const renderFn = CR && (CR.renderCodeRiver || CR.renderRiver);
       if (!targetCanvas || !targetPainter || typeof renderFn !== "function") return null;
-      const cfg = activeRiverConfig(), { gh, labels, series, isDepth } = cfg;
+      const cfg = activeRiverConfig(), { gh, labels, series, isDepth, effectiveMode } = cfg;
       lastRiverSeries = series;
       const rect = targetCanvas.getBoundingClientRect(), w = Math.max(260, Math.round(rect.width || targetCanvas.clientWidth || 720)), h = Math.max(200, Math.round(rect.height || targetCanvas.clientHeight || 280));
       const firstTs = Number(gh.firstCommitTs || 0), span = Math.max(1, Number(gh.lastCommitTs || firstTs + 1) - firstTs), maxIdx = Math.max(0, labels.length - 1);
@@ -4123,7 +4163,7 @@
           : clamp(Math.round(((Number((m && m.ts) || firstTs) - firstTs) / span) * maxIdx), 0, maxIdx);
         return { idx, label: shortMilestone((m && (m.title || m.sha)) || ""), kind: m && m.kind === "pr-merge" ? "milestone" : "peak" };
       });
-      const shockwaves = !isDepth && Array.isArray(dossier.shockwaves)
+      const shockwaves = (!isDepth && state.showRiverShockwaves && Array.isArray(dossier.shockwaves))
         ? dossier.shockwaves.filter((sw) => sw && sw.idx != null && sw.idx >= 0 && sw.idx <= maxIdx).map((sw) => {
             const idx = clamp(Math.round(Number(sw.idx)), 0, maxIdx);
             return { idx, files: Number(sw.files) || 0, title: String(sw.subject || sw.title || sw.shortId || "Shockwave commit"), month: labels[idx] || "" };
@@ -4146,7 +4186,7 @@
         ? { milestones, shockwaves, pullRequests }
         : null;
       return targetPainter(w, h, transition || "none", (ctx, cw, ch) => renderFn(ctx, { x: 0, y: 0, w: cw, h: ch }, {
-        labels, series, mode: state.riverMode, unit: cfg.unit, pal: getPal(),
+        labels, series, mode: effectiveMode, unit: cfg.unit, pal: getPal(),
         soloId: state.riverSoloId,
         playheadT: isDepth ? null : state.timePlayheadT,
         padL: 56, padR: 24, padT: milestones.length ? 38 : 28, padB: 32, padding: { left: 56, right: 24, top: 34, bottom: 32 },
@@ -4160,22 +4200,23 @@
       lastOverviewRiverRes = paintRiverInto(overviewRiverCanvas, overviewRiverPainter, transition);
     }
 
-    function paintRiver(transition) {
-      if (!isViewOpen("code_river")) return;
-      lastRiverRes = paintRiverInto(riverCanvas, riverPainter, transition);
-    }
-
     function paintAllRivers(transition) {
       paintOverviewRiver(transition);
-      paintRiver(transition);
     }
 
     function syncRiverControlsUi() {
+      const cfg = activeRiverConfig();
       const tot = getPrLineage().prs.length;
       const isOn = !!(state.showRiverPrs && tot > 0);
       const prLbl = formatRiverPrToggleLabel();
       const capVal = state.riverPrCap > 0 ? String(state.riverPrCap) : "all";
       const capDis = !isOn || tot === 0;
+      const swTot = getShockwavesCount();
+      const swOn = !!(state.showRiverShockwaves && swTot > 0);
+      const modeRowEl = $("overview-river-mode-row");
+      if (modeRowEl) {
+        modeRowEl.innerHTML = renderRiverModeButtonsHtml(cfg.effectiveMetric, cfg.effectiveMode);
+      }
       const applyToggleEl = (btn) => {
         if (!btn) return;
         btn.classList.toggle("is-active", isOn);
@@ -4190,38 +4231,54 @@
         sel.disabled = capDis;
         sel.hidden = capDis;
       };
-      for (const sec of [$("band-overview"), $("band-evolution"), plateModalEl]) {
+      const applySwEl = (btn) => {
+        if (!btn) return;
+        btn.classList.toggle("is-active", swOn);
+        btn.classList.toggle("is-off", swTot === 0);
+        btn.setAttribute("aria-pressed", String(swOn));
+        btn.disabled = swTot === 0;
+        btn.textContent = `Shockwaves · ${fmtNum(swTot)}`;
+      };
+      for (const sec of [$("band-overview"), plateModalEl]) {
         if (!sec || typeof sec.querySelectorAll !== "function") continue;
         sec.querySelectorAll("[data-river-mode]").forEach((x) => {
-          const on = x.getAttribute("data-river-mode") === state.riverMode;
+          const on = x.getAttribute("data-river-mode") === cfg.effectiveMode;
           x.classList.toggle("is-active", on);
           x.setAttribute("aria-pressed", String(on));
         });
         sec.querySelectorAll("[data-river-metric]").forEach((x) => {
-          const on = x.getAttribute("data-river-metric") === state.riverMetric;
+          const on = x.getAttribute("data-river-metric") === cfg.effectiveMetric;
           x.classList.toggle("is-active", on);
           x.setAttribute("aria-pressed", String(on));
         });
         sec.querySelectorAll("[data-river-prs-toggle]").forEach(applyToggleEl);
         sec.querySelectorAll("[data-river-pr-cap]").forEach(applyCapEl);
+        sec.querySelectorAll("[data-river-shockwaves-toggle]").forEach(applySwEl);
       }
-      for (const pfx of ["overview-river", "code-river", "modal-river"]) {
+      for (const pfx of ["overview-river", "modal-river"]) {
         applyToggleEl($(`${pfx}-prs-toggle`));
         applyCapEl($(`${pfx}-pr-cap`));
+        applySwEl($(`${pfx}-shockwaves-toggle`));
       }
     }
 
     function setRiverMode(nextMode) {
-      if (!nextMode || !RIVER_MODES.some((m) => m.id === nextMode)) return;
+      const allowed = getAllowedRiverModes(activeRiverConfig().effectiveMetric);
+      if (!nextMode || !allowed.some((m) => m.id === nextMode)) return;
       state.riverMode = nextMode;
       syncRiverControlsUi();
       paintAllRivers("layout");
-      if (modalOpen && (state.modalView === "code_river" || state.modalView === "overview_river")) paintModal("layout");
+      if (modalOpen && state.modalView === "overview_river") paintModal("layout");
     }
 
     function setRiverMetric(nextMetric) {
-      if (!nextMetric || isRiverMetricDisabled(nextMetric)) return;
-      state.riverMetric = nextMetric;
+      const norm = normalizeRiverMetricId(nextMetric);
+      if (!norm || !RIVER_METRICS.some((m) => m.id === norm) || isRiverMetricDisabled(norm)) return;
+      state.riverMetric = norm;
+      const allowed = getAllowedRiverModes(norm);
+      if (!allowed.some((m) => m.id === state.riverMode)) {
+        state.riverMode = allowed[0].id;
+      }
       const cfg = activeRiverConfig();
       if (state.riverSoloId != null && !cfg.series.some((s) => s.id === state.riverSoloId)) {
         state.riverSoloId = null;
@@ -4230,7 +4287,7 @@
       syncPinnedPrBars();
       updateRiverReadout(null);
       paintAllRivers("layout");
-      if (modalOpen && (state.modalView === "code_river" || state.modalView === "overview_river")) paintModal("layout");
+      if (modalOpen && state.modalView === "overview_river") paintModal("layout");
     }
 
     function setShowRiverPrs(nextOn) {
@@ -4243,7 +4300,15 @@
       syncRiverControlsUi();
       syncPinnedPrBars();
       paintAllRivers("layout");
-      if (modalOpen && (state.modalView === "code_river" || state.modalView === "overview_river")) paintModal("layout");
+      if (modalOpen && state.modalView === "overview_river") paintModal("layout");
+    }
+
+    function setShowRiverShockwaves(nextOn) {
+      const tot = getShockwavesCount();
+      state.showRiverShockwaves = tot > 0 ? !!nextOn : false;
+      syncRiverControlsUi();
+      paintAllRivers("layout");
+      if (modalOpen && state.modalView === "overview_river") paintModal("layout");
     }
 
     function setRiverPrCap(rawCap) {
@@ -4256,7 +4321,7 @@
       }
       syncRiverControlsUi();
       paintAllRivers("layout");
-      if (modalOpen && (state.modalView === "code_river" || state.modalView === "overview_river")) paintModal("layout");
+      if (modalOpen && state.modalView === "overview_river") paintModal("layout");
     }
 
     function togglePinnedRiverPr(prId) {
@@ -4266,7 +4331,7 @@
       if (dockCtrl) dockCtrl.hide();
       syncPinnedPrBars();
       paintAllRivers("layout");
-      if (modalOpen && (state.modalView === "code_river" || state.modalView === "overview_river")) paintModal("layout");
+      if (modalOpen && state.modalView === "overview_river") paintModal("layout");
     }
 
     function unpinRiverPr() {
@@ -4275,7 +4340,7 @@
       state.hoveredRiverPrFilePath = null;
       syncPinnedPrBars();
       paintAllRivers("layout");
-      if (modalOpen && (state.modalView === "code_river" || state.modalView === "overview_river")) paintModal("layout");
+      if (modalOpen && state.modalView === "overview_river") paintModal("layout");
     }
 
     function handleRiverPinnedBarHover(ev, entering) {
@@ -4289,7 +4354,7 @@
           state.hoveredRiverPrFilePath = null;
           syncPinnedPrChipHighlight();
           paintAllRivers("hover");
-          if (modalOpen && (state.modalView === "code_river" || state.modalView === "overview_river")) paintModal("hover");
+          if (modalOpen && state.modalView === "overview_river") paintModal("hover");
         }
         return;
       }
@@ -4298,7 +4363,7 @@
         state.hoveredRiverPrFilePath = fp;
         syncPinnedPrChipHighlight();
         paintAllRivers("hover");
-        if (modalOpen && (state.modalView === "code_river" || state.modalView === "overview_river")) paintModal("hover");
+        if (modalOpen && state.modalView === "overview_river") paintModal("hover");
       }
     }
 
@@ -4307,12 +4372,17 @@
       const jumpLink = ev.target.closest("#overview-river-jump-btn");
       if (jumpLink) {
         if (typeof ev.preventDefault === "function") ev.preventDefault();
-        jumpToView("code_river");
+        jumpToView("commits_pulls");
         return true;
       }
       const prsTog = ev.target.closest("[data-river-prs-toggle]");
       if (prsTog && !prsTog.disabled) {
         setShowRiverPrs(!state.showRiverPrs);
+        return true;
+      }
+      const swTog = ev.target.closest("[data-river-shockwaves-toggle]");
+      if (swTog && !swTog.disabled) {
+        setShowRiverShockwaves(!state.showRiverShockwaves);
         return true;
       }
       const unpinBtn = ev.target.closest("[data-river-pr-unpin]");
@@ -4385,7 +4455,7 @@
           state.hoveredRiverPrId = nextPrId; state.hoveredRiverPrFilePath = nextPrFile;
           updateRiverReadout(hit);
           paintAllRivers("hover");
-          if (modalOpen && (state.modalView === "code_river" || state.modalView === "overview_river")) paintModal("hover");
+          if (modalOpen && state.modalView === "overview_river") paintModal("hover");
         }
         if (hit) showHover(hit, targetCanvas, viewId, { x: clientX, y: clientY }, false);
         else if (dockCtrl) dockCtrl.scheduleHide(180);
@@ -4449,7 +4519,7 @@
         state.hoveredRiverPrId = null; state.hoveredRiverPrFilePath = null;
         updateRiverReadout(null);
         paintAllRivers("hover");
-        if (modalOpen && (state.modalView === "code_river" || state.modalView === "overview_river")) paintModal("hover");
+        if (modalOpen && state.modalView === "overview_river") paintModal("hover");
         if (dockCtrl) dockCtrl.scheduleHide(160);
       });
     }
@@ -4497,10 +4567,10 @@
       const topFilesBy = (pred) => files.filter(pred).sort((a, b) => (Number(b.loc) || 0) - (Number(a.loc) || 0)).slice(0, 5);
       const docLoopCnt = Number(kpis.docLinkCycles) || 0;
       const telemItems = [
-        { key: "telem:src", lbl: "Authored Source", val: fmtNum(kpis.authoredSourceLoc), sub: `${fmtNum(kpis.authoredSourceFiles)} file${pl(kpis.authoredSourceFiles)} · fdu LOC`, cls: "", top: topFilesBy((f) => f.role === "authored-source"), note: "Hand-authored runtime source (tests, docs, fixtures, and harnesses excluded)." },
+        { key: "telem:src", lbl: "Authored Source", val: fmtNum(kpis.authoredSourceLoc), sub: `${fmtNum(kpis.authoredSourceFiles)} file${pl(kpis.authoredSourceFiles)} · LOC`, cls: "", top: topFilesBy((f) => f.role === "authored-source"), note: "Hand-authored runtime source (tests, docs, fixtures, and harnesses excluded)." },
         { key: "telem:test", lbl: "Automated Tests", val: fmtNum(kpis.testLoc), sub: `${fmtNum(kpis.testFiles)} file${pl(kpis.testFiles)} · ${testRatio}× source`, cls: "", top: topFilesBy((f) => f.role === "test"), note: `Test-to-authored-source LOC ratio is ${testRatio}× across ${fmtNum(kpis.testFiles)} file${pl(kpis.testFiles)}.` },
         { key: "telem:doc", lbl: "Documentation", val: fmtNum(kpis.docLoc), sub: `${fmtNum(kpis.docFiles)} file${pl(kpis.docFiles)} · ${docsCatalog.length} cataloged`, cls: "", top: topFilesBy((f) => f.role === "doc"), note: `${docsCatalog.filter((d) => d.hasGuidelinesFooter).length}/${docsCatalog.length} durable Markdown docs include the editorial footer.` },
-        { key: "telem:syms", lbl: "Parsed Symbols", val: fmtNum(kpis.totalSymbols), sub: `${fmtNum(kpis.totalFiles)} file${pl(kpis.totalFiles)} · ${fmtNum(kpis.totalLoc)} LOC`, cls: "", top: files.slice().sort((a, b) => (b.symbolCount || 0) - (a.symbolCount || 0)).slice(0, 5), note: "AST-extracted functions, classes, types, methods, and structs via fdu." },
+        { key: "telem:syms", lbl: "Parsed Symbols", val: fmtNum(kpis.totalSymbols), sub: `${fmtNum(kpis.totalFiles)} file${pl(kpis.totalFiles)} · ${fmtNum(kpis.totalLoc)} LOC`, cls: "", top: files.slice().sort((a, b) => (b.symbolCount || 0) - (a.symbolCount || 0)).slice(0, 5), note: "AST-extracted functions, classes, types, methods, and structs." },
         { key: "telem:cyc", lbl: "Code Cycles", val: fmtNum(kpis.codeCycles), sub: Number(kpis.codeCycles) === 0 ? `Pure DAG · ${fmtNum(docLoopCnt)} doc loop${pl(docLoopCnt)}` : `${fmtNum(kpis.codeEdges)} code edge${pl(kpis.codeEdges)}`, cls: Number(kpis.codeCycles) === 0 ? "is-ok" : "is-danger", top: topFilesBy((f) => Number(f.tangleIndex) > 0), note: computeLiveSccSummary(dossier, false).label },
         { key: "telem:harness", lbl: "Harness Isolated", val: fmtNum(kpis.harnessLoc), sub: `${fmtNum(kpis.harnessFiles)} harness · ${fmtNum(kpis.fixtureFiles)} fixture`, cls: "", top: topFilesBy((f) => f.role === "generated-harness" || f.role === "fixture"), note: "Isolated from authored source metrics so dot-dir harnesses and fixtures never skew totals." },
       ];
@@ -4555,7 +4625,7 @@
       const quickStartHtml = overlay && overlay.purpose && overlay.purpose.quickStart ? `<div style="font-size:12.5px;color:var(--text-sec)"><strong>Quick start:</strong> ${fmtInline(overlay.purpose.quickStart)}</div>` : "";
       const readingSteps = overlay && Array.isArray(overlay.readingPath) ? overlay.readingPath : [];
       const readingHtml = readingSteps.length
-        ? `<div><div class="strat-head" style="margin-bottom:6px"><span>Architectural Reading Spine · Hover any step for Retina VizDoc preview, click to read</span><span class="prov-tag is-curated"><span class="prov-dot"></span>Curated</span></div><div class="reading-rail" style="--reading-steps:${readingSteps.length}">${readingSteps.map((rp, i) => `<button type="button" class="reading-step" data-preview-path="${esc(rp.path)}" data-open-path="${esc(rp.path)}" data-preview-note="${esc(rp.why || "")}" title="${esc(rp.path)}"><span class="reading-step-num">${String(i + 1).padStart(2, "0")}</span><span class="reading-step-name">${esc(rp.path.split("/").pop())}</span><span class="reading-step-why">${fmtInline(rp.why)}</span></button>`).join("")}</div></div>`
+        ? `<div><div class="strat-head" style="margin-bottom:6px"><span>Architectural Reading Spine · Hover any step for code preview, click to read</span><span class="prov-tag is-curated"><span class="prov-dot"></span>Curated</span></div><div class="reading-rail" style="--reading-steps:${readingSteps.length}">${readingSteps.map((rp, i) => `<button type="button" class="reading-step" data-preview-path="${esc(rp.path)}" data-open-path="${esc(rp.path)}" data-preview-note="${esc(rp.why || "")}" title="${esc(rp.path)}"><span class="reading-step-num">${String(i + 1).padStart(2, "0")}</span><span class="reading-step-name">${esc(rp.path.split("/").pop())}</span><span class="reading-step-why">${fmtInline(rp.why)}</span></button>`).join("")}</div></div>`
         : "";
       const buildLocFallback = () => {
         const byLang = new Map();
@@ -4754,12 +4824,12 @@
           const codeCellHtml = sloc
             ? `<td class="loc-num-code">${fmtNum(r.codeLines)}</td>`
             : (sc === "code"
-              ? `<td class="loc-num-dash" title="${fmtNum(r.nonblankLines)} nonblank lines (semantic SLOC unsupported by fdu)">—</td>`
-              : `<td class="loc-num-nonblank" title="Nonblank lines (no semantic comment parser)">${fmtNum(r.nonblankLines)}</td>`);
+              ? `<td class="loc-num-dash" title="${fmtNum(r.nonblankLines)} nonblank lines">—</td>`
+              : `<td class="loc-num-nonblank" title="Nonblank lines">${fmtNum(r.nonblankLines)}</td>`);
           const cmtCellHtml = sloc
             ? `<td class="loc-num-comment">${fmtNum(r.commentLines)}</td>`
             : `<td class="loc-num-dash">—</td>`;
-          const tagHtml = !sloc && r.group === "code" ? `<span class="loc-lang-tag" title="Line-counted only (semantic comment parser not enabled in fdu)">lines</span>` : "";
+          const tagHtml = !sloc && r.group === "code" ? `<span class="loc-lang-tag" title="Line-counted only">lines</span>` : "";
           const out = [
             `<tr class="loc-lang-row${isExp ? " is-expanded" : ""}" data-loc-row="${esc(rKey)}" data-var-col-l="${cl}" data-var-col-d="${cd}" style="--item-color:${cur}" aria-expanded="${isExp}"><th scope="row"><button type="button" class="loc-lang-btn" data-loc-toggle="${esc(rKey)}" aria-expanded="${isExp}"><span class="ft-chevron" aria-hidden="true">▸</span><span class="ft-dot"></span><span class="loc-lang-name">${esc(r.label || r.id)}</span></button>${tagHtml}</th><td>${fmtFilesCell(r.analyzedFiles, r.files)}</td>${codeCellHtml}${cmtCellHtml}<td class="loc-num-blank">${fmtNum(r.blankLines)}</td><td class="loc-num-total">${fmtNum(r.physicalLines)}</td><td><div class="loc-share-wrap"><div class="loc-share-bar">${barInner}</div><span class="loc-share-pct">${shareTxt}</span></div></td></tr>`,
           ];
@@ -4813,7 +4883,7 @@
         }
 
         const scopePillsHtml = `<div class="seg-group" role="group" aria-label="Lines of code scope">${LOC_SCOPES.map((s) => `<button type="button" class="seg-btn${sc === s.id ? " is-active" : ""}" data-loc-scope="${s.id}" aria-pressed="${sc === s.id}">${esc(s.label)}</button>`).join("")}</div>`;
-        const covTxt = `${fmtNum(scopeTotals.analyzedFiles)}/${fmtNum(scopeTotals.files)} SLOC-analyzed · ${esc(locSummaryData.analyzer || "fdu")}`;
+        const covTxt = `${fmtNum(scopeTotals.analyzedFiles)}/${fmtNum(scopeTotals.files)} files comment-parsed`;
         const kpiParts = [
           `<span class="loc-kpi-item"><span class="loc-swatch is-code"></span><strong>${fmtNum(scopeTotals.codeLines)}</strong> code</span>`,
           `<span class="loc-kpi-item"><span class="loc-swatch is-comment"></span><strong>${fmtNum(scopeTotals.commentLines)}</strong> comments (${cmtPct}%)</span>`,
@@ -4854,14 +4924,15 @@
       );
 
       const ghOv = dossier.gitHistory || {}, commitsTotalOv = Number(ghOv.totalCommits) || 0;
-      const ovMetricRowHtml = `<div class="seg-group river-metric-row" id="overview-river-metric-row" role="group" aria-label="Overview CodeRiver axis">${OVERVIEW_RIVER_METRICS.map((mt) => { const dis = isRiverMetricDisabled(mt.id); return `<button type="button" class="seg-btn${state.riverMetric === mt.id ? " is-active" : ""}${dis ? " is-off" : ""}" data-river-metric="${mt.id}" aria-pressed="${state.riverMetric === mt.id}"${dis ? " disabled" : ""}>${esc(mt.label)}</button>`; }).join("")}</div>`;
-      const ovModeRowHtml = `<div class="seg-group river-mode-row" id="overview-river-mode-row" role="group" aria-label="Overview CodeRiver layout">${OVERVIEW_RIVER_MODES.map((m) => `<button type="button" class="seg-btn${state.riverMode === m.id ? " is-active" : ""}" data-river-mode="${m.id}" aria-pressed="${state.riverMode === m.id}">${esc(m.label)}</button>`).join("")}</div>`;
-      const ovPrCtlHtml = renderRiverPrControlsHtml("overview-river");
+      const initRiverCfg = activeRiverConfig();
+      const ovMetricRowHtml = `<div class="seg-group river-metric-row" id="overview-river-metric-row" role="group" aria-label="CodeRiver axis">${RIVER_METRICS.map((mt) => { const dis = isRiverMetricDisabled(mt.id); return `<button type="button" class="seg-btn${initRiverCfg.effectiveMetric === mt.id ? " is-active" : ""}${dis ? " is-off" : ""}" data-river-metric="${mt.id}" aria-pressed="${initRiverCfg.effectiveMetric === mt.id}"${dis ? " disabled" : ""}>${esc(mt.label)}</button>`; }).join("")}</div>`;
+      const ovModeRowHtml = `<div class="seg-group river-mode-row" id="overview-river-mode-row" role="group" aria-label="CodeRiver layout">${renderRiverModeButtonsHtml(initRiverCfg.effectiveMetric, initRiverCfg.effectiveMode)}</div>`;
+      const ovOverlayCtlHtml = renderRiverOverlayControlsHtml("overview-river");
       const ovMetaHtml = `<span class="river-bucket-meta">${fmtNum(commitsTotalOv)} commit${pl(commitsTotalOv)} · ${esc(ghOv.bucketUnit || "bucket")} buckets</span>`;
-      const ovJumpLinkHtml = `<a class="btn river-jump-link" id="overview-river-jump-btn" href="#band-evolution">Full Evolution Band ↓</a>`;
+      const ovJumpLinkHtml = `<a class="btn river-jump-link" id="overview-river-jump-btn" href="#band-evolution">Commits &amp; Evolution ↓</a>`;
       const overviewRiverPanelHtml = renderViewPanelHtml(
         "overview_river",
-        `<div class="dossier-plate"><div class="plate-toolbar"><div class="plate-toolbar-group">${ovMetricRowHtml}${ovModeRowHtml}${ovPrCtlHtml}</div><div class="plate-toolbar-group">${ovMetaHtml}${ovJumpLinkHtml}</div></div><div class="dossier-stage stage-river stage-river-overview" id="stage-overview_river"><canvas id="canvas-overview_river"></canvas></div><div class="river-pinned-pr-bar" id="overview-river-pinned-pr" hidden></div><div class="river-hover-readout" id="overview-river-readout"></div></div>`,
+        `<div class="dossier-plate"><div class="plate-toolbar"><div class="plate-toolbar-group">${ovMetricRowHtml}${ovModeRowHtml}</div><div class="plate-toolbar-group">${ovOverlayCtlHtml}${ovMetaHtml}${ovJumpLinkHtml}</div></div><div class="dossier-stage stage-river stage-river-overview" id="stage-overview_river"><canvas id="canvas-overview_river"></canvas></div><div class="river-pinned-pr-bar" id="overview-river-pinned-pr" hidden></div><div class="river-hover-readout" id="overview-river-readout"></div></div>`,
         { actionsHtml: renderViewExpandHtml("overview_river") }
       );
 
@@ -4877,7 +4948,7 @@
         { padded: true }
       );
 
-      overviewEl.innerHTML = `<div class="masthead-top"><div class="masthead-main"><div class="band-head" style="align-items:center"><span class="band-kicker" id="h-overview">01 · Executive Orientation</span>${overlay ? `<span class="prov-tag is-curated"><span class="prov-dot"></span>Curated Overlay @ ${esc(overlay.commit || "HEAD")}${overlay.commitsBehind > 0 ? ` (${overlay.commitsBehind} behind)` : ""}</span>` : `<span class="prov-tag is-measured"><span class="prov-dot"></span>Measured + Heuristic Telemetry</span>`}</div><h1 class="masthead-title">${esc(repo.fullName || repo.name || "Repository Dossier")}</h1><p class="masthead-mission">${esc((overlay && overlay.purpose && overlay.purpose.summary) || repo.description || "Repository orientation telemetry extracted via fdu.")}</p>${quickStartHtml}<div class="masthead-meta-rule">${metaParts.join('<span class="meta-sep" aria-hidden="true">·</span>')}</div></div><aside class="masthead-aside-strip"><div class="aside-kicker">Delivery Modes</div>${deliveryHtml}<div class="aside-kicker" style="margin-top:4px">Signal Provenance</div><div><span class="prov-tag is-measured"><span class="prov-dot"></span>Measured</span> Deterministic fdu, Git &amp; CI</div><div><span class="prov-tag is-heuristic"><span class="prov-dot"></span>Heuristic</span> Automated seam &amp; debt audits</div><div><span class="prov-tag is-curated"><span class="prov-dot"></span>Curated</span> Commit-stamped review lens</div></aside></div><div class="telemetry-ribbon">${telemItems.map((t) => `<div class="telem-datum${t.cls ? ` ${t.cls}` : ""}" data-preview-summary="${esc(t.key)}"><span class="telem-lbl">${esc(t.lbl)}</span><span class="telem-val">${t.val}</span><span class="telem-sub">${esc(t.sub)}</span></div>`).join("")}</div><div class="band-views">${overviewPanelHtml}${locPanelHtml}${overviewRiverPanelHtml}${treemapFullPanelHtml}${agePanelHtml}</div><div class="stratigraphy-strip"><div class="strat-track"><div class="strat-head"><span>File Roles (100% of Repo)</span><span>${fmtNum(kpis.totalLoc)} LOC</span></div><div class="strat-bar">${roleTrack.bar}</div><div class="strat-legend">${roleTrack.leg}</div></div><div class="strat-track"><div class="strat-head"><span>Authored Languages (Harness &amp; Fixtures Excluded)</span><span>${fmtNum(kpis.authoredSourceLoc)} LOC</span></div><div class="strat-bar">${langTrack.bar}</div><div class="strat-legend">${langTrack.leg}</div></div></div>${readingHtml}`;
+      overviewEl.innerHTML = `<div class="masthead-top"><div class="masthead-main"><div class="band-head" style="align-items:center"><span class="band-kicker" id="h-overview">01 · Executive Orientation</span>${overlay ? `<span class="prov-tag is-curated"><span class="prov-dot"></span>Curated Overlay @ ${esc(overlay.commit || "HEAD")}${overlay.commitsBehind > 0 ? ` (${overlay.commitsBehind} behind)` : ""}</span>` : `<span class="prov-tag is-measured"><span class="prov-dot"></span>Measured + Heuristic Telemetry</span>`}</div><h1 class="masthead-title">${esc(repo.fullName || repo.name || "Repository Dossier")}</h1><p class="masthead-mission">${esc((overlay && overlay.purpose && overlay.purpose.summary) || repo.description || "Repository orientation telemetry.")}</p>${quickStartHtml}<div class="masthead-meta-rule">${metaParts.join('<span class="meta-sep" aria-hidden="true">·</span>')}</div></div><aside class="masthead-aside-strip"><div class="aside-kicker">Delivery Modes</div>${deliveryHtml}<div class="aside-kicker" style="margin-top:4px">Signal Provenance</div><div><span class="prov-tag is-measured"><span class="prov-dot"></span>Measured</span> Static analysis, Git &amp; CI</div><div><span class="prov-tag is-heuristic"><span class="prov-dot"></span>Heuristic</span> Automated seam &amp; debt audits</div><div><span class="prov-tag is-curated"><span class="prov-dot"></span>Curated</span> Commit-stamped review lens</div></aside></div><div class="telemetry-ribbon">${telemItems.map((t) => `<div class="telem-datum${t.cls ? ` ${t.cls}` : ""}" data-preview-summary="${esc(t.key)}"><span class="telem-lbl">${esc(t.lbl)}</span><span class="telem-val">${t.val}</span><span class="telem-sub">${esc(t.sub)}</span></div>`).join("")}</div><div class="band-views">${overviewPanelHtml}${locPanelHtml}${overviewRiverPanelHtml}${treemapFullPanelHtml}${agePanelHtml}</div><div class="stratigraphy-strip"><div class="strat-track"><div class="strat-head"><span>File Roles (100% of Repo)</span><span>${fmtNum(kpis.totalLoc)} LOC</span></div><div class="strat-bar">${roleTrack.bar}</div><div class="strat-legend">${roleTrack.leg}</div></div><div class="strat-track"><div class="strat-head"><span>Authored Languages (Harness &amp; Fixtures Excluded)</span><span>${fmtNum(kpis.authoredSourceLoc)} LOC</span></div><div class="strat-bar">${langTrack.bar}</div><div class="strat-legend">${langTrack.leg}</div></div></div>${readingHtml}`;
 
       overviewRiverCanvas = $("canvas-overview_river");
       overviewRiverReadout = $("overview-river-readout");
@@ -4887,6 +4958,7 @@
       addListener(overviewEl, "change", (ev) => { handleRiverToolbarChange(ev); });
       addListener(overviewEl, "mouseover", (ev) => { handleRiverPinnedBarHover(ev, true); });
       addListener(overviewEl, "mouseout", (ev) => { handleRiverPinnedBarHover(ev, false); });
+      syncRiverControlsUi();
       updateRiverReadout(null);
       syncPinnedPrBars();
 
@@ -5214,7 +5286,7 @@
           const recentHtml = recent.length
             ? recent.map((rf) => `<button type="button" class="recent-file-row age-tier-${esc(rf.tier || "older")}" data-age-tier="${esc(rf.tier || "older")}" data-preview-path="${esc(rf.path)}" data-open-path="${esc(rf.path)}"><span class="recent-file-path"><span class="recent-file-name">${esc(rf.name || rf.path)}</span>${rf.dir ? `<span class="recent-file-dir">${esc(rf.dir)}/</span>` : ""}</span><span class="recent-file-age">${esc(fmtRelativeAge(rf.ageSec))}</span><span class="recent-file-size">${fmtBytes(rf.bytes)}</span></button>`).join("")
             : '<div style="font-size:12px;color:var(--text-muted);padding:6px 0">No dated files recorded in snapshot.</div>';
-          return `<div class="age-panel-head"><h3 class="age-panel-title">File Age Freshness (6-Tier OKLCH)</h3><span class="age-panel-meta">${incIgn ? "Tracked + Ignored" : "Tracked Only"} &middot; ${fmtNum(totFiles)} file${pl(totFiles)} &middot; ${fmtBytes(totBytes)}</span></div><div class="age-bars">${barsHtml}</div><div class="recent-files-head"><span>Recently Modified Files</span><span>${fmtNum(recent.length)} shown</span></div><div class="recent-files-list">${recentHtml}</div>`;
+          return `<div class="age-panel-head"><h3 class="age-panel-title">File Age Freshness</h3><span class="age-panel-meta">${incIgn ? "Tracked + Ignored" : "Tracked Only"} &middot; ${fmtNum(totFiles)} file${pl(totFiles)} &middot; ${fmtBytes(totBytes)}</span></div><div class="age-bars">${barsHtml}</div><div class="recent-files-head"><span>Recently Modified Files</span><span>${fmtNum(recent.length)} shown</span></div><div class="recent-files-list">${recentHtml}</div>`;
         };
 
         const syncPopToolbar = () => {
@@ -5528,12 +5600,12 @@
       );
       const matPanelHtml = renderViewPanelHtml(
         "coupling_matrix",
-        `<div class="dossier-plate"><div class="dossier-stage stage-arch" id="stage-coupling_matrix"><canvas id="canvas-coupling_matrix"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Rows = Callers</span><span>Cols = Targets</span><span>Log-OKLCH intensity = directed edge count</span></div><span>Click cell to inspect · Click package to cross-filter</span></div></div>`,
+        `<div class="dossier-plate"><div class="dossier-stage stage-arch" id="stage-coupling_matrix"><canvas id="canvas-coupling_matrix"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Rows = Callers</span><span>Cols = Targets</span><span>Intensity = directed import count</span></div><span>Click cell to inspect · Click package to cross-filter</span></div></div>`,
         { actionsHtml: `${renderViewZoomHtml("coupling_matrix")}${renderViewExpandHtml("coupling_matrix")}` }
       );
       const pcbPanelHtml = renderViewPanelHtml(
         "pcb_backplane",
-        `<div class="dossier-plate"><div class="dossier-stage stage-arch" id="stage-pcb_backplane"><canvas id="canvas-pcb_backplane"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>IC Die = Package</span><span>Pins = Exported API</span><span>Manhattan Bus = Cross-package edges</span></div><span>Hover die or signal trace · Click to filter</span></div></div>`,
+        `<div class="dossier-plate"><div class="dossier-stage stage-arch" id="stage-pcb_backplane"><canvas id="canvas-pcb_backplane"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Block = Package</span><span>Ports = Exported API</span><span>Signal Bus = Cross-package edges</span></div><span>Hover block or signal trace · Click to filter</span></div></div>`,
         { actionsHtml: `${renderViewZoomHtml("pcb_backplane")}${renderViewExpandHtml("pcb_backplane")}` }
       );
       archEl.innerHTML = `<div class="band-header-compact"><span class="band-kicker" id="h-architecture">02 · Boundaries</span><span class="band-title-inline">Runtime &amp; Packaging Topology</span><div class="band-header-meta"><span id="arch-filter-slot"></span><span class="prov-tag is-measured"><span class="prov-dot"></span>${packages.length} package${pl(packages.length)} · ${seams.length} seam${pl(seams.length)}</span></div></div><div class="band-views">${bpPanelHtml}${matPanelHtml}${pcbPanelHtml}</div>`;
@@ -5661,7 +5733,7 @@
     }
     if (complexityEl) {
       const yAxisHtml = `<div class="seg-group" id="terrain-yaxis-group" role="group" aria-label="Terrain Y axis">${TERRAIN_Y_AXES.map((ya) => `<button type="button" class="seg-btn${state.terrainYAxis === ya.id ? " is-active" : ""}" data-terrain-yaxis="${ya.id}" aria-pressed="${state.terrainYAxis === ya.id}">${esc(ya.label)}</button>`).join("")}</div>`;
-      const terrainLegendHtml = `<div class="dossier-legend-bar terrain-legend-bar" id="terrain-legend-bar" aria-label="Complexity Contour Terrain legend"><div class="terrain-legend-row"><span class="terrain-leg-group"><span class="terrain-leg-kicker">Glyphs</span><span class="terrain-leg-item"><span class="terrain-swatch is-circle" aria-hidden="true"></span>Exported</span><span class="terrain-leg-item"><span class="terrain-swatch is-square" aria-hidden="true"></span>Unexported</span><span class="terrain-leg-item"><span class="terrain-swatch is-diamond" aria-hidden="true"></span>Wrapper</span><span class="terrain-leg-item"><span class="terrain-swatch is-triangle" aria-hidden="true"></span>Plugin</span><span class="terrain-leg-item"><span class="terrain-swatch is-page" aria-hidden="true"></span>Doc</span></span><span class="terrain-leg-group"><span class="terrain-leg-kicker">Shading</span><span class="terrain-leg-item" title="2D Gaussian KDE elevation contours: light to dark shows increasing concentration of files"><span class="terrain-density-ramp" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Light &rarr; Dark = File density (KDE)</span></span></div><div class="terrain-legend-row"><span class="terrain-leg-group"><span class="terrain-leg-kicker">Boxes &amp; Outlines</span><span class="terrain-leg-item" title="Solid bordered focal label pill or solid ring around a single annotated file"><span class="terrain-swatch is-box-solid" aria-hidden="true"></span>Solid box/halo = Single-file Review Lens callout</span><span class="terrain-leg-item" title="Dashed perimeter hull or capsule enclosing a tight multi-file Review Lens cluster"><span class="terrain-swatch is-box-dashed" aria-hidden="true"></span>Dashed box = Multi-file cluster</span><span class="terrain-leg-item" title="Dashed vertical and horizontal quadrant median dividers"><span class="terrain-swatch is-crosshair" aria-hidden="true"></span>Dashed lines = Quadrant dividers</span><span class="terrain-leg-item" title="Dotted hollow outline for files born after the current Time Playhead position"><span class="terrain-swatch is-ghost" aria-hidden="true"></span>Dotted hollow = Post-cutoff</span></span><span class="terrain-leg-group terrain-leg-actions"><span class="terrain-leg-item"><span class="note-num terrain-leg-pin" aria-hidden="true">1</span>Click ①&ndash;${Math.max(1, annotations.length)} to scroll to Review Lens note</span><span class="terrain-leg-item"><span class="terrain-swatch is-cycle-node" aria-hidden="true"></span>Click cyclic file to inspect cycle links</span></span></div></div>`;
+      const terrainLegendHtml = `<div class="dossier-legend-bar terrain-legend-bar" id="terrain-legend-bar" aria-label="Complexity Contour Terrain legend"><div class="terrain-legend-row"><span class="terrain-leg-group"><span class="terrain-leg-kicker">Glyphs</span><span class="terrain-leg-item"><span class="terrain-swatch is-circle" aria-hidden="true"></span>Exported</span><span class="terrain-leg-item"><span class="terrain-swatch is-square" aria-hidden="true"></span>Unexported</span><span class="terrain-leg-item"><span class="terrain-swatch is-diamond" aria-hidden="true"></span>Wrapper</span><span class="terrain-leg-item"><span class="terrain-swatch is-triangle" aria-hidden="true"></span>Plugin</span><span class="terrain-leg-item"><span class="terrain-swatch is-page" aria-hidden="true"></span>Doc</span></span><span class="terrain-leg-group"><span class="terrain-leg-kicker">Shading</span><span class="terrain-leg-item" title="Elevation contours: light to dark shows increasing concentration of files"><span class="terrain-density-ramp" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Light &rarr; Dark = File density</span></span></div><div class="terrain-legend-row"><span class="terrain-leg-group"><span class="terrain-leg-kicker">Boxes &amp; Outlines</span><span class="terrain-leg-item" title="Solid bordered focal label pill or solid ring around a single annotated file"><span class="terrain-swatch is-box-solid" aria-hidden="true"></span>Solid box/halo = Single-file Review Lens callout</span><span class="terrain-leg-item" title="Dashed perimeter hull or capsule enclosing a tight multi-file Review Lens cluster"><span class="terrain-swatch is-box-dashed" aria-hidden="true"></span>Dashed box = Multi-file cluster</span><span class="terrain-leg-item" title="Dashed vertical and horizontal quadrant median dividers"><span class="terrain-swatch is-crosshair" aria-hidden="true"></span>Dashed lines = Quadrant dividers</span><span class="terrain-leg-item" title="Dotted hollow outline for files born after the current Time Playhead position"><span class="terrain-swatch is-ghost" aria-hidden="true"></span>Dotted hollow = Post-cutoff</span></span><span class="terrain-leg-group terrain-leg-actions"><span class="terrain-leg-item"><span class="note-num terrain-leg-pin" aria-hidden="true">1</span>Click ①&ndash;${Math.max(1, annotations.length)} to scroll to Review Lens note</span><span class="terrain-leg-item"><span class="terrain-swatch is-cycle-node" aria-hidden="true"></span>Click cyclic file to inspect cycle links</span></span></div></div>`;
       const terrainPanelHtml = renderViewPanelHtml(
         "complexity_terrain",
         `<div class="terrain-split"><div><div class="plate-toolbar"><div class="plate-toolbar-group">${yAxisHtml}</div><div class="plate-toolbar-group"><button type="button" class="dossier-pill${state.includeAllRoles ? "" : " is-active"}" data-terrain-roles="authored">Authored Only</button><button type="button" class="dossier-pill${state.includeAllRoles ? " is-active" : ""}" data-terrain-roles="all">All Roles</button><button type="button" class="dossier-pill${state.showReviewLens ? " is-active" : ""}" id="terrain-lens-pill">Review Lens: ${state.showReviewLens ? "On" : "Off"}</button></div></div><div class="dossier-stage stage-terrain" id="stage-complexity_terrain"><canvas id="canvas-complexity_terrain"></canvas></div>${terrainLegendHtml}</div><aside class="marginalia-col" id="marginalia-col"><div class="marginalia-head" id="marginalia-head"><div class="marginalia-head-row"><span class="marginalia-count" id="marginalia-count"></span><span class="prov-tag ${overlay ? "is-curated" : "is-heuristic"}"><span class="prov-dot"></span>${overlay ? "Curated + Heuristic" : "Heuristic"}</span></div><div class="posture-filter-row" id="posture-filter-row"></div></div><div id="marginalia-list"></div></aside></div>`,
@@ -5727,25 +5799,25 @@
       });
     }
 
-    // ── Band 4: Anatomy — Contact Sheet, Karyotype Genome & iTOL Mandala ────
+    // ── Band 4: Anatomy — Contact Sheet, Karyotype Genome & Radial Tree ────
     const anatomyEl = $("band-anatomy");
     if (anatomyEl) {
       const wallPanelHtml = renderViewPanelHtml(
         "mnemonic_wall",
-        `<div class="dossier-plate"><div class="plate-toolbar"><div class="plate-toolbar-group"><div class="axis-pills">${WALL_AXES.map((a) => `<button type="button" class="dossier-pill${state.colorAxis === a.id ? " is-active" : ""}" data-wall-axis="${a.id}">${esc(a.label)}</button>`).join("")}</div><select class="lod-select" id="wall-lod-sel" aria-label="VizDoc detail level"><option value="retina" selected>Retina</option><option value="ultra">Ultra</option><option value="sketch">Sketch</option></select><div class="bay-breadcrumb" id="bay-breadcrumb"></div></div><div class="plate-toolbar-group"><button type="button" class="dossier-pill${state.includeHarness ? " is-warn-active" : " is-off"}" data-wall-toggle="includeHarness">Harness (${fmtNum(kpis.harnessFiles)})</button><button type="button" class="dossier-pill${state.includeFixtures ? " is-warn-active" : " is-off"}" data-wall-toggle="includeFixtures">Fixtures (${fmtNum(kpis.fixtureFiles)})</button></div></div><div class="dossier-stage stage-wall" id="stage-mnemonic_wall"><canvas id="canvas-mnemonic_wall"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Folded page = Doc</span><span>Dashed header = Config/Schema</span><span>DNA bar = Code symbols</span><span>Click bay header or symbol · ⌘/Ctrl+Scroll zoom</span></div><span>${fmtNum(files.length)} indexed file${pl(files.length)}</span></div></div>`,
+        `<div class="dossier-plate"><div class="plate-toolbar"><div class="plate-toolbar-group"><div class="axis-pills">${WALL_AXES.map((a) => `<button type="button" class="dossier-pill${state.colorAxis === a.id ? " is-active" : ""}" data-wall-axis="${a.id}">${esc(a.label)}</button>`).join("")}</div><select class="lod-select" id="wall-lod-sel" aria-label="Preview detail level"><option value="retina" selected>Retina</option><option value="ultra">Ultra</option><option value="sketch">Sketch</option></select><div class="bay-breadcrumb" id="bay-breadcrumb"></div></div><div class="plate-toolbar-group"><button type="button" class="dossier-pill${state.includeHarness ? " is-warn-active" : " is-off"}" data-wall-toggle="includeHarness">Harness (${fmtNum(kpis.harnessFiles)})</button><button type="button" class="dossier-pill${state.includeFixtures ? " is-warn-active" : " is-off"}" data-wall-toggle="includeFixtures">Fixtures (${fmtNum(kpis.fixtureFiles)})</button></div></div><div class="dossier-stage stage-wall" id="stage-mnemonic_wall"><canvas id="canvas-mnemonic_wall"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Folded page = Doc</span><span>Dashed header = Config/Schema</span><span>Symbol bar = Code symbols</span><span>Click bay header or symbol · ⌘/Ctrl+Scroll zoom</span></div><span>${fmtNum(files.length)} indexed file${pl(files.length)}</span></div></div>`,
         { actionsHtml: `${renderViewZoomHtml("mnemonic_wall")}${renderViewExpandHtml("mnemonic_wall")}` }
       );
       const karyoPanelHtml = renderViewPanelHtml(
         "karyotype_genome",
-        `<div class="dossier-plate"><div class="dossier-stage stage-wall" id="stage-karyotype_genome"><canvas id="canvas-karyotype_genome"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Chromosomes = Subsystems</span><span>20-bin Bands = Symbol-DNA</span><span>Bottom Strip = Micro-Locus Sequence</span></div><span>Hover band or locus · Click to inspect file</span></div></div>`,
+        `<div class="dossier-plate"><div class="dossier-stage stage-wall" id="stage-karyotype_genome"><canvas id="canvas-karyotype_genome"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Chromosomes = Subsystems</span><span>Bands = Symbol profile</span><span>Bottom Strip = Micro-Locus Sequence</span></div><span>Hover band or locus · Click to inspect file</span></div></div>`,
         { actionsHtml: `${renderViewZoomHtml("karyotype_genome")}${renderViewExpandHtml("karyotype_genome")}` }
       );
       const itolPanelHtml = renderViewPanelHtml(
         "itol_radial_tree",
-        `<div class="dossier-plate"><div class="dossier-stage stage-wall" id="stage-itol_radial_tree"><canvas id="canvas-itol_radial_tree"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Cladogram = Directory Hierarchy</span><span>5 Outer Rings = Mass · Symbols · Fan-In · Churn · Role</span><span>Inner Chords = Cross-Package Imports</span></div><span>Hover leaf or ring · Click to inspect</span></div></div>`,
+        `<div class="dossier-plate"><div class="dossier-stage stage-wall" id="stage-itol_radial_tree"><canvas id="canvas-itol_radial_tree"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Tree = Directory Hierarchy</span><span>5 Outer Rings = Mass · Symbols · Fan-In · Churn · Role</span><span>Inner Chords = Cross-Package Imports</span></div><span>Hover leaf or ring · Click to inspect</span></div></div>`,
         { actionsHtml: `${renderViewZoomHtml("itol_radial_tree")}${renderViewExpandHtml("itol_radial_tree")}` }
       );
-      anatomyEl.innerHTML = `<div class="band-header-compact"><span class="band-kicker" id="h-anatomy">04 · Anatomy</span><span class="band-title-inline">Object-Mnemonic Specimens, Genome &amp; Radial Tree</span><div class="band-header-meta"><span id="wall-filter-slot"></span><span class="prov-tag is-measured"><span class="prov-dot"></span>${fmtNum(files.length)} file${pl(files.length)}</span></div></div><div class="band-views">${wallPanelHtml}${karyoPanelHtml}${itolPanelHtml}</div>`;
+      anatomyEl.innerHTML = `<div class="band-header-compact"><span class="band-kicker" id="h-anatomy">04 · Anatomy</span><span class="band-title-inline">Code Previews, Genome &amp; Radial Tree</span><div class="band-header-meta"><span id="wall-filter-slot"></span><span class="prov-tag is-measured"><span class="prov-dot"></span>${fmtNum(files.length)} file${pl(files.length)}</span></div></div><div class="band-views">${wallPanelHtml}${karyoPanelHtml}${itolPanelHtml}</div>`;
       wallFilterSlot = $("wall-filter-slot"); bayBreadcrumbEl = $("bay-breadcrumb");
       const lodSel = $("wall-lod-sel");
       if (lodSel) addListener(lodSel, "change", () => { state.lodMode = lodSel.value; paintBandViews("band-anatomy", "layout"); });
@@ -5801,7 +5873,7 @@
           : `<span><strong>${esc(hit.file.name)}</strong> <span style="color:var(--text-muted)">${esc(hit.file.path)}</span></span><span class="readout-metrics"><span>Direct Callers: <strong>${fmtNum(upCnt)}</strong></span><span>Direct Deps: <strong>${fmtNum(dnCnt)}</strong></span><span><strong>${fmtNum(displayLines(hit.file))}</strong> LOC</span></span>`;
       } else {
         const docEdgeCnt = (dossier.edges && dossier.edges.doc ? dossier.edges.doc.length : 0);
-        watershedEl.innerHTML = `<span class="readout-hint">Hover any node to trace live blast radius &amp; transitive dependencies · Click to open in VizDoc Reader</span><span class="readout-metrics"><span><strong>${fmtNum(kpis.codeEdges)}</strong> code edge${pl(kpis.codeEdges)}</span><span><strong>${fmtNum(docEdgeCnt)}</strong> doc link${pl(docEdgeCnt)}</span></span>`;
+        watershedEl.innerHTML = `<span class="readout-hint">Hover any node to trace blast radius &amp; transitive dependencies · Click to open in Source Reader</span><span class="readout-metrics"><span><strong>${fmtNum(kpis.codeEdges)}</strong> code edge${pl(kpis.codeEdges)}</span><span><strong>${fmtNum(docEdgeCnt)}</strong> doc link${pl(docEdgeCnt)}</span></span>`;
       }
     };
     if (depsEl) {
@@ -5813,7 +5885,7 @@
       );
       const watershedPanelHtml = renderViewPanelHtml(
         "watershed_basin",
-        `<div class="dossier-plate"><div class="dossier-stage stage-bowtie" id="stage-watershed_basin"><canvas id="canvas-watershed_basin"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Headwaters = Leaf Utilities</span><span>Tributaries = Strahler Order</span><span>Chokepoint Dams = High-Fan-In Bridges</span></div><span>Hover stream or dam to trace blast radius · Click to read</span></div></div>`,
+        `<div class="dossier-plate"><div class="dossier-stage stage-bowtie" id="stage-watershed_basin"><canvas id="canvas-watershed_basin"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Headwaters = Leaf Utilities</span><span>Tributaries = Dependency Order</span><span>Chokepoint Bridges = High-Fan-In Hubs</span></div><span>Hover stream or bridge to trace blast radius · Click to read</span></div></div>`,
         { actionsHtml: `${renderViewZoomHtml("watershed_basin")}${renderViewExpandHtml("watershed_basin")}` }
       );
       const hivePanelHtml = renderViewPanelHtml(
@@ -5823,7 +5895,7 @@
       );
       const spinePanelHtml = renderViewPanelHtml(
         "vertebral_spine",
-        `<div class="dossier-plate"><div class="dossier-stage stage-bowtie" id="stage-vertebral_spine"><canvas id="canvas-vertebral_spine"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Central Vertebrae = Load-Bearing Hubs</span><span>Bilateral Ribs = Dependent Subsystems</span><span>Spinal Cords = Backbone Coupling</span></div><span>Hover vertebra or rib · Click to open in VizDoc Reader</span></div></div>`,
+        `<div class="dossier-plate"><div class="dossier-stage stage-bowtie" id="stage-vertebral_spine"><canvas id="canvas-vertebral_spine"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Central Vertebrae = Load-Bearing Hubs</span><span>Bilateral Ribs = Dependent Subsystems</span><span>Spinal Cords = Backbone Coupling</span></div><span>Hover vertebra or rib · Click to open in Source Reader</span></div></div>`,
         { actionsHtml: `${renderViewZoomHtml("vertebral_spine")}${renderViewExpandHtml("vertebral_spine")}` }
       );
       depsEl.innerHTML = `<div class="band-header-compact"><span class="band-kicker" id="h-dependencies">05 · Gravity</span><span class="band-title-inline">Dependency Topology, Watershed &amp; Backbone</span><div class="band-header-meta"><span class="scc-pill" id="scc-status-pill"></span></div></div><div class="band-views">${bowtiePanelHtml}${watershedPanelHtml}${hivePanelHtml}${spinePanelHtml}</div>`;
@@ -5948,8 +6020,6 @@
     if (evolutionEl) {
       const gh = dossier.gitHistory || {}, riv = gh.river || {};
       const hasDelta = !!(Array.isArray(riv.deltaSeries) && riv.deltaSeries.length > 0);
-      const metricRowHtml = `<div class="seg-group river-metric-row" id="river-metric-row" role="group" aria-label="CodeRiver axis">${RIVER_METRICS.map((mt) => { const dis = isRiverMetricDisabled(mt.id); return `<button type="button" class="seg-btn${state.riverMetric === mt.id ? " is-active" : ""}${dis ? " is-off" : ""}" data-river-metric="${mt.id}" aria-pressed="${state.riverMetric === mt.id}"${dis ? " disabled" : ""}>${esc(mt.label)}</button>`; }).join("")}</div>`;
-      const modeRowHtml = `<div class="seg-group river-mode-row" id="river-mode-row" role="group" aria-label="CodeRiver layout">${RIVER_MODES.map((m) => `<button type="button" class="seg-btn${state.riverMode === m.id ? " is-active" : ""}" data-river-mode="${m.id}" aria-pressed="${state.riverMode === m.id}">${esc(m.label)}</button>`).join("")}</div>`;
       const commitsTotal = Number(gh.totalCommits) || 0;
       const authorsTotal = Array.isArray(gh.authors) ? gh.authors.length : (Number(kpis.authors) || 0);
       const recentList = Array.isArray(dossier.recentCommits) ? dossier.recentCommits : [];
@@ -5958,12 +6028,6 @@
       const stacksCount = gp && gp.available && Array.isArray(gp.stacks) ? gp.stacks.length : 0;
 
       const miniMetricHtml = `<div class="seg-group" id="mini-river-metric-row" role="group" aria-label="Mini-river axis">${MINI_RIVER_METRICS.map((mt) => { const dis = mt.id === "delta" && !hasDelta; return `<button type="button" class="seg-btn${state.miniRiverMetric === mt.id ? " is-active" : ""}${dis ? " is-off" : ""}" data-mini-river-metric="${mt.id}" aria-pressed="${state.miniRiverMetric === mt.id}"${dis ? " disabled" : ""}>${esc(mt.label)}</button>`; }).join("")}</div>`;
-      const b6PrCtlHtml = renderRiverPrControlsHtml("code-river");
-      const riverPanelHtml = renderViewPanelHtml(
-        "code_river",
-        `<div class="dossier-plate"><div class="plate-toolbar"><div class="plate-toolbar-group">${metricRowHtml}${modeRowHtml}${b6PrCtlHtml}</div><div class="plate-toolbar-group"><span class="river-bucket-meta">${fmtNum(commitsTotal)} commit${pl(commitsTotal)} · ${esc(gh.bucketUnit || "bucket")} buckets</span></div></div><div class="dossier-stage stage-river" id="stage-code_river"><canvas id="canvas-code_river"></canvas></div><div class="river-pinned-pr-bar" id="code-river-pinned-pr" hidden></div><div class="river-hover-readout" id="river-hover-readout"></div></div>`,
-        { actionsHtml: renderViewExpandHtml("code_river") }
-      );
       const commitsPullsPanelHtml = renderViewPanelHtml(
         "commits_pulls",
         `<div class="activity-grid" id="band6-activity-grid"><div class="commits-panel" id="commits-panel"><div class="commits-panel-head"><h3 class="activity-panel-title">Recent Commits</h3><span id="commits-head-meta">${fmtNum(recentList.length)} latest commit${pl(recentList.length)}</span></div><div id="commits-list"></div></div><div class="pulls-panel" id="pulls-panel"><div class="pulls-panel-head"><h3 class="activity-panel-title">Open PRs &amp; Stacks</h3><span>${gp && gp.available ? `${fmtNum(pullsCount)} open${stacksCount ? ` · ${fmtNum(stacksCount)} stack${pl(stacksCount)}` : ""}` : "Offline"}</span></div><div id="pulls-list"></div></div></div>`,
@@ -5980,14 +6044,12 @@
         { actionsHtml: `${renderViewZoomHtml("chronicle_strata")}${renderViewExpandHtml("chronicle_strata")}` }
       );
 
-      evolutionEl.innerHTML = `<div class="band-header-compact"><span class="band-kicker" id="h-evolution">06 · Evolution</span><span class="band-title-inline">Commit Cadence, CodeRiver, PRs &amp; Chronicle Enclaves</span><div class="band-header-meta"><span class="prov-tag is-measured"><span class="prov-dot"></span>${fmtNum(commitsTotal)} commit${pl(commitsTotal)} · ${fmtNum(authorsTotal)} author${pl(authorsTotal)}</span></div></div><div class="band-views">${riverPanelHtml}${commitsPullsPanelHtml}${miniRiversPanelHtml}${chroniclePanelHtml}</div>`;
+      evolutionEl.innerHTML = `<div class="band-header-compact"><span class="band-kicker" id="h-evolution">06 · Evolution</span><span class="band-title-inline">Recent Commits, PRs, Mini-Rivers &amp; Chronicle Enclaves</span><div class="band-header-meta"><span class="prov-tag is-measured"><span class="prov-dot"></span>${fmtNum(commitsTotal)} commit${pl(commitsTotal)} · ${fmtNum(authorsTotal)} author${pl(authorsTotal)}</span></div></div><div class="band-views">${commitsPullsPanelHtml}${miniRiversPanelHtml}${chroniclePanelHtml}</div>`;
 
-      riverCanvas = $("canvas-code_river"); riverReadout = $("river-hover-readout"); riverPinnedEl = $("code-river-pinned-pr");
       commitsListEl = $("commits-list"); commitsHeadMetaEl = $("commits-head-meta");
       const pullsListEl = $("pulls-list");
       if (commitsListEl) commitsListEl.innerHTML = renderCommitsPanelHtml();
       if (pullsListEl) pullsListEl.innerHTML = renderPullsPanelHtml();
-      riverPainter = riverCanvas ? createStagePainter(riverCanvas) : null;
 
       miniRiversHost = createLensStageHost({
         viewId: "subsystem_mini_rivers",
@@ -6060,15 +6122,9 @@
         if (row && typeof row.scrollIntoView === "function") row.scrollIntoView({ behavior: "smooth", block: "center" });
       };
 
-      updateRiverReadout(null);
-      syncPinnedPrBars();
-      addListener(evolutionEl, "change", (ev) => { handleRiverToolbarChange(ev); });
-      addListener(evolutionEl, "mouseover", (ev) => { handleRiverPinnedBarHover(ev, true); });
-      addListener(evolutionEl, "mouseout", (ev) => { handleRiverPinnedBarHover(ev, false); });
       addListener(evolutionEl, "click", (ev) => {
         if (!ev.target || typeof ev.target.closest !== "function") return;
         if (handlePanelChromeClick(ev)) return;
-        if (handleRiverToolbarClick(ev)) return;
         const miniBtn = ev.target.closest("[data-mini-river-metric]");
         if (miniBtn && !miniBtn.disabled) {
           state.miniRiverMetric = miniBtn.getAttribute("data-mini-river-metric");
@@ -6092,7 +6148,6 @@
           refreshCommitsList();
         }
       });
-      bindRiverCanvasInteractions(riverCanvas, "code_river", () => lastRiverRes);
     }
 
     // ── Band 7: Authoritative README, Folded-Paper Docs Strip & Collections ─
@@ -6459,7 +6514,7 @@
 
     if (footerEl) {
       const prof = dossier.profile || {};
-      footerEl.innerHTML = `<span>Schema <code>${esc(dossier.schema || "vizz.dossier/2")}</code> · Profile: <strong>${esc(prof.name || prof.id || "generic")}</strong> · Generated ${esc(dossier.generatedAt || "")}</span><span>Hover-first orientation powered by <code>@vizz/web-kit</code> · Press <span class="kbd-hint">\\</span> for view directory · <span class="kbd-hint">⌘K</span> to search</span>`;
+      footerEl.innerHTML = `<span>Profile: <strong>${esc(prof.name || prof.id || "generic")}</strong>${dossier.generatedAt ? ` · Generated ${esc(dossier.generatedAt)}` : ""}</span><span>Press <span class="kbd-hint">\\</span> for view directory · <span class="kbd-hint">⌘K</span> to search</span>`;
     }
 
     // Backwards-compatible helper: opens the target lens's explicit view panel
@@ -6588,7 +6643,7 @@
       setSelectedPackage, setFocusedBay, setReviewLens,
       setMeasure, setShowIgnored, setBand1Lens, setTreemapPath, setDetailsOpen, setHoveredFamily, setLocScope,
       setColorAxis, setTimePlayhead, setBandLens, setTerrainYAxis,
-      setRiverMetric, setRiverMode,
+      setRiverMetric, setRiverMode, setShowRiverPrs, setRiverPrCap, setShowRiverShockwaves,
       setViewOpen, applyViewPreset, toggleSidebar, jumpToView,
       openPlateModal, closePlateModal, openCycleInspector, closeCycleInspector, setReaderRailMode, setLodDrawerOpen, setLodPreset,
       getPlateStats, dispose,

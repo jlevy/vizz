@@ -424,7 +424,7 @@
     }
 
     return {
-      id: "pcb_backplane", title: "PCB / VLSI Architectural Backplane & Manhattan Signal Bus",
+      id: "pcb_backplane", title: "Component Architectural Backplane & Signal Bus",
       category: "architecture", maturity: "core", badge: "Band 2", surface: "dossier", order: 2.2,
       layoutKey(raw, state, dims) {
         const d = unwrap(raw), s = state || {}, eLen = (d.edges && Array.isArray(d.edges.code)) ? d.edges.code.length : 0;
@@ -581,9 +581,9 @@
       paintBase(ctx, L, rawPal) {
         const pal = normPal(rawPal), m = pal.isDark ? "dark" : "light";
         VC.drawCrispRect(ctx, 0, 0, L.w, L.h, { fillStyle: pal.bg, lineWidth: 0 });
-        if (!L.dies.length) { drawTxt(VC, ctx, "No packages discovered for PCB backplane.", L.w * 0.5, L.h * 0.5, Math.max(40, L.w - 40), `${pal.weightMedium || 550} 12px ${pal.fontSans}`, pal.textMuted, "center", "middle"); return; }
+        if (!L.dies.length) { drawTxt(VC, ctx, "No packages discovered for component backplane.", L.w * 0.5, L.h * 0.5, Math.max(40, L.w - 40), `${pal.weightMedium || 550} 12px ${pal.fontSans}`, pal.textMuted, "center", "middle"); return; }
 
-        drawTxt(VC, ctx, "PCB BACKPLANE · SILICON IC DIES & MANHATTAN SIGNAL BUS CORRIDOR", 16, 7, Math.max(60, L.w - 32), `${pal.weightBold || 700} 9px ${pal.fontSans}`, pal.textMuted);
+        drawTxt(VC, ctx, "COMPONENT BACKPLANE · PACKAGE BLOCKS & SIGNAL BUS CORRIDOR", 16, 7, Math.max(60, L.w - 32), `${pal.weightBold || 700} 9px ${pal.fontSans}`, pal.textMuted);
         const br = L.busRect;
         VC.drawCrispRect(ctx, br.x, br.y + 4, br.w, br.h - 8, { fillStyle: pal.isDark ? "#0d131a" : "#eef2f6", strokeStyle: pal.borderSubtle, lineWidth: 1 });
 

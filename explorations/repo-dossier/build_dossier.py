@@ -142,12 +142,12 @@ def render_dossier_html(
 
 <!-- Level 2: Calm 2-Slot Anchored Hover Preview Card (shared across all Canvas2D plates) -->
 <div class="hover-panel" id="hover-panel" role="dialog" aria-label="File or component preview">
-  <div class="hover-thumb-col is-empty" id="ht-thumb-col" tabindex="0" role="button" aria-label="Expand document in full VizDoc Reader">
+  <div class="hover-thumb-col is-empty" id="ht-thumb-col" tabindex="0" role="button" aria-label="Expand document in Source Reader">
     <div class="hover-thumb-frame">
       <canvas id="ht-thumb-canvas" width="128" height="200"></canvas>
       <div class="hover-thumb-overlay">Click to read full file</div>
     </div>
-    <div class="hover-thumb-cap" id="ht-thumb-cap">VizDoc Preview</div>
+    <div class="hover-thumb-cap" id="ht-thumb-cap">Preview</div>
     <div class="hover-thumb-zoom-cta">Expand full reader &rarr;</div>
   </div>
   <div class="hover-text-col">
@@ -166,7 +166,7 @@ def render_dossier_html(
     </div>
     <div class="ht-meta" id="ht-meta"></div>
     <div class="ht-actions is-empty" id="ht-actions">
-      <button type="button" class="btn ht-zoom-btn" id="ht-zoom-btn">Open in VizDoc Reader</button>
+      <button type="button" class="btn ht-zoom-btn" id="ht-zoom-btn">Open in Source Reader</button>
     </div>
   </div>
 </div>
@@ -192,7 +192,7 @@ def render_dossier_html(
     <div class="reader-head" id="reader-head"></div>
     <div class="lod-drawer" id="lod-drawer" hidden></div>
     <div class="reader-body is-ribbon" id="reader-body">
-      <aside class="reader-minimap-col" aria-label="Synchronized VizDoc minimap">
+      <aside class="reader-minimap-col" aria-label="Synchronized file minimap">
         <div class="reader-minimap-bar" id="reader-minimap-bar">
           <button type="button" class="reader-fit-btn" id="reader-fit-btn" data-reader-rail="fit" aria-pressed="false" title="Toggle whole-file Fit overview">Fit</button>
           <div class="rail-zoom-group" id="reader-zoom-group" role="group" aria-label="Minimap zoom">

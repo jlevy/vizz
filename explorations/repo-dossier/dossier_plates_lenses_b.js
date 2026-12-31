@@ -476,7 +476,7 @@
 
     return {
       id: "itol_radial_tree",
-      title: "iTOL Radial Tree-of-Code with 5 Concentric Trait Rings",
+      title: "Radial Tree-of-Code with 5 Concentric Trait Rings",
       category: "anatomy", maturity: "core", badge: "Band 4", surface: "dossier", order: 4.2,
       layoutKey(raw, st, dims) {
         const d = unwrapDossier(raw), s = normState(st);
@@ -564,7 +564,7 @@
           ctx.fillRect(0, 0, L.w, L.h);
         } finally { ctx.restore(); }
         if (!L.leaves.length) return drawEmptyNotice(ctx, L.w, L.h, pal, "No repository files match the active filters.");
-        drawTxt(VC, ctx, `iTOL RADIAL TREE-OF-CODE · ${L.leaves.length} LEAVES · ${L.subsystems.length} SUBSYSTEMS · 5 TRAIT RINGS`, 10, 6, L.w - 20, `${pal.weightBold || 700} 9px ${pal.fontSans}`, pal.textMuted);
+        drawTxt(VC, ctx, `RADIAL TREE-OF-CODE · ${L.leaves.length} LEAVES · ${L.subsystems.length} SUBSYSTEMS · 5 TRAIT RINGS`, 10, 6, L.w - 20, `${pal.weightBold || 700} 9px ${pal.fontSans}`, pal.textMuted);
 
         ctx.save();
         try {

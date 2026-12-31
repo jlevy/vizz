@@ -1431,13 +1431,14 @@ test("Layer 5B (Band 6): fallback doc thumbnail preserves real physicalLoc (not 
     });
 
     // Wait for background warmEmbedded() to resolve and auto-repaint doc thumbs
-    await new Promise((r) => setTimeout(r, 25));
-
     const thumbs = doc.getElementById("docs-contact-strip").querySelectorAll("canvas.doc-thumb-canvas");
     const hugeCv = thumbs.find((cv) => cv.getAttribute("data-doc-path") === hugePath);
     const readmeCv = thumbs.find((cv) => cv.getAttribute("data-doc-path") === "README.md");
     assert.ok(hugeCv && hugeCv._ctx, "expected rendered canvas for unembedded HUGE_LEDGER.md");
     assert.ok(readmeCv && readmeCv._ctx, "expected rendered canvas for embedded README.md");
+    for (let waitStep = 0; waitStep < 25 && readmeCv._paintedStamp !== "0:1"; waitStep++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
 
     const hugeTexts = hugeCv._ctx.ops.filter((op) => Array.isArray(op) && op[0] === "fillText").map((op) => String(op[1]));
     assert.ok(
@@ -1453,10 +1454,10 @@ test("Layer 5B (Band 6): fallback doc thumbnail preserves real physicalLoc (not 
     // Embedded README.md auto-repainted with real cached text after warmEmbedded()
     assert.equal(readmeCv._paintedStamp, "0:1", "expected warmEmbedded() to repaint visible embedded doc thumb with full text");
 
-    // Authors summary shows top 4 authors + "+2 others"
-    const readoutHtml = doc.getElementById("river-hover-readout").innerHTML;
+    // Authors summary shows top 4 authors + "+2 others" in Band 1 flagship CodeRiver readout
+    const readoutHtml = doc.getElementById("overview-river-readout").innerHTML;
     assert.ok(readoutHtml.includes("Alice Dev") && readoutHtml.includes("dependabot[bot]"));
-    assert.ok(readoutHtml.includes("+2 others"), `expected '+2 others' in Band 6 Authors summary, got: ${readoutHtml}`);
+    assert.ok(readoutHtml.includes("+2 others"), `expected '+2 others' in CodeRiver Authors summary, got: ${readoutHtml}`);
     assert.equal(readoutHtml.includes("Eve Tester"), false);
 
     app.dispose();
@@ -2552,7 +2553,7 @@ test("Layer 3 (Global Deck, Lens Switching, Terrain Y-Axis, Time Playhead & Full
   }
 });
 
-test("Layer 3 (Band 6): CodeRiver 4 axes, Recent Commits collapsible diffs, Open PRs & Native Stacks, offline hint & XSS escaping", () => {
+test("Layer 3 (Band 1 CodeRiver & Band 6 Evolution): CodeRiver axes, Band 6 Recent Commits collapsible diffs, Open PRs & Native Stacks, offline hint & XSS escaping", () => {
   const { doc, win } = createFakeDom();
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
@@ -2566,16 +2567,24 @@ test("Layer 3 (Band 6): CodeRiver 4 axes, Recent Commits collapsible diffs, Open
       plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
     });
 
+    const band1 = doc.getElementById("band-overview");
+    const b1Html = band1.innerHTML;
     const band6 = doc.getElementById("band-evolution");
     const b6Html = band6.innerHTML;
-    // 4 CodeRiver metric axes rendered
+    // Band 6 has no duplicate CodeRiver canvas; flagship CodeRiver lives in Band 1
+    assert.equal(b6Html.includes('id="canvas-code_river"'), false);
+    assert.equal(b6Html.includes('id="view-panel-code_river"'), false);
+    assert.ok(b6Html.includes('id="view-panel-commits_pulls"'));
+    assert.ok(b6Html.includes('id="view-panel-subsystem_mini_rivers"'));
+    assert.ok(b6Html.includes('id="view-panel-chronicle_strata"'));
+    // CodeRiver metric axes rendered and switchable in Band 1
     for (const axis of ["cumulative", "delta", "prkinds", "depth"]) {
-      assert.ok(b6Html.includes(`data-river-metric="${axis}"`), `missing CodeRiver axis ${axis}`);
+      assert.ok(b1Html.includes(`data-river-metric="${axis}"`), `missing CodeRiver axis ${axis} in Band 1`);
       const fakeMetricBtn = doc.createElement("button");
       fakeMetricBtn.setAttribute("data-river-metric", axis);
       fakeMetricBtn.disabled = false;
       fakeMetricBtn.closest = (sel) => (sel === "[data-river-metric]" ? fakeMetricBtn : null);
-      band6.dispatchEvent({ type: "click", target: fakeMetricBtn });
+      band1.dispatchEvent({ type: "click", target: fakeMetricBtn });
       assert.equal(app.state.riverMetric, axis);
     }
 
@@ -3007,7 +3016,7 @@ test("Layer 4 (Plate Focus Modal): repeated open/close destroys stage compositor
   }
 });
 
-test("Layer 4/5 (Band 6): CodeRiver 4-axis metric stays independent from Subsystem Mini-Rivers 2-axis metric", () => {
+test("Layer 4/5 (Band 1 & Band 6): Flagship CodeRiver metric stays independent from Subsystem Mini-Rivers 2-axis metric", () => {
   const { doc, win } = createFakeDom();
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
@@ -3021,11 +3030,12 @@ test("Layer 4/5 (Band 6): CodeRiver 4-axis metric stays independent from Subsyst
       plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
     });
 
+    const band1 = doc.getElementById("band-overview");
     const band6 = doc.getElementById("band-evolution");
     const fakePrKindsBtn = doc.createElement("button");
     fakePrKindsBtn.setAttribute("data-river-metric", "prkinds");
     fakePrKindsBtn.closest = (sel) => (sel === "[data-river-metric]" ? fakePrKindsBtn : null);
-    band6.dispatchEvent({ type: "click", target: fakePrKindsBtn });
+    band1.dispatchEvent({ type: "click", target: fakePrKindsBtn });
     assert.equal(app.state.riverMetric, "prkinds");
 
     // Opening Subsystem Mini-Rivers keeps its own 2-axis miniRiverMetric strictly valid ("cumulative"|"delta")
@@ -3207,7 +3217,7 @@ test("Layer 5 (Vertebral Spine & Chronicle Strata): new Core Atlas plates render
   }
 });
 
-test("Layer 5 (23-View Systematic Workbench): sidebar directory, 10/23 defaults, lazy closed panels, presets & localStorage persistence", () => {
+test("Layer 5 (22-View Systematic Workbench): sidebar directory, 9/22 defaults, lazy closed panels, presets & localStorage persistence", () => {
   const { doc, win } = createFakeDom();
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
@@ -3216,15 +3226,17 @@ test("Layer 5 (23-View Systematic Workbench): sidebar directory, 10/23 defaults,
 
   try {
     const dossier = makeSyntheticDossierV3({ withGithubPulls: true });
-    assert.equal(DossierApp.ATLAS_VIEWS.length, 23);
+    assert.equal(DossierApp.ATLAS_VIEWS.length, 22);
+    assert.equal(DossierApp.ATLAS_VIEWS.filter((v) => v.kind === "river").length, 1);
+    assert.equal(DossierApp.ATLAS_VIEWS.some((v) => v.id === "code_river"), false);
     const app = DossierApp.mount(dossier, {
       atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
       plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
     });
 
-    // Sidebar lists all 23 explicit views and starts with 10 open / 13 collapsed
+    // Sidebar lists all 22 explicit views and starts with 9 open / 13 collapsed
     const sidebarHtml = doc.getElementById("atlas-sidebar").innerHTML;
-    assert.ok(sidebarHtml.includes("10 / 23 open"));
+    assert.ok(sidebarHtml.includes("9 / 22 open"));
     for (const v of DossierApp.ATLAS_VIEWS) {
       assert.ok(sidebarHtml.includes(`data-nav-view="${v.id}"`), `sidebar missing view ${v.id}`);
     }
@@ -3241,15 +3253,15 @@ test("Layer 5 (23-View Systematic Workbench): sidebar directory, 10/23 defaults,
     assert.equal(doc.getElementById("view-body-vertebral_spine").hidden, false);
     assert.ok(app.getPlateStats().vertebral_spine);
 
-    // Presets: Min (2 open), All (23 open), Default (10 open)
+    // Presets: Min (2 open), All (22 open), Default (9 open)
     app.applyViewPreset("min");
-    assert.equal(doc.getElementById("atlas-open-count").textContent, "2 / 23 open");
+    assert.equal(doc.getElementById("atlas-open-count").textContent, "2 / 22 open");
     assert.equal(app.state.openViews.overview_population, true);
     assert.equal(app.state.openViews.loc_summary, true);
     assert.equal(app.state.openViews.arch_blueprint, false);
 
     app.applyViewPreset("all");
-    assert.equal(doc.getElementById("atlas-open-count").textContent, "23 / 23 open");
+    assert.equal(doc.getElementById("atlas-open-count").textContent, "22 / 22 open");
     assert.ok(app.getPlateStats().chronicle_strata);
     assert.ok(app.getPlateStats().itol_radial_tree);
 
@@ -3274,7 +3286,7 @@ test("Layer 5 (23-View Systematic Workbench): sidebar directory, 10/23 defaults,
   }
 });
 
-test("Flagship CodeRiver (Band 1 overview_river + Categories axis): mounts open by default, renders via CodeRiver, switches categories when present, and disables gracefully when absent", () => {
+test("Unified Flagship CodeRiver (Band 1 overview_river): 6 axes, dynamic layouts (100% Share vs Wiggle), shockwave toggle, zero Band 6 duplicate, and graceful fallback when axes absent", () => {
   const { doc, win } = createFakeDom();
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
@@ -3282,21 +3294,32 @@ test("Flagship CodeRiver (Band 1 overview_river + Categories axis): mounts open 
   globalThis.window = win;
 
   try {
-    // Case A: dossier WITH gitHistory.river.categorySeries
-    const dossierWithCats = makeSyntheticDossierV3({ withGithubPulls: false });
-    dossierWithCats.gitHistory.river.categorySeries = [
+    // Case A: dossier WITH all 6 axes (categorySeries, languageSeries, moduleSeries, deltaSeries, prKindSeries, depthProfile) + shockwaves
+    const dossierFull = makeSyntheticDossierV3({ withGithubPulls: false });
+    dossierFull.gitHistory.river.categorySeries = [
       { id: "code", name: "Authored Code", colorLight: "#0285d5", colorDark: "#5caef3", values: [720, 1650, 2400, 3556] },
       { id: "test", name: "Tests", colorLight: "#9055ce", colorDark: "#b386ec", values: [120, 340, 560, 780] },
       { id: "doc", name: "Docs", colorLight: "#0070b6", colorDark: "#2c98eb", values: [40, 60, 74, 84] },
       { id: "config", name: "Config & CI", colorLight: "#cc5121", colorDark: "#ed845f", values: [30, 42, 48, 55] },
     ];
+    dossierFull.gitHistory.river.languageSeries = [
+      { id: "python", name: "Python", colorLight: "#0285d5", colorDark: "#5caef3", values: [500, 1100, 1600, 2400] },
+      { id: "javascript", name: "JavaScript", colorLight: "#aa9a00", colorDark: "#d4c43e", values: [220, 550, 800, 1156] },
+      { id: "markdown", name: "Markdown", colorLight: "#0070b6", colorDark: "#2c98eb", values: [40, 60, 74, 84] },
+    ];
+    dossierFull.gitHistory.river.moduleSeries = dossierFull.gitHistory.river.series;
 
-    const app = DossierApp.mount(dossierWithCats, {
+    const app = DossierApp.mount(dossierFull, {
       atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
       plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
     });
 
-    // overview_river mounts open by default inside #band-overview right after loc_summary
+    // Exactly ONE flagship CodeRiver exists, mounted open by default inside #band-overview right beneath loc_summary
+    const riverViews = DossierApp.ATLAS_VIEWS.filter((v) => v.kind === "river");
+    assert.equal(riverViews.length, 1);
+    assert.equal(riverViews[0].id, "overview_river");
+    assert.equal(riverViews[0].bandId, "band-overview");
+
     const band1 = doc.getElementById("band-overview");
     const b1Html = band1.innerHTML;
     assert.equal(app.state.openViews.overview_river, true);
@@ -3305,56 +3328,92 @@ test("Flagship CodeRiver (Band 1 overview_river + Categories axis): mounts open 
     assert.ok(b1Html.indexOf('id="view-panel-loc_summary"') < b1Html.indexOf('id="view-panel-overview_river"'));
     assert.ok(b1Html.includes('id="overview-river-jump-btn"'));
     assert.ok(b1Html.includes('href="#band-evolution"'));
-    assert.ok(b1Html.includes("Full Evolution Band ↓"));
 
-    // Inline Band 1 axis chooser (Categories | Subsystems | Churn Δ) + layout chooser (Stream | Stacked | 100% Share)
-    for (const ax of ["categories", "cumulative", "delta"]) {
-      assert.ok(b1Html.includes(`data-river-metric="${ax}"`), `Band 1 overview_river missing axis ${ax}`);
-    }
-    for (const md of ["silhouette", "stacked", "normalized"]) {
-      assert.ok(b1Html.includes(`data-river-mode="${md}"`), `Band 1 overview_river missing mode ${md}`);
-    }
-    // Band 6 includes Categories axis + Stacked mode
+    // Band 6 must NOT have a duplicate big CodeRiver canvas, while its remaining 3 views stay intact
     const band6 = doc.getElementById("band-evolution");
     const b6Html = band6.innerHTML;
-    assert.ok(b6Html.includes('data-river-metric="categories"'));
-    assert.ok(b6Html.includes('data-river-mode="stacked"'));
-    assert.equal(/data-river-metric="categories"[^>]*\bdisabled\b/.test(b1Html), false);
-    assert.equal(/data-river-metric="categories"[^>]*\bdisabled\b/.test(b6Html), false);
+    assert.equal(b6Html.includes('id="canvas-code_river"'), false);
+    assert.equal(b6Html.includes('id="view-panel-code_river"'), false);
+    assert.equal(b6Html.includes("data-river-metric="), false);
+    assert.ok(b6Html.includes('id="view-panel-commits_pulls"'));
+    assert.ok(b6Html.includes('id="view-panel-subsystem_mini_rivers"'));
+    assert.ok(b6Html.includes('id="view-panel-chronicle_strata"'));
 
-    // Defaults to "categories" when categorySeries is available and paints real CodeRiver ops onto #canvas-overview_river
+    // All 6 axes present with crisp labels: Categories | Languages | Modules | Churn Δ | PR Kinds | Import Depth
+    for (const [ax, lbl] of [
+      ["categories", "Categories"],
+      ["languages", "Languages"],
+      ["cumulative", "Modules"],
+      ["delta", "Churn Δ"],
+      ["prkinds", "PR Kinds"],
+      ["depth", "Import Depth"],
+    ]) {
+      assert.ok(b1Html.includes(`data-river-metric="${ax}"`), `Band 1 flagship CodeRiver missing axis ${ax}`);
+      assert.ok(b1Html.includes(`>${lbl}</button>`), `Band 1 flagship CodeRiver missing label ${lbl}`);
+      assert.equal(new RegExp(`data-river-metric="${ax}"[^>]*\\bdisabled\\b`).test(b1Html), false, `axis ${ax} should be enabled`);
+    }
+
+    // Cumulative axes expose Stream | Stacked | 100% Share (NOT Wiggle)
+    const modeRow = doc.getElementById("overview-river-mode-row");
+    for (const md of ["silhouette", "stacked", "normalized"]) {
+      assert.ok(modeRow.innerHTML.includes(`data-river-mode="${md}"`), `cumulative axis missing mode ${md}`);
+    }
+    assert.equal(modeRow.innerHTML.includes('data-river-mode="wiggle"'), false, "cumulative axis must not expose Wiggle");
+
+    // Defaults to "categories" and paints real CodeRiver ops onto #canvas-overview_river
     assert.equal(app.state.riverMetric, "categories");
     const ovCanvas = doc.getElementById("canvas-overview_river");
     assert.ok(ovCanvas && ovCanvas._ctx && ovCanvas._ctx.ops.length > 20, "expected CodeRiver to render streamgraph ops on #canvas-overview_river");
     assert.equal(ovCanvas._ctx.getSaveDepth(), 0);
     assert.ok(ovCanvas._ctx.ops.some((op) => Array.isArray(op) && op[0] === "bezierCurveTo"));
 
-    // Switching axis & layout from Band 1 synchronizes state and repaints both overview_river and code_river
+    // Switching to Languages axis + 100% Share layout works cleanly
     const opsBefore = ovCanvas._ctx.ops.length;
-    const b6Canvas = doc.getElementById("canvas-code_river");
-    const b6OpsBefore = b6Canvas._ctx.ops.length;
-
-    const fakeSubsystemsBtn = doc.createElement("button");
-    fakeSubsystemsBtn.setAttribute("data-river-metric", "cumulative");
-    fakeSubsystemsBtn.disabled = false;
-    fakeSubsystemsBtn.closest = (sel) => (sel === "[data-river-metric]" ? fakeSubsystemsBtn : null);
-    band1.dispatchEvent({ type: "click", target: fakeSubsystemsBtn });
-    assert.equal(app.state.riverMetric, "cumulative");
+    app.setRiverMetric("languages");
+    assert.equal(app.state.riverMetric, "languages");
+    app.setRiverMode("normalized");
+    assert.equal(app.state.riverMode, "normalized");
     assert.ok(ovCanvas._ctx.ops.length > opsBefore);
-    assert.ok(b6Canvas._ctx.ops.length > b6OpsBefore);
+    // Wiggle is rejected while on a cumulative axis
+    app.setRiverMode("wiggle");
+    assert.equal(app.state.riverMode, "normalized");
 
-    const fakeCatsBtn = doc.createElement("button");
-    fakeCatsBtn.setAttribute("data-river-metric", "categories");
-    fakeCatsBtn.disabled = false;
-    fakeCatsBtn.closest = (sel) => (sel === "[data-river-metric]" ? fakeCatsBtn : null);
-    band6.dispatchEvent({ type: "click", target: fakeCatsBtn });
-    assert.equal(app.state.riverMetric, "categories");
+    // Switching to Churn Δ (delta) coerces normalized -> silhouette and swaps mode row to Stream | Wiggle | Stacked
+    const fakeDeltaBtn = doc.createElement("button");
+    fakeDeltaBtn.setAttribute("data-river-metric", "delta");
+    fakeDeltaBtn.disabled = false;
+    fakeDeltaBtn.closest = (sel) => (sel === "[data-river-metric]" ? fakeDeltaBtn : null);
+    band1.dispatchEvent({ type: "click", target: fakeDeltaBtn });
+    assert.equal(app.state.riverMetric, "delta");
+    assert.equal(app.state.riverMode, "silhouette");
+    for (const md of ["silhouette", "wiggle", "stacked"]) {
+      assert.ok(modeRow.innerHTML.includes(`data-river-mode="${md}"`), `Churn Δ axis missing mode ${md}`);
+    }
+    assert.equal(modeRow.innerHTML.includes('data-river-mode="normalized"'), false, "Churn Δ axis must not expose 100% Share");
+    app.setRiverMode("wiggle");
+    assert.equal(app.state.riverMode, "wiggle");
+    app.setRiverMode("normalized");
+    assert.equal(app.state.riverMode, "wiggle");
 
-    const fakeStackedBtn = doc.createElement("button");
-    fakeStackedBtn.setAttribute("data-river-mode", "stacked");
-    fakeStackedBtn.closest = (sel) => (sel === "[data-river-mode]" ? fakeStackedBtn : null);
-    band6.dispatchEvent({ type: "click", target: fakeStackedBtn });
-    assert.equal(app.state.riverMode, "stacked");
+    // Switching from Churn Δ (wiggle) to Modules (cumulative) coerces wiggle -> silhouette and restores 100% Share
+    app.setRiverMetric("modules");
+    assert.equal(app.state.riverMetric, "cumulative");
+    assert.equal(app.state.riverMode, "silhouette");
+    assert.ok(modeRow.innerHTML.includes('data-river-mode="normalized"'));
+    assert.equal(modeRow.innerHTML.includes('data-river-mode="wiggle"'), false);
+
+    // Shockwaves toggle defaults ON when shockwaves exist and toggles cleanly
+    assert.equal(app.state.showRiverShockwaves, true);
+    const swBtn = doc.getElementById("overview-river-shockwaves-toggle");
+    assert.ok(swBtn && swBtn.textContent.includes("Shockwaves · 1"));
+    const fakeSwBtn = doc.createElement("button");
+    fakeSwBtn.setAttribute("data-river-shockwaves-toggle", "1");
+    fakeSwBtn.disabled = false;
+    fakeSwBtn.closest = (sel) => (sel === "[data-river-shockwaves-toggle]" ? fakeSwBtn : null);
+    band1.dispatchEvent({ type: "click", target: fakeSwBtn });
+    assert.equal(app.state.showRiverShockwaves, false);
+    band1.dispatchEvent({ type: "click", target: fakeSwBtn });
+    assert.equal(app.state.showRiverShockwaves, true);
 
     // repaintAllCanvases repaints #canvas-overview_river cleanly
     const opsPreRepaint = ovCanvas._ctx.ops.length;
@@ -3362,42 +3421,47 @@ test("Flagship CodeRiver (Band 1 overview_river + Categories axis): mounts open 
     assert.ok(ovCanvas._ctx.ops.length > opsPreRepaint);
     assert.equal(ovCanvas._ctx.getSaveDepth(), 0);
 
-    // Jump link from Band 1 opens & activates Band 6 code_river cleanly
-    app.setViewOpen("code_river", false);
-    assert.equal(app.state.openViews.code_river, false);
+    // Jump link from Band 1 opens & activates Band 6 commits_pulls cleanly
+    app.setViewOpen("commits_pulls", false);
+    assert.equal(app.state.openViews.commits_pulls, false);
     const fakeJump = doc.createElement("a");
     fakeJump.id = "overview-river-jump-btn";
     fakeJump.closest = (sel) => (sel === "#overview-river-jump-btn" ? fakeJump : null);
     band1.dispatchEvent({ type: "click", target: fakeJump, preventDefault() {} });
-    assert.equal(app.state.openViews.code_river, true);
-    assert.equal(app.state.activeViewId, "code_river");
+    assert.equal(app.state.openViews.commits_pulls, true);
+    assert.equal(app.state.activeViewId, "commits_pulls");
 
     app.dispose();
     assert.equal(doc._countGlobalListeners(), 0);
 
-    // Case B: dossier WITHOUT categorySeries -> Categories button disables gracefully & falls back to cumulative
+    // Case B: dossier WITHOUT categorySeries or languageSeries -> both disable gracefully & fall back to cumulative
     const { doc: docNoCat, win: winNoCat } = createFakeDom();
     globalThis.document = docNoCat;
     globalThis.window = winNoCat;
     const dossierNoCats = makeSyntheticDossierV3({ withGithubPulls: false });
     delete dossierNoCats.gitHistory.river.categorySeries;
+    delete dossierNoCats.gitHistory.river.languageSeries;
+    dossierNoCats.shockwaves = [];
     const appNoCat = DossierApp.mount(dossierNoCats, {
       atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
       plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
     });
 
     assert.equal(appNoCat.state.riverMetric, "cumulative");
+    assert.equal(appNoCat.state.showRiverShockwaves, false);
     const b1NoCat = docNoCat.getElementById("band-overview").innerHTML;
-    const b6NoCat = docNoCat.getElementById("band-evolution").innerHTML;
     assert.match(b1NoCat, /data-river-metric="categories"[^>]*\bdisabled\b/);
-    assert.match(b6NoCat, /data-river-metric="categories"[^>]*\bdisabled\b/);
-    // Guarded click on categories when unavailable stays on cumulative
-    const fakeDisabledCat = docNoCat.createElement("button");
-    fakeDisabledCat.setAttribute("data-river-metric", "categories");
-    fakeDisabledCat.disabled = false;
-    fakeDisabledCat.closest = (sel) => (sel === "[data-river-metric]" ? fakeDisabledCat : null);
-    docNoCat.getElementById("band-evolution").dispatchEvent({ type: "click", target: fakeDisabledCat });
-    assert.equal(appNoCat.state.riverMetric, "cumulative");
+    assert.match(b1NoCat, /data-river-metric="languages"[^>]*\bdisabled\b/);
+    assert.match(b1NoCat, /id="overview-river-shockwaves-toggle"[^>]*\bdisabled\b/);
+    // Guarded click on disabled categories/languages stays on cumulative
+    for (const disAx of ["categories", "languages"]) {
+      const fakeDis = docNoCat.createElement("button");
+      fakeDis.setAttribute("data-river-metric", disAx);
+      fakeDis.disabled = false;
+      fakeDis.closest = (sel) => (sel === "[data-river-metric]" ? fakeDis : null);
+      docNoCat.getElementById("band-overview").dispatchEvent({ type: "click", target: fakeDis });
+      assert.equal(appNoCat.state.riverMetric, "cumulative");
+    }
 
     appNoCat.dispose();
     assert.equal(docNoCat._countGlobalListeners(), 0);
@@ -3982,8 +4046,8 @@ test("vz-et13: complexity_terrain badge/pill hit-test, Review Lens scroll/highli
     const legendBar = doc.getElementById("terrain-legend-bar");
     const band3Html = doc.getElementById("band-complexity").innerHTML;
     assert.ok(legendBar, "Band 3 must render #terrain-legend-bar");
-    assert.ok(band3Html.includes("terrain-density-ramp"), "Terrain legend must include KDE shading ramp swatch");
-    assert.ok(band3Html.includes("Light &rarr; Dark = File density (KDE)"));
+    assert.ok(band3Html.includes("terrain-density-ramp"), "Terrain legend must include density shading ramp swatch");
+    assert.ok(band3Html.includes("Light &rarr; Dark = File density"));
     assert.ok(band3Html.includes("Solid box/halo = Single-file Review Lens callout"));
     assert.ok(band3Html.includes("Dashed box = Multi-file cluster"));
     assert.ok(band3Html.includes("Dashed lines = Quadrant dividers"));
@@ -4273,7 +4337,7 @@ test("CodeRiver PR Merge-Line & File-Lineage Overlay: toggle, cap select (25/100
     const hoverPanelEl = doc.getElementById("hover-panel");
     hoverPanelEl.getBoundingClientRect = () => ({ left: 12, top: 12, right: 232, bottom: 132, width: 220, height: 120 });
 
-    // 1. Defaults ON when prs.length > 0 with cap 250 and controls present in both Band 1 & Band 6
+    // 1. Defaults ON when prs.length > 0 with cap 250 and controls present ONLY in Band 1 flagship CodeRiver (no Band 6 duplicate)
     assert.equal(app.state.showRiverPrs, true);
     assert.equal(app.state.riverPrCap, 250);
     const band1 = doc.getElementById("band-overview");
@@ -4281,13 +4345,13 @@ test("CodeRiver PR Merge-Line & File-Lineage Overlay: toggle, cap select (25/100
     assert.ok(band1.innerHTML.includes('data-river-prs-toggle="1"'));
     assert.ok(band1.innerHTML.includes('data-river-pr-cap="1"'));
     assert.ok(band1.innerHTML.includes("PRs · 250/320"));
-    assert.ok(band6.innerHTML.includes('data-river-prs-toggle="1"'));
-    assert.ok(band6.innerHTML.includes('data-river-pr-cap="1"'));
+    assert.equal(band6.innerHTML.includes('data-river-prs-toggle="1"'), false);
+    assert.equal(band6.innerHTML.includes('data-river-pr-cap="1"'), false);
     for (const optVal of ["25", "50", "100", "250", "500", "all"]) {
-      assert.ok(band6.innerHTML.includes(`value="${optVal}"`), `missing PR cap option ${optVal}`);
+      assert.ok(band1.innerHTML.includes(`value="${optVal}"`), `missing PR cap option ${optVal}`);
     }
 
-    // 2. PR Cap selector updates state and synchronizes toggle label across Band 1 & Band 6
+    // 2. PR Cap selector updates state and toggle label cleanly
     const capSel = doc.getElementById("overview-river-pr-cap");
     capSel.setAttribute("data-river-pr-cap", "1");
     capSel.closest = (s) => (s === "[data-river-pr-cap]" ? capSel : null);
@@ -4302,12 +4366,10 @@ test("CodeRiver PR Merge-Line & File-Lineage Overlay: toggle, cap select (25/100
       band1.dispatchEvent({ type: "change", target: capSel });
       assert.equal(app.state.riverPrCap, expectedCap);
       assert.equal(doc.getElementById("overview-river-prs-toggle").textContent, expectedLbl);
-      assert.equal(doc.getElementById("code-river-prs-toggle").textContent, expectedLbl);
     }
 
     // 3. PR rail hover sets state.hoveredRiverPrId and paints active PR merge line + lineage arcs
     const ovCanvas = doc.getElementById("canvas-overview_river");
-    const b6Canvas = doc.getElementById("canvas-code_river");
     const pr272X = 56 + 0.85 * (ovCanvas.clientWidth - 56 - 24);
     const prRailY = 38 + 9;
     const arcsBeforeHover = ovCanvas._ctx.ops.filter((op) => Array.isArray(op) && op[0] === "arc").length;
@@ -4325,13 +4387,11 @@ test("CodeRiver PR Merge-Line & File-Lineage Overlay: toggle, cap select (25/100
     assert.ok(!htMeta.innerHTML.includes("<script>alert"), `unescaped PR title in TooltipDock: ${htMeta.innerHTML}`);
     assert.ok(!htMeta.innerHTML.includes("<img src=x"), `unescaped PR file path in TooltipDock: ${htMeta.innerHTML}`);
 
-    // 4. Click-to-pin renders Pinned PR Lineage Bar across Band 1, Band 6, and Focus Modal with escaped HTML
+    // 4. Click-to-pin renders Pinned PR Lineage Bar in Band 1 and Focus Modal with escaped HTML
     ovCanvas.dispatchEvent({ type: "click", clientX: pr272X, clientY: prRailY, shiftKey: false });
     assert.equal(app.state.pinnedRiverPrId, "pr-272");
     const ovPinned = doc.getElementById("overview-river-pinned-pr");
-    const b6Pinned = doc.getElementById("code-river-pinned-pr");
     assert.equal(ovPinned.hidden, false);
-    assert.equal(b6Pinned.hidden, false);
     assert.ok(ovPinned.innerHTML.includes("PR #272"));
     assert.ok(ovPinned.innerHTML.includes("3 commits"));
     assert.ok(ovPinned.innerHTML.includes("+320"));
@@ -4370,9 +4430,9 @@ test("CodeRiver PR Merge-Line & File-Lineage Overlay: toggle, cap select (25/100
 
     // 7. Focus Modal synchronizes PR controls and Pinned PR Lineage Bar
     const fakeExpand = doc.createElement("button");
-    fakeExpand.setAttribute("data-expand-view", "code_river");
+    fakeExpand.setAttribute("data-expand-view", "overview_river");
     fakeExpand.closest = (s) => (s === "[data-expand-view]" ? fakeExpand : null);
-    band6.dispatchEvent({ type: "click", target: fakeExpand });
+    band1.dispatchEvent({ type: "click", target: fakeExpand });
     const modalPinned = doc.getElementById("modal-river-pinned-pr");
     assert.ok(modalPinned && modalPinned.hidden === false && modalPinned.innerHTML.includes("PR #272"));
     const modalClose = doc.getElementById("plate-modal-close");
@@ -4383,15 +4443,15 @@ test("CodeRiver PR Merge-Line & File-Lineage Overlay: toggle, cap select (25/100
     fakeToggle.setAttribute("data-river-prs-toggle", "1");
     fakeToggle.disabled = false;
     fakeToggle.closest = (s) => (s === "[data-river-prs-toggle]" ? fakeToggle : null);
-    const b6OpsBeforeToggle = b6Canvas._ctx.ops.length;
-    band6.dispatchEvent({ type: "click", target: fakeToggle });
+    const ovOpsBeforeToggle = ovCanvas._ctx.ops.length;
+    band1.dispatchEvent({ type: "click", target: fakeToggle });
     assert.equal(app.state.showRiverPrs, false);
     assert.equal(doc.getElementById("overview-river-pr-cap").disabled, true);
     assert.equal(doc.getElementById("overview-river-pr-cap").hidden, true);
     assert.equal(ovPinned.hidden, true);
-    assert.ok(b6Canvas._ctx.ops.length > b6OpsBeforeToggle);
+    assert.ok(ovCanvas._ctx.ops.length > ovOpsBeforeToggle);
 
-    band6.dispatchEvent({ type: "click", target: fakeToggle });
+    band1.dispatchEvent({ type: "click", target: fakeToggle });
     assert.equal(app.state.showRiverPrs, true);
     assert.equal(doc.getElementById("overview-river-pr-cap").disabled, false);
     assert.equal(ovPinned.hidden, false);
@@ -4403,7 +4463,6 @@ test("CodeRiver PR Merge-Line & File-Lineage Overlay: toggle, cap select (25/100
     band1.dispatchEvent({ type: "click", target: fakeUnpin });
     assert.equal(app.state.pinnedRiverPrId, null);
     assert.equal(ovPinned.hidden, true);
-    assert.equal(b6Pinned.hidden, true);
 
     app.dispose();
     assert.equal(doc._countGlobalListeners(), 0);
@@ -4413,7 +4472,7 @@ test("CodeRiver PR Merge-Line & File-Lineage Overlay: toggle, cap select (25/100
     globalThis.document = docZero;
     globalThis.window = winZero;
     const dossierZero = makeSyntheticDossierV3({ withGithubPulls: false });
-    dossierZero.gitHistory.prLineage = { paths: [], categories: [], subsystems: [], fileModT: [], prs: [] };
+    dossierZero.gitHistory.prLineage = { paths: [], categories: [], languages: [], subsystems: [], fileModT: [], prs: [] };
     const appZero = DossierApp.mount(dossierZero, {
       atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
       plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
@@ -4423,6 +4482,106 @@ test("CodeRiver PR Merge-Line & File-Lineage Overlay: toggle, cap select (25/100
     assert.match(docZero.getElementById("band-overview").innerHTML, /id="overview-river-pr-cap"[^>]*\bhidden\b/);
     appZero.dispose();
     assert.equal(docZero._countGlobalListeners(), 0);
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("vz-yh13 UI chrome contract: zero forbidden meta-commentary, algorithm jargon, or hardcoded repo names in rendered Dossier UI", () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dossier = makeSyntheticDossierV3({ withOverlay: true, withGithubPulls: true });
+    // Ensure a package with a generic custom name renders verbatim without hardcoded rewrites
+    dossier.packages.push({
+      id: "demo-plugin",
+      name: "Demo Host Plugin",
+      dir: "plugins/demo",
+      ecosystem: "plugin",
+      maturity: "beta",
+      sourceFiles: 3,
+      sourceLoc: 240,
+      testLoc: 60,
+      entrypoints: [],
+      exportedFiles: [],
+      unexportedFiles: [],
+    });
+
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+    app.applyViewPreset("all");
+    app.openPlateModal("overview_river");
+
+    const uiHtml = [
+      doc.getElementById("dossier-deck").innerHTML,
+      doc.getElementById("atlas-sidebar").innerHTML,
+      doc.getElementById("band-overview").innerHTML,
+      doc.getElementById("band-architecture").innerHTML,
+      doc.getElementById("band-complexity").innerHTML,
+      doc.getElementById("band-anatomy").innerHTML,
+      doc.getElementById("band-dependencies").innerHTML,
+      doc.getElementById("band-evolution").innerHTML,
+      doc.getElementById("band-docs").innerHTML,
+      doc.getElementById("dossier-footer").innerHTML,
+      doc.getElementById("plate-modal").innerHTML,
+    ].join("\n");
+
+    const reg = PlateRegistry.createPlateRegistry();
+    DossierPlates.registerDossierPlates(reg, { VizCanvas, VizDoc });
+    const plateTitles = reg.list().map((p) => p.title || "").join("\n");
+    const buildPySrc = fs.readFileSync(path.join(__dirname, "build_dossier.py"), "utf8");
+    const htmlShellMatch = buildPySrc.match(/return f"""<!DOCTYPE html>[\s\S]*?<\/html>\n"""/);
+    const buildHtmlChrome = (htmlShellMatch ? htmlShellMatch[0] : "").replace(/<!--[\s\S]*?-->/g, "");
+    const combinedChrome = `${uiHtml}\n${plateTitles}\n${buildHtmlChrome}`;
+
+    const forbidden = [
+      "OKLCH",
+      "KPress",
+      "VizDoc L1",
+      "VizDoc Reader",
+      "VizDoc File Reader",
+      "VizDoc Preview",
+      "Level-3",
+      "fdu Semantic Summary",
+      "metabrowser-atlas",
+      "Vizz Atlas Plugin",
+      "Tufte",
+      "Strahler",
+      "iTOL",
+      "Squarified",
+      "PCB / VLSI",
+      "Manhattan",
+      "Symbol-DNA",
+      "live BFS",
+      "Zero-jitter",
+      "KDE contours",
+      "(KDE)",
+      "Schema vizz",
+      "vizz.dossier/",
+      "@vizz/web-kit",
+    ];
+    for (const bad of forbidden) {
+      assert.equal(
+        combinedChrome.includes(bad),
+        false,
+        `Forbidden UI meta-commentary string found in rendered Dossier chrome: ${JSON.stringify(bad)}`
+      );
+    }
+
+    // Verify no hardcoded repo-specific rewrites exist in dossier_app.js source
+    const appSrc = fs.readFileSync(path.join(__dirname, "dossier_app.js"), "utf8");
+    assert.equal(appSrc.includes("metabrowser-atlas"), false);
+    assert.equal(appSrc.includes("Vizz Atlas Plugin"), false);
+
+    app.closePlateModal();
+    app.dispose();
   } finally {
     if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
     if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;

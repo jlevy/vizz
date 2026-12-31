@@ -819,8 +819,8 @@
     return {
       id: isFull ? "treemap_full" : "treemap_compact",
       title: isFull
-        ? "Full Drillable Squarified Folder Treemap"
-        : "Compact Squarified File Overview Treemap",
+        ? "Full Drillable Folder Treemap"
+        : "Compact File Overview Treemap",
       category: "population",
       maturity: "core",
       badge: "Band 1",
