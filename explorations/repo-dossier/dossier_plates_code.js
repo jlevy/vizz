@@ -320,7 +320,7 @@
       fontSerif: p.fontSerif || "'PT Serif', Georgia, serif",
       fontMono: p.fontMono || "ui-monospace, SFMono-Regular, Menlo, Monaco, monospace",
       weightNormal: p.weightNormal || 400, weightMedium: p.weightMedium || 550, weightBold: p.weightBold || 700,
-      weightProseNormal: p.weightProseNormal || 400, weightProseBold: p.weightProseBold || 610,
+      weightProseNormal: p.weightProseNormal || 400, weightProseHeading: p.weightProseHeading || 400, weightProseBold: p.weightProseBold || 610,
       weightMonoNormal: p.weightMonoNormal || 400, weightMonoBold: p.weightMonoBold || 580,
     };
   }
@@ -643,7 +643,7 @@
         ctx.restore();
         const box = { x: x + 4, y: y + 5, w: Math.max(8, w - 8), h: Math.max(8, h - footH - 7) };
         if (!renderVizDocBody(ctx, f, "doc", box, L.data, pal, VD, col, L.lodMode, L.viewZoom, docMeta, L._onAtlasDirty) && box.h >= 12) {
-          drawTxt(VC, ctx, (docMeta && docMeta.title) || f.lead || f.name, box.x + 2, box.y + 1, Math.max(8, box.w - fold), `${pal.weightProseBold || 610} 7.5px ${pal.fontSerif}`, pal.text);
+          drawTxt(VC, ctx, (docMeta && docMeta.title) || f.lead || f.name, box.x + 2, box.y + 1, Math.max(8, box.w - fold), `${pal.weightProseHeading || 400} 7.5px ${pal.fontSerif}`, pal.text);
           ctx.fillStyle = pal.isDark ? "rgba(226,232,240,0.20)" : "rgba(28,36,48,0.14)";
           for (let r = 0, ly = box.y + 11; r < 6 && ly + 2 < box.y + box.h; r++, ly += r % 3 === 0 ? 4.2 : 3) {
             ctx.fillRect(box.x + 1, ly, Math.min(box.w - 2, box.w * (0.48 + (((f.i || 1) * 17 + r * 29) % 45) / 100)), r % 3 === 0 ? 1.8 : 1.15);

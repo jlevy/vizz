@@ -281,7 +281,7 @@
   background: var(--surface);
   color: var(--text);
   font-family: var(--font-serif);
-  font-weight: var(--weight-bold);
+  font-weight: var(--mb-prose-bold-weight);
   font-size: 12.5px;
   letter-spacing: -0.02em;
 }
@@ -393,9 +393,9 @@
 .band-title {
   font-family: var(--font-serif);
   font-size: clamp(22px, 2.2vw, 26px);
-  font-weight: var(--weight-bold);
+  font-weight: var(--mb-prose-heading-weight);
   line-height: 1.2;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.005em;
   margin: 0;
   color: var(--text);
 }
@@ -418,9 +418,9 @@
 .masthead-title {
   font-family: var(--font-serif);
   font-size: clamp(28px, 3.2vw, 38px);
-  font-weight: var(--weight-bold);
-  line-height: 1.13;
-  letter-spacing: -0.022em;
+  font-weight: var(--mb-prose-heading-weight);
+  line-height: 1.15;
+  letter-spacing: -0.012em;
   margin: 0;
   color: var(--text);
 }
@@ -2748,8 +2748,9 @@
   padding: clamp(20px, 2.8vw, 34px) clamp(18px, 3vw, 42px);
   min-width: 0;
   font-family: var(--font-serif);
-  font-size: 15px;
-  line-height: 1.62;
+  font-size: var(--document-body-font-size);
+  font-weight: var(--mb-prose-body-weight);
+  line-height: var(--prose-line-height);
   color: var(--text);
   font-variant-numeric: normal;
   -webkit-user-select: text;
@@ -2775,14 +2776,15 @@
 .readme-body :is(h1, h2, h3, h4, h5, h6) {
   scroll-margin-top: calc(var(--deck-height) + 12px);
   color: var(--text);
-  font-weight: var(--mb-prose-bold-weight);
 }
 
 .readme-body h1 {
   font-family: var(--font-serif);
-  font-size: clamp(22px, 2.2vw, 27px);
+  font-size: clamp(calc(var(--document-body-font-size) * 1.68), 2.3vw, calc(var(--document-body-font-size) * 2));
+  font-weight: var(--mb-prose-heading-weight);
+  font-style: normal;
   line-height: 1.22;
-  letter-spacing: -0.015em;
+  letter-spacing: 0em;
   margin: 0 0 14px;
   padding-bottom: 8px;
   border-bottom: 1px solid var(--border);
@@ -2790,9 +2792,11 @@
 
 .readme-body h2 {
   font-family: var(--font-serif);
-  font-size: 19px;
-  line-height: 1.28;
-  letter-spacing: -0.01em;
+  font-size: calc(var(--document-body-font-size) * 1.38);
+  font-weight: var(--mb-prose-heading-weight);
+  font-style: italic;
+  line-height: 1.26;
+  letter-spacing: 0em;
   margin: 26px 0 10px;
   padding-bottom: 4px;
   border-bottom: 1px solid var(--border-subtle);
@@ -2800,19 +2804,42 @@
 
 .readme-body h3 {
   font-family: var(--font-sans);
-  font-size: 15px;
-  line-height: 1.35;
+  font-size: calc(var(--document-body-font-size) * 1.18);
+  font-weight: var(--weight-medium);
+  font-style: normal;
+  line-height: 1.28;
   margin: 20px 0 7px;
 }
 
-.readme-body h4,
-.readme-body h5,
-.readme-body h6 {
+.readme-body h4 {
   font-family: var(--font-sans);
-  font-size: 13.5px;
-  line-height: 1.38;
+  font-size: calc(var(--document-body-font-size) * 1.08);
+  font-weight: var(--weight-medium);
+  font-style: italic;
+  letter-spacing: 0.015em;
+  line-height: 1.32;
   color: var(--text-sec);
   margin: 16px 0 5px;
+}
+
+.readme-body h5 {
+  font-family: var(--font-serif);
+  font-size: var(--document-body-font-size);
+  font-weight: var(--mb-prose-bold-weight);
+  font-style: normal;
+  line-height: 1.35;
+  color: var(--text);
+  margin: 14px 0 5px;
+}
+
+.readme-body h6 {
+  font-family: var(--font-serif);
+  font-size: var(--document-body-font-size);
+  font-weight: var(--mb-prose-heading-weight);
+  font-style: italic;
+  line-height: 1.35;
+  color: var(--text-sec);
+  margin: 14px 0 5px;
 }
 
 .readme-body p {
@@ -2820,9 +2847,21 @@
   color: var(--text-sec);
 }
 
-.readme-body strong {
+.readme-body :is(strong, b) {
   color: var(--text);
   font-weight: var(--mb-prose-bold-weight);
+}
+
+.readme-body table :is(strong, b) {
+  font-weight: var(--weight-bold);
+}
+
+.readme-body :is(h1, h2, h3, h4, h5, h6) code:not(pre *) {
+  font-weight: inherit;
+  font-style: normal;
+  text-transform: none;
+  font-variant-caps: normal;
+  letter-spacing: normal;
 }
 
 .readme-body a {

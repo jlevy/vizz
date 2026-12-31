@@ -1896,6 +1896,8 @@
       weightBold: (pal && Number.isFinite(pal.weightBold) && pal.weightBold) || 700,
       weightProseNormal:
         (pal && Number.isFinite(pal.weightProseNormal) && pal.weightProseNormal) || 400,
+      weightProseHeading:
+        (pal && Number.isFinite(pal.weightProseHeading) && pal.weightProseHeading) || 400,
       weightProseBold: (pal && Number.isFinite(pal.weightProseBold) && pal.weightProseBold) || 610,
       weightMonoNormal: (pal && Number.isFinite(pal.weightMonoNormal) && pal.weightMonoNormal) || 400,
       weightMonoBold: (pal && Number.isFinite(pal.weightMonoBold) && pal.weightMonoBold) || 580,
@@ -1932,6 +1934,7 @@
       String(resolved.weightMedium),
       String(resolved.weightBold),
       String(resolved.weightProseNormal),
+      String(resolved.weightProseHeading),
       String(resolved.weightProseBold),
       String(resolved.weightMonoNormal),
       String(resolved.weightMonoBold),
@@ -2514,7 +2517,7 @@
         }
         if (rTitle.textAlpha > 0.02 && pick.text) {
           batch.push(
-            `${T.weightProseBold || 610} ${h1Px.toFixed(1)}px ${T.fontSerif}`,
+            `${T.weightProseHeading || 400} ${h1Px.toFixed(1)}px ${T.fontSerif}`,
             T.inkStrong,
             rTitle.textAlpha,
             "middle",
@@ -2535,7 +2538,7 @@
         }
         if (rHead2.textAlpha > 0.02 && pick.text) {
           batch.push(
-            `${T.weightProseBold || 610} ${h2Px.toFixed(1)}px ${T.fontSerif}`,
+            `italic ${T.weightProseHeading || 400} ${h2Px.toFixed(1)}px ${T.fontSerif}`,
             T.inkStrong,
             rHead2.textAlpha,
             "top",
@@ -3363,7 +3366,7 @@
         }
         if (rTitle.textAlpha > 0.02 && blk.text) {
           batch.push(
-            `${T.weightProseBold || 610} ${h1Px.toFixed(1)}px ${T.fontSerif}`,
+            `${T.weightProseHeading || 400} ${h1Px.toFixed(1)}px ${T.fontSerif}`,
             T.inkStrong,
             rTitle.textAlpha,
             "middle",
@@ -3385,7 +3388,7 @@
         }
         if (rHead2.textAlpha > 0.02 && blk.text) {
           batch.push(
-            `${T.weightProseBold || 610} ${h2Px.toFixed(1)}px ${T.fontSerif}`,
+            `italic ${T.weightProseHeading || 400} ${h2Px.toFixed(1)}px ${T.fontSerif}`,
             T.inkStrong,
             rHead2.textAlpha,
             "middle",

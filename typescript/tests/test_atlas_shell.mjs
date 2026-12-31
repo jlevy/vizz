@@ -1622,3 +1622,18 @@ test("Canvas2D typography contract: zero hardcoded numeric font weights in types
     `Hardcoded numeric Canvas2D font weights found in typescript/src/:\n${offenders.join("\n")}`
   );
 });
+
+test("MetaBrowser serif heading contract: editorial titles and .md-reader h1/h2 use --mb-prose-heading-weight (never --weight-bold)", () => {
+  const layoutCss = fs.readFileSync(path.join(SRC_DIR, "styles", "layout.css"), "utf8");
+  const compCss = fs.readFileSync(path.join(SRC_DIR, "styles", "components.css"), "utf8");
+  assert.match(layoutCss, /\.hero h1\s*\{[^}]*font-weight:\s*var\(--mb-prose-heading-weight\)/);
+  assert.match(layoutCss, /\.plate-title\s*\{[^}]*font-weight:\s*var\(--mb-prose-heading-weight\)/);
+  assert.match(compCss, /\.md-reader h1\s*\{[^}]*font-weight:\s*var\(--mb-prose-heading-weight\)/);
+  assert.match(
+    compCss,
+    /\.md-reader h2\s*\{[^}]*font-weight:\s*var\(--mb-prose-heading-weight\)[^}]*font-style:\s*italic/
+  );
+  assert.match(compCss, /\.md-reader h3\s*\{[^}]*font-weight:\s*var\(--weight-medium\)/);
+  assert.match(compCss, /\.md-reader h4\s*\{[^}]*font-weight:\s*var\(--weight-medium\)[^}]*font-style:\s*italic/);
+  assert.match(compCss, /\.md-reader :is\(strong, b\)\s*\{[^}]*font-weight:\s*var\(--mb-prose-bold-weight\)/);
+});

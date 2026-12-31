@@ -507,3 +507,24 @@ def test_resolve_embedded_font_css_defaults_to_public_and_supports_system_and_le
     assert '"Arimo (vizz embedded, sans override)"' in css_cached
     assert '"Public Sans (vizz embedded)"' in css_cached
     assert "--weight-medium: 550;" in css_cached
+
+
+def test_compile_fontset_css_emits_metabrowser_heading_ramp() -> None:
+    """Verify compiled fontset CSS emits MetaBrowser + KPress H1-H6 heading weights and styles."""
+    public = fonts.load_builtin_fontset("public")
+    css = fonts.compile_fontset_css(public, None)
+    assert ":where(.md-reader, .readme-body) h1 {" in css
+    assert "font-weight: var(--mb-prose-heading-weight);" in css
+    assert ":where(.md-reader, .readme-body) h2 {" in css
+    assert "font-style: italic;" in css
+    assert ":where(.md-reader, .readme-body) h3 {" in css
+    assert "font-weight: var(--weight-medium);" in css
+    assert ":where(.md-reader, .readme-body) h5 {" in css
+    assert "font-weight: var(--mb-prose-bold-weight);" in css
+    assert ":where(.md-reader, .readme-body) :is(strong, b) {" in css
+
+    # KPress / System omit per-level headings dict -> still binds prose_headings cleanly.
+    kpress = fonts.load_builtin_fontset("kpress")
+    kpress_css = fonts.compile_fontset_css(kpress, None)
+    assert ":where(.md-reader, .readme-body) :is(h1, h2, h6) {" in kpress_css
+    assert "font-weight: var(--mb-prose-heading-weight);" in kpress_css

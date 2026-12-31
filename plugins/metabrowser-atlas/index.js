@@ -485,6 +485,7 @@ export function readHostTheme(doc) {
     weightMedium: wt("--weight-medium", 550),
     weightBold: wt("--weight-bold", 700),
     weightProseNormal: wt("--mb-prose-body-weight", 400),
+    weightProseHeading: wt("--mb-prose-heading-weight", 400),
     weightProseBold: wt("--mb-prose-bold-weight", 610),
     weightMonoNormal: wt("--mb-mono-body-weight", 400),
     weightMonoBold: wt("--mb-mono-bold-weight", 580),

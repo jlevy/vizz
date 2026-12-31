@@ -3439,6 +3439,10 @@ test("vz-whj2 regression: 8,282-line Python syntax highlighting, >2MiB/minified 
     assert.ok(bigPyHtml.includes('<span class="tok-string">    Handles retries and telemetry.&quot;&quot;&quot;</span>'));
     const dossierCssSrc = fs.readFileSync(path.join(__dirname, "dossier.css"), "utf-8");
     assert.match(dossierCssSrc, /\.reader-outline-btn[^{]*\{[^}]*flex-shrink:\s*0/, ".reader-outline-btn must set flex-shrink: 0 so Symbol Outline rows never squish");
+    assert.match(dossierCssSrc, /\.masthead-title\s*\{[^}]*font-weight:\s*var\(--mb-prose-heading-weight\)/, ".masthead-title must use regular MetaBrowser --mb-prose-heading-weight");
+    assert.match(dossierCssSrc, /\.band-title\s*\{[^}]*font-weight:\s*var\(--mb-prose-heading-weight\)/, ".band-title must use regular MetaBrowser --mb-prose-heading-weight");
+    assert.match(dossierCssSrc, /\.readme-body h1\s*\{[^}]*font-weight:\s*var\(--mb-prose-heading-weight\)/, ".readme-body h1 must use --mb-prose-heading-weight");
+    assert.match(dossierCssSrc, /\.readme-body h2\s*\{[^}]*font-weight:\s*var\(--mb-prose-heading-weight\)[^}]*font-style:\s*italic/, ".readme-body h2 must use italic --mb-prose-heading-weight");
     assert.ok(bigPyHtml.includes('<span class="tok-number">123</span>'));
 
     // 2. >2 MiB file AND minified single line >8,192 chars both fall back to chunked <pre class="src-large-pre">

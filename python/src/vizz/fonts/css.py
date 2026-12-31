@@ -22,8 +22,55 @@ from vizz.fonts.schema import (
     FontsetManifest,
     FontSizesSpec,
     FontWeightsSpec,
+    HeadingCaps,
+    HeadingLayerSpec,
+    HeadingLevelName,
     ResolvedFontFace,
 )
+
+_CAPS_STYLES: Final[dict[HeadingCaps, tuple[str, str, str, str | None]]] = {
+    "normal": ("none", "normal", "normal", None),
+    "small-caps": ("none", "small-caps", '"smcp" 1', "0.025em"),
+    "all-small-caps": ("none", "all-small-caps", '"c2sc" 1, "smcp" 1', "0.03em"),
+    "uppercase": ("uppercase", "normal", "normal", "0.021em"),
+}
+
+_HEADING_DEFAULT_WEIGHT_VAR: Final[dict[HeadingLevelName, str]] = {
+    "h1": "var(--mb-prose-heading-weight)",
+    "h2": "var(--mb-prose-heading-weight)",
+    "h3": "var(--weight-medium)",
+    "h4": "var(--weight-medium)",
+    "h5": "var(--mb-prose-bold-weight)",
+    "h6": "var(--mb-prose-heading-weight)",
+}
+
+
+def _emit_heading_rule(
+    scope_prefix: str,
+    level: HeadingLevelName,
+    spec: HeadingLayerSpec,
+) -> str:
+    family = "var(--font-sans)" if spec.face == "sans" else "var(--font-serif)"
+    weight = str(spec.weight) if spec.weight is not None else _HEADING_DEFAULT_WEIGHT_VAR[level]
+    transform, caps, features, default_spacing = _CAPS_STYLES[spec.caps]
+    spacing = spec.letter_spacing if spec.letter_spacing is not None else default_spacing
+    style = ("normal" if spec.face == "sans" else "italic") if spec.style == "auto" else spec.style
+    decls = [
+        f"  font-family: {family};",
+        f"  font-weight: {weight};",
+        f"  font-style: {style};",
+        f"  text-transform: {transform};",
+        f"  font-variant-caps: {caps};",
+        f"  font-feature-settings: {features};",
+    ]
+    if spacing is not None:
+        decls.append(f"  letter-spacing: {spacing};")
+    if spec.line_height is not None:
+        decls.append(f"  line-height: {_fmt_num(spec.line_height)};")
+    if spec.size is not None:
+        decls.append(f"  font-size: calc(var(--document-body-font-size) * {_fmt_num(spec.size)});")
+    return f"{scope_prefix}:where(.md-reader, .readme-body) {level} {{\n" + "\n".join(decls) + "\n}"
+
 
 # Optical fallback tokens used when a `delivery: cached` fontset has not yet been pulled,
 # matching platform system metrics so layout and monospace scaling stay calibrated.
@@ -360,6 +407,49 @@ def compile_fontset_css(
         f"  font-weight: var(--mb-mono-bold-weight);\n"
         f"}}"
     )
+
+    # Document prose emphasis and MetaBrowser + KPress H1-H6 heading calibration.
+    blocks.append(
+        f"{scope_prefix}:where(.md-reader, .readme-body) :is(strong, b) {{\n"
+        f"  font-weight: var(--mb-prose-bold-weight);\n"
+        f"}}"
+    )
+    blocks.append(
+        f"{scope_prefix}:where(.md-reader, .readme-body) table :is(strong, b) {{\n"
+        f"  font-weight: var(--weight-bold);\n"
+        f"}}"
+    )
+    blocks.append(
+        f"{scope_prefix}:where(.md-reader, .readme-body) :is(h1, h2, h3, h4, h5, h6) code:not(pre *) {{\n"
+        f"  font-weight: inherit;\n"
+        f"  font-style: normal;\n"
+        f"  text-transform: none;\n"
+        f"  font-variant-caps: normal;\n"
+        f"  font-feature-settings: var(--font-mono-features);\n"
+        f"  letter-spacing: normal;\n"
+        f"}}"
+    )
+
+    serif_extras: list[str] = []
+    if fontset.roles.serif.stretch:
+        serif_extras.append(f"  font-stretch: {fontset.roles.serif.stretch};")
+    if fontset.roles.serif.feature_settings:
+        serif_extras.append(f"  font-feature-settings: {fontset.roles.serif.feature_settings};")
+    if serif_extras:
+        blocks.append(
+            f"{scope_prefix}:where(.md-reader, .readme-body) {{\n" + "\n".join(serif_extras) + "\n}"
+        )
+
+    heading_items = fontset.headings.items()
+    if heading_items:
+        for level, spec in heading_items:
+            blocks.append(_emit_heading_rule(scope_prefix, level, spec))
+    else:
+        blocks.append(
+            f"{scope_prefix}:where(.md-reader, .readme-body) :is(h1, h2, h6) {{\n"
+            f"  font-weight: var(--mb-prose-heading-weight);\n"
+            f"}}"
+        )
 
     return "\n\n".join(blocks) + "\n"
 

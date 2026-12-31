@@ -257,6 +257,7 @@
       weightMedium: 550,
       weightBold: 700,
       weightProseNormal: 400,
+      weightProseHeading: 400,
       weightProseBold: 610,
       weightMonoNormal: 400,
       weightMonoBold: 580,
@@ -639,7 +640,7 @@
               }
               if (txt && rTitle.textAlpha > 0.02) {
                 const cl = clipMicro(txt, maxTw, h1Sz, false);
-                if (batch) batch.push(`${pal.weightProseBold || 610} ${h1Sz}px ${serifFont}`, inkD, rTitle.textAlpha, "top", "left", cl, ix + 3.2, py);
+                if (batch) batch.push(`${pal.weightProseHeading || 400} ${h1Sz}px ${serifFont}`, inkD, rTitle.textAlpha, "top", "left", cl, ix + 3.2, py);
               }
               cy = py + h1Sz + 2.0;
             } else if (bt === 1) {
@@ -652,7 +653,7 @@
               }
               if (txt && rH2.textAlpha > 0.02) {
                 const cl = clipMicro(txt, maxTw, h2Sz, false);
-                if (batch) batch.push(`${pal.weightProseBold || 610} ${h2Sz}px ${serifFont}`, inkD, rH2.textAlpha, "top", "left", cl, ix, py);
+                if (batch) batch.push(`italic ${pal.weightProseHeading || 400} ${h2Sz}px ${serifFont}`, inkD, rH2.textAlpha, "top", "left", cl, ix, py);
               }
               cy = py + h2Sz + 1.6;
             } else if (bt === 2) {
@@ -727,7 +728,7 @@
           if (rTitle.textAlpha > 0.02) {
             c.fillStyle = docCol;
             c.fillRect(ix, by0, 1.8, h1Sz + 1);
-            if (batch) batch.push(`${pal.weightProseBold || 610} ${h1Sz}px ${serifFont}`, inkD, rTitle.textAlpha, "top", "left", clipMicro(titleGuess, Math.max(8, iw - fold - 3), h1Sz, false), ix + 3.2, by0);
+            if (batch) batch.push(`${pal.weightProseHeading || 400} ${h1Sz}px ${serifFont}`, inkD, rTitle.textAlpha, "top", "left", clipMicro(titleGuess, Math.max(8, iw - fold - 3), h1Sz, false), ix + 3.2, by0);
           } else {
             c.fillStyle = inkD;
             c.fillRect(ix, by0, Math.max(8, iw - fold), 2.4);
