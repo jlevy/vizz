@@ -49,10 +49,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Directory for extracted graph JSON fixtures (defaults to <out-dir>/fixtures).",
     )
     p_atlas.add_argument(
+        "--fontset",
+        type=str,
+        default=None,
+        help="Fontset ID or .fontset.json/.yml path (defaults to VIZZ_FONTSET or 'public').",
+    )
+    p_atlas.add_argument(
+        "--font-cache",
+        type=Path,
+        default=None,
+        help="Optional local font cache directory.",
+    )
+    p_atlas.add_argument(
         "--fonts-dir",
         type=Path,
         default=None,
-        help="Optional directory containing Source Sans 3 / PT Serif WOFF2 files.",
+        help="Deprecated KPress-only WOFF2 fallback directory.",
     )
     p_atlas.add_argument(
         "--refresh-fixtures",
@@ -118,10 +130,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Output standalone HTML path.",
     )
     p_math.add_argument(
+        "--fontset",
+        type=str,
+        default=None,
+        help="Fontset ID or .fontset.json/.yml path (defaults to VIZZ_FONTSET or 'public').",
+    )
+    p_math.add_argument(
+        "--font-cache",
+        type=Path,
+        default=None,
+        help="Optional local font cache directory.",
+    )
+    p_math.add_argument(
         "--fonts-dir",
         type=Path,
         default=None,
-        help="Optional directory containing Source Sans 3 & PT Serif WOFF2 files.",
+        help="Deprecated KPress-only WOFF2 fallback directory.",
     )
     p_math.add_argument(
         "--max-embed",
@@ -166,10 +190,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Optional pre-extracted mathlib4-data.json path (for --mode mathlib).",
     )
     p_serve.add_argument(
+        "--fontset",
+        type=str,
+        default=None,
+        help="Initial fontset ID or .fontset.json/.yml path (defaults to VIZZ_FONTSET or 'public').",
+    )
+    p_serve.add_argument(
+        "--font-cache",
+        type=Path,
+        default=None,
+        help="Optional local font cache directory.",
+    )
+    p_serve.add_argument(
         "--fonts-dir",
         type=Path,
         default=None,
-        help="Optional directory containing Source Sans 3 / PT Serif WOFF2 files.",
+        help="Deprecated KPress-only WOFF2 fallback directory.",
     )
     p_serve.add_argument(
         "--no-fdu",
@@ -267,6 +303,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             out_path=out_path,
             fixtures_dir=fixtures_dir,
             repo_root=repo_root,
+            fontset=args.fontset,
+            font_cache=args.font_cache.resolve() if args.font_cache is not None else None,
             fonts_dir=args.fonts_dir,
             refresh_fixtures=args.refresh_fixtures or args.fixtures_dir is None,
             content_mode=args.content_mode,
@@ -289,6 +327,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             out_path=args.out.resolve(),
             data_json_path=args.data_json.resolve() if args.data_json else None,
             mathlib_repo=args.repo.resolve() if args.repo else None,
+            fontset=args.fontset,
+            font_cache=args.font_cache.resolve() if args.font_cache is not None else None,
             fonts_dir=args.fonts_dir,
             max_embed_files=args.max_embed,
         )
@@ -305,6 +345,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 mode=args.mode,
                 data_json=args.data_json.resolve() if args.data_json is not None else None,
                 use_fdu=not args.no_fdu,
+                fontset=args.fontset,
+                font_cache=args.font_cache.resolve() if args.font_cache is not None else None,
                 fonts_dir=args.fonts_dir,
                 open_browser=bool(args.open),
             )

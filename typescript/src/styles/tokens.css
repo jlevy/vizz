@@ -70,18 +70,66 @@
   --shadow-lg: 0 4px 16px oklch(0% 0 0 / 0.14);
   --shadow-pinned: 0 6px 22px oklch(0% 0 0 / 0.18);
 
-  /* ── Typography — Metabrowser / KPress Stacks ("Serif Is for Documents") ─
-   *   --font-sans  (Source Sans 3 + tabular-nums): all data information,
-   *                telemetry, metrics, UI chrome, chrome prose, tooltips,
-   *                tables, labels, badges, and filenames/paths.
-   *   --font-serif (PT Serif + KPress Quotes): rendered repository document
-   *                text (.md-reader, VizDoc document previews) and editorial
-   *                titles (.hero h1, .plate-title, modal plate titles).
-   *   --font-mono  (system monospace): source code and structured data text.
+  /* ── Typography — MetaBrowser Fontset/v1 Design System ("Serif Is for Documents") ─
+   *   Default fontset: MetaBrowser's `Public` (Public Sans + Arimo 0–9 numerals,
+   *   Gelasio serif, Google Sans Code monospace). Compiled fontset CSS layers
+   *   scoped `@font-face` rules and overrides these tokens on `:root` (standalone
+   *   HTML) or `html[data-app-font="<id>"]` (live `vizz serve`).
+   *   - `--font-sans` (+ `--tabular-numerals`): all data information, telemetry,
+   *     metrics, UI chrome, chrome prose, tooltips, tables, labels, badges, paths.
+   *   - `--font-serif`: rendered repository document prose (`.md-reader`, VizDoc)
+   *     and editorial titles (`.hero h1`, `.plate-title`, modal titles).
+   *   - `--font-mono` (+ optical `font-size-adjust`): source code & data literals.
    */
-  --font-serif: "KPress Quotes", "PT Serif", Georgia, "Times New Roman", serif;
-  --font-sans: "Source Sans 3 Variable", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --app-sans: "Public Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-sans: var(--app-sans);
+  --prose-sans-font: var(--app-sans);
+  --font-serif: "Gelasio", ui-serif, Georgia, "Times New Roman", serif;
+  --app-mono: "Google Sans Code", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --font-mono: var(--app-mono);
+  --kpress-host-font-sans: var(--font-sans);
+  --kpress-host-font-body: var(--font-sans);
+  --kpress-host-font-serif: var(--font-serif);
+  --kpress-host-font-prose: var(--font-serif);
+  --kpress-host-font-mono: var(--font-mono);
+
+  /* Optical metrics & OpenType feature defaults (Public fontset calibration) */
+  --font-sans-ex-height: 0.517;
+  --sans-char-advance: 0.477;
+  --doc-char-advance: 0.474;
+  --tabular-numerals: tabular-nums;
+  --font-mono-stretch: 100%;
+  --font-mono-features: "liga" 0, "calt" 0;
+
+  /* Type scale & monospace optical normalization (MetaBrowser static/styles.css) */
+  --body-font-size: 14px;
+  --nav-font-size: 13px;
+  --ui-small-font-size: 12px;
+  --label-caps-scale: 0.91;
+  --label-font-size: calc(var(--ui-small-font-size) * var(--label-caps-scale));
+  --document-body-font-size: 15px;
+  --kpress-host-font-size-base: var(--document-body-font-size);
+  --prose-line-height: 1.58;
+  --kpress-line-height-normal: var(--prose-line-height);
+  --mono-block-font-size: 12px;
+  --mono-block-font-size-adjust: calc(var(--font-sans-ex-height) * 0.92 * (14 / 12));
+  --inline-code-scale: 0.92;
+  --code-block-scale: 0.86;
+
+  /* Unified 9-rung MetaBrowser + KPress numeric weight vocabulary (Public default)
+   * UI chrome uses three semantic tiers: --weight-normal (body/data),
+   * --weight-medium (controls/pills/chips/links), --weight-bold (headings/KPIs/labels).
+   */
+  --weight-normal: 400;
+  --weight-medium: 550;
+  --weight-bold: 700;
+  --label-font-weight: var(--weight-bold);
+  --mb-sans-light-weight: 350;
+  --mb-prose-body-weight: 400;
+  --mb-prose-heading-weight: 400;
+  --mb-prose-bold-weight: 610;
+  --mb-mono-body-weight: 400;
+  --mb-mono-bold-weight: 580;
 
   /* ── Spacing Scale (Editorial Chrome & Plate Framing) ───────────────── */
   --space-1: 4px;

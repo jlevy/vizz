@@ -13,7 +13,7 @@ from typing import Any, cast
 
 import pytest
 
-from vizz import cli, fonts
+from vizz import build_atlas, cli, fonts
 
 FAKE_WOFF2_A = b"wOF2\x00\x01\x00\x00fake-public-sans-normal"
 FAKE_WOFF2_B = b"wOF2\x00\x01\x00\x00fake-arimo-numerals"
@@ -444,3 +444,66 @@ def test_cli_fonts_list_show_and_remove(tmp_path: Path, capsys: pytest.CaptureFi
     rc3 = cli.main(["fonts", "remove", "public", "--font-cache", str(cache_dir)])
     assert rc3 == 0
     assert "already uncached: public" in capsys.readouterr().out
+
+
+def test_resolve_embedded_font_css_defaults_to_public_and_supports_system_and_legacy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    empty_cache = tmp_path / "empty-cache"
+    monkeypatch.setenv("VIZZ_FONT_CACHE", str(empty_cache))
+    monkeypatch.setenv("METABROWSER_CACHE_DIR", str(tmp_path / "no-mb"))
+
+    # Default uncached `public` falls back cleanly with zero network and system metrics.
+    css_uncached, note_uncached = build_atlas.resolve_embedded_font_css(font_cache=empty_cache)
+    assert "public" in note_uncached
+    assert "--font-sans-ex-height: 0.526;" in css_uncached
+
+    # Explicit `system` produces zero @font-face and system stacks.
+    css_sys, note_sys = build_atlas.resolve_embedded_font_css(
+        fontset="system", font_cache=empty_cache
+    )
+    assert "system" in note_sys
+    assert "@font-face" not in css_sys
+
+    # Cached `public` embeds inline base64 WOFF2 faces with Arimo numeral override.
+    public = fonts.load_builtin_fontset("public")
+    (empty_cache / "blobs").mkdir(parents=True)
+    (empty_cache / "manifests").mkdir(parents=True)
+    sha_a = hashlib.sha256(FAKE_WOFF2_A).hexdigest()
+    sha_b = hashlib.sha256(FAKE_WOFF2_B).hexdigest()
+    (empty_cache / "blobs" / f"{sha_a}.woff2").write_bytes(FAKE_WOFF2_A)
+    (empty_cache / "blobs" / f"{sha_b}.woff2").write_bytes(FAKE_WOFF2_B)
+    manifest = fonts.FontsetManifest(
+        fontset_id="public",
+        sources_digest=public.sources_digest(),
+        pulled_at="2026-12-30T00:00:00Z",
+        faces=(
+            fonts.ResolvedFontFace(
+                role="sans",
+                weight="300 800",
+                style="normal",
+                unicode_range="U+0000-00FF",
+                sha256=sha_a,
+                size_bytes=len(FAKE_WOFF2_A),
+                source_url="https://fonts.gstatic.com/s/publicsans/a.woff2",
+            ),
+            fonts.ResolvedFontFace(
+                role="sans",
+                override_index=0,
+                weight="400 700",
+                style="normal",
+                unicode_range="U+0030-0039",
+                sha256=sha_b,
+                size_bytes=len(FAKE_WOFF2_B),
+                source_url="https://fonts.gstatic.com/s/arimo/b.woff2",
+            ),
+        ),
+    )
+    (empty_cache / "manifests" / "public.json").write_text(
+        json.dumps(manifest.to_dict()), encoding="utf-8"
+    )
+    css_cached, note_cached = build_atlas.resolve_embedded_font_css(font_cache=empty_cache)
+    assert "2 embedded faces" in note_cached
+    assert '"Arimo (vizz embedded, sans override)"' in css_cached
+    assert '"Public Sans (vizz embedded)"' in css_cached
+    assert "--weight-medium: 550;" in css_cached

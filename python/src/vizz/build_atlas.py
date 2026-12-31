@@ -11,10 +11,11 @@ import importlib.util
 import json
 import os
 import re
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from vizz import atlas_data, extract_fdu_graph
+from vizz import atlas_data, extract_fdu_graph, fonts
 from vizz._assets import web_dir
 from vizz.atomic_write import write_text_atomic
 
@@ -87,7 +88,7 @@ def build_embedded_font_css(fonts_dir: Path | None) -> str:
             "Source Sans 3 Variable",
             "normal",
             "200 900",
-            "woff2-variations",
+            "woff2",
             "source-sans-3-latin-wght-normal.woff2",
             "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD",
         ),
@@ -95,7 +96,7 @@ def build_embedded_font_css(fonts_dir: Path | None) -> str:
             "Source Sans 3 Variable",
             "italic",
             "200 900",
-            "woff2-variations",
+            "woff2",
             "source-sans-3-latin-wght-italic.woff2",
             "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD",
         ),
@@ -141,6 +142,64 @@ def build_embedded_font_css(fonts_dir: Path | None) -> str:
             f"}}"
         )
     return "\n".join(blocks)
+
+
+def resolve_embedded_font_css(
+    *,
+    fontset: str | Path | None = None,
+    font_cache: Path | None = None,
+    fonts_dir: Path | None = None,
+) -> tuple[str, str]:
+    """Resolve and compile offline fontset CSS for standalone HTML embedding.
+
+    Defaults to MetaBrowser's ``public`` fontset (or ``VIZZ_FONTSET`` env var),
+    reading cached WOFF2 blobs read-only from ``--font-cache``, ``~/.cache/vizz/fonts``,
+    or ``~/.cache/metabrowser/fonts``. Preserves legacy ``--fonts-dir`` /
+    ``ATLAS_FONTS_DIR`` as a deprecated KPress fallback. Never makes network calls.
+    """
+    entry = fonts.resolve_fontset(fontset, cache_dir=font_cache)
+    if entry.status == "system":
+        return (
+            fonts.compile_entry_css(entry, embed_data_uris=True),
+            f"fontset '{entry.id}' (system stacks)",
+        )
+
+    if entry.status in ("cached", "stale") and entry.manifest is not None:
+        css = fonts.compile_entry_css(entry, embed_data_uris=True)
+        face_cnt = len(entry.manifest.faces)
+        return (
+            css,
+            f"fontset '{entry.id}' ({face_cnt} embedded faces from {entry.cache_source} cache)",
+        )
+
+    # Deprecated KPress fallback when --fonts-dir / ATLAS_FONTS_DIR / installed kpress is supplied.
+    resolved_legacy = discover_fonts_dir(fonts_dir)
+    if resolved_legacy is not None and (fonts_dir is not None or entry.id == "kpress"):
+        if fonts_dir is not None and entry.id != "kpress":
+            print(
+                f"note: --fonts-dir is deprecated and only bundles KPress faces; "
+                f"run `vizz fonts pull {entry.id}` to cache fontset '{entry.id}'.",
+                file=sys.stderr,
+            )
+        legacy_css = build_embedded_font_css(resolved_legacy)
+        if legacy_css:
+            kpress_tokens = fonts.compile_fontset_css(
+                fonts.load_builtin_fontset("kpress"), None, embed_data_uris=True
+            )
+            return (
+                legacy_css + "\n\n" + kpress_tokens,
+                f"legacy embedded KPress fonts from {resolved_legacy.name}/",
+            )
+
+    print(
+        f"hint: fontset '{entry.id}' is not cached locally; run `vizz fonts pull {entry.id}` "
+        f"(or `python devtools/fetch_fonts.py {entry.id}`) to embed offline webfonts.",
+        file=sys.stderr,
+    )
+    return (
+        fonts.compile_entry_css(entry, embed_data_uris=True),
+        f"fontset '{entry.id}' (system font fallback, not cached)",
+    )
 
 
 def escape_json_script(raw: str) -> str:
@@ -385,6 +444,8 @@ def build_atlas(
     out_path: Path = DEFAULT_OUT_PATH,
     fixtures_dir: Path = DEFAULT_FIXTURES_DIR,
     repo_root: Path = REPO_ROOT,
+    fontset: str | Path | None = None,
+    font_cache: Path | None = None,
     fonts_dir: Path | None = None,
     refresh_fixtures: bool = False,
     content_mode: str = "full",
@@ -409,9 +470,12 @@ def build_atlas(
             gzip.compress(raw_archive, compresslevel=4, mtime=0)
         ).decode("ascii")
 
-    resolved_fonts = discover_fonts_dir(fonts_dir)
-    font_css = build_embedded_font_css(resolved_fonts)
-    css = (font_css + "\n\n" if font_css else "") + load_atlas_css(WEB_DIR)
+    font_css, font_note = resolve_embedded_font_css(
+        fontset=fontset, font_cache=font_cache, fonts_dir=fonts_dir
+    )
+    # Place compiled fontset CSS after load_atlas_css() so its :root font stacks and
+    # calibrated weight/scale tokens cleanly override tokens.css defaults.
+    css = load_atlas_css(WEB_DIR) + ("\n\n" + font_css if font_css else "")
     js_files = (
         "vizdoc.js",
         "viz_canvas.js",
@@ -461,11 +525,6 @@ def build_atlas(
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(out_path, html, encoding="utf-8")
-    font_note = (
-        f"embedded fonts from {resolved_fonts.name}/"
-        if font_css and resolved_fonts is not None
-        else "system font stack"
-    )
     content_note = (
         f"{archive_count:,} full files gzipped ({len(content_gz_b64) / 1024:.0f} KiB b64)"
         if archive_count
@@ -494,10 +553,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--repo-root", type=Path, default=REPO_ROOT, help="Repository root to extract and inspect."
     )
     parser.add_argument(
+        "--fontset",
+        type=str,
+        default=None,
+        help="Fontset ID or .fontset.json/.yml path (defaults to VIZZ_FONTSET or 'public').",
+    )
+    parser.add_argument(
+        "--font-cache",
+        type=Path,
+        default=None,
+        help="Optional local font cache directory (defaults to ~/.cache/vizz/fonts and MetaBrowser cache).",
+    )
+    parser.add_argument(
         "--fonts-dir",
         type=Path,
         default=None,
-        help="Optional directory containing Source Sans 3 / PT Serif WOFF2 files.",
+        help="Deprecated KPress-only WOFF2 fallback directory (prefer --fontset + `vizz fonts pull`).",
     )
     parser.add_argument(
         "--refresh-fixtures",
@@ -516,6 +587,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         out_path=args.out,
         fixtures_dir=args.fixtures_dir,
         repo_root=args.repo_root,
+        fontset=args.fontset,
+        font_cache=args.font_cache,
         fonts_dir=args.fonts_dir,
         refresh_fixtures=args.refresh_fixtures,
         content_mode=args.content_mode,

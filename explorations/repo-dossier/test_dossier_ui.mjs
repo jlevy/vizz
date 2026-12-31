@@ -3311,3 +3311,22 @@ test("Layer 5 (Semantic fdu Lines of Code Table): loc_summary scopes, sorting, i
     if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
   }
 });
+
+test("dossier.css typography contract: zero hardcoded numeric font-weights and zero -webkit-font-smoothing", () => {
+  const css = fs.readFileSync(path.join(__dirname, "dossier.css"), "utf8");
+  const noComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.equal(
+    noComments.includes("-webkit-font-smoothing"),
+    false,
+    "dossier.css must not declare -webkit-font-smoothing"
+  );
+  const rawWeights = noComments.match(/font-weight\s*:\s*\d+/g) || [];
+  assert.deepEqual(
+    rawWeights,
+    [],
+    `dossier.css must use semantic --weight-* tokens instead of numeric literals: ${rawWeights.join(", ")}`
+  );
+  assert.ok(noComments.includes("var(--weight-normal)"));
+  assert.ok(noComments.includes("var(--weight-medium)"));
+  assert.ok(noComments.includes("var(--weight-bold)"));
+});
