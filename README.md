@@ -1,13 +1,14 @@
 # vizz
 
-Multi-scale Retina document rendering (**VizDoc**) and high-density Canvas2D
-visualization workbenches for whole software repositories and Lean 4 formalization
-trees, powered by [`fdu`](https://github.com/jlevy/fdu) (`>= 0.8.0`).
+Multi-scale Retina document rendering (**VizDoc**) and a unified 22-view Canvas2D
+orientation workbench for inspecting any software repository or Lean 4 formalization
+tree, powered by [`fdu`](https://github.com/jlevy/fdu) (`>= 0.8.0`).
 
-`vizz` inspects any local folder or Git repository—either live over loopback HTTP with
-on-demand file loading (`vizz serve`) or as a zero-dependency standalone offline HTML
-dossier (`vizz build`)—alongside reusable browser/Node libraries (`@vizz/web-kit`),
-first-class `metabrowser` plugins, and a six-plate Lean 4 Mathlib4 atlas.
+`vizz` inspects any local folder or Git repository with one workflow—live over loopback
+HTTP with on-demand `/api/file` loading and live fontset switching (`vizz serve`), or as
+a zero-dependency standalone offline HTML file (`vizz build`)—alongside reusable
+browser/Node libraries (`@vizz/web-kit`), first-class `metabrowser` host plugins, and a
+six-plate Lean 4 Mathlib4 atlas.
 
 ## Quick Start
 
@@ -19,21 +20,24 @@ vizz serve .                                              # live God-View Dossie
 vizz build . --out report.html                            # standalone offline HTML dossier
 ```
 
-From a repository checkout with `uv` or `make`:
+From a repository checkout with `make` or `uv`:
 
 ```shell
 make serve                                                # serve this repo's live God-View Dossier
 make demo                                                 # build dist/vizz-dossier.html
+uv run --project python vizz serve /path/to/repo          # inspect any local repo live
 uv run --project python vizz build /path/to/repo --out dist/report.html
 ```
 
-To build or serve the six-plate `mathlib4` Code River and multi-granularity Lean 4 atlas
-against a local `mathlib4` clone:
+CLI commands:
 
-```shell
-uv run --project python vizz mathlib /path/to/mathlib4 --out dist/mathlib4-atlas.html
-uv run --project python vizz serve /path/to/mathlib4 --mode mathlib
-```
+| Command | Purpose |
+| --- | --- |
+| `vizz serve [path]` | Launch loopback HTTP server for the live God-View Dossier (`--overlay`, `--github`, `--fontset`, `--mode mathlib`) |
+| `vizz build [path]` | Build a self-contained offline HTML dossier (alias: `vizz dossier`; `--out`, `--overlay`, `--github`, `--content-mode`) |
+| `vizz extract [path]` | Emit `vizz.dossier/2` JSON (`--format dossier`, default) or `fdu.graph/1` fixtures (`--format graph`) |
+| `vizz mathlib [repo]` | Build the six-plate Lean 4 Mathlib4 Code River and multi-granularity atlas |
+| `vizz fonts <subcmd>` | List, inspect, or pull offline `Fontset/v1` caches (`vizz fonts pull public`) |
 
 Run the full verify-only local quality gate (matching CI: `uv lock --check`, Ruff format
 and lint, strict BasedPyright, `tsc --noEmit`, Node contract suites, and pytest):
@@ -41,6 +45,33 @@ and lint, strict BasedPyright, `tsc --noEmit`, Node contract suites, and pytest)
 ```shell
 make check
 ```
+
+## What the God-View Workbench Covers
+
+Opening `vizz serve .` or a standalone HTML report built by `vizz build .` presents a
+left **Atlas Directory** (`Default`, `All`, `Min` presets; 9 views open by default, 22
+total) organized into seven analytical bands:
+
+1. **Population and Evolution:** Tracked vs. ignored population overview, semantic `fdu`
+   Lines of Code breakdown, unified flagship **CodeRiver** (`Categories`, `Languages`,
+   `Modules`, `Churn Δ`, `PR Kinds`, `Import Depth` with pull-request merge lines and
+   file-lineage trails), drillable folder treemap, and file-age freshness strip.
+2. **System Boundaries:** Proportional package blueprint with cross-package seams,
+   directed `N×N` coupling matrix, and component signal backplane.
+3. **Complexity and Review Lens:** Density-contour scatter terrain (`Mass (LOC)`,
+   `Churn`, `Depth` against coupling) paired with unevenly distributed review sidenotes,
+   interactive cycle inspector, geological tectonics cross-section, and subsystem
+   small-multiples X-ray.
+4. **Anatomy:** Codebase contact sheet with click-a-bay zoom and legible symbol maps,
+   karyotype genome tracks, and five-ring radial tree-of-code.
+5. **Gravity and Blast Radius:** Bow-tie core-periphery topology with transitive impact
+   highlighting, watershed dependency basin, four-axis hive plot, and vertebral spine.
+6. **Evolution Activity:** Recent commits with inline diffs, open PRs and stacks,
+   synchronized subsystem mini-rivers, and temporal evolution chronicle enclaves.
+7. **Documentation and Source Reader:** Rendered `README.md` with table of contents,
+   folded-paper documentation contact strip, `⌘K` instant search across files, symbols,
+   headings, commits, and PRs, and a full-height synchronized **Source Reader** backed
+   by `VizDoc`.
 
 ## Multi-Language Repository Layout
 

@@ -210,10 +210,17 @@ def test_vizz_edges_seams_docs_and_complexity_audit(vizz_dossier: dict[str, Any]
     assert 8 <= len(annotations) <= 18
     ann_by_id = {a["id"]: a for a in annotations}
     assert ann_by_id["ann-vizdoc-essential"]["posture"] == "essential-core"
-    assert ann_by_id["ann-plate-registry-unwired"]["posture"] == "possible-accidental"
+    assert ann_by_id["ann-atlas-data-fixtures"]["posture"] == "possible-accidental"
     assert ann_by_id["ann-hatch-clean-piercing"]["posture"] == "clean-piercing"
     assert ann_by_id["ann-sidekick-piercing"]["posture"] == "boundary-friction"
     assert len(ann_by_id["ann-quad-ceremony"]["targets"]) >= 24
+    # Every path cited in curated vizz_overlay.json must exist on disk (no stale deleted targets)
+    raw_overlay = json.loads(OVERLAY_PATH.read_text(encoding="utf-8"))
+    for ann in raw_overlay["annotations"]:
+        for rel_target in ann.get("targets", []):
+            assert (VIZZ_ROOT / rel_target).exists(), f"stale overlay target: {rel_target}"
+    for rp in raw_overlay.get("readingPath", []):
+        assert (VIZZ_ROOT / rp["path"]).exists(), f"stale readingPath entry: {rp['path']}"
     # Replaced heuristic IDs must not duplicate curated entries
     assert "h-pierce-metabrowser-atlas-python" not in ann_by_id
     assert "h-tangle-serve.py" not in ann_by_id

@@ -57,11 +57,13 @@ make ts-typecheck   # pnpm --dir typescript run typecheck
 make ts-check       # ts-typecheck and ts-test
 ```
 
-## Planned Package Split
+## Packaging Boundary
 
-Subsequent Phase 3 steps will expand `pnpm-workspace.yaml` into standalone subpackages
-(such as `@vizz/vizdoc` and `@vizz/atlas`) with `biome` linting and `esbuild` browser
-bundles consumed by `python/` and `metabrowser`.
+All browser and Node modules stay zero-runtime-dependency ES2020 JavaScript under
+`typescript/src/`, bundled directly into Python sdists and wheels via
+[python/hatch_build.py](../python/hatch_build.py) and copied verbatim by `metabrowser`
+plugins. Future npm publishing can split `@vizz/vizdoc` and `@vizz/atlas` subpackages
+inside `pnpm-workspace.yaml` without changing these module contracts.
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

@@ -75,7 +75,10 @@ make lint           # run check-only Python lint and strict BasedPyright
 make test           # run Node contract suites (typescript/) and Python pytest (python/)
 make check          # verify-only handoff gate: uv lock --check, lint-check, ts-check, test
 make build          # offline locked Python wheel build into dist/
-make demo           # build standalone dist/vizz-atlas.html demo for this repository
+make verify-package # build sdist/wheel, verify hygiene/contents, and run isolated CLI smoke test
+make serve          # launch live God-View Dossier server for this repository
+make demo           # build standalone dist/vizz-dossier.html for this repository
+make fonts-pull     # populate ~/.cache/vizz/fonts offline (FONTSET=public|all|<id>)
 ```
 
 `Makefile` explicitly binds `UV_CONFIG_FILE` to `python/uv.toml` and unexports
@@ -86,26 +89,32 @@ make demo           # build standalone dist/vizz-atlas.html demo for this reposi
 See [docs/architecture.md](docs/architecture.md) for the multi-language layout and
 roadmap:
 
-- `python/`: PyPI package, Python library, and `vizz` CLI (`vizz atlas`, `vizz extract`,
-  `vizz mathlib`, planned `vizz serve`), depending on `fdu >= 0.8.0`.
-- `typescript/`: standalone browser/Node libraries (`vizdoc`, `code_river`,
-  `tooltip_dock`, `canvas_motion`), OKLCH `atlas.css`, 19 Canvas2D plates, app shells,
-  and Node contract tests.
-- `plugins/`: host integrations (`plugins/metabrowser-vizdoc/`, planned
-  `plugins/metabrowser-atlas/`).
-- `explorations/`: low-friction sandbox for rough visual prototypes before graduation.
-- `demos/`: runnable showcase recipes (`make demo`).
-- `docs/`: design principles, architecture specs, and plans.
+- `python/`: PyPI package, Python library, and `vizz` CLI (`serve`, `build`, `dossier`,
+  `extract`, `mathlib`, `fonts`), depending on `fdu >= 0.8.0`.
+- `typescript/`: standalone browser/Node `@vizz/web-kit` libraries (`vizdoc`,
+  `viz_canvas`, `atlas_shell`, `plate_registry`, `code_river`, `tooltip_dock`,
+  `canvas_motion`), OKLCH `atlas.css` and `dossier.css`, 17 God-View Dossier plates, 6
+  Mathlib4 plates, app shells, and browserless Node contract tests.
+- `plugins/`: first-class `metabrowser` host integrations (`plugins/metabrowser-atlas/`
+  and `plugins/metabrowser-vizdoc/`).
+- `explorations/`: low-friction sandbox for visual prototypes and example dossier
+  overlays before graduation.
+- `demos/`: runnable showcase recipes (`make serve`, `make demo`).
+- `docs/`: design system, visual principles, VizDoc architecture spec, repo
+  architecture, and plans.
 
 ## Conventions and Supply Chain
 
-- Follow [docs/design-principles.md](docs/design-principles.md) for all visual,
-  interaction, typography, motion, tooltip-docking, and OKLCH color decisions.
+- Follow [docs/design-system.md](docs/design-system.md) and
+  [docs/design-principles.md](docs/design-principles.md) for all tokens, shared
+  controls, typography, motion, tooltip-docking, and OKLCH color decisions.
 - Follow [docs/architecture/vizdoc-architecture.md](docs/architecture/vizdoc-architecture.md)
   for `VizDoc` (`L0`–`L4` scales, `vizdoc-ir/1`, physical-pixel `LodPolicy`,
   `SurfaceBudget`, and `metabrowser` plugin staged-handoff contracts).
 - Keep CSS design tokens and their behavioral documentation colocated in
-  [typescript/src/atlas.css](typescript/src/atlas.css).
+  [typescript/src/styles/](typescript/src/styles/) (`tokens.css`, `layout.css`,
+  `components.css`, concatenated byte-for-byte into [typescript/src/atlas.css](typescript/src/atlas.css))
+  and [typescript/src/dossier.css](typescript/src/dossier.css).
 - Keep browser interaction state machines and renderers browserlessly tested under
   `typescript/tests/` (`node --test`).
 - Keep Python strictly typed (`basedpyright` strict mode with zero errors), formatted
