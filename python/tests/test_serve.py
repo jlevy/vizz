@@ -1318,10 +1318,6 @@ class TestVizzServe(unittest.TestCase):
             self.assertRegex(opened_url, re.compile(r"^http://127\.0\.0\.1:\d+/$"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestServeFontsetEndpoints(unittest.TestCase):
     def test_fontsets_api_css_etag_and_blob_allowlist(self) -> None:
         import hashlib
@@ -1418,3 +1414,43 @@ class TestServeFontsetEndpoints(unittest.TestCase):
                 self.assertEqual(st_orphan, 404)
                 st_bad, _hb, _bb = _http_request(srv.port, "/api/fonts/blobs/../secret.woff2")
                 self.assertEqual(st_bad, 404)
+
+    def test_live_bridge_fontset_hardening_contract(self) -> None:
+        bridge = serve._LIVE_API_BRIDGE_JS
+        # Per-revision fresh <link> swap and monotonic epoch / sequence gating
+        for required_snippet in (
+            "let cssLoadPending = false;",
+            'let activePendingHref = "";',
+            "let stylesheetRevision = 0;",
+            "let switchSequence = 0;",
+            "let cancelPendingStylesheet = null;",
+            "window.__metabrowserFontEpoch",
+            "function bumpFontEpoch()",
+            'document.createElement("link")',
+            "parent.insertBefore(nextLink, link.nextSibling)",
+            'currentLink.removeAttribute("id")',
+            'nextLink.setAttribute("id", "vizz-fontset-css")',
+            "if (switchSequence !== seq) return;",
+            '"vizz:fontset-change"',
+            '"metabrowser:fontset-change"',
+            "epoch: currentEpoch",
+            "sel.options",
+        ):
+            self.assertIn(required_snippet, bridge)
+
+        # Hardened localStorage restore must never interpolate saved values into CSS selectors
+        self.assertNotIn("sel.querySelector", bridge)
+        self.assertNotIn('option[value="', bridge)
+        self.assertEqual(serve._LIVE_API_BRIDGE_BYTES, bridge.encode("utf-8"))
+
+        with tempfile.TemporaryDirectory(prefix="vizz-serve-bridge-") as tmp:
+            repo, _outside = _create_sample_repo(Path(tmp))
+            with serve.create_server(repo, port=0, use_fdu=False) as srv:
+                st, hdrs, body = _http_request(srv.port, f"/assets/{serve.LIVE_BRIDGE_ASSET_NAME}")
+                self.assertEqual(st, 200)
+                _assert_security_headers(self, hdrs)
+                self.assertEqual(body, serve._LIVE_API_BRIDGE_BYTES)
+
+
+if __name__ == "__main__":
+    unittest.main()

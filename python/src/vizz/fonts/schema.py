@@ -1082,13 +1082,28 @@ def parse_fontset_text(
 def read_bounded_file_bytes(path: Path, max_bytes: int, *, nofollow: bool = False) -> bytes:
     """Read at most *max_bytes* from regular file *path* via a single bounded descriptor."""
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
-    if nofollow and hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
+    if hasattr(os, "O_NONBLOCK"):
+        flags |= os.O_NONBLOCK
+    pre_lstat: os.stat_result | None = None
+    if nofollow:
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        else:
+            pre_lstat = os.lstat(path)
+            if stat.S_ISLNK(pre_lstat.st_mode):
+                raise OSError(f"{path.name!r} must not be a symbolic link")
+            if not stat.S_ISREG(pre_lstat.st_mode):
+                raise OSError(f"{path.name!r} is not a regular file")
     fd = os.open(path, flags)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise OSError(f"{path.name!r} is not a regular file")
+        if pre_lstat is not None and (st.st_dev, st.st_ino) != (
+            pre_lstat.st_dev,
+            pre_lstat.st_ino,
+        ):
+            raise OSError(f"{path.name!r} changed while opening")
         if st.st_size > max_bytes:
             raise ValueError(f"file {path.name!r} exceeds maximum size ({max_bytes} bytes)")
         chunks: list[bytes] = []

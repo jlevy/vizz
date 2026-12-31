@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import vm from "node:vm";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
@@ -1636,4 +1637,571 @@ test("MetaBrowser serif heading contract: editorial titles and .md-reader h1/h2 
   assert.match(compCss, /\.md-reader h3\s*\{[^}]*font-weight:\s*var\(--weight-medium\)/);
   assert.match(compCss, /\.md-reader h4\s*\{[^}]*font-weight:\s*var\(--weight-medium\)[^}]*font-style:\s*italic/);
   assert.match(compCss, /\.md-reader :is\(strong, b\)\s*\{[^}]*font-weight:\s*var\(--mb-prose-bold-weight\)/);
+});
+
+// ── Live Fontset-Switch Hardening & Event Deduplication ────────────────────
+
+test("createThemeController advances fontEpoch on metabrowser:fontset-change, deduplicates paired events, and supports legacy callers", () => {
+  const doc = createFakeDoc("light");
+  const notifications = [];
+  const ctrl = Shell.createThemeController({
+    doc,
+    storageKey: null,
+    onChange: (_theme, pal) => notifications.push(pal.fontEpoch),
+  });
+
+  assert.equal(doc.defaultView.listenerCount("vizz:fontset-change"), 1);
+  assert.equal(doc.defaultView.listenerCount("metabrowser:fontset-change"), 1);
+  assert.equal(ctrl.readPalette().fontEpoch, 0);
+
+  // 1. Single metabrowser:fontset-change with numeric epoch advances fontEpoch and notifies once.
+  doc.defaultView.dispatch("metabrowser:fontset-change", { detail: { id: "plex", epoch: 1 } });
+  assert.deepEqual(notifications, [1]);
+  assert.equal(ctrl.readPalette().fontEpoch, 1);
+
+  // 2. Paired vizz:fontset-change + metabrowser:fontset-change with same epoch triggers ONE redraw.
+  doc.defaultView.dispatch("vizz:fontset-change", { detail: { id: "kpress", epoch: 2 } });
+  doc.defaultView.dispatch("metabrowser:fontset-change", { detail: { id: "kpress", epoch: 2 } });
+  assert.deepEqual(notifications, [1, 2], "paired events with same epoch must notify exactly once");
+  assert.equal(ctrl.readPalette().fontEpoch, 2);
+
+  // Reverse order (metabrowser first, then vizz) also deduplicates to one redraw.
+  doc.defaultView.dispatch("metabrowser:fontset-change", { detail: { id: "public", epoch: 3 } });
+  doc.defaultView.dispatch("vizz:fontset-change", { detail: { id: "public", epoch: 3 } });
+  assert.deepEqual(notifications, [1, 2, 3]);
+
+  // 3. Stale/out-of-order epoch <= last seen is ignored without redraw or regression.
+  doc.defaultView.dispatch("metabrowser:fontset-change", { detail: { id: "plex", epoch: 2 } });
+  assert.deepEqual(notifications, [1, 2, 3]);
+  assert.equal(ctrl.readPalette().fontEpoch, 3);
+
+  // 4. Higher host epoch jumps cleanly to Math.max(fontEpoch + 1, trunc(epoch)).
+  doc.defaultView.dispatch("metabrowser:fontset-change", { detail: { id: "system", epoch: 7.9 } });
+  assert.deepEqual(notifications, [1, 2, 3, 7]);
+  assert.equal(ctrl.readPalette().fontEpoch, 7);
+
+  // 5. When local fontEpoch is ahead (e.g., via bumpFontEpoch / onFontsReady), a newer event epoch
+  //    still advances monotonically rather than regressing or dropping.
+  ctrl.bumpFontEpoch(); // 8
+  ctrl.bumpFontEpoch(); // 9
+  doc.defaultView.dispatch("metabrowser:fontset-change", { detail: { id: "plex", epoch: 8 } });
+  doc.defaultView.dispatch("vizz:fontset-change", { detail: { id: "plex", epoch: 8 } });
+  assert.deepEqual(notifications, [1, 2, 3, 7, 8, 9, 10]);
+  assert.equal(ctrl.readPalette().fontEpoch, 10);
+
+  // 6. Legacy callers omitting detail.epoch (or passing non-positive/non-numeric epoch) still bump.
+  doc.defaultView.dispatch("vizz:fontset-change", { detail: { id: "public" } });
+  doc.defaultView.dispatch("vizz:fontset-change", {});
+  doc.defaultView.dispatch("metabrowser:fontset-change", { detail: { id: "public", epoch: 0 } });
+  assert.deepEqual(notifications, [1, 2, 3, 7, 8, 9, 10, 11, 12, 13]);
+
+  // 7. dispose() removes both listeners and blocks further notifications.
+  ctrl.dispose();
+  assert.equal(doc.defaultView.listenerCount("vizz:fontset-change"), 0);
+  assert.equal(doc.defaultView.listenerCount("metabrowser:fontset-change"), 0);
+  doc.defaultView.dispatch("metabrowser:fontset-change", { detail: { id: "kpress", epoch: 99 } });
+  assert.deepEqual(notifications, [1, 2, 3, 7, 8, 9, 10, 11, 12, 13]);
+
+  // 8. Controller created after host already bumped __metabrowserFontEpoch starts monotonically.
+  const preDoc = createFakeDoc("light");
+  preDoc.defaultView.__metabrowserFontEpoch = 4;
+  const preNotifs = [];
+  const preCtrl = Shell.createThemeController({
+    doc: preDoc,
+    storageKey: null,
+    onChange: (_t, pal) => preNotifs.push(pal.fontEpoch),
+  });
+  assert.equal(preCtrl.readPalette().fontEpoch, 4);
+  preDoc.defaultView.dispatch("vizz:fontset-change", { detail: { id: "plex", epoch: 4 } });
+  preDoc.defaultView.dispatch("metabrowser:fontset-change", { detail: { id: "plex", epoch: 4 } });
+  assert.deepEqual(preNotifs, [5]);
+  preCtrl.dispose();
+});
+
+function extractLiveBridgeSource() {
+  const servePyPath = path.resolve(__dirname, "..", "..", "python", "src", "vizz", "serve.py");
+  const servePy = fs.readFileSync(servePyPath, "utf8");
+  const m = /^_LIVE_API_BRIDGE_JS = """([\s\S]*?)^"""/m.exec(servePy);
+  assert.ok(m, "expected _LIVE_API_BRIDGE_JS triple-quoted string in python/src/vizz/serve.py");
+  // Compile check via vm.Script so syntax errors fail with a clear stack.
+  new vm.Script(m[1], { filename: "_vizz_live_bridge.js" });
+  return m[1];
+}
+
+function flushMicrotasks() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+function createBridgeVmHarness({
+  initialFont = "public",
+  savedFont = null,
+  withDomTree = true,
+  deferredFontsReady = false,
+} = {}) {
+  const bridgeSource = extractLiveBridgeSource();
+  const rootAttrs = new Map([["data-app-font", initialFont]]);
+  const headChildren = [];
+  const head = {
+    children: headChildren,
+    insertBefore(node, refNode) {
+      const idx = refNode ? headChildren.indexOf(refNode) : -1;
+      if (idx === -1) headChildren.push(node);
+      else headChildren.splice(idx, 0, node);
+      node.parentNode = head;
+      for (let i = 0; i < headChildren.length; i += 1) {
+        headChildren[i].nextSibling = headChildren[i + 1] ?? null;
+      }
+      return node;
+    },
+    removeChild(node) {
+      const idx = headChildren.indexOf(node);
+      if (idx !== -1) headChildren.splice(idx, 1);
+      node.parentNode = null;
+      node.nextSibling = null;
+      for (let i = 0; i < headChildren.length; i += 1) {
+        headChildren[i].nextSibling = headChildren[i + 1] ?? null;
+      }
+      return node;
+    },
+  };
+
+  function makeLinkNode(initialAttrs = {}) {
+    const attrs = new Map(Object.entries(initialAttrs));
+    const listeners = new Map([
+      ["load", new Set()],
+      ["error", new Set()],
+    ]);
+    return {
+      parentNode: null,
+      nextSibling: null,
+      getAttribute(name) {
+        return attrs.has(name) ? attrs.get(name) : null;
+      },
+      setAttribute(name, value) {
+        attrs.set(name, String(value));
+      },
+      removeAttribute(name) {
+        attrs.delete(name);
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        listeners.get(type)?.delete(fn);
+      },
+      listenerCount(type) {
+        return listeners.get(type)?.size || 0;
+      },
+      fire(type) {
+        for (const fn of Array.from(listeners.get(type) || [])) {
+          listeners.get(type)?.delete(fn);
+          fn();
+        }
+      },
+    };
+  }
+
+  const createdLinks = [];
+  const initialLink = makeLinkNode({
+    id: "vizz-fontset-css",
+    rel: "stylesheet",
+    href: `/api/fonts/fontsets/${initialFont}.css?v=v1`,
+  });
+  if (withDomTree) {
+    head.insertBefore(initialLink, null);
+  }
+
+  const deckChildren = [];
+  let mountedSelect = null;
+  const deckHost = {
+    children: deckChildren,
+    appendChild(node) {
+      deckChildren.push(node);
+      node.parentNode = deckHost;
+      if (node.id === "sel-fontset") mountedSelect = node;
+      return node;
+    },
+    insertBefore(node, refNode) {
+      const idx = refNode ? deckChildren.indexOf(refNode) : -1;
+      if (idx === -1) deckChildren.push(node);
+      else deckChildren.splice(idx, 0, node);
+      node.parentNode = deckHost;
+      if (node.id === "sel-fontset") mountedSelect = node;
+      return node;
+    },
+  };
+
+  const fontsetsPayload = {
+    active: initialFont,
+    default: "public",
+    fontsets: [
+      { id: "public", label: "Public", status: "cached", cssUrl: "/api/fonts/fontsets/public.css?v=v1" },
+      { id: "plex", label: "Plex", status: "cached", cssUrl: "/api/fonts/fontsets/plex.css?v=v2" },
+      { id: "kpress", label: "KPress", status: "cached", cssUrl: "/api/fonts/fontsets/kpress.css?v=v3" },
+      { id: "noto", label: "Noto", status: "not_cached", cssUrl: "/api/fonts/fontsets/noto.css?v=v4" },
+      { id: "system", label: "System", status: "system", cssUrl: "/api/fonts/fontsets/system.css?v=v5" },
+    ],
+  };
+
+  const storageMap = new Map();
+  if (savedFont !== null) storageMap.set("vizz-fontset", savedFont);
+  const setItemCalls = [];
+  const localStorage = {
+    getItem(k) {
+      return storageMap.has(k) ? storageMap.get(k) : null;
+    },
+    setItem(k, v) {
+      setItemCalls.push([k, String(v)]);
+      storageMap.set(k, String(v));
+    },
+  };
+
+  let fontsReadyResolvers = [];
+  const fontsObj = {
+    get ready() {
+      if (!deferredFontsReady) return Promise.resolve();
+      return new Promise((resolve) => {
+        fontsReadyResolvers.push(resolve);
+      });
+    },
+  };
+
+  const winTarget = createFakeEventTarget();
+  const events = [];
+
+  class FakeCustomEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.detail = init.detail;
+    }
+  }
+
+  const documentObj = {
+    readyState: "complete",
+    fonts: fontsObj,
+    documentElement: {
+      dataset: { theme: "light" },
+      getAttribute(name) {
+        return rootAttrs.has(name) ? rootAttrs.get(name) : null;
+      },
+      setAttribute(name, value) {
+        rootAttrs.set(name, String(value));
+      },
+    },
+    getElementById(id) {
+      if (id === "vizz-fontset-css") {
+        if (withDomTree) {
+          return headChildren.find((c) => c.getAttribute("id") === "vizz-fontset-css") || null;
+        }
+        return initialLink;
+      }
+      if (id === "sel-fontset") return mountedSelect;
+      return null;
+    },
+    querySelector(selector) {
+      if (selector === ".deck .ctl-group") return deckHost;
+      return null;
+    },
+    createElement(tag) {
+      if (tag === "link") {
+        const node = makeLinkNode();
+        createdLinks.push(node);
+        return node;
+      }
+      if (tag === "select") {
+        const changeListeners = new Set();
+        const selectEl = {
+          tagName: "SELECT",
+          id: "",
+          className: "",
+          value: "",
+          options: [],
+          children: [],
+          attrs: new Map(),
+          setAttribute(k, v) {
+            this.attrs.set(k, String(v));
+          },
+          appendChild(opt) {
+            this.children.push(opt);
+            this.options.push(opt);
+            if (opt.selected) this.value = opt.value;
+            return opt;
+          },
+          addEventListener(type, fn) {
+            if (type === "change") changeListeners.add(fn);
+          },
+          querySelector() {
+            throw new Error("sel.querySelector must never be invoked with localStorage values");
+          },
+          triggerChange(nextVal) {
+            this.value = nextVal;
+            for (const fn of Array.from(changeListeners)) fn({ target: this });
+          },
+        };
+        return selectEl;
+      }
+      return {
+        tagName: String(tag).toUpperCase(),
+        className: "",
+        textContent: "",
+        value: "",
+        disabled: false,
+        selected: false,
+        title: "",
+      };
+    },
+  };
+
+  const sandbox = {
+    Map,
+    Number,
+    Math,
+    Object,
+    Array,
+    Promise,
+    Set,
+    encodeURIComponent,
+    CustomEvent: FakeCustomEvent,
+    document: documentObj,
+    localStorage,
+    fetch: async (url) => {
+      if (String(url).endsWith("/fonts/fontsets")) {
+        return { ok: true, json: async () => fontsetsPayload };
+      }
+      return { ok: false, text: async () => "" };
+    },
+    addEventListener: winTarget.addEventListener.bind(winTarget),
+    removeEventListener: winTarget.removeEventListener.bind(winTarget),
+    dispatchEvent(ev) {
+      const detail =
+        ev.detail && typeof ev.detail === "object"
+          ? { id: ev.detail.id, epoch: ev.detail.epoch }
+          : ev.detail;
+      events.push({ type: ev.type, detail });
+      winTarget.dispatch(ev.type, { type: ev.type, detail });
+      return true;
+    },
+  };
+  sandbox.window = sandbox;
+  documentObj.defaultView = sandbox;
+
+  vm.createContext(sandbox);
+  vm.runInContext(bridgeSource, sandbox, { filename: "_vizz_live_bridge.js" });
+
+  return {
+    sandbox,
+    document: documentObj,
+    headChildren,
+    initialLink,
+    createdLinks,
+    events,
+    rootAttrs,
+    setItemCalls,
+    getSelect: () => mountedSelect,
+    resolveFontsReadyAt(idx) {
+      const fn = fontsReadyResolvers[idx];
+      assert.ok(fn, `missing fonts.ready resolver at index ${idx}`);
+      fn();
+    },
+    fontsReadyCount: () => fontsReadyResolvers.length,
+  };
+}
+
+test("_LIVE_API_BRIDGE_JS performs fresh <link> swap, transfers #vizz-fontset-css, and deduplicates with AtlasShell.createThemeController", async () => {
+  const h = createBridgeVmHarness({ initialFont: "public", withDomTree: true });
+  await flushMicrotasks();
+
+  assert.equal(h.events.length, 0, "initial mount must not dispatch spurious events");
+  assert.equal(h.sandbox.__metabrowserFontEpoch, undefined);
+  const sel = h.getSelect();
+  assert.ok(sel, "expected #sel-fontset to mount");
+  assert.equal(sel.value, "public");
+
+  // Wire a real AtlasShell.createThemeController onto the same window to prove single-redraw dedup.
+  const redrawEpochs = [];
+  const ctrl = Shell.createThemeController({
+    doc: h.document,
+    storageKey: null,
+    onChange: (_theme, pal) => redrawEpochs.push(pal.fontEpoch),
+  });
+
+  // Switch public -> plex
+  sel.triggerChange("plex");
+  assert.equal(h.rootAttrs.get("data-app-font"), "plex");
+  assert.equal(h.sandbox.__metabrowserFontEpoch, 1);
+  assert.deepEqual(h.setItemCalls, [["vizz-fontset", "plex"]]);
+  assert.equal(h.createdLinks.length, 1);
+  const plexLink = h.createdLinks[0];
+  assert.equal(plexLink.getAttribute("rel"), "stylesheet");
+  assert.equal(plexLink.getAttribute("href"), "/api/fonts/fontsets/plex.css?v=v2");
+  assert.equal(plexLink.getAttribute("id"), null, "pending link must not take id before load");
+  assert.deepEqual(h.headChildren, [h.initialLink, plexLink], "new link inserted after active link");
+  assert.equal(h.events.length, 0, "events must wait until stylesheet settles");
+
+  // Stylesheet finishes loading -> old link removed, new link takes id, both events fire once
+  plexLink.fire("load");
+  await flushMicrotasks();
+
+  assert.deepEqual(h.headChildren, [plexLink], "old stylesheet link must be removed on settle");
+  assert.equal(plexLink.getAttribute("id"), "vizz-fontset-css");
+  assert.equal(h.initialLink.getAttribute("id"), null);
+  assert.equal(h.initialLink.parentNode, null);
+  assert.deepEqual(h.events, [
+    { type: "vizz:fontset-change", detail: { id: "plex", epoch: 1 } },
+    { type: "metabrowser:fontset-change", detail: { id: "plex", epoch: 1 } },
+  ]);
+  assert.deepEqual(
+    redrawEpochs,
+    [1],
+    "ThemeController must redraw exactly once for a paired vizz+metabrowser fontset-change"
+  );
+
+  // Re-applying already-active fontset is a no-op (no epoch bump, no extra event or link).
+  sel.triggerChange("plex");
+  await flushMicrotasks();
+  assert.equal(h.sandbox.__metabrowserFontEpoch, 1);
+  assert.equal(h.createdLinks.length, 1);
+  assert.equal(h.events.length, 2);
+
+  ctrl.dispose();
+});
+
+test("_LIVE_API_BRIDGE_JS cancels superseded rapid switches (public -> plex -> kpress and public -> plex -> public)", async () => {
+  // Part A: public -> plex -> kpress (stale plex load arrives late)
+  const h = createBridgeVmHarness({ initialFont: "public", withDomTree: true });
+  await flushMicrotasks();
+  const sel = h.getSelect();
+
+  sel.triggerChange("plex");
+  const plexLink = h.createdLinks[0];
+  sel.triggerChange("kpress");
+  const kpressLink = h.createdLinks[1];
+
+  assert.equal(h.sandbox.__metabrowserFontEpoch, 2);
+  assert.equal(plexLink.parentNode, null, "superseded plex link must be detached immediately");
+  assert.equal(plexLink.listenerCount("load"), 0, "superseded plex listeners must be cleaned up");
+  assert.deepEqual(h.headChildren, [h.initialLink, kpressLink]);
+
+  // Late load on superseded plex link emits nothing and cannot clobber #vizz-fontset-css
+  plexLink.fire("load");
+  await flushMicrotasks();
+  assert.equal(h.events.length, 0);
+  assert.equal(h.document.getElementById("vizz-fontset-css"), h.initialLink);
+
+  // Surviving kpress link finishes loading
+  kpressLink.fire("load");
+  await flushMicrotasks();
+  assert.deepEqual(h.headChildren, [kpressLink]);
+  assert.equal(kpressLink.getAttribute("id"), "vizz-fontset-css");
+  assert.deepEqual(h.events, [
+    { type: "vizz:fontset-change", detail: { id: "kpress", epoch: 2 } },
+    { type: "metabrowser:fontset-change", detail: { id: "kpress", epoch: 2 } },
+  ]);
+
+  // Part B: kpress -> plex -> kpress (reverting to already-loaded link cancels pending plex link)
+  sel.triggerChange("plex");
+  const revertedPlexLink = h.createdLinks[2];
+  assert.deepEqual(h.headChildren, [kpressLink, revertedPlexLink]);
+  sel.triggerChange("kpress");
+  await flushMicrotasks();
+
+  assert.deepEqual(h.headChildren, [kpressLink], "reverted switch must detach pending plex link");
+  assert.equal(kpressLink.getAttribute("id"), "vizz-fontset-css");
+  assert.equal(h.sandbox.__metabrowserFontEpoch, 4);
+  assert.deepEqual(h.events.slice(2), [
+    { type: "vizz:fontset-change", detail: { id: "kpress", epoch: 4 } },
+    { type: "metabrowser:fontset-change", detail: { id: "kpress", epoch: 4 } },
+  ]);
+
+  // Late load on reverted plex link is completely ignored
+  revertedPlexLink.fire("load");
+  await flushMicrotasks();
+  assert.equal(h.events.length, 4);
+  assert.deepEqual(h.headChildren, [kpressLink]);
+});
+
+test("_LIVE_API_BRIDGE_JS gates dispatch on private switchSequence across document.fonts.ready, external epoch bumps, and minimal DOM fallback", async () => {
+  // Part A: Superseding switch while waiting on document.fonts.ready cancels earlier dispatch
+  const h1 = createBridgeVmHarness({
+    initialFont: "public",
+    withDomTree: true,
+    deferredFontsReady: true,
+  });
+  await flushMicrotasks();
+  const sel1 = h1.getSelect();
+
+  sel1.triggerChange("plex");
+  const plexLink = h1.createdLinks[0];
+  plexLink.fire("load");
+  await flushMicrotasks();
+  assert.equal(h1.fontsReadyCount(), 1, "should be awaiting document.fonts.ready for plex");
+  assert.equal(h1.events.length, 0);
+
+  // Before fonts.ready settles for plex, switch to kpress
+  sel1.triggerChange("kpress");
+  const kpressLink = h1.createdLinks[1];
+  h1.resolveFontsReadyAt(0); // resolve stale plex fonts.ready
+  await flushMicrotasks();
+  assert.equal(h1.events.length, 0, "stale fonts.ready resolution for superseded plex must be dropped");
+
+  // External __metabrowserFontEpoch bump mid-load (Review A5) must NOT cancel kpress dispatch
+  h1.sandbox.__metabrowserFontEpoch += 1; // 2 -> 3
+  kpressLink.fire("load");
+  await flushMicrotasks();
+  assert.equal(h1.fontsReadyCount(), 2);
+  h1.resolveFontsReadyAt(1);
+  await flushMicrotasks();
+  assert.deepEqual(h1.events, [
+    { type: "vizz:fontset-change", detail: { id: "kpress", epoch: 3 } },
+    { type: "metabrowser:fontset-change", detail: { id: "kpress", epoch: 3 } },
+  ]);
+
+  // Part B: Minimal DOM fallback when link.parentNode is null still swaps href and cancels stale loads
+  const h2 = createBridgeVmHarness({ initialFont: "public", withDomTree: false });
+  await flushMicrotasks();
+  const sel2 = h2.getSelect();
+  sel2.triggerChange("plex");
+  sel2.triggerChange("kpress");
+  assert.equal(h2.initialLink.getAttribute("href"), "/api/fonts/fontsets/kpress.css?v=v3");
+  h2.initialLink.fire("load");
+  await flushMicrotasks();
+  assert.deepEqual(h2.events, [
+    { type: "vizz:fontset-change", detail: { id: "kpress", epoch: 2 } },
+    { type: "metabrowser:fontset-change", detail: { id: "kpress", epoch: 2 } },
+  ]);
+});
+
+test("_LIVE_API_BRIDGE_JS hardens localStorage restoration against hostile/corrupt values and restores valid cached fontsets", async () => {
+  // Hostile/corrupt/disabled localStorage values must never call sel.querySelector or throw
+  for (const hostile of [
+    '"][onclick="alert(1)',
+    'public"]',
+    '\\"',
+    "__proto__",
+    "constructor",
+    "noto", // disabled / not_cached
+    "does-not-exist",
+  ]) {
+    const h = createBridgeVmHarness({ initialFont: "public", savedFont: hostile, withDomTree: true });
+    await flushMicrotasks();
+    assert.equal(h.rootAttrs.get("data-app-font"), "public", `hostile saved=${hostile} must be ignored`);
+    assert.equal(h.getSelect().value, "public");
+    assert.equal(h.createdLinks.length, 0);
+    assert.equal(h.events.length, 0);
+  }
+
+  // Valid cached localStorage value restores cleanly without re-persisting
+  const hOk = createBridgeVmHarness({ initialFont: "public", savedFont: "plex", withDomTree: true });
+  await flushMicrotasks();
+  assert.equal(hOk.getSelect().value, "plex");
+  assert.equal(hOk.rootAttrs.get("data-app-font"), "plex");
+  assert.deepEqual(hOk.setItemCalls, [], "restoring from localStorage must not re-write localStorage");
+  assert.equal(hOk.createdLinks.length, 1);
+  hOk.createdLinks[0].fire("load");
+  await flushMicrotasks();
+  assert.deepEqual(hOk.events, [
+    { type: "vizz:fontset-change", detail: { id: "plex", epoch: 1 } },
+    { type: "metabrowser:fontset-change", detail: { id: "plex", epoch: 1 } },
+  ]);
 });

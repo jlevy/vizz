@@ -161,9 +161,150 @@ _LIVE_API_BRIDGE_JS = """window.__VIZZ_LIVE_API__ = "/api";
 
   // Offline-only live Fontset switcher backed by read-only /api/fonts/* endpoints.
   const FONTSET_STORAGE_KEY = "vizz-fontset";
-  function mountLiveFontsetControl() {
+  let cssLoadPromise = Promise.resolve();
+  let cssLoadPending = false;
+  let activePendingHref = "";
+  let stylesheetRevision = 0;
+  let switchSequence = 0;
+  let cancelPendingStylesheet = null;
+
+  function bumpFontEpoch() {
+    const cur = Number(window.__metabrowserFontEpoch);
+    const next = (Number.isFinite(cur) && cur > 0 ? Math.trunc(cur) : 0) + 1;
+    window.__metabrowserFontEpoch = next;
+    return next;
+  }
+
+  function updateStylesheet(nextHref) {
     const link = document.getElementById("vizz-fontset-css");
-    if (!link) return;
+    if (!link) {
+      ++stylesheetRevision;
+      cancelPendingStylesheet?.();
+      cancelPendingStylesheet = null;
+      activePendingHref = "";
+      cssLoadPending = false;
+      cssLoadPromise = Promise.resolve();
+      return { promise: cssLoadPromise, changed: false };
+    }
+    if (cssLoadPending && activePendingHref === nextHref) {
+      return { promise: cssLoadPromise, changed: false };
+    }
+    if (link.getAttribute("href") === nextHref) {
+      if (cssLoadPending) {
+        ++stylesheetRevision;
+        cancelPendingStylesheet?.();
+        cancelPendingStylesheet = null;
+        activePendingHref = "";
+        cssLoadPending = false;
+        cssLoadPromise = Promise.resolve();
+        return { promise: cssLoadPromise, changed: true };
+      }
+      return { promise: cssLoadPromise, changed: false };
+    }
+    const revision = ++stylesheetRevision;
+    cancelPendingStylesheet?.();
+    cancelPendingStylesheet = null;
+    activePendingHref = nextHref;
+    cssLoadPending = true;
+
+    // Swap in a fresh <link rel="stylesheet"> per revision when DOM creation is available
+    // so a queued load/error event from a superseded href can never settle a newer switch.
+    const parent = link.parentNode;
+    if (typeof document.createElement === "function" && parent) {
+      const nextLink = document.createElement("link");
+      nextLink.setAttribute("rel", "stylesheet");
+      nextLink.setAttribute("href", nextHref);
+      cssLoadPromise = new Promise((resolve) => {
+        const cleanupListeners = () => {
+          nextLink.removeEventListener("load", finish);
+          nextLink.removeEventListener("error", finish);
+        };
+        const finish = () => {
+          cleanupListeners();
+          if (stylesheetRevision !== revision) {
+            nextLink.parentNode?.removeChild(nextLink);
+            resolve();
+            return;
+          }
+          cssLoadPending = false;
+          activePendingHref = "";
+          cancelPendingStylesheet = null;
+          const currentLink = document.getElementById("vizz-fontset-css");
+          if (currentLink && currentLink !== nextLink) {
+            currentLink.removeAttribute("id");
+            currentLink.parentNode?.removeChild(currentLink);
+          }
+          nextLink.setAttribute("id", "vizz-fontset-css");
+          resolve();
+        };
+        cancelPendingStylesheet = () => {
+          cleanupListeners();
+          nextLink.parentNode?.removeChild(nextLink);
+          resolve();
+        };
+        nextLink.addEventListener("load", finish, { once: true });
+        nextLink.addEventListener("error", finish, { once: true });
+      });
+      parent.insertBefore(nextLink, link.nextSibling);
+      return { promise: cssLoadPromise, changed: true };
+    }
+
+    // Minimal DOM fallback when createElement/parentNode are unavailable.
+    cssLoadPromise = new Promise((resolve) => {
+      const finish = () => {
+        link.removeEventListener("load", finish);
+        link.removeEventListener("error", finish);
+        if (stylesheetRevision === revision) {
+          cssLoadPending = false;
+          activePendingHref = "";
+          cancelPendingStylesheet = null;
+        }
+        resolve();
+      };
+      cancelPendingStylesheet = () => {
+        link.removeEventListener("load", finish);
+        link.removeEventListener("error", finish);
+        resolve();
+      };
+      link.addEventListener("load", finish, { once: true });
+      link.addEventListener("error", finish, { once: true });
+    });
+    link.setAttribute("href", nextHref);
+    return { promise: cssLoadPromise, changed: true };
+  }
+
+  function notifyFontsetChange(id, epoch, cssReady, seq) {
+    const dispatch = () => {
+      if (switchSequence !== seq) return;
+      if (typeof CustomEvent !== "function" || typeof window.dispatchEvent !== "function") {
+        return;
+      }
+      const currentEpoch = window.__metabrowserFontEpoch || epoch;
+      window.dispatchEvent(
+        new CustomEvent("vizz:fontset-change", { detail: { id, epoch: currentEpoch } })
+      );
+      window.dispatchEvent(
+        new CustomEvent("metabrowser:fontset-change", { detail: { id, epoch: currentEpoch } })
+      );
+    };
+    const awaitFonts = () => {
+      if (switchSequence !== seq) return;
+      const fontsReady = document.fonts && document.fonts.ready;
+      if (fontsReady && typeof fontsReady.then === "function") {
+        fontsReady.then(dispatch, dispatch);
+      } else {
+        dispatch();
+      }
+    };
+    if (!cssLoadPending) {
+      awaitFonts();
+      return;
+    }
+    void cssReady.then(awaitFonts, awaitFonts);
+  }
+
+  function mountLiveFontsetControl() {
+    if (!document.getElementById("vizz-fontset-css")) return;
     fetch(window.__VIZZ_LIVE_API__ + "/fonts/fontsets", { credentials: "same-origin" })
       .then((res) => (res.ok ? res.json() : null))
       .then((payload) => {
@@ -181,27 +322,21 @@ _LIVE_API_BRIDGE_JS = """window.__VIZZ_LIVE_API__ = "/api";
           if (!meta || (meta.status !== "cached" && meta.status !== "stale" && meta.status !== "system")) {
             return;
           }
-          document.documentElement.setAttribute("data-app-font", id);
+          const root = document.documentElement;
+          const previousFont = root.getAttribute("data-app-font");
+          root.setAttribute("data-app-font", id);
           if (persist) {
             try { localStorage.setItem(FONTSET_STORAGE_KEY, id); } catch (_e) {}
           }
-          const nextHref = meta.cssUrl || (window.__VIZZ_LIVE_API__ + "/fonts/fontsets/" + encodeURIComponent(id) + ".css");
-          const notify = () => {
-            const fire = () => {
-              window.dispatchEvent(new CustomEvent("vizz:fontset-change", { detail: { id } }));
-            };
-            if (document.fonts && document.fonts.ready) {
-              document.fonts.ready.then(fire, fire);
-            } else {
-              fire();
-            }
-          };
-          if (link.getAttribute("href") !== nextHref) {
-            link.addEventListener("load", notify, { once: true });
-            link.addEventListener("error", notify, { once: true });
-            link.setAttribute("href", nextHref);
-          } else {
-            notify();
+          const nextHref =
+            meta.cssUrl ||
+            (window.__VIZZ_LIVE_API__ + "/fonts/fontsets/" + encodeURIComponent(id) + ".css");
+          const cssSwap = updateStylesheet(nextHref);
+          const changed = previousFont !== id || cssSwap.changed;
+          const epoch = changed ? bumpFontEpoch() : (window.__metabrowserFontEpoch || 0);
+          if (changed) {
+            const seq = ++switchSequence;
+            notifyFontsetChange(id, epoch, cssSwap.promise, seq);
           }
         };
 
@@ -236,9 +371,19 @@ _LIVE_API_BRIDGE_JS = """window.__VIZZ_LIVE_API__ = "/api";
           }
           try {
             const saved = localStorage.getItem(FONTSET_STORAGE_KEY);
-            if (saved && byId[saved] && !sel.querySelector('option[value="' + saved + '"]')?.disabled && saved !== current) {
-              sel.value = saved;
-              applyFontset(saved, false);
+            if (saved && byId[saved] && saved !== current) {
+              let savedOpt = null;
+              const opts = sel.options || [];
+              for (let i = 0; i < opts.length; i += 1) {
+                if (opts[i] && opts[i].value === saved && !opts[i].disabled) {
+                  savedOpt = opts[i];
+                  break;
+                }
+              }
+              if (savedOpt) {
+                sel.value = saved;
+                applyFontset(saved, false);
+              }
             }
           } catch (_e) {}
         }

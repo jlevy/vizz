@@ -395,8 +395,15 @@
       readDocTheme(doc) ||
       "light";
 
+    const win = doc && doc.defaultView;
+    const initialHostEpoch =
+      win && Number.isFinite(win.__metabrowserFontEpoch) && win.__metabrowserFontEpoch > 0
+        ? Math.trunc(win.__metabrowserFontEpoch)
+        : 0;
+
     let currentTheme = initialTheme;
-    let fontEpoch = 0;
+    let fontEpoch = initialHostEpoch;
+    let lastFontsetEventEpoch = 0;
     let disposed = false;
     const subscribers = new Set();
     const cleanups = new Set();
@@ -586,7 +593,6 @@
     }
 
     // Sync theme changes across browser tabs if defaultView emits storage events
-    const win = doc && doc.defaultView;
     if (storageKey && win && typeof win.addEventListener === "function") {
       const onStorage = (ev) => {
         if (disposed || !ev || ev.key !== storageKey) return;
@@ -606,7 +612,17 @@
     }
 
     if (win && typeof win.addEventListener === "function") {
-      const onFontsetChange = () => {
+      const onFontsetChange = (ev) => {
+        if (disposed) return;
+        const rawEpoch = ev && ev.detail ? ev.detail.epoch : undefined;
+        const eventEpoch = Number.isFinite(rawEpoch) ? Math.trunc(rawEpoch) : 0;
+        if (eventEpoch > 0) {
+          if (eventEpoch <= lastFontsetEventEpoch) return;
+          lastFontsetEventEpoch = eventEpoch;
+          fontEpoch = Math.max(fontEpoch + 1, eventEpoch);
+          notifySubscribers();
+          return;
+        }
         bumpFontEpoch();
       };
       win.addEventListener("vizz:fontset-change", onFontsetChange);
