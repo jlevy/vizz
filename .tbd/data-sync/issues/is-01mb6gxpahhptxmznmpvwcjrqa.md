@@ -5,17 +5,19 @@ title: "Phase 3: Tier-2 registry enrichment, remote vizz deps explore, additiona
 kind: feature
 status: in_progress
 priority: 2
-version: 3
+version: 4
 spec_path: docs/specs/plan-2026-12-31-cross-ecosystem-dependency-visualization.md
 delegate: antigravity-c080debd@spud10
 labels: []
 dependencies:
   - type: blocks
     target: is-01mb6gxrdvgxva60kkqsjxkcmk
+  - type: blocks
+    target: is-01mb6kxd9ps4nhsqdm6z2n3mza
 parent_id: is-01mb6gxdqpbyz8054sxa7x60zk
 hold: null
 hold_until: null
 created_at: 2026-12-31T17:03:52.140Z
-updated_at: 2026-12-31T17:49:46.612Z
+updated_at: 2026-12-31T17:56:08.628Z
 started_at: 2026-12-31T17:49:46.611Z
 ---
