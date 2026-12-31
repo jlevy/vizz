@@ -234,7 +234,7 @@
     // Top compact stream legend swatches (click-to-solo hint!)
     let lx = 16;
     const ly = 13;
-    ctx.font = `600 10px ${pal.fontSans}`;
+    ctx.font = `${pal.weightMedium || 550} 10px ${pal.fontSans}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     const legHits = [];
@@ -375,7 +375,7 @@
 
     let bcX = padX;
     const drawCrumb = (label, action, active) => {
-      ctx.font = `${active ? 700 : 600} 11px ${pal.fontSans}`;
+      ctx.font = `${active ? (pal.weightBold || 700) : (pal.weightMedium || 550)} 11px ${pal.fontSans}`;
       const cw = ctx.measureText(label).width + 14;
       ctx.fillStyle = active ? pal.accentSoft : pal.surface;
       ctx.fillRect(bcX, 5, cw, 18);
@@ -418,7 +418,7 @@
     }
 
     ctx.fillStyle = pal.textMuted;
-    ctx.font = `600 9.5px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`;
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
     ctx.fillText(
@@ -476,7 +476,7 @@
 
         // Filename header
         ctx.fillStyle = pal.text;
-        ctx.font = `700 10px ${pal.fontSans}`;
+        ctx.font = `${pal.weightBold || 700} 10px ${pal.fontSans}`;
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
         ctx.fillText(fitText(ctx, f.n, cw - 12), fx + 7, fy + 9.5);
@@ -494,7 +494,7 @@
             ex += segW;
           }
           ctx.fillStyle = pal.textMeta;
-          ctx.font = `600 9px ${pal.fontMono}`;
+          ctx.font = `${pal.weightMonoBold || 580} 9px ${pal.fontMono}`;
           ctx.textBaseline = "top";
           ctx.fillText(
             fitText(ctx, `${f.loc}L · ${f.decls}d · L${f.depth} · ws ${fmtK(f.ws)}`, cw - 14),
@@ -503,7 +503,7 @@
           );
           if (ch >= 68 && f.syms.length > 0) {
             const maxS = Math.min(f.syms.length, Math.floor((ch - 46) / 11));
-            ctx.font = `500 8.5px ${pal.fontMono}`;
+            ctx.font = `${pal.weightMonoNormal || 400} 8.5px ${pal.fontMono}`;
             for (let si = 0; si < maxS; si++) {
               const [ki, _ln, name] = f.syms[si];
               const sc = pal.isDark ? data.entityMeta[ki]?.dark : data.entityMeta[ki]?.color;
@@ -516,7 +516,7 @@
         } else if (ch >= 26) {
           // Dense L2 grid card: compact metadata + bottom 8-class entity micro-bar so no card looks empty
           ctx.fillStyle = pal.textMeta;
-          ctx.font = `600 8px ${pal.fontMono}`;
+          ctx.font = `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`;
           ctx.textBaseline = "top";
           ctx.fillText(
             fitText(ctx, `${f.loc}L · ${f.decls}d · L${f.depth}`, ew),
@@ -555,7 +555,7 @@
       const hiddenCount = modFiles.length - shownCount;
       if (hiddenCount > 0) {
         ctx.fillStyle = pal.textMuted;
-        ctx.font = `600 9px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoBold || 580} 9px ${pal.fontMono}`;
         ctx.textAlign = "right";
         ctx.textBaseline = "bottom";
         ctx.fillText(
@@ -634,14 +634,14 @@
         ctx.strokeRect(px, py, cw, ch);
 
         ctx.fillStyle = pal.text;
-        ctx.font = `700 ${cw >= 95 ? 10 : 8.5}px ${pal.fontSans}`;
+        ctx.font = `${pal.weightBold || 700} ${cw >= 95 ? 10 : 8.5}px ${pal.fontSans}`;
         ctx.textAlign = "left";
         ctx.textBaseline = "top";
         ctx.fillText(fitText(ctx, pk.short, cw - 8), px + 4, py + 6);
 
         if (ch >= 38) {
           ctx.fillStyle = pal.textMeta;
-          ctx.font = `600 8.5px ${pal.fontMono}`;
+          ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
           ctx.fillText(fitText(ctx, `${pk.files}f · ${fmtK(pk.loc)}L · ${pk.prs}PR`, cw - 8), px + 4, py + 19);
         }
         if (ch >= 48) {
@@ -773,12 +773,12 @@
       ctx.fillStyle = col;
       ctx.fillRect(cx, contY, cw, 2.5);
       ctx.fillStyle = pal.text;
-      ctx.font = `700 10.5px ${pal.fontSans}`;
+      ctx.font = `${pal.weightBold || 700} 10.5px ${pal.fontSans}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       ctx.fillText(fitText(ctx, cs.c.short.toUpperCase(), cw - 54), cx + 7, contY + 12.5);
       ctx.fillStyle = pal.textMeta;
-      ctx.font = `600 9px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 9px ${pal.fontMono}`;
       ctx.textAlign = "right";
       ctx.fillText(`${fmtK(cs.loc)}L`, cx + cw - 6, contY + 12.5);
 
@@ -810,19 +810,19 @@
         ctx.strokeRect(innerX, ay, innerW, clampedH);
 
         ctx.fillStyle = pal.text;
-        ctx.font = `700 ${clampedH >= 34 ? 10.5 : 9}px ${pal.fontSans}`;
+        ctx.font = `${pal.weightBold || 700} ${clampedH >= 34 ? 10.5 : 9}px ${pal.fontSans}`;
         ctx.textAlign = "left";
         ctx.textBaseline = "top";
         ctx.fillText(fitText(ctx, a.label, innerW - 44), innerX + 7, ay + 4);
 
         ctx.fillStyle = pal.textMuted;
-        ctx.font = `600 8.5px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
         ctx.textAlign = "right";
         ctx.fillText(`${a.files}f`, innerX + innerW - 5, ay + 4.5);
 
         if (clampedH >= 32) {
           ctx.fillStyle = pal.textMeta;
-          ctx.font = `600 8.5px ${pal.fontMono}`;
+          ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
           ctx.textAlign = "left";
           ctx.fillText(fitText(ctx, `${fmtK(a.loc)}L · ${fmtK(a.decls)}d · L${a.avgDepth}`, innerW - 12), innerX + 7, ay + 17);
         }
@@ -907,7 +907,7 @@
 
     // Channel caption
     ctx.fillStyle = pal.textMuted;
-    ctx.font = `700 8.5px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
     ctx.fillText(
@@ -997,12 +997,12 @@
 
       // Domain title & file count
       ctx.fillStyle = pal.text;
-      ctx.font = `700 10.5px ${pal.fontSans}`;
+      ctx.font = `${pal.weightBold || 700} 10.5px ${pal.fontSans}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       ctx.fillText(fitText(ctx, a.label, cw - 46), x + 8, y + 7);
       ctx.fillStyle = pal.textMuted;
-      ctx.font = `600 9px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 9px ${pal.fontMono}`;
       ctx.textAlign = "right";
       ctx.fillText(`${a.files}f`, x + cw - 7, y + 8);
 
@@ -1011,7 +1011,7 @@
       const defs = Math.max(1, (a.ents[2] || 0) + (a.ents[3] || 0) + (a.ents[4] || 0) + (a.ents[5] || 0));
       const ratio = (proofs / defs).toFixed(1);
       ctx.fillStyle = pal.textMeta;
-      ctx.font = `600 8.5px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
       ctx.textAlign = "left";
       ctx.fillText(fitText(ctx, `${fmtK(a.loc)}L · ${ratio}× prf/def · L${a.avgDepth}`, cw - 14), x + 8, y + 21);
 
@@ -1038,7 +1038,7 @@
       }
 
       // Footer: PR activity or coupling badge when cross-filtered
-      ctx.font = `600 8.5px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "bottom";
       if (cpl) {
@@ -1130,7 +1130,7 @@
       ctx.lineTo(gx, padT + plotH);
       ctx.stroke();
       ctx.fillStyle = pal.textMuted;
-      ctx.font = `600 9px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 9px ${pal.fontMono}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "top";
       ctx.fillText(`L${Math.round((i / 5) * maxD)}`, gx, padT + plotH + 5);
@@ -1143,14 +1143,14 @@
       ctx.stroke();
       const prVal = Math.round(Math.pow(2, (j / 4) * maxLogPr) - 1);
       ctx.fillStyle = pal.textMuted;
-      ctx.font = `600 9px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 9px ${pal.fontMono}`;
       ctx.textAlign = "right";
       ctx.textBaseline = "middle";
       ctx.fillText(`${prVal} PR`, padL - 6, gy);
     }
 
     ctx.fillStyle = pal.textMeta;
-    ctx.font = `700 9.5px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
     ctx.fillText(
@@ -1191,7 +1191,7 @@
 
       // Label top landmark packages without overlaps
       if ((r >= 8.5 || pk.prs >= 350) && placedLabels.length < 22) {
-        ctx.font = `600 9px ${pal.fontSans}`;
+        ctx.font = `${pal.weightMedium || 550} 9px ${pal.fontSans}`;
         const tw = ctx.measureText(pk.id).width;
         const lx = px + r + 4;
         const ly = py;
@@ -1217,7 +1217,7 @@
       ctx.lineWidth = 2.2;
       ctx.stroke();
 
-      ctx.font = `700 9.5px ${pal.fontSans}`;
+      ctx.font = `${pal.weightBold || 700} 9.5px ${pal.fontSans}`;
       const tw = ctx.measureText(pk.id).width;
       const lx = px + hr + 5 + tw + 8 < padL + plotW ? px + hr + 5 : Math.max(padL + 4, px - hr - 5 - tw - 8);
       ctx.fillStyle = pal.surface;

@@ -42,6 +42,9 @@
       textMuted: p.textMuted || (d ? "#7c8ea3" : "#6f7d8f"), accent: p.accent || (d ? "#5caef3" : "#0277bd"),
       fontSans: p.fontSans || "'Source Sans 3 Variable', 'Source Sans 3', -apple-system, BlinkMacSystemFont, sans-serif",
       fontMono: p.fontMono || "ui-monospace, SFMono-Regular, Menlo, Monaco, monospace",
+      weightNormal: p.weightNormal || 400, weightMedium: p.weightMedium || 550, weightBold: p.weightBold || 700,
+      weightProseNormal: p.weightProseNormal || 400, weightProseBold: p.weightProseBold || 610,
+      weightMonoNormal: p.weightMonoNormal || 400, weightMonoBold: p.weightMonoBold || 580,
     };
   }
 
@@ -218,10 +221,10 @@
       paintBase(ctx, L, rawPal) {
         const pal = normPal(rawPal), m = pal.isDark ? "dark" : "light";
         VC.drawCrispRect(ctx, 0, 0, L.w, L.h, { fillStyle: pal.bg, lineWidth: 0 });
-        if (!L.nodes.length) { drawTxt(VC, ctx, "No packages or subsystems discovered for coupling matrix.", L.w * 0.5, L.h * 0.5, Math.max(40, L.w - 40), `500 12px ${pal.fontSans}`, pal.textMuted, "center", "middle"); return; }
+        if (!L.nodes.length) { drawTxt(VC, ctx, "No packages or subsystems discovered for coupling matrix.", L.w * 0.5, L.h * 0.5, Math.max(40, L.w - 40), `${pal.weightMedium || 550} 12px ${pal.fontSans}`, pal.textMuted, "center", "middle"); return; }
 
         const privCol = SEAM_COLORS[m]["private-piercing"], outCol = SEAM_COLORS[m]["declared-seam"], inCol = SEAM_COLORS[m]["clean-piercing"];
-        drawTxt(VC, ctx, `DIRECTED COUPLING (ROW → COL) · L0 BEDROCK ↘ APEX${L.useGroups ? " · SUBSYSTEMS" : ""}`, 12, 7, Math.max(60, L.w - 24), `700 9px ${pal.fontSans}`, pal.textMuted);
+        drawTxt(VC, ctx, `DIRECTED COUPLING (ROW → COL) · L0 BEDROCK ↘ APEX${L.useGroups ? " · SUBSYSTEMS" : ""}`, 12, 7, Math.max(60, L.w - 24), `${pal.weightBold || 700} 9px ${pal.fontSans}`, pal.textMuted);
         VC.drawCrispRect(ctx, L.gridX, L.gridY, L.gridW, L.gridH, { fillStyle: pal.surface, strokeStyle: pal.borderStrong, lineWidth: 1 });
 
         for (const cell of L.cells) {
@@ -236,17 +239,17 @@
           }
           if (cell.count > 0 && cell.w >= 18) {
             const ink = fillHex ? VC.pickReadableInk(fillHex, "#11161c", "#ffffff") : pal.text;
-            drawTxt(VC, ctx, String(cell.count), cell.x + cell.w * 0.5, cell.y + cell.h * 0.5 + 0.4, cell.w - 4, `600 ${cell.w >= 26 ? 9.5 : 8}px ${pal.fontMono}`, ink, "center", "middle", ghost ? 0.42 : 0.94);
+            drawTxt(VC, ctx, String(cell.count), cell.x + cell.w * 0.5, cell.y + cell.h * 0.5 + 0.4, cell.w - 4, `${pal.weightMonoBold || 580} ${cell.w >= 26 ? 9.5 : 8}px ${pal.fontMono}`, ink, "center", "middle", ghost ? 0.42 : 0.94);
           }
         }
 
-        const hdrFs = L.cellSize >= 20 ? 10 : L.cellSize >= 14 ? 9 : 8, hdrFont = `600 ${hdrFs}px ${pal.fontSans}`;
+        const hdrFs = L.cellSize >= 20 ? 10 : L.cellSize >= 14 ? 9 : 8, hdrFont = `${pal.weightMedium || 550} ${hdrFs}px ${pal.fontSans}`;
         for (let i = 0; i < L.nodes.length; i++) {
           const nd = L.nodes[i], rh = L.rowHeaders[i], ch = L.colHeaders[i], dotCol = pal.isDark ? nd.domDark : nd.domLight;
           const alpha = nd.postCutoff ? 0.34 : 1, lbl = shortPkg(nd.pkg), midY = rh.y + rh.h * 0.5, midX = ch.x + ch.w * 0.5;
           drawDot(ctx, L.gridX - 7.5, midY, clamp(L.cellSize * 0.16, 2.2, 3.4), dotCol, alpha);
           drawTxt(VC, ctx, lbl, L.gridX - 14, midY, Math.max(16, rh.w - 28), hdrFont, pal.text, "right", "middle", alpha);
-          if (rh.w >= 86) drawTxt(VC, ctx, `L${Math.round(nd.meanLayer)}`, rh.x + 2, midY, 20, `600 8px ${pal.fontMono}`, pal.textMuted, "left", "middle", alpha * 0.85);
+          if (rh.w >= 86) drawTxt(VC, ctx, `L${Math.round(nd.meanLayer)}`, rh.x + 2, midY, 20, `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`, pal.textMuted, "left", "middle", alpha * 0.85);
           drawDot(ctx, midX, L.gridY - 6.5, clamp(L.cellSize * 0.15, 2, 3.1), dotCol, alpha);
           if (typeof ctx.rotate === "function") {
             const maxDiagW = Math.max(20, (ch.h - 14) / Math.sin(42 * Math.PI / 180));
@@ -258,14 +261,14 @@
               if (s) ctx.fillText(s, 0, 0);
             } finally { ctx.restore(); }
           } else {
-            drawTxt(VC, ctx, lbl, midX, L.gridY - 14, Math.max(10, ch.w - 2), `600 ${Math.min(hdrFs, 8.5)}px ${pal.fontSans}`, pal.text, "center", "bottom", alpha);
+            drawTxt(VC, ctx, lbl, midX, L.gridY - 14, Math.max(10, ch.w - 2), `${pal.weightMedium || 550} ${Math.min(hdrFs, 8.5)}px ${pal.fontSans}`, pal.text, "center", "bottom", alpha);
           }
         }
 
         if (L.showBars && L.fanBars.length) {
-          drawTxt(VC, ctx, "FAN-OUT ↑", L.barX, L.gridY - 13, L.barW * 0.55, `700 8px ${pal.fontSans}`, outCol);
-          drawTxt(VC, ctx, "IN ↓", L.barX + L.barW, L.gridY - 13, L.barW * 0.45, `700 8px ${pal.fontSans}`, inCol, "right");
-          const numFont = `500 8px ${pal.fontMono}`;
+          drawTxt(VC, ctx, "FAN-OUT ↑", L.barX, L.gridY - 13, L.barW * 0.55, `${pal.weightBold || 700} 8px ${pal.fontSans}`, outCol);
+          drawTxt(VC, ctx, "IN ↓", L.barX + L.barW, L.gridY - 13, L.barW * 0.45, `${pal.weightBold || 700} 8px ${pal.fontSans}`, inCol, "right");
+          const numFont = `${pal.weightMonoNormal || 400} 8px ${pal.fontMono}`;
           let reqNumW = 58;
           if (typeof ctx.measureText === "function") {
             ctx.save();
@@ -367,7 +370,7 @@
       VC.drawCrispRect(ctx, die.x, die.bank === "top" ? die.y : die.y + die.h - 2.5, die.w, 2.5, { fillStyle: borderCol || acc, lineWidth: 0, alpha });
       drawDot(ctx, die.x + 6, die.y + (die.bank === "top" ? 8 : 7), 1.8, borderCol || acc, alpha * 0.75);
       const tx = die.x + 11, tw = Math.max(12, die.w - 16);
-      drawTxt(VC, ctx, shortPkg(pkg), tx, die.y + 4, tw, `700 ${die.w < 90 ? 9.5 : 10.5}px ${pal.fontSans}`, pal.text, "left", "top", alpha);
+      drawTxt(VC, ctx, shortPkg(pkg), tx, die.y + 4, tw, `${pal.weightBold || 700} ${die.w < 90 ? 9.5 : 10.5}px ${pal.fontSans}`, pal.text, "left", "top", alpha);
       if (die.h >= 38) {
         let subLbl = "external IC";
         if (!isExt) {
@@ -384,7 +387,7 @@
           const displayLoc = isDocsPkg ? (docLoc || srcLoc) : (srcLoc + testLoc);
           subLbl = `${displayFiles}f · ${fmtLoc(displayLoc)}`;
         }
-        drawTxt(VC, ctx, subLbl, tx, die.y + 16, tw, `500 8.5px ${pal.fontMono}`, pal.textMuted, "left", "top", alpha);
+        drawTxt(VC, ctx, subLbl, tx, die.y + 16, tw, `${pal.weightMonoNormal || 400} 8.5px ${pal.fontMono}`, pal.textMuted, "left", "top", alpha);
       }
       for (const mc of die.microCells) {
         VC.drawCrispRect(ctx, mc.x, mc.y, mc.w, mc.h, { fillStyle: heatHex(mc.heat, pal.isDark), strokeStyle: VC.hexWithAlpha(pal.border, 0.55), lineWidth: 0.75, alpha: cut != null && mc.postCutoff ? 0.22 : alpha });
@@ -578,9 +581,9 @@
       paintBase(ctx, L, rawPal) {
         const pal = normPal(rawPal), m = pal.isDark ? "dark" : "light";
         VC.drawCrispRect(ctx, 0, 0, L.w, L.h, { fillStyle: pal.bg, lineWidth: 0 });
-        if (!L.dies.length) { drawTxt(VC, ctx, "No packages discovered for PCB backplane.", L.w * 0.5, L.h * 0.5, Math.max(40, L.w - 40), `500 12px ${pal.fontSans}`, pal.textMuted, "center", "middle"); return; }
+        if (!L.dies.length) { drawTxt(VC, ctx, "No packages discovered for PCB backplane.", L.w * 0.5, L.h * 0.5, Math.max(40, L.w - 40), `${pal.weightMedium || 550} 12px ${pal.fontSans}`, pal.textMuted, "center", "middle"); return; }
 
-        drawTxt(VC, ctx, "PCB BACKPLANE · SILICON IC DIES & MANHATTAN SIGNAL BUS CORRIDOR", 16, 7, Math.max(60, L.w - 32), `700 9px ${pal.fontSans}`, pal.textMuted);
+        drawTxt(VC, ctx, "PCB BACKPLANE · SILICON IC DIES & MANHATTAN SIGNAL BUS CORRIDOR", 16, 7, Math.max(60, L.w - 32), `${pal.weightBold || 700} 9px ${pal.fontSans}`, pal.textMuted);
         const br = L.busRect;
         VC.drawCrispRect(ctx, br.x, br.y + 4, br.w, br.h - 8, { fillStyle: pal.isDark ? "#0d131a" : "#eef2f6", strokeStyle: pal.borderSubtle, lineWidth: 1 });
 
@@ -590,7 +593,7 @@
 
         // Paint SIGNAL BUS pill AFTER all bus traces/vias so wires never cut across the label
         const busLbl = `SIGNAL BUS · ${L.traces.length} NET${L.traces.length === 1 ? "" : "S"}`;
-        const busFont = `700 8px ${pal.fontMono}`;
+        const busFont = `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`;
         let busLblW = busLbl.length * 5.6;
         if (typeof ctx.measureText === "function") {
           ctx.save();
@@ -609,7 +612,7 @@
           for (const [lbl, col] of [["external", SEAM_COLORS[m].external], ["private", SEAM_COLORS[m]["private-piercing"]], ["bridge", SEAM_COLORS[m]["clean-piercing"]], ["declared", SEAM_COLORS[m]["declared-seam"]]]) {
             const tw = lbl.length * 5.6 + 12; lx -= tw;
             VC.drawCrispRect(ctx, lx, 10, 7, 2, { fillStyle: col, lineWidth: 0 });
-            drawTxt(VC, ctx, lbl, lx + 10, 7, tw - 8, `600 8.5px ${pal.fontSans}`, pal.textMuted);
+            drawTxt(VC, ctx, lbl, lx + 10, 7, tw - 8, `${pal.weightMedium || 550} 8.5px ${pal.fontSans}`, pal.textMuted);
             lx -= 8;
           }
         }
@@ -651,7 +654,7 @@
           const pw = Math.min(L.busRect.w - 16, Math.max(96, Math.ceil(lbl.length * 5.8) + 14));
           const bx = L.busRect.x + L.busRect.w - pw - 6, by = L.busRect.y + L.busRect.h - 23;
           VC.drawCrispRect(ctx, bx, by, pw, 17, { fillStyle: pal.surfaceRaised, strokeStyle: col, lineWidth: 1.25 });
-          drawTxt(VC, ctx, lbl, bx + 6, by + 8.5, pw - 12, `600 9px ${pal.fontSans}`, col, "left", "middle");
+          drawTxt(VC, ctx, lbl, bx + 6, by + 8.5, pw - 12, `${pal.weightMedium || 550} 9px ${pal.fontSans}`, col, "left", "middle");
         }
       },
       hitTest(L, x, y) {

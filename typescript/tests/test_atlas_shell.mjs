@@ -1517,3 +1517,108 @@ test("atlas_app.js and mathlib4_app.js both consume unified AtlasShell controlle
     assert.ok(!src.includes("hexSafe"), `${name} must not carry ad-hoc hexSafe palette workarounds`);
   }
 });
+
+test("createThemeController reads MetaBrowser weight/metric tokens, increments fontEpoch, and fires onFontsReady", async () => {
+  const fontListeners = new Map();
+  let resolveReady;
+  const readyPromise = new Promise((r) => {
+    resolveReady = r;
+  });
+  const doc = createFakeDoc("light", {
+    light: {
+      "--font-sans": '"Public Sans (vizz embedded)", sans-serif',
+      "--kpress-host-font-serif": '"Gelasio (vizz embedded)", serif',
+      "--font-mono": '"Google Sans Code (vizz embedded)", monospace',
+      "--weight-normal": "400",
+      "--weight-medium": "550",
+      "--weight-bold": "700",
+      "--mb-prose-body-weight": "400",
+      "--mb-prose-bold-weight": "610",
+      "--mb-mono-body-weight": "400",
+      "--mb-mono-bold-weight": "580",
+      "--font-sans-ex-height": "0.517",
+      "--label-caps-scale": "0.91",
+    },
+  });
+  doc.fonts = {
+    ready: readyPromise,
+    addEventListener(ev, fn) {
+      if (!fontListeners.has(ev)) fontListeners.set(ev, new Set());
+      fontListeners.get(ev).add(fn);
+    },
+    removeEventListener(ev, fn) {
+      fontListeners.get(ev)?.delete(fn);
+    },
+  };
+
+  const ctrl = Shell.createThemeController({ doc, storageKey: null });
+  const p0 = ctrl.readPalette();
+  assert.equal(p0.fontSerif, '"Gelasio (vizz embedded)", serif');
+  assert.equal(p0.weightNormal, 400);
+  assert.equal(p0.weightMedium, 550);
+  assert.equal(p0.weightBold, 700);
+  assert.equal(p0.weightProseBold, 610);
+  assert.equal(p0.weightMonoBold, 580);
+  assert.equal(p0.fontSansExHeight, 0.517);
+  assert.equal(p0.labelCapsScale, 0.91);
+  assert.equal(p0.fontEpoch, 0);
+
+  let readyCount = 0;
+  ctrl.onFontsReady((pal) => {
+    readyCount += 1;
+    assert.ok(pal.fontEpoch >= 1);
+  });
+  resolveReady();
+  await readyPromise;
+  await Promise.resolve();
+  assert.equal(readyCount, 1);
+
+  for (const fn of fontListeners.get("loadingdone") || []) fn();
+  assert.equal(readyCount, 2);
+
+  let subCalls = 0;
+  ctrl.subscribe(() => {
+    subCalls += 1;
+  });
+  const nextEpoch = ctrl.bumpFontEpoch();
+  assert.equal(nextEpoch, 3);
+  assert.equal(subCalls, 1);
+
+  ctrl.dispose();
+  assert.equal(fontListeners.get("loadingdone")?.size || 0, 0);
+});
+
+test("Canvas2D typography contract: zero hardcoded numeric font weights in typescript/src/*.js", () => {
+  const jsFiles = fs
+    .readdirSync(SRC_DIR)
+    .filter((f) => f.endsWith(".js"))
+    .sort();
+  assert.ok(jsFiles.length > 0, "expected JS sources in typescript/src/");
+
+  const directWeightRe =
+    /`(?:italic\s+)?[3-8]00\s+(?:\d+(?:\.\d+)?|\$\{[^}`]+\})px\s+\$\{[^}`]*(?:\.(?:fontSans|fontSerif|fontMono)|(?:serif|sans|mono)Font|font(?:Sans|Serif|Mono))\}`/g;
+  const ternaryWeightRe =
+    /`(?:italic\s+)?\$\{[^}`]*(?:\?\s*["']?[3-8]00["']?\s*:|:\s*["']?[3-8]00["']?\s*\})[^}`]*\}\s+(?:\d+(?:\.\d+)?|\$\{[^}`]+\})px\s+\$\{[^}`]*(?:\.(?:fontSans|fontSerif|fontMono)|(?:serif|sans|mono)Font|font(?:Sans|Serif|Mono))\}`/g;
+  const quotedWeightRe = /\b(?:ctx|c)\.font\s*=\s*["'](?:italic\s+)?[3-8]00\s+\d+(?:\.\d+)?px\b/g;
+
+  const offenders = [];
+  for (const name of jsFiles) {
+    const src = fs.readFileSync(path.join(SRC_DIR, name), "utf8");
+    const lines = src.split("\n");
+    lines.forEach((line, idx) => {
+      for (const re of [directWeightRe, ternaryWeightRe, quotedWeightRe]) {
+        re.lastIndex = 0;
+        let m;
+        while ((m = re.exec(line)) !== null) {
+          offenders.push(`${name}:${idx + 1}: ${m[0]}`);
+        }
+      }
+    });
+  }
+
+  assert.deepEqual(
+    offenders,
+    [],
+    `Hardcoded numeric Canvas2D font weights found in typescript/src/:\n${offenders.join("\n")}`
+  );
+});

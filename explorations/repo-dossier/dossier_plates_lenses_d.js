@@ -309,6 +309,9 @@
       accent: p.accent || (d ? "#5caef3" : "#0277bd"),
       fontSans: p.fontSans || "'Source Sans 3 Variable', 'Source Sans 3', -apple-system, BlinkMacSystemFont, sans-serif",
       fontMono: p.fontMono || "ui-monospace, SFMono-Regular, Menlo, Monaco, monospace",
+      weightNormal: p.weightNormal || 400, weightMedium: p.weightMedium || 550, weightBold: p.weightBold || 700,
+      weightProseNormal: p.weightProseNormal || 400, weightProseBold: p.weightProseBold || 610,
+      weightMonoNormal: p.weightMonoNormal || 400, weightMonoBold: p.weightMonoBold || 580,
     };
   }
 
@@ -342,7 +345,7 @@
   function drawEmptyNotice(ctx, w, h, pal, msg) {
     ctx.save();
     try {
-      ctx.fillStyle = pal.textMuted; ctx.font = `600 12px ${pal.fontSans}`;
+      ctx.fillStyle = pal.textMuted; ctx.font = `${pal.weightMedium || 550} 12px ${pal.fontSans}`;
       ctx.textAlign = "center"; ctx.textBaseline = "middle";
       ctx.fillText(msg, w * 0.5, h * 0.5);
     } finally { ctx.restore(); }
@@ -350,7 +353,7 @@
 
   function drawReadoutPill(VC, ctx, readout, x, y, maxW, pal, stroke) {
     if (!readout || maxW <= 24) return;
-    const font = `600 9.5px ${pal.fontSans}`;
+    const font = `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`;
     const pw = Math.min(maxW, Math.ceil(measureTxtW(ctx, readout, font)) + 16);
     VC.drawPill(ctx, x, y, pw, 17, {
       radius: 2, fillStyle: pal.surfaceRaised, strokeStyle: stroke || pal.borderStrong,
@@ -362,7 +365,7 @@
     if (!items.length) return;
     ctx.save();
     try {
-      ctx.font = `600 9.5px ${pal.fontSans}`; ctx.textBaseline = "middle"; ctx.textAlign = "left";
+      ctx.font = `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`; ctx.textBaseline = "middle"; ctx.textAlign = "left";
       for (let i = 0; i < items.length; i++) {
         const it = items[i];
         const text = VC.truncateLabel(ctx, it.label, 132);
@@ -494,7 +497,7 @@
 
         // Centered crisp filename
         const textY = vb.y + (vb.h - dnaH) * 0.5 + 0.3;
-        drawTxt(VC, ctx, f.name || f.path || `file#${f.i}`, vb.cx, textY, Math.max(20, vb.w - 14), `${isFocus ? 700 : 600} 9px ${pal.fontSans}`, pal.text, "center", "middle");
+        drawTxt(VC, ctx, f.name || f.path || `file#${f.i}`, vb.cx, textY, Math.max(20, vb.w - 14), `${isFocus ? (pal.weightBold || 700) : (pal.weightMedium || 550)} 9px ${pal.fontSans}`, pal.text, "center", "middle");
       } finally { ctx.restore(); }
     }
 
@@ -993,11 +996,11 @@
         if (!L.vertebrae.length) return drawEmptyNotice(ctx, L.w, L.h, pal, "No files match the active Vertebral Spine filters.");
 
         const cHdr = `VERTEBRAL SPINE (${L.counts.spine} HUBS · ORCHESTRATOR ↓ BEDROCK)`;
-        const cHdrW = measureTxtW(ctx, cHdr, `700 9.5px ${pal.fontMono}`);
+        const cHdrW = measureTxtW(ctx, cHdr, `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`);
         const wingHdrMax = Math.max(48, L.cx - cHdrW * 0.5 - 22);
-        drawTxt(VC, ctx, cHdr, L.cx, 8, Math.max(110, L.w * 0.44), `700 9.5px ${pal.fontMono}`, pal.text, "center", "top");
-        drawTxt(VC, ctx, `← RUNTIME & TESTS (${fmtCount(L.counts.left)})`, 14, 8, wingHdrMax, `700 8.5px ${pal.fontMono}`, pal.textMuted, "left", "top");
-        drawTxt(VC, ctx, `DOCS, CONFIG & DATA (${fmtCount(L.counts.right)}) →`, L.w - 14, 8, wingHdrMax, `700 8.5px ${pal.fontMono}`, pal.textMuted, "right", "top");
+        drawTxt(VC, ctx, cHdr, L.cx, 8, Math.max(110, L.w * 0.44), `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`, pal.text, "center", "top");
+        drawTxt(VC, ctx, `← RUNTIME & TESTS (${fmtCount(L.counts.left)})`, 14, 8, wingHdrMax, `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`, pal.textMuted, "left", "top");
+        drawTxt(VC, ctx, `DOCS, CONFIG & DATA (${fmtCount(L.counts.right)}) →`, L.w - 14, 8, wingHdrMax, `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`, pal.textMuted, "right", "top");
 
         const colX = L.cx - L.maxSpineW * 0.5 - L.canalW + 4;
         const colW = L.maxSpineW + (L.canalW - 4) * 2;
@@ -1060,7 +1063,7 @@
           } finally { ctx.restore(); }
 
           const availLblW = r.dir < 0 ? Math.max(14, r.tipX - 18) : Math.max(14, L.w - 18 - r.tipX);
-          drawTxt(VC, ctx, r.tag, r.tipX + r.dir * 5, r.cy, availLblW, `600 8px ${pal.fontMono}`, pal.textMuted, r.dir < 0 ? "right" : "left", "middle");
+          drawTxt(VC, ctx, r.tag, r.tipX + r.dir * 5, r.cy, availLblW, `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`, pal.textMuted, r.dir < 0 ? "right" : "left", "middle");
         }
 
         // Bottom detached tail rib (0-edge isolated files)
@@ -1074,7 +1077,7 @@
           VC.drawCrispRect(ctx, L.tailBox.x, L.tailBox.y, L.tailBox.w, L.tailBox.h, {
             fillStyle: pal.surface, strokeStyle: pal.borderStrong, lineWidth: 1, dash: [3, 2],
           });
-          drawTxt(VC, ctx, `DETACHED TAIL · ${fmtCount(L.tailBox.total)} (0-EDGE)`, L.cx, L.tailBox.midY, L.tailBox.w - 10, `700 8.5px ${pal.fontMono}`, pal.textMeta, "center", "middle");
+          drawTxt(VC, ctx, `DETACHED TAIL · ${fmtCount(L.tailBox.total)} (0-EDGE)`, L.cx, L.tailBox.midY, L.tailBox.w - 10, `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`, pal.textMeta, "center", "middle");
           for (let i = 0; i < L.tailTrays.length; i++) {
             const tr = L.tailTrays[i];
             VC.drawCrispRect(ctx, tr.x, tr.y, tr.w, tr.h, {
@@ -1082,7 +1085,7 @@
             });
           }
         } else {
-          drawTxt(VC, ctx, "0 DETACHED FILES · 100% CONNECTED ARCHITECTURAL SKELETON", L.cx, L.spineBot + 13, L.w - 28, `600 8.5px ${pal.fontMono}`, pal.isDark ? "#4fd18e" : "#157a4c", "center", "middle");
+          drawTxt(VC, ctx, "0 DETACHED FILES · 100% CONNECTED ARCHITECTURAL SKELETON", L.cx, L.spineBot + 13, L.w - 28, `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`, pal.isDark ? "#4fd18e" : "#157a4c", "center", "middle");
         }
 
         for (let i = 0; i < L.notches.length; i++) drawRibNotch(ctx, L.notches[i], pal, L, false, null);
@@ -1310,10 +1313,10 @@
         });
 
         const cntTxt = `${fmtCount(enc.activeFiles)}/${fmtCount(enc.totalFiles)}`;
-        const cntW = measureTxtW(ctx, cntTxt, `600 8px ${pal.fontMono}`) + 8;
-        drawTxt(VC, ctx, enc.label, enc.x + 7, enc.y + 5.5, Math.max(18, enc.w - cntW - 12), `700 9.5px ${pal.fontSans}`, active || isHov ? pal.text : pal.textMuted, "left", "top");
+        const cntW = measureTxtW(ctx, cntTxt, `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`) + 8;
+        drawTxt(VC, ctx, enc.label, enc.x + 7, enc.y + 5.5, Math.max(18, enc.w - cntW - 12), `${pal.weightBold || 700} 9.5px ${pal.fontSans}`, active || isHov ? pal.text : pal.textMuted, "left", "top");
         if (enc.w >= 64) {
-          drawTxt(VC, ctx, cntTxt, enc.x + enc.w - 6, enc.y + 6, cntW, `600 8px ${pal.fontMono}`, active || isHov ? hue : pal.textMuted, "right", "top");
+          drawTxt(VC, ctx, cntTxt, enc.x + enc.w - 6, enc.y + 6, cntW, `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`, active || isHov ? hue : pal.textMuted, "right", "top");
         }
 
         // Concentric chronological growth rings (25%, 50%, 75%, 100% cumulative LOC quartiles)
@@ -1342,12 +1345,12 @@
           } finally { ctx.restore(); }
         }
         if (maxR >= 36) {
-          drawTxt(VC, ctx, "50%", enc.ecx + maxR * 0.50 + 2, enc.ecy - 3, 24, `500 7px ${pal.fontMono}`, pal.textMuted, "left", "top");
-          drawTxt(VC, ctx, "100%", enc.ecx + maxR - 2, enc.ecy - maxR + 2, 26, `500 7px ${pal.fontMono}`, pal.textMuted, "right", "top");
+          drawTxt(VC, ctx, "50%", enc.ecx + maxR * 0.50 + 2, enc.ecy - 3, 24, `${pal.weightMonoNormal || 400} 7px ${pal.fontMono}`, pal.textMuted, "left", "top");
+          drawTxt(VC, ctx, "100%", enc.ecx + maxR - 2, enc.ecy - maxR + 2, 26, `${pal.weightMonoNormal || 400} 7px ${pal.fontMono}`, pal.textMuted, "right", "top");
         }
         if (enc.h >= 92) {
           const pct = Math.round(enc.locFillFrac * 100);
-          drawTxt(VC, ctx, `${fmtLoc(enc.activeLoc)} / ${fmtLoc(enc.totalLoc)} LOC (${pct}%)`, enc.x + 7, enc.y + enc.h - 13, enc.w - 14, `500 7.5px ${pal.fontMono}`, pal.textMuted, "left", "top");
+          drawTxt(VC, ctx, `${fmtLoc(enc.activeLoc)} / ${fmtLoc(enc.totalLoc)} LOC (${pct}%)`, enc.x + 7, enc.y + enc.h - 13, enc.w - 14, `${pal.weightMonoNormal || 400} 7.5px ${pal.fontMono}`, pal.textMuted, "left", "top");
         }
       } finally { ctx.restore(); }
     }
@@ -1682,7 +1685,7 @@
         drawTxt(
           VC, ctx,
           `CHRONICLE GROWTH FIELD · ${L.enclaves.length} ENCLAVES · CONCENTRIC QUARTILES (25/50/75/100% LOC) · EMERALD BIRTHS · AMBER EDITS`,
-          12, 8, L.w - 24, `700 8.5px ${pal.fontSans}`, pal.textMeta, "left", "top"
+          12, 8, L.w - 24, `${pal.weightBold || 700} 8.5px ${pal.fontSans}`, pal.textMeta, "left", "top"
         );
 
         const sel = L.selectedPackageId;
@@ -1726,15 +1729,15 @@
         } finally { ctx.restore(); }
 
         const dateTag = `PLAYHEAD ${L.dateStr}`;
-        const dateW = Math.min(140, Math.ceil(measureTxtW(ctx, dateTag, `700 8.5px ${pal.fontMono}`)) + 14);
+        const dateW = Math.min(140, Math.ceil(measureTxtW(ctx, dateTag, `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`)) + 14);
         VC.drawPill(ctx, L.w - dateW - 10, fy + 3.5, dateW, 17, {
           radius: 2, fillStyle: pal.trayBg, strokeStyle: pal.borderStrong,
-          label: dateTag, font: `700 8.5px ${pal.fontMono}`, textColor: pal.text, padX: 5,
+          label: dateTag, font: `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`, textColor: pal.text, padX: 5,
         });
 
         const pulseTxt = tm.births > 0 || tm.edits > 0 ? ` · ${fmtCount(tm.births)} born · ${fmtCount(tm.edits)} edited` : "";
         const stripTxt = `Active: ${fmtCount(tm.activeFiles)} / ${fmtCount(tm.totalFiles)} files · Active LOC: ${fmtLoc(tm.activeLoc)} / ${fmtLoc(tm.totalLoc)} · Enclaves: ${tm.activeEnclaves}/${tm.totalEnclaves} · Active Synapses: ${fmtCount(tm.activeSynapseEdges)} (${tm.activeSynapsePairs} links)${pulseTxt}`;
-        drawTxt(VC, ctx, stripTxt, 12, fy + L.footerH * 0.5, Math.max(40, L.w - dateW - 28), `600 8.5px ${pal.fontMono}`, pal.textMeta, "left", "middle");
+        drawTxt(VC, ctx, stripTxt, 12, fy + L.footerH * 0.5, Math.max(40, L.w - dateW - 28), `${pal.weightMonoBold || 580} 8.5px ${pal.fontMono}`, pal.textMeta, "left", "middle");
       },
 
       paintOverlay(ctx, L, hover, rawPal) {
@@ -1837,12 +1840,12 @@
           const statusTxt = focusNode.isGhost ? "Future (post-cutoff)" : focusNode.isBirth ? "Recent Birth" : focusNode.isEdit ? "Recent Edit" : "Active";
           const encLbl = focusEnc ? focusEnc.label : focusNode.encId;
           const fReadout = `${focusNode.file.name} (${encLbl}) · ${fmtLoc(focusNode.file.loc)} LOC · ${statusTxt} · ${inList.length} in / ${outList.length} out`;
-          const pw = Math.min(L.w - 24, Math.ceil(measureTxtW(ctx, fReadout, `600 9.5px ${pal.fontSans}`)) + 16);
+          const pw = Math.min(L.w - 24, Math.ceil(measureTxtW(ctx, fReadout, `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`)) + 16);
           drawReadoutPill(VC, ctx, fReadout, L.w - pw - 12, 4, L.w - 24, pal, VC.hoverColor(resolveFileColor(focusNode.file, L.colorAxis, pal.isDark, L.dossier), pal.isDark));
         } else if (focusEnc) {
           const pct = Math.round(focusEnc.locFillFrac * 100);
           const eReadout = `${focusEnc.label} · ${fmtCount(focusEnc.activeFiles)}/${fmtCount(focusEnc.totalFiles)} files · ${fmtLoc(focusEnc.activeLoc)} LOC (${pct}%) · ${fmtCount(inSynCount)} in / ${fmtCount(outSynCount)} out synapses`;
-          const pw = Math.min(L.w - 24, Math.ceil(measureTxtW(ctx, eReadout, `600 9.5px ${pal.fontSans}`)) + 16);
+          const pw = Math.min(L.w - 24, Math.ceil(measureTxtW(ctx, eReadout, `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`)) + 16);
           drawReadoutPill(VC, ctx, eReadout, L.w - pw - 12, 4, L.w - 24, pal, VC.hoverColor(pickEnclaveHue(focusEnc, pal.isDark, L.colorAxis, L.dIdx), pal.isDark));
         }
       },

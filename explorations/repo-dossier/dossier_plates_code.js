@@ -319,6 +319,9 @@
       fontSans: p.fontSans || "'Source Sans 3 Variable', 'Source Sans 3', -apple-system, BlinkMacSystemFont, sans-serif",
       fontSerif: p.fontSerif || "'PT Serif', Georgia, serif",
       fontMono: p.fontMono || "ui-monospace, SFMono-Regular, Menlo, Monaco, monospace",
+      weightNormal: p.weightNormal || 400, weightMedium: p.weightMedium || 550, weightBold: p.weightBold || 700,
+      weightProseNormal: p.weightProseNormal || 400, weightProseBold: p.weightProseBold || 610,
+      weightMonoNormal: p.weightMonoNormal || 400, weightMonoBold: p.weightMonoBold || 580,
     };
   }
 
@@ -344,7 +347,7 @@
   }
 
   function drawEmptyNotice(ctx, w, h, pal, msg) {
-    ctx.save(); ctx.fillStyle = pal.textMuted; ctx.font = `600 12px ${pal.fontSans}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.save(); ctx.fillStyle = pal.textMuted; ctx.font = `${pal.weightMedium || 550} 12px ${pal.fontSans}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
     ctx.fillText(msg, w * 0.5, h * 0.5); ctx.restore();
   }
 
@@ -487,7 +490,7 @@
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = pal.surface; ctx.lineWidth = enlarged ? 1.5 : 1; ctx.stroke();
     ctx.fillStyle = VC.pickReadableInk(pCol, "#11161c", "#ffffff");
-    ctx.font = `700 ${enlarged ? 7.5 : (annEntry.num >= 10 ? 6.2 : 6.5)}px ${pal.fontSans}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.font = `${pal.weightBold || 700} ${enlarged ? 7.5 : (annEntry.num >= 10 ? 6.2 : 6.5)}px ${pal.fontSans}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
     ctx.fillText(String(annEntry.num), cx, cy + 0.3);
     ctx.restore();
   }
@@ -500,7 +503,7 @@
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = pal.paper; ctx.lineWidth = enlarged ? 1.5 : 1.1; ctx.stroke();
     ctx.fillStyle = VC.pickReadableInk(pCol, "#11161c", "#ffffff");
-    ctx.font = `700 ${enlarged ? 7.5 : (annEntry.num >= 10 ? 6.2 : 6.5)}px ${pal.fontSans}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.font = `${pal.weightBold || 700} ${enlarged ? 7.5 : (annEntry.num >= 10 ? 6.2 : 6.5)}px ${pal.fontSans}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
     ctx.fillText(String(annEntry.num), cx, cy + 0.3);
     ctx.restore();
   }
@@ -610,7 +613,7 @@
           const ry = y + i * rowH; if (ry + 5.5 > y + h) break;
           ctx.fillStyle = symKindColor(top[i] && top[i].k, pal.isDark);
           ctx.fillRect(bx, ry + 2, 2, Math.max(3, rowH - 4));
-          drawTxt(VC, ctx, (top[i] && top[i].n) || "", bx + 4, ry + rowH * 0.5, bw - 5, `500 7px ${pal.fontMono}`, pal.textMeta, "left", "middle");
+          drawTxt(VC, ctx, (top[i] && top[i].n) || "", bx + 4, ry + rowH * 0.5, bw - 5, `${pal.weightMonoNormal || 400} 7px ${pal.fontMono}`, pal.textMeta, "left", "middle");
         }
         return;
       }
@@ -626,7 +629,7 @@
       const col = resolveAxisColor(f, L.colorAxis, pal.isDark, L.data.dossier);
       const annEntry = L.showReviewLens ? L.annMap.pathToAnn.get(f.path) || null : null;
       const badgeW = annEntry ? (annEntry.num >= 10 ? 20 : 18) : 0;
-      const locFont = `500 7.5px ${pal.fontMono}`, locStr = fmtLoc(f.loc);
+      const locFont = `${pal.weightMonoNormal || 400} 7.5px ${pal.fontMono}`, locStr = fmtLoc(f.loc);
       const measuredLocW = Math.ceil(measureTxtW(ctx, locStr, locFont));
       const locReserve = measuredLocW + 8;
 
@@ -640,7 +643,7 @@
         ctx.restore();
         const box = { x: x + 4, y: y + 5, w: Math.max(8, w - 8), h: Math.max(8, h - footH - 7) };
         if (!renderVizDocBody(ctx, f, "doc", box, L.data, pal, VD, col, L.lodMode, L.viewZoom, docMeta, L._onAtlasDirty) && box.h >= 12) {
-          drawTxt(VC, ctx, (docMeta && docMeta.title) || f.lead || f.name, box.x + 2, box.y + 1, Math.max(8, box.w - fold), `700 7.5px ${pal.fontSerif}`, pal.text);
+          drawTxt(VC, ctx, (docMeta && docMeta.title) || f.lead || f.name, box.x + 2, box.y + 1, Math.max(8, box.w - fold), `${pal.weightProseBold || 610} 7.5px ${pal.fontSerif}`, pal.text);
           ctx.fillStyle = pal.isDark ? "rgba(226,232,240,0.20)" : "rgba(28,36,48,0.14)";
           for (let r = 0, ly = box.y + 11; r < 6 && ly + 2 < box.y + box.h; r++, ly += r % 3 === 0 ? 4.2 : 3) {
             ctx.fillRect(box.x + 1, ly, Math.min(box.w - 2, box.w * (0.48 + (((f.i || 1) * 17 + r * 29) % 45) / 100)), r % 3 === 0 ? 1.8 : 1.15);
@@ -649,7 +652,7 @@
         ctx.fillStyle = pal.isDark ? "rgba(15,21,30,0.75)" : "rgba(244,240,231,0.92)"; ctx.fillRect(x + 1, y + h - footH, w - 2, footH - 1);
         const showLoc = w >= (annEntry ? 98 : 82) && (w - 12 - badgeW - locReserve) >= 22;
         const locW = showLoc ? locReserve : 0;
-        drawTxt(VC, ctx, f.name, x + 4, y + h - footH * 0.5, Math.max(8, w - 12 - locW - badgeW), `600 8px ${pal.fontSans}`, pal.text, "left", "middle");
+        drawTxt(VC, ctx, f.name, x + 4, y + h - footH * 0.5, Math.max(8, w - 12 - locW - badgeW), `${pal.weightMedium || 550} 8px ${pal.fontSans}`, pal.text, "left", "middle");
         if (showLoc) drawTxt(VC, ctx, locStr, x + w - 4 - badgeW, y + h - footH * 0.5, measuredLocW + 4, locFont, pal.textMuted, "right", "middle");
         if (annEntry) drawDocReviewBadge(VC, ctx, x + w - (annEntry.num >= 10 ? 10 : 9), y + h - 9, annEntry, pal, false);
         return;
@@ -665,7 +668,7 @@
         ctx.save(); ctx.strokeStyle = VC.hexWithAlpha(col, 0.55); ctx.lineWidth = 0.85;
         if (typeof ctx.setLineDash === "function") ctx.setLineDash([3, 2]);
         ctx.beginPath(); ctx.moveTo(x + 2, y + hdrH + 1); ctx.lineTo(x + w - 2, y + hdrH + 1); ctx.stroke(); ctx.restore();
-        drawTxt(VC, ctx, f.name, x + 5, y + hdrH * 0.5 + 1, Math.max(8, w - 12 - locW - badgeW), `700 8.5px ${pal.fontSans}`, pal.text, "left", "middle");
+        drawTxt(VC, ctx, f.name, x + 5, y + hdrH * 0.5 + 1, Math.max(8, w - 12 - locW - badgeW), `${pal.weightBold || 700} 8.5px ${pal.fontSans}`, pal.text, "left", "middle");
         if (showLoc) drawTxt(VC, ctx, locStr, x + w - 4 - badgeW, y + hdrH * 0.5 + 1, measuredLocW + 4, locFont, pal.textMuted, "right", "middle");
         const keys = Array.isArray(f.schemaKeys) ? f.schemaKeys : [], by0 = y + hdrH + 4, bh = h - hdrH - 7, rowH = bh >= 48 ? 10 : 8.5, maxR = Math.max(1, Math.floor(bh / rowH));
         if (keys.length) {
@@ -673,7 +676,7 @@
             const ry = by0 + ki * rowH, rk = String(keys[ki]);
             if (ki % 2 === 1) { ctx.fillStyle = VC.hexWithAlpha(col, pal.isDark ? 0.08 : 0.045); ctx.fillRect(x + 3, ry, w - 6, rowH - 1); }
             ctx.fillStyle = col; ctx.fillRect(x + 4, ry + rowH * 0.5 - 1, 2.2, 2.2);
-            drawTxt(VC, ctx, isToml && !rk.startsWith("[") ? `[${rk}]` : rk, x + 9, ry + rowH * 0.5, w - 13, `500 7.5px ${pal.fontMono}`, pal.textMeta, "left", "middle");
+            drawTxt(VC, ctx, isToml && !rk.startsWith("[") ? `[${rk}]` : rk, x + 9, ry + rowH * 0.5, w - 13, `${pal.weightMonoNormal || 400} 7.5px ${pal.fontMono}`, pal.textMeta, "left", "middle");
           }
         } else {
           for (let r = 0; r < Math.min(5, maxR); r++) {
@@ -690,7 +693,7 @@
       const locW = showLoc ? locReserve : 0;
       VC.drawCrispRect(ctx, x, y, w, h, { fillStyle: pal.surfaceRaised, strokeStyle: pal.border, lineWidth: 1 });
       VC.drawCrispRect(ctx, x, y, 2.5, h, { fillStyle: col, lineWidth: 0 });
-      drawTxt(VC, ctx, f.name, x + 6, y + hdrH * 0.5 + 0.5, Math.max(8, w - 12 - locW - badgeW), `600 8.5px ${pal.fontSans}`, pal.text, "left", "middle");
+      drawTxt(VC, ctx, f.name, x + 6, y + hdrH * 0.5 + 0.5, Math.max(8, w - 12 - locW - badgeW), `${pal.weightMedium || 550} 8.5px ${pal.fontSans}`, pal.text, "left", "middle");
       if (showLoc) drawTxt(VC, ctx, locStr, x + w - 4 - badgeW, y + hdrH * 0.5 + 0.5, measuredLocW + 4, locFont, pal.textMuted, "right", "middle");
       ctx.fillStyle = pal.borderSubtle; ctx.fillRect(x + 3, y + hdrH, Math.max(0, w - 4), 0.75);
       drawDnaRailAndOutline(ctx, f, x + 4.5, y + hdrH + 3, Math.max(10, w - 7), Math.max(6, h - hdrH - 6), pal, col, (w >= 96 && h >= 76) || L.viewZoom >= 1.3 || L.isFocusedZoom, L);
@@ -936,8 +939,8 @@
         const headerCopy = L.isFocusedZoom
           ? `FOCUSED BAY: ${String(L.bays[0].label).toUpperCase()} · ${L.totalVisible.toLocaleString()} ${L.totalVisible === 1 ? "FILE" : "FILES"} · ${fmtLoc(L.totalLoc)} LOC · CLICK BAY HEADER TO RETURN`
           : `SUBSYSTEM BAYS (${L.bays.length}) · ${L.totalVisible.toLocaleString()} FILES · ${fmtLoc(L.totalLoc)} LOC · SPECIMENS + 100% MICRO-TILE STRIP`;
-        drawTxt(VC, ctx, headerCopy, 10, 6, L.w - 86, `700 9px ${pal.fontSans}`, pal.textMuted);
-        if (L.viewZoom > 1.01) drawTxt(VC, ctx, `${L.viewZoom.toFixed(1)}×`, L.w - 10, 6, 56, `700 9px ${pal.fontMono}`, pal.accent, "right", "top");
+        drawTxt(VC, ctx, headerCopy, 10, 6, L.w - 86, `${pal.weightBold || 700} 9px ${pal.fontSans}`, pal.textMuted);
+        if (L.viewZoom > 1.01) drawTxt(VC, ctx, `${L.viewZoom.toFixed(1)}×`, L.w - 10, 6, 56, `${pal.weightMonoBold || 580} 9px ${pal.fontMono}`, pal.accent, "right", "top");
 
         const cull = L.viewZoom > 1.01;
         const visX0 = cull ? (-L.w * 0.5 - L.panX) / L.viewZoom + L.w * 0.5 - 12 : -Infinity;
@@ -954,14 +957,14 @@
           VC.drawCrispRect(ctx, b.x, b.y, b.w, 2.5, { fillStyle: acc, lineWidth: 0 });
           const backHintW = L.isFocusedZoom ? 74 : 0;
           if (b.w >= 210) {
-            drawTxt(VC, ctx, String(b.label).toUpperCase(), b.x + 7, b.y + 7, b.w - 116 - backHintW, `700 10px ${pal.fontSans}`, pal.text);
-            drawTxt(VC, ctx, meta, b.x + b.w - 7 - backHintW, b.y + 8, 102, `600 8.5px ${pal.fontSans}`, pal.textMeta, "right", "top");
+            drawTxt(VC, ctx, String(b.label).toUpperCase(), b.x + 7, b.y + 7, b.w - 116 - backHintW, `${pal.weightBold || 700} 10px ${pal.fontSans}`, pal.text);
+            drawTxt(VC, ctx, meta, b.x + b.w - 7 - backHintW, b.y + 8, 102, `${pal.weightMedium || 550} 8.5px ${pal.fontSans}`, pal.textMeta, "right", "top");
           } else {
-            drawTxt(VC, ctx, String(b.label).toUpperCase(), b.x + 7, b.y + 5.5, b.w - 14 - backHintW, `700 9.5px ${pal.fontSans}`, pal.text);
-            drawTxt(VC, ctx, meta, b.x + 7, b.y + 17.5, b.w - 14 - backHintW, `500 8px ${pal.fontSans}`, pal.textMuted);
+            drawTxt(VC, ctx, String(b.label).toUpperCase(), b.x + 7, b.y + 5.5, b.w - 14 - backHintW, `${pal.weightBold || 700} 9.5px ${pal.fontSans}`, pal.text);
+            drawTxt(VC, ctx, meta, b.x + 7, b.y + 17.5, b.w - 14 - backHintW, `${pal.weightMedium || 550} 8px ${pal.fontSans}`, pal.textMuted);
           }
           if (L.isFocusedZoom && b.w >= 160) {
-            drawTxt(VC, ctx, "← All bays", b.x + b.w - 7, b.y + 8, 66, `700 8.5px ${pal.fontSans}`, pal.accent, "right", "top");
+            drawTxt(VC, ctx, "← All bays", b.x + b.w - 7, b.y + 8, 66, `${pal.weightBold || 700} 8.5px ${pal.fontSans}`, pal.accent, "right", "top");
           }
           for (let sx = b.x + 6, i = 0; i < roleOrder.length; i++) {
             const cnt = b.roleCounts.get(roleOrder[i]) || 0; if (!cnt) continue;
@@ -976,7 +979,7 @@
             : b.fileCount === 1
               ? "ALL 1 FILE SHOWN AS SPECIMEN"
               : `ALL ${b.fileCount} FILES SHOWN AS SPECIMENS`;
-          drawTxt(VC, ctx, trayCopy, b.x + 6, b.trayY + 2.5, b.w - 12, `700 7px ${pal.fontMono}`, pal.textMuted);
+          drawTxt(VC, ctx, trayCopy, b.x + 6, b.trayY + 2.5, b.w - 12, `${pal.weightMonoBold || 580} 7px ${pal.fontMono}`, pal.textMuted);
         }
         const cutoff = L.timeCutoffTs;
         for (const card of L.cards) {
@@ -1029,7 +1032,7 @@
           });
           if (hovBay.w >= 112) {
             const hint = L.isFocusedZoom && L.focusedBayId === hovBay.id ? "← All bays" : "Zoom bay ↗";
-            const hintFont = `700 8.5px ${pal.fontSans}`;
+            const hintFont = `${pal.weightBold || 700} 8.5px ${pal.fontSans}`;
             const pw = Math.min(hovBay.w - 12, Math.ceil(measureTxtW(ctx, hint, hintFont)) + 12);
             VC.drawPill(ctx, hovBay.x + hovBay.w - pw - 5, hovBay.y + 6, pw, 16, {
               radius: 3, fillStyle: pal.surfaceRaised, strokeStyle: acc, label: hint, font: hintFont, textColor: acc, padX: 5,
@@ -1150,7 +1153,7 @@
     }
 
     function drawLabels(ctx, items, pal, placed, w, h) {
-      ctx.save(); ctx.font = `600 9.5px ${pal.fontSans}`; ctx.textBaseline = "middle"; ctx.textAlign = "left";
+      ctx.save(); ctx.font = `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`; ctx.textBaseline = "middle"; ctx.textAlign = "left";
       for (const it of items) {
         const text = VC.truncateLabel(ctx, it.label, 128); if (!text) continue;
         const tw = Math.ceil(ctx.measureText(text).width) + 8, th = 14;
@@ -1394,7 +1397,7 @@
           const sw = Math.max(3, (segs[i].cnt / tot) * barW);
           ctx.fillStyle = VC.hexWithAlpha(segs[i].col, 0.84); ctx.fillRect(sx, 7, Math.max(1.5, sw - 1.5), 6); sx += sw;
         }
-        drawTxt(VC, ctx, `West Consumers ${c.west} · Core Spine ${c.nucleus}${c.docCycles ? ` (${c.docCycles} doc-cycle)` : ""} · East Bedrock ${c.east} · Satellites ${c.satellite}`, padX, 15, barW, `600 9px ${pal.fontSans}`, pal.textMeta);
+        drawTxt(VC, ctx, `West Consumers ${c.west} · Core Spine ${c.nucleus}${c.docCycles ? ` (${c.docCycles} doc-cycle)` : ""} · East Bedrock ${c.east} · Satellites ${c.satellite}`, padX, 15, barW, `${pal.weightMedium || 550} 9px ${pal.fontSans}`, pal.textMeta);
 
         const { cx, cy, nucR, wingRx, wingRy, innerRx, innerRy } = L;
         const drawWing = (nSh, d0, d1, col) => {
@@ -1432,7 +1435,7 @@
             if (typeof ctx.setLineDash === "function") ctx.setLineDash([4, 3]);
             ctx.stroke(); ctx.restore();
           }
-          const lbl = "DOC CYCLE RING", lblFont = `700 8px ${pal.fontSans}`, lblW = Math.min(110, Math.ceil(measureTxtW(ctx, lbl, lblFont)) + 8);
+          const lbl = "DOC CYCLE RING", lblFont = `${pal.weightBold || 700} 8px ${pal.fontSans}`, lblW = Math.min(110, Math.ceil(measureTxtW(ctx, lbl, lblFont)) + 8);
           const lblY = cy - L.docRingR - 13;
           VC.drawCrispRect(ctx, cx - lblW * 0.5, lblY - 1, lblW, 11, { fillStyle: VC.hexWithAlpha(pal.bg, 0.92), lineWidth: 0 });
           drawTxt(VC, ctx, lbl, cx, lblY, 110, lblFont, vCol, "center", "top");
@@ -1446,10 +1449,10 @@
         const wingTopY = Math.max(30, cy - wingRy * Math.sin((55 * Math.PI) / 180) - 18);
         const westCenterX = cx - (nucR + wingRx) * 0.5, eastCenterX = cx + (nucR + wingRx) * 0.5;
         const wingLblMaxW = Math.max(110, wingRx - nucR + 40);
-        drawTxt(VC, ctx, "WEST · CONSUMERS & APPS", westCenterX, wingTopY, wingLblMaxW, `700 9px ${pal.fontSans}`, wCol, "center", "top");
-        drawTxt(VC, ctx, "CENTER · CORE SPINE", cx, Math.max(30, cy - nucR - 15), 160, `700 9px ${pal.fontSans}`, nCol, "center", "top");
-        drawTxt(VC, ctx, "EAST · BEDROCK LEAVES", eastCenterX, wingTopY, wingLblMaxW, `700 9px ${pal.fontSans}`, eCol, "center", "top");
-        drawTxt(VC, ctx, "SOUTH · UNWIRED & ISOLATED SATELLITES", cx, L.h - 14, 260, `700 8.5px ${pal.fontSans}`, pal.textMuted, "center", "top");
+        drawTxt(VC, ctx, "WEST · CONSUMERS & APPS", westCenterX, wingTopY, wingLblMaxW, `${pal.weightBold || 700} 9px ${pal.fontSans}`, wCol, "center", "top");
+        drawTxt(VC, ctx, "CENTER · CORE SPINE", cx, Math.max(30, cy - nucR - 15), 160, `${pal.weightBold || 700} 9px ${pal.fontSans}`, nCol, "center", "top");
+        drawTxt(VC, ctx, "EAST · BEDROCK LEAVES", eastCenterX, wingTopY, wingLblMaxW, `${pal.weightBold || 700} 9px ${pal.fontSans}`, eCol, "center", "top");
+        drawTxt(VC, ctx, "SOUTH · UNWIRED & ISOLATED SATELLITES", cx, L.h - 14, 260, `${pal.weightBold || 700} 8.5px ${pal.fontSans}`, pal.textMuted, "center", "top");
 
         const pierceCol = pal.isDark ? "#f27468" : "#c93b2b", docCycleCol = pal.isDark ? "#b493f5" : "#7c54c7", cutoff = L.timeCutoffTs;
         for (const e of L.ambientEdges) {
@@ -1541,7 +1544,7 @@
         drawLabels(ctx, [{ label: focusNode.file.name, x: focusNode.x, y: focusNode.y, r: focusNode.r + 4, color: pal.text, stroke: pal.text, bold: true }].concat(directLbls.slice(0, 10)), pal, placed, L.w, L.h);
 
         const readout = `${focusNode.file.name} · Blast: ↓${ws.upstreamCount} callers (${fmtLoc(ws.upstreamLoc)} LOC) · Deps: ↑${ws.downstreamCount} (${fmtLoc(ws.downstreamLoc)} LOC)`;
-        const pillFont = `600 9.5px ${pal.fontSans}`;
+        const pillFont = `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`;
         const canBottomLeft = L.w >= 720;
         const maxPillW = canBottomLeft ? Math.max(140, Math.min(L.w * 0.48, L.cx - 148)) : Math.min(L.w - 24, L.w * 0.62);
         const pw = Math.min(maxPillW, Math.ceil(measureTxtW(ctx, readout, pillFont)) + 16);

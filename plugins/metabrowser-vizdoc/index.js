@@ -6,12 +6,30 @@
 function readHostTheme() {
   const cs = getComputedStyle(document.documentElement);
   const v = (name, fallback) => cs.getPropertyValue(name).trim() || fallback;
+  const wt = (name, fallback) => {
+    const n = Math.round(parseFloat(v(name, "")));
+    return Number.isFinite(n) && n >= 100 && n <= 900 ? n : fallback;
+  };
   const isDark = document.documentElement.dataset.theme === "dark";
   return {
     isDark,
-    fontSans: v("--font-sans", 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'),
-    fontSerif: v("--font-serif", '"PT Serif", Georgia, serif'),
-    fontMono: v("--font-mono", 'ui-monospace, "SF Mono", Menlo, monospace'),
+    fontSans: v(
+      "--font-sans",
+      '"Public Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+    ),
+    fontSerif: v(
+      "--font-serif",
+      v("--kpress-host-font-serif", '"Gelasio", "PT Serif", Georgia, serif')
+    ),
+    fontMono: v("--font-mono", '"Google Sans Code", ui-monospace, "SF Mono", Menlo, monospace'),
+    weightNormal: wt("--weight-normal", 400),
+    weightMedium: wt("--weight-medium", 550),
+    weightBold: wt("--weight-bold", 700),
+    weightProseNormal: wt("--mb-prose-body-weight", 400),
+    weightProseBold: wt("--mb-prose-bold-weight", 610),
+    weightMonoNormal: wt("--mb-mono-body-weight", 400),
+    weightMonoBold: wt("--mb-mono-bold-weight", 580),
+    fontEpoch: Number(globalThis.__metabrowserFontEpoch) || 0,
     surface: v("--surface", isDark ? "#1f232d" : "#ffffff"),
     bg: v("--bg", isDark ? "#15171e" : "#f8fafc"),
     border: v("--border", isDark ? "#373d48" : "#cbd5e1"),
@@ -144,6 +162,24 @@ export default function registerVizDocPlugin(mb) {
       if (ribbonHandle) ribbonHandle.setDoc(dl, { theme, lodPolicy });
     })();
 
+    const onFontsetChange = () => {
+      if (cancelled || disposed || !ribbonHandle || typeof ribbonHandle.setTheme !== "function") {
+        return;
+      }
+      ribbonHandle.setTheme(readHostTheme());
+    };
+    if (typeof globalThis.addEventListener === "function") {
+      globalThis.addEventListener("metabrowser:fontset-change", onFontsetChange);
+    }
+    let fontObserver = null;
+    if (typeof MutationObserver === "function" && document && document.documentElement) {
+      fontObserver = new MutationObserver(onFontsetChange);
+      fontObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-app-font", "data-theme"],
+      });
+    }
+
     return {
       ready,
       maxHighlightBytes,
@@ -156,6 +192,13 @@ export default function registerVizDocPlugin(mb) {
         disposed = true;
         cancelled = true;
         zoomInput.removeEventListener("input", onZoomInput);
+        if (typeof globalThis.removeEventListener === "function") {
+          globalThis.removeEventListener("metabrowser:fontset-change", onFontsetChange);
+        }
+        if (fontObserver) {
+          fontObserver.disconnect();
+          fontObserver = null;
+        }
         if (ribbonHandle) {
           ribbonHandle.dispose();
           ribbonHandle = null;

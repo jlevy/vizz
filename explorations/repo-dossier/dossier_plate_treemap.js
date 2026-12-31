@@ -135,6 +135,13 @@
         p.fontSans ||
         "'Source Sans 3 Variable', 'Source Sans 3', -apple-system, BlinkMacSystemFont, sans-serif",
       fontMono: p.fontMono || "ui-monospace, SFMono-Regular, Menlo, Monaco, monospace",
+      weightNormal: p.weightNormal || 400,
+      weightMedium: p.weightMedium || 550,
+      weightBold: p.weightBold || 700,
+      weightProseNormal: p.weightProseNormal || 400,
+      weightProseBold: p.weightProseBold || 610,
+      weightMonoNormal: p.weightMonoNormal || 400,
+      weightMonoBold: p.weightMonoBold || 580,
     };
   }
 
@@ -795,7 +802,7 @@
   function paintEmptyNotice(ctx, w, h, pal, msg) {
     ctx.save();
     ctx.fillStyle = pal.textMuted;
-    ctx.font = `500 12px ${pal.fontSans}`;
+    ctx.font = `${pal.weightMedium || 550} 12px ${pal.fontSans}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(msg, w * 0.5, h * 0.5);
@@ -1295,7 +1302,7 @@
           let rightReserve = 0;
           if (valText && w >= 160) {
             ctx.save();
-            ctx.font = `500 ${Math.max(9, preset.dirFontPx - 1)}px ${pal.fontSans}`;
+            ctx.font = `${pal.weightMedium || 550} ${Math.max(9, preset.dirFontPx - 1)}px ${pal.fontSans}`;
             const vw = ctx.measureText(valText).width;
             ctx.restore();
             if (w - preset.padX * 2 - vw - 12 >= 48) {
@@ -1307,7 +1314,7 @@
                 w - preset.padX - 1,
                 1 + hh * 0.5,
                 vw + 4,
-                `500 ${Math.max(9, preset.dirFontPx - 1)}px ${pal.fontSans}`,
+                `${pal.weightMedium || 550} ${Math.max(9, preset.dirFontPx - 1)}px ${pal.fontSans}`,
                 pal.textMuted,
                 "right",
                 "middle"
@@ -1321,7 +1328,7 @@
             preset.padX + 1,
             1 + hh * 0.5,
             Math.max(0, w - preset.padX * 2 - 2 - rightReserve),
-            `600 ${preset.dirFontPx}px ${pal.fontSans}`,
+            `${pal.weightMedium || 550} ${preset.dirFontPx}px ${pal.fontSans}`,
             pal.text,
             "left",
             "middle"
@@ -1352,7 +1359,7 @@
                   c.x + preset.padX,
                   c.y + 3,
                   c.w - preset.padX * 2,
-                  `500 9.5px ${pal.fontSans}`,
+                  `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`,
                   pal.textMuted,
                   "left",
                   "top"
@@ -1364,7 +1371,7 @@
                   c.x + preset.padX,
                   c.y + 15,
                   c.w - preset.padX * 2,
-                  `400 9px ${pal.fontSans}`,
+                  `${pal.weightNormal || 400} 9px ${pal.fontSans}`,
                   pal.textMuted,
                   "left",
                   "top"
@@ -1377,7 +1384,7 @@
                   c.x + preset.padX,
                   c.y + c.h * 0.5,
                   c.w - preset.padX * 2,
-                  `500 9.5px ${pal.fontSans}`,
+                  `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`,
                   pal.textMuted,
                   "left",
                   "middle"
@@ -1421,7 +1428,7 @@
               if (preset.showDirHeaderValues && hw >= 104) {
                 const valText = fmtMeasure(c.value, measure);
                 ctx.save();
-                ctx.font = `500 ${Math.max(9, preset.dirFontPx - 1.5)}px ${pal.fontSans}`;
+                ctx.font = `${pal.weightMedium || 550} ${Math.max(9, preset.dirFontPx - 1.5)}px ${pal.fontSans}`;
                 const vw = ctx.measureText(valText).width;
                 ctx.restore();
                 if (hw - preset.padX * 2 - vw - 8 >= 38) {
@@ -1433,7 +1440,7 @@
                     hx + hw - preset.padX,
                     hy + hh * 0.5,
                     vw + 4,
-                    `500 ${Math.max(9, preset.dirFontPx - 1.5)}px ${pal.fontSans}`,
+                    `${pal.weightMedium || 550} ${Math.max(9, preset.dirFontPx - 1.5)}px ${pal.fontSans}`,
                     pal.textMuted,
                     "right",
                     "middle"
@@ -1447,7 +1454,7 @@
                 hx + preset.padX,
                 hy + hh * 0.5,
                 Math.max(0, hw - preset.padX * 2 - rightReserve),
-                `600 ${preset.dirFontPx}px ${pal.fontSans}`,
+                `${pal.weightMedium || 550} ${preset.dirFontPx}px ${pal.fontSans}`,
                 pal.text,
                 "left",
                 "middle"
@@ -1491,7 +1498,7 @@
           if (c.w >= minLabelW && c.h >= minLabelH) {
             const label = c.isDir ? `${c.name}/` : c.name;
             const { labelPx, valuePx } = fluidFontSizes(c.w, c.h, preset);
-            const weight = c.isDir || labelPx >= 12 ? 600 : 500;
+            const weight = pal.weightMedium || 550;
             const labelFont = `${weight} ${labelPx}px ${pal.fontSans}`;
             const padX = preset.padX;
             const maxW = c.w - padX * 2;
@@ -1499,7 +1506,7 @@
 
             if (preset.showValues) {
               const valText = fmtMeasure(c.value, measure);
-              const valFont = `500 ${valuePx}px ${pal.fontSans}`;
+              const valFont = `${pal.weightMedium || 550} ${valuePx}px ${pal.fontSans}`;
               const stackedH = topPad + Math.ceil(labelPx * 1.2) + 2 + Math.ceil(valuePx * 1.15) + 3;
 
               if (c.h >= stackedH && maxW >= 36) {

@@ -150,6 +150,9 @@
       accent: p.accent || (d ? "#5caef3" : "#0277bd"),
       fontSans: p.fontSans || "'Source Sans 3 Variable', 'Source Sans 3', -apple-system, BlinkMacSystemFont, sans-serif",
       fontMono: p.fontMono || "ui-monospace, SFMono-Regular, Menlo, Monaco, monospace",
+      weightNormal: p.weightNormal || 400, weightMedium: p.weightMedium || 550, weightBold: p.weightBold || 700,
+      weightProseNormal: p.weightProseNormal || 400, weightProseBold: p.weightProseBold || 610,
+      weightMonoNormal: p.weightMonoNormal || 400, weightMonoBold: p.weightMonoBold || 580,
     };
   }
 
@@ -165,7 +168,7 @@
 
   function drawEmptyNotice(ctx, w, h, pal, msg) {
     ctx.save();
-    try { ctx.fillStyle = pal.textMuted; ctx.font = `600 12px ${pal.fontSans}`; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(msg, w * 0.5, h * 0.5); }
+    try { ctx.fillStyle = pal.textMuted; ctx.font = `${pal.weightMedium || 550} 12px ${pal.fontSans}`; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(msg, w * 0.5, h * 0.5); }
     finally { ctx.restore(); }
   }
 
@@ -208,12 +211,12 @@
     function drawMicroLocusStrip(ctx, L, file, blocks, hoveredSym, pal) {
       const st = L.strip, barPal = BAR_COLORS[pal.isDark ? "dark" : "light"];
       VC.drawCrispRect(ctx, st.x, st.y, st.w, st.h, { fillStyle: pal.surfaceRaised, strokeStyle: pal.borderStrong, lineWidth: 1 });
-      if (!file) return drawTxt(VC, ctx, "MICRO-LOCUS SEQUENCE · NO FILE SELECTED", st.x + 8, st.y + 7, st.w - 16, `700 8.5px ${pal.fontSans}`, pal.textMuted);
+      if (!file) return drawTxt(VC, ctx, "MICRO-LOCUS SEQUENCE · NO FILE SELECTED", st.x + 8, st.y + 7, st.w - 16, `${pal.weightBold || 700} 8.5px ${pal.fontSans}`, pal.textMuted);
       const axisCol = resolveFileColor(file, L.colorAxis, pal.isDark, L.dossier);
       const maxLine = Math.max(1, Number(file.physicalLoc) || Number(file.loc) || 1);
       VC.drawCrispRect(ctx, st.x, st.y, 3, st.h, { fillStyle: axisCol, lineWidth: 0 });
-      drawTxt(VC, ctx, `MICRO-LOCUS · ${file.path || file.name}`, st.x + 9, st.y + 6, Math.max(40, st.w * 0.56), `700 9px ${pal.fontSans}`, pal.text);
-      drawTxt(VC, ctx, `L1→L${maxLine} · ${fmtLoc(file.loc)} LOC · ${blocks.length} sym · ↓${file.inCode || 0} ↑${file.outCode || 0}`, st.x + st.w - 8, st.y + 6.5, Math.max(40, st.w * 0.42), `600 8px ${pal.fontMono}`, pal.textMeta, "right", "top");
+      drawTxt(VC, ctx, `MICRO-LOCUS · ${file.path || file.name}`, st.x + 9, st.y + 6, Math.max(40, st.w * 0.56), `${pal.weightBold || 700} 9px ${pal.fontSans}`, pal.text);
+      drawTxt(VC, ctx, `L1→L${maxLine} · ${fmtLoc(file.loc)} LOC · ${blocks.length} sym · ↓${file.inCode || 0} ↑${file.outCode || 0}`, st.x + st.w - 8, st.y + 6.5, Math.max(40, st.w * 0.42), `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`, pal.textMeta, "right", "top");
       ctx.fillStyle = pal.borderSubtle; ctx.fillRect(st.x + 4, st.y + 19, Math.max(0, st.w - 6), 0.75);
 
       const innerX = st.x + 8, innerW = Math.max(20, st.w - 16), bodyY = st.y + 23, bodyH = Math.max(20, st.h - 38);
@@ -223,8 +226,8 @@
           VC.drawCrispRect(ctx, b.x, b.y, b.w, b.h, { fillStyle: VC.hexWithAlpha(col, isHov ? (pal.isDark ? 0.34 : 0.24) : (pal.isDark ? 0.16 : 0.10)), strokeStyle: isHov ? col : VC.hexWithAlpha(col, 0.55), lineWidth: isHov ? 2 : 0.85 });
           VC.drawCrispRect(ctx, b.x, b.y, b.w, 2.5, { fillStyle: col, lineWidth: 0 });
           if (b.w >= 26) {
-            drawTxt(VC, ctx, b.symbol.n, b.x + 4, b.y + 6, b.w - 7, `${isHov ? 700 : 600} 8.5px ${pal.fontMono}`, pal.text);
-            if (b.h >= 34) drawTxt(VC, ctx, `L${b.symbol.l || 1} · ${b.symbol.k || "sym"}`, b.x + 4, b.y + 20, b.w - 7, `500 7.5px ${pal.fontMono}`, pal.textMeta);
+            drawTxt(VC, ctx, b.symbol.n, b.x + 4, b.y + 6, b.w - 7, `${isHov ? (pal.weightMonoBold || 580) : (pal.weightMonoNormal || 400)} 8.5px ${pal.fontMono}`, pal.text);
+            if (b.h >= 34) drawTxt(VC, ctx, `L${b.symbol.l || 1} · ${b.symbol.k || "sym"}`, b.x + 4, b.y + 20, b.w - 7, `${pal.weightMonoNormal || 400} 7.5px ${pal.fontMono}`, pal.textMeta);
           }
         }
       } else {
@@ -234,7 +237,7 @@
           for (let k = 0; k < bar.length; k++) { ctx.fillStyle = bar[k] ? VC.hexWithAlpha(barPal[bar[k]] || axisCol, 0.55) : pal.trayBg; ctx.fillRect(innerX + k * sw, bodyY + 4, Math.max(1, sw - 1), bodyH - 8); }
         } else {
           VC.drawCrispRect(ctx, innerX, bodyY + 4, innerW, bodyH - 8, { fillStyle: pal.trayBg, strokeStyle: pal.borderSubtle, lineWidth: 0.75 });
-          drawTxt(VC, ctx, `No parsed symbol declarations (${file.role || "file"} · lines 1–${maxLine})`, innerX + 8, bodyY + bodyH * 0.5, innerW - 16, `500 8.5px ${pal.fontSans}`, pal.textMuted, "left", "middle");
+          drawTxt(VC, ctx, `No parsed symbol declarations (${file.role || "file"} · lines 1–${maxLine})`, innerX + 8, bodyY + bodyH * 0.5, innerW - 16, `${pal.weightMedium || 550} 8.5px ${pal.fontSans}`, pal.textMuted, "left", "middle");
         }
       }
       const rulerY = st.y + st.h - 12;
@@ -242,7 +245,7 @@
       for (const t of [0, 0.25, 0.5, 0.75, 1]) {
         const tx = innerX + t * innerW;
         ctx.fillStyle = pal.borderStrong; ctx.fillRect(tx, rulerY - 2, 0.75, 3);
-        drawTxt(VC, ctx, `L${Math.max(1, Math.round(1 + t * (maxLine - 1)))}`, tx, rulerY + 2, 48, `500 7px ${pal.fontMono}`, pal.textMuted, t === 0 ? "left" : t === 1 ? "right" : "center", "top");
+        drawTxt(VC, ctx, `L${Math.max(1, Math.round(1 + t * (maxLine - 1)))}`, tx, rulerY + 2, 48, `${pal.weightMonoNormal || 400} 7px ${pal.fontMono}`, pal.textMuted, t === 0 ? "left" : t === 1 ? "right" : "center", "top");
       }
     }
 
@@ -308,17 +311,17 @@
         const pal = normPal(rawPal), barPal = BAR_COLORS[pal.isDark ? "dark" : "light"];
         VC.drawCrispRect(ctx, 0, 0, L.w, L.h, { fillStyle: pal.bg, lineWidth: 0 });
         if (!L.tracks.length) return drawEmptyNotice(ctx, L.w, L.h, pal, "No repository files match the active filters.");
-        drawTxt(VC, ctx, `CODEBASE KARYOTYPE · ${L.tracks.length} CHROMOSOMES · ${L.bands.length} LOCI · AXIS: ${L.colorAxis.toUpperCase()}`, 10, 6, Math.max(80, L.w - 230), `700 9px ${pal.fontSans}`, pal.textMuted);
+        drawTxt(VC, ctx, `CODEBASE KARYOTYPE · ${L.tracks.length} CHROMOSOMES · ${L.bands.length} LOCI · AXIS: ${L.colorAxis.toUpperCase()}`, 10, 6, Math.max(80, L.w - 230), `${pal.weightBold || 700} 9px ${pal.fontSans}`, pal.textMuted);
         for (let c = 5, lx = L.w - 10; c >= 1; c--) {
           const tw = BAR_LABELS[c].length * 5.2 + 12; lx -= tw; if (lx < L.w * 0.45) break;
           ctx.fillStyle = barPal[c]; ctx.fillRect(lx, 7.5, 6, 6);
-          drawTxt(VC, ctx, BAR_LABELS[c], lx + 8, 6.5, tw - 8, `600 7.5px ${pal.fontSans}`, pal.textMeta);
+          drawTxt(VC, ctx, BAR_LABELS[c], lx + 8, 6.5, tw - 8, `${pal.weightMedium || 550} 7.5px ${pal.fontSans}`, pal.textMeta);
         }
         const inCol = pal.isDark ? "#4fd18e" : "#157a4c", outCol = pal.isDark ? "#f3a74d" : "#c46d12";
         for (const t of L.tracks) {
           VC.drawCrispRect(ctx, 10, t.bandY, 3, t.bandH, { fillStyle: subColor(t.id, L.idx, pal.isDark), lineWidth: 0 });
-          drawTxt(VC, ctx, String(t.label).toUpperCase(), 16, t.bandY + 1, t.labelW - 8, `700 8.5px ${pal.fontSans}`, pal.text);
-          if (t.bandH >= 18) drawTxt(VC, ctx, `${t.fileCount}f · ${fmtLoc(t.loc)} LOC`, 16, t.bandY + 11.5, t.labelW - 8, `500 7.5px ${pal.fontMono}`, pal.textMuted);
+          drawTxt(VC, ctx, String(t.label).toUpperCase(), 16, t.bandY + 1, t.labelW - 8, `${pal.weightBold || 700} 8.5px ${pal.fontSans}`, pal.text);
+          if (t.bandH >= 18) drawTxt(VC, ctx, `${t.fileCount}f · ${fmtLoc(t.loc)} LOC`, 16, t.bandY + 11.5, t.labelW - 8, `${pal.weightMonoNormal || 400} 7.5px ${pal.fontMono}`, pal.textMuted);
           const baseY = t.ridgeY + t.ridgeH;
           ctx.fillStyle = pal.borderSubtle; ctx.fillRect(t.trackX, baseY, t.trackW, 0.75);
           if (t.bands.length) {
@@ -358,7 +361,7 @@
               ctx.fillStyle = pal.bg; ctx.fillRect(b.x + b.w - 0.6, b.y, 0.6, b.h);
               if (b.w >= 44 && b.h >= 15) {
                 ctx.fillStyle = VC.hexWithAlpha(pal.surface, 0.84); ctx.fillRect(b.x + 1, b.y + b.h - 11, b.w - 2, 10);
-                drawTxt(VC, ctx, b.file.name, b.x + 3, b.y + b.h - 10, b.w - 5, `600 7.5px ${pal.fontSans}`, pal.text);
+                drawTxt(VC, ctx, b.file.name, b.x + 3, b.y + b.h - 10, b.w - 5, `${pal.weightMedium || 550} 7.5px ${pal.fontSans}`, pal.text);
               }
             } finally { ctx.restore(); }
           }
@@ -441,12 +444,12 @@
     function drawWedgeProfileBox(ctx, L, leaf, pal) {
       const rb = L.rightBox; if (!rb) return;
       VC.drawCrispRect(ctx, rb.x, rb.y, rb.w, rb.h, { fillStyle: pal.surfaceRaised, strokeStyle: pal.borderStrong, lineWidth: 1 });
-      drawTxt(VC, ctx, "LIVE WEDGE PROFILE", rb.x + 8, rb.y + 7, rb.w - 16, `700 8.5px ${pal.fontSans}`, pal.textMuted);
+      drawTxt(VC, ctx, "LIVE WEDGE PROFILE", rb.x + 8, rb.y + 7, rb.w - 16, `${pal.weightBold || 700} 8.5px ${pal.fontSans}`, pal.textMuted);
       ctx.fillStyle = pal.borderSubtle; ctx.fillRect(rb.x + 6, rb.y + 20, rb.w - 12, 0.75);
       if (!leaf) {
-        drawTxt(VC, ctx, "Hover any radial wedge to inspect traits & chords.", rb.x + 8, rb.y + 30, rb.w - 16, `500 8.5px ${pal.fontSans}`, pal.textMeta);
-        drawTxt(VC, ctx, `${L.leaves.length} leaves · ${L.subsystems.length} subsystems`, rb.x + 8, rb.y + 48, rb.w - 16, `600 8px ${pal.fontMono}`, pal.textMuted);
-        drawTxt(VC, ctx, `${L.zones.length} zones · axis: ${L.colorAxis}`, rb.x + 8, rb.y + 62, rb.w - 16, `500 8px ${pal.fontMono}`, pal.textMuted);
+        drawTxt(VC, ctx, "Hover any radial wedge to inspect traits & chords.", rb.x + 8, rb.y + 30, rb.w - 16, `${pal.weightMedium || 550} 8.5px ${pal.fontSans}`, pal.textMeta);
+        drawTxt(VC, ctx, `${L.leaves.length} leaves · ${L.subsystems.length} subsystems`, rb.x + 8, rb.y + 48, rb.w - 16, `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`, pal.textMuted);
+        drawTxt(VC, ctx, `${L.zones.length} zones · axis: ${L.colorAxis}`, rb.x + 8, rb.y + 62, rb.w - 16, `${pal.weightMonoNormal || 400} 8px ${pal.fontMono}`, pal.textMuted);
         return;
       }
       const f = leaf.file, col = resolveFileColor(f, L.colorAxis, pal.isDark, L.dossier), flags = [];
@@ -454,8 +457,8 @@
       if (Number(f.cycCode) === 1 || L.idx.codeCycleIdx.has(f.i)) flags.push("CYCLE");
       if (f.isMonolith) flags.push("MONOLITH");
       VC.drawCrispRect(ctx, rb.x, rb.y, 3, rb.h, { fillStyle: col, lineWidth: 0 });
-      drawTxt(VC, ctx, f.name, rb.x + 9, rb.y + 26, rb.w - 18, `700 10px ${pal.fontSans}`, pal.text);
-      drawTxt(VC, ctx, f.path || f.dir || "", rb.x + 9, rb.y + 40, rb.w - 18, `500 7.5px ${pal.fontMono}`, pal.textMuted);
+      drawTxt(VC, ctx, f.name, rb.x + 9, rb.y + 26, rb.w - 18, `${pal.weightBold || 700} 10px ${pal.fontSans}`, pal.text);
+      drawTxt(VC, ctx, f.path || f.dir || "", rb.x + 9, rb.y + 40, rb.w - 18, `${pal.weightMonoNormal || 400} 7.5px ${pal.fontMono}`, pal.textMuted);
       const rows = [
         ["Zone / Sub", `${leaf.zoneId} / ${leaf.subId}`],
         ["R1 Axis", f.family || f.role || "file"],
@@ -465,10 +468,10 @@
         ["R5 Churn", `${f.commits || 0} commits${flags.length ? ` · ${flags[0]}` : ""}`],
       ];
       for (let i = 0, ry = rb.y + 58; i < rows.length && ry + 14 <= rb.y + rb.h - 4; i++, ry += 17) {
-        drawTxt(VC, ctx, rows[i][0], rb.x + 9, ry, 64, `600 8px ${pal.fontSans}`, pal.textMuted);
-        drawTxt(VC, ctx, rows[i][1], rb.x + rb.w - 8, ry, rb.w - 80, `600 8px ${pal.fontMono}`, pal.text, "right", "top");
+        drawTxt(VC, ctx, rows[i][0], rb.x + 9, ry, 64, `${pal.weightMedium || 550} 8px ${pal.fontSans}`, pal.textMuted);
+        drawTxt(VC, ctx, rows[i][1], rb.x + rb.w - 8, ry, rb.w - 80, `${pal.weightMonoBold || 580} 8px ${pal.fontMono}`, pal.text, "right", "top");
       }
-      if (flags.length) drawTxt(VC, ctx, flags.join(" · "), rb.x + 9, rb.y + rb.h - 16, rb.w - 18, `700 7.5px ${pal.fontMono}`, pal.isDark ? "#f27468" : "#c93b2b");
+      if (flags.length) drawTxt(VC, ctx, flags.join(" · "), rb.x + 9, rb.y + rb.h - 16, rb.w - 18, `${pal.weightMonoBold || 580} 7.5px ${pal.fontMono}`, pal.isDark ? "#f27468" : "#c93b2b");
     }
 
     return {
@@ -561,7 +564,7 @@
           ctx.fillRect(0, 0, L.w, L.h);
         } finally { ctx.restore(); }
         if (!L.leaves.length) return drawEmptyNotice(ctx, L.w, L.h, pal, "No repository files match the active filters.");
-        drawTxt(VC, ctx, `iTOL RADIAL TREE-OF-CODE · ${L.leaves.length} LEAVES · ${L.subsystems.length} SUBSYSTEMS · 5 TRAIT RINGS`, 10, 6, L.w - 20, `700 9px ${pal.fontSans}`, pal.textMuted);
+        drawTxt(VC, ctx, `iTOL RADIAL TREE-OF-CODE · ${L.leaves.length} LEAVES · ${L.subsystems.length} SUBSYSTEMS · 5 TRAIT RINGS`, 10, 6, L.w - 20, `${pal.weightBold || 700} 9px ${pal.fontSans}`, pal.textMuted);
 
         ctx.save();
         try {
@@ -625,14 +628,14 @@
         if (L.isWide && L.leftBox) {
           const lb = L.leftBox;
           VC.drawCrispRect(ctx, lb.x, lb.y, lb.w, lb.h, { fillStyle: pal.surfaceRaised, strokeStyle: pal.borderStrong, lineWidth: 1 });
-          drawTxt(VC, ctx, "RING KEY (R1–R5)", lb.x + 8, lb.y + 7, lb.w - 16, `700 8.5px ${pal.fontSans}`, pal.textMuted);
+          drawTxt(VC, ctx, "RING KEY (R1–R5)", lb.x + 8, lb.y + 7, lb.w - 16, `${pal.weightBold || 700} 8.5px ${pal.fontSans}`, pal.textMuted);
           ctx.fillStyle = pal.borderSubtle; ctx.fillRect(lb.x + 6, lb.y + 20, lb.w - 12, 0.75);
           const keys = [["R1", "Family / Active Axis", pal.accent], ["R2", "log(LOC) Spikes", pal.isDark ? "#5caef3" : "#0277bd"], ["R3", "Symbol Density Ticks", pal.isDark ? "#2ec9d6" : "#00838f"], ["R4", "Coupling Heat Band", cRamp[3]], ["R5", "Churn / Cycle / Mono", pierceCol]];
           let ky = lb.y + 27;
-          for (const [tag, desc, c] of keys) { ctx.fillStyle = c; ctx.fillRect(lb.x + 8, ky + 2, 7, 7); drawTxt(VC, ctx, `${tag} · ${desc}`, lb.x + 19, ky, lb.w - 25, `600 8px ${pal.fontSans}`, pal.text); ky += 19; }
+          for (const [tag, desc, c] of keys) { ctx.fillStyle = c; ctx.fillRect(lb.x + 8, ky + 2, 7, 7); drawTxt(VC, ctx, `${tag} · ${desc}`, lb.x + 19, ky, lb.w - 25, `${pal.weightMedium || 550} 8px ${pal.fontSans}`, pal.text); ky += 19; }
           ctx.fillStyle = pal.borderSubtle; ctx.fillRect(lb.x + 6, ky + 2, lb.w - 12, 0.75); ky += 8;
           for (const [lbl, c] of [["Inbound chord", pal.isDark ? "#4fd18e" : "#157a4c"], ["Outbound chord", monoCol], ["Private piercing", pierceCol]]) {
-            ctx.fillStyle = c; ctx.fillRect(lb.x + 8, ky + 3, 9, 2.5); drawTxt(VC, ctx, lbl, lb.x + 21, ky, lb.w - 27, `500 7.5px ${pal.fontSans}`, pal.textMeta); ky += 13;
+            ctx.fillStyle = c; ctx.fillRect(lb.x + 8, ky + 3, 9, 2.5); drawTxt(VC, ctx, lbl, lb.x + 21, ky, lb.w - 27, `${pal.weightMedium || 550} 7.5px ${pal.fontSans}`, pal.textMeta); ky += 13;
           }
           drawWedgeProfileBox(ctx, L, null, pal);
         }
@@ -677,7 +680,7 @@
         const hCol = VC.hoverColor(resolveFileColor(hovLeaf.file, L.colorAxis, pal.isDark, L.dossier), pal.isDark);
         drawAnnularWedge(ctx, L.cx, L.cy, R.rLeaf, R.r5Out, hovLeaf.a0, hovLeaf.a1, VC.hexWithAlpha(hCol, pal.isDark ? 0.24 : 0.16), hCol, 2);
         if (L.isWide) drawWedgeProfileBox(ctx, L, hovLeaf, pal);
-        else VC.drawPill(ctx, 10, L.h - 24, Math.min(L.w - 20, 320), 17, { radius: 3, fillStyle: pal.surfaceRaised, strokeStyle: hCol, label: `${hovLeaf.file.name} · ${fmtLoc(hovLeaf.file.loc)} LOC · ${hovLeaf.symCount} sym · ↓${hovLeaf.file.inCode || 0} ↑${hovLeaf.file.outCode || 0}`, font: `600 8.5px ${pal.fontSans}`, textColor: pal.text, padX: 6 });
+        else VC.drawPill(ctx, 10, L.h - 24, Math.min(L.w - 20, 320), 17, { radius: 3, fillStyle: pal.surfaceRaised, strokeStyle: hCol, label: `${hovLeaf.file.name} · ${fmtLoc(hovLeaf.file.loc)} LOC · ${hovLeaf.symCount} sym · ↓${hovLeaf.file.inCode || 0} ↑${hovLeaf.file.outCode || 0}`, font: `${pal.weightMedium || 550} 8.5px ${pal.fontSans}`, textColor: pal.text, padX: 6 });
       },
       hitTest(L, x, y) {
         if (!L || !L.leaves.length || !Number.isFinite(x) || !Number.isFinite(y)) return null;

@@ -235,7 +235,7 @@
     const hitList = [];
 
     // Header legend
-    ctx.font = `700 10px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 10px ${pal.fontMono}`;
     ctx.fillStyle = pal.textMuted;
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
@@ -256,12 +256,12 @@
       ctx.fillStyle = gm.color;
       ctx.fillRect(8, barY, 4, barH);
       ctx.fillStyle = pal.text;
-      ctx.font = `700 10.5px ${pal.fontSans}`;
+      ctx.font = `${pal.weightBold || 700} 10.5px ${pal.fontSans}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       ctx.fillText(fitText(ctx, gm.label, padL - 22), 16, barY - 2);
       ctx.fillStyle = pal.textMuted;
-      ctx.font = `500 9px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoNormal || 400} 9px ${pal.fontMono}`;
       const gSyms = flist.reduce((s, f) => s + f.sc, 0);
       ctx.fillText(`${flist.length}f · ${fmtK(gSyms)} sym`, 16, barY + 10);
 
@@ -353,7 +353,7 @@
         // Inline mini name on prominent files (immediate visibility down to 34px)
         if (fw >= 34 && barH >= 13) {
           ctx.fillStyle = pal.isDark ? "#ffffff" : "#0f172a";
-          ctx.font = `700 ${fw >= 52 ? 9 : 8}px ${pal.fontSans}`;
+          ctx.font = `${pal.weightBold || 700} ${fw >= 52 ? 9 : 8}px ${pal.fontSans}`;
           ctx.textAlign = "left";
           ctx.textBaseline = "middle";
           ctx.fillText(fitText(ctx, f.n.replace(/\.rs$|\.lean$|\.py$/, ""), fw - 5), cx + 3, barY + barH / 2);
@@ -439,7 +439,7 @@
 
     const mf = ds.files[focusIdx] || ds.files[0];
     ctx.fillStyle = pal.text;
-    ctx.font = `700 11px ${pal.fontSans}`;
+    ctx.font = `${pal.weightBold || 700} 11px ${pal.fontSans}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
     ctx.fillText(
@@ -450,7 +450,7 @@
 
     // Draw kind legend top-right of magnifier
     let legX = w - 18;
-    ctx.font = `600 9.5px ${pal.fontSans}`;
+    ctx.font = `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`;
     ctx.textAlign = "right";
     for (let k = ds.kindLabels.length - 1; k >= 0; k--) {
       const lbl = `${ds.kindLabels[k]} (${mf.kc[k] || 0})`;
@@ -488,7 +488,7 @@
 
         // Label key structural declarations below the sequence strip cleanly without collisions
         if (code === 0 || code === 3 || code === 4 || code === 5 || sw >= 16) {
-          ctx.font = `600 9px ${pal.fontMono}`;
+          ctx.font = `${pal.weightMonoBold || 580} 9px ${pal.fontMono}`;
           const tw = Math.min(92, ctx.measureText(name).width);
           if (!labelPlaced.some((p) => sx < p.x + p.w + 8 && sx + tw + 8 > p.x) && sx + tw < seqX + seqW) {
             labelPlaced.push({ x: sx, w: tw });
@@ -503,7 +503,7 @@
       ctx.globalAlpha = 1;
     } else {
       ctx.fillStyle = pal.textMuted;
-      ctx.font = `500 10.5px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoNormal || 400} 10.5px ${pal.fontMono}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(
@@ -600,7 +600,7 @@
       ctx.fillRect(sx, 8, sw - 1.5, 10);
       if (sw >= 96) {
         ctx.fillStyle = pal.text;
-        ctx.font = `700 9.5px ${pal.fontSans}`;
+        ctx.font = `${pal.weightBold || 700} 9.5px ${pal.fontSans}`;
         ctx.textAlign = "left";
         ctx.textBaseline = "top";
         ctx.fillText(fitText(ctx, `${seg.label}: ${seg.cnt} (${Math.round((seg.cnt / totalF) * 100)}%)`, sw - 4), sx + 2, 21);
@@ -804,7 +804,7 @@
     ctx.globalAlpha = 1;
 
     // Crisp region headers + top Nucleus hub callouts
-    ctx.font = `800 11px ${pal.fontSans}`;
+    ctx.font = `${pal.weightBold || 700} 11px ${pal.fontSans}`;
     ctx.fillStyle = "#2563eb";
     ctx.textAlign = "left";
     ctx.fillText(ds.isDag ? "← TARGET & DOWNSTREAM THEOREMS" : "← ENTRY CONSUMERS (CLI · PY · TESTS)", 16, cy - wingOuterR + 18);
@@ -824,7 +824,7 @@
       const p = pos[f.i];
       if (!p || !isFileActive(f, state)) continue;
       const isTop = hi < 4;
-      ctx.font = `${isTop ? 700 : 600} ${isTop ? 9.5 : 8.8}px ${pal.fontSans}`;
+      ctx.font = `${isTop ? (pal.weightBold || 700) : (pal.weightMedium || 550)} ${isTop ? 9.5 : 8.8}px ${pal.fontSans}`;
       const lbl = fitText(ctx, f.n.replace(/\.rs$|\.lean$/, ""), 138);
       const tw = ctx.measureText(lbl).width + 8;
       if (placedL.some((q) => Math.abs(q.x - p.x) < (q.w + tw) / 2 + 2 && Math.abs(q.y - (p.y - p.r - 8)) < 15)) continue;
@@ -846,7 +846,7 @@
 
     // Bottom topological tip
     ctx.fillStyle = pal.textMuted;
-    ctx.font = `600 9.5px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "bottom";
     ctx.fillText(
@@ -938,7 +938,7 @@
       ctx.stroke();
 
       ctx.fillStyle = pal.textMeta;
-      ctx.font = `700 9.5px ${pal.fontMono}`;
+      ctx.font = `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`;
       ctx.textAlign = "right";
       ctx.textBaseline = "middle";
       ctx.fillText(strataNames[s], padL - 8, y0 + stratH / 2);
@@ -949,7 +949,7 @@
       ctx.fillStyle = cm.gm.color;
       ctx.fillRect(cm.x + 1, padT - 6, cm.w - 2, 4);
       ctx.fillStyle = pal.text;
-      ctx.font = `700 9.5px ${pal.fontSans}`;
+      ctx.font = `${pal.weightBold || 700} 9.5px ${pal.fontSans}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "bottom";
       ctx.fillText(fitText(ctx, cm.gm.label.replace(/^Mathlib\.|^Project\.|^fdu-core\//, ""), cm.w - 4), cm.x + cm.w / 2, padT - 9);
@@ -1060,7 +1060,7 @@
           ctx.fillStyle = pal.isDark ? "rgba(21,23,30,0.72)" : "rgba(255,255,255,0.82)";
           ctx.fillRect(bx + 1, by + bh - 11, bw - 2, 10);
           ctx.fillStyle = pal.text;
-          ctx.font = `700 7.5px ${pal.fontSans}`;
+          ctx.font = `${pal.weightBold || 700} 7.5px ${pal.fontSans}`;
           ctx.textAlign = "left";
           ctx.textBaseline = "middle";
           ctx.fillText(fitText(ctx, f.n.replace(/\.rs$|\.lean$|\.py$/, ""), bw - 4), bx + 2.5, by + bh - 6);
@@ -1088,7 +1088,7 @@
 
       // Hub badge with collision-free vertical offset
       const lbl = hub.n.replace(/\.rs$|\.lean$/, "");
-      ctx.font = `700 9px ${pal.fontSans}`;
+      ctx.font = `${pal.weightBold || 700} 9px ${pal.fontSans}`;
       const tw = ctx.measureText(lbl).width + 8;
       let lx = Math.max(padL + 2, Math.min(w - padR - tw - 2, bp.cx - tw / 2));
       let ly = bp.cy - 8;
@@ -1127,7 +1127,7 @@
         ctx.lineWidth = 2;
         ctx.stroke();
         const fTxt = `⚡ SORRY SEISMIC FAULT (${ds.stats.blockedFiles} DOWNSTREAM FILES IN UNSTABLE ZONE ABOVE)`;
-        ctx.font = `800 9.5px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`;
         const ftw = ctx.measureText(fTxt).width + 12;
         const fx = w - padR - ftw - 4;
         const fy = avgY - 22;
@@ -1225,7 +1225,7 @@
 
     // Bottom legend
     ctx.fillStyle = pal.textMuted;
-    ctx.font = `600 9.5px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 9.5px ${pal.fontMono}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "bottom";
     ctx.fillText("Brick mineral layers = real symbol kinds inside every file · Orange vertical plumes = highest-watershed backbone conduits", 12, h - 5);
@@ -1315,7 +1315,7 @@
         ctx.fillStyle = hexA(gm.color, pal.isDark ? 0.25 : 0.14);
         ctx.fillRect(x + 1, y + 1, cw - 2, 20);
         ctx.fillStyle = pal.isDark ? "#f8fafc" : "#0f172a";
-        ctx.font = `700 10px ${pal.fontMono}`;
+        ctx.font = `${pal.weightMonoBold || 580} 10px ${pal.fontMono}`;
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
         const part = `U${isTop ? idx + 1 : idx + 1 + topG.length}·${gm.label.replace(/^Mathlib\.|^Project\.|^fdu-core\//, "").toUpperCase()}`;
@@ -1445,7 +1445,7 @@
     ctx.globalAlpha = 1;
 
     // Header legend
-    ctx.font = `700 10px ${pal.fontMono}`;
+    ctx.font = `${pal.weightMonoBold || 580} 10px ${pal.fontMono}`;
     ctx.fillStyle = pal.isDark ? "#94a3b8" : "#334155";
     ctx.textAlign = "left";
     ctx.textBaseline = "top";

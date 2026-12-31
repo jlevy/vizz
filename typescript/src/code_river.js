@@ -269,8 +269,12 @@
   function renderRiver(ctx, rect, config) {
     const pal = config.pal || {};
     const isDark = !!pal.isDark;
-    const fontSans = pal.fontSans || 'system-ui, -apple-system, sans-serif';
-    const fontMono = pal.fontMono || 'ui-monospace, Menlo, monospace';
+    const fontSans =
+      pal.fontSans || '"Public Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    const fontMono = pal.fontMono || '"Google Sans Code", ui-monospace, Menlo, monospace';
+    const wtBold = Number.isFinite(pal.weightBold) && pal.weightBold ? pal.weightBold : 700;
+    const wtMonoBold =
+      Number.isFinite(pal.weightMonoBold) && pal.weightMonoBold ? pal.weightMonoBold : 580;
     const textCol = pal.text || (isDark ? "#e7ebef" : "#121212");
     const textMeta = pal.textMeta || (isDark ? "#aeb7c3" : "#4a535e");
     const textMuted = pal.textMuted || (isDark ? "#7c8591" : "#6d767e");
@@ -334,7 +338,7 @@
     ctx.strokeStyle = borderSub;
     ctx.lineWidth = 0.7;
     const tickStride = Math.max(1, Math.ceil(N / Math.max(4, Math.floor(rw / 86))));
-    ctx.font = `600 9.5px ${fontMono}`;
+    ctx.font = `${wtMonoBold} 9.5px ${fontMono}`;
     ctx.fillStyle = textMuted;
     ctx.textBaseline = "top";
     const tickY = ry + rh + prBandH + 6;
@@ -446,7 +450,7 @@
         const isSolo = soloId != null && sr.id === soloId;
         const isDim = (soloId != null && !isSolo) || (soloId == null && hovS != null && hovS !== s);
         const fontPx = Math.min(12.5, Math.max(8.5, bestH * 0.38));
-        ctx.font = `700 ${fontPx.toFixed(1)}px ${fontSans}`;
+        ctx.font = `${wtBold} ${fontPx.toFixed(1)}px ${fontSans}`;
         const srVals = Array.isArray(sr.values) ? sr.values : [];
         let labelVal = 0;
         if (config.labelValueMode === "sum") {
@@ -531,7 +535,7 @@
       }
 
       ctx.fillStyle = textMuted;
-      ctx.font = `700 8.5px ${fontMono}`;
+      ctx.font = `${wtMonoBold} 8.5px ${fontMono}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       ctx.fillText(
@@ -576,7 +580,7 @@
       const px = rx + config.playheadT * rw;
       const pIdx = Math.min(N - 1, Math.max(0, Math.round(config.playheadT * (N - 1))));
       const pLbl = labels[pIdx] || `${Math.round(config.playheadT * 100)}%`;
-      ctx.font = `700 9px ${fontMono}`;
+      ctx.font = `${wtMonoBold} 9px ${fontMono}`;
       const pw = ctx.measureText(pLbl).width + 12;
       const pbx = Math.max(rx, Math.min(rx + rw - pw, px - pw * 0.5));
       playheadBox = { x: pbx, y: ry - 16, w: pw, h: 14, px, pLbl };
@@ -585,7 +589,7 @@
     // 7. Composable Overlay D: Deconflicted Milestone Pins along top rim!
     if (hasMilestones) {
       const placedFlags = playheadBox ? [{ x: playheadBox.x, y: playheadBox.y, w: playheadBox.w }] : [];
-      ctx.font = `700 8.5px ${fontMono}`;
+      ctx.font = `${wtMonoBold} 8.5px ${fontMono}`;
       for (const ms of ov.milestones) {
         if (ms.idx == null || ms.idx < 0 || ms.idx >= N) continue;
         const mx = xs[ms.idx];
@@ -645,7 +649,7 @@
       ctx.lineTo(playheadBox.px, ry + rh + prBandH);
       ctx.stroke();
 
-      ctx.font = `700 9px ${fontMono}`;
+      ctx.font = `${wtMonoBold} 9px ${fontMono}`;
       ctx.fillStyle = accentCol;
       ctx.fillRect(playheadBox.x, playheadBox.y, playheadBox.w, playheadBox.h);
       ctx.fillStyle = "#ffffff";

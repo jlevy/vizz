@@ -3330,3 +3330,38 @@ test("dossier.css typography contract: zero hardcoded numeric font-weights and z
   assert.ok(noComments.includes("var(--weight-medium)"));
   assert.ok(noComments.includes("var(--weight-bold)"));
 });
+
+test("dossier_plate*.js Canvas2D typography contract: zero hardcoded numeric font weights", () => {
+  const plateFiles = fs
+    .readdirSync(__dirname)
+    .filter((f) => /^dossier_plate.*\.js$/.test(f))
+    .sort();
+  assert.ok(plateFiles.length >= 8, `expected at least 8 dossier_plate*.js files, found ${plateFiles.length}`);
+
+  const directWeightRe =
+    /`(?:italic\s+)?[3-8]00\s+(?:\d+(?:\.\d+)?|\$\{[^}`]+\})px\s+\$\{[^}`]*(?:\.(?:fontSans|fontSerif|fontMono)|(?:serif|sans|mono)Font|font(?:Sans|Serif|Mono))\}`/g;
+  const ternaryWeightRe =
+    /`(?:italic\s+)?\$\{[^}`]*(?:\?\s*["']?[3-8]00["']?\s*:|:\s*["']?[3-8]00["']?\s*\})[^}`]*\}\s+(?:\d+(?:\.\d+)?|\$\{[^}`]+\})px\s+\$\{[^}`]*(?:\.(?:fontSans|fontSerif|fontMono)|(?:serif|sans|mono)Font|font(?:Sans|Serif|Mono))\}`/g;
+  const quotedWeightRe = /\b(?:ctx|c)\.font\s*=\s*["'](?:italic\s+)?[3-8]00\s+\d+(?:\.\d+)?px\b/g;
+
+  const offenders = [];
+  for (const name of plateFiles) {
+    const src = fs.readFileSync(path.join(__dirname, name), "utf8");
+    const lines = src.split("\n");
+    lines.forEach((line, idx) => {
+      for (const re of [directWeightRe, ternaryWeightRe, quotedWeightRe]) {
+        re.lastIndex = 0;
+        let m;
+        while ((m = re.exec(line)) !== null) {
+          offenders.push(`${name}:${idx + 1}: ${m[0]}`);
+        }
+      }
+    });
+  }
+
+  assert.deepEqual(
+    offenders,
+    [],
+    `Hardcoded numeric Canvas2D font weights found in dossier_plate*.js:\n${offenders.join("\n")}`
+  );
+});

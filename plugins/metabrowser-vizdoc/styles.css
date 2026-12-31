@@ -25,7 +25,7 @@
 
 .mb-vizdoc-zoom-label {
   color: var(--text-sec, #3b3b42);
-  font-weight: 600;
+  font-weight: var(--weight-medium, 550);
   min-width: 66px;
 }
 
