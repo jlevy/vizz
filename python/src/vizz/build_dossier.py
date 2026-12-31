@@ -1,9 +1,10 @@
-"""Build a self-contained offline One-Page Repository Orientation Dossier HTML file.
+"""Build a self-contained offline or live One-Page Repository Orientation Dossier HTML file.
 
 Bundles @vizz/web-kit CSS layers, all seven @vizz/web-kit zero-dependency runtime
 modules (VizDoc, VizCanvas, TooltipDock, CanvasMotion, AtlasShell, CodeRiver,
 PlateRegistry), the dossier stylesheet and interactive plates/app scripts, and the
-extracted ``vizz.dossier/2`` JSON payload into one standalone HTML document.
+extracted ``vizz.dossier/2`` JSON payload into one standalone HTML document (or
+a live loopback document referencing ``/assets/*`` and ``/api/fonts/*``).
 """
 
 from __future__ import annotations
@@ -12,27 +13,20 @@ import argparse
 import html
 import json
 import re
-import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
+from vizz import fonts
 from vizz.atomic_write import write_text_atomic
-from vizz.build_atlas import (
+from vizz.extract_dossier import ContentMode, extract_dossier
+from vizz.html_assets import (
     WEB_DIR,
+    discover_fonts_dir,
     escape_json_script,
     load_atlas_css,
     resolve_embedded_font_css,
 )
-
-# Allow running directly as `python explorations/repo-dossier/build_dossier.py ...`
-_HERE = Path(__file__).resolve().parent
-try:
-    from extract_dossier import extract_dossier
-except ImportError:
-    if str(_HERE) not in sys.path:
-        sys.path.insert(0, str(_HERE))
-    from extract_dossier import extract_dossier
 
 WEB_KIT_SCRIPTS: tuple[str, ...] = (
     "vizdoc.js",
@@ -42,6 +36,19 @@ WEB_KIT_SCRIPTS: tuple[str, ...] = (
     "atlas_shell.js",
     "code_river.js",
     "plate_registry.js",
+)
+
+DOSSIER_SCRIPTS: tuple[str, ...] = (
+    "dossier_plates_arch.js",
+    "dossier_plates_code.js",
+    "dossier_plate_treemap.js",
+    "dossier_plates_lenses_a1.js",
+    "dossier_plates_lenses_a2.js",
+    "dossier_plates_lenses_b.js",
+    "dossier_plates_lenses_c.js",
+    "dossier_plates_lenses_d.js",
+    "dossier_plates.js",
+    "dossier_app.js",
 )
 
 
@@ -56,49 +63,7 @@ def _safe_inline_style(source: str) -> str:
     return re.sub(r"</(style)", r"<\/\1", source, flags=re.IGNORECASE)
 
 
-def render_dossier_html(
-    dossier: dict[str, Any],
-    *,
-    fontset: str | Path | None = None,
-    font_cache: Path | None = None,
-    fonts_dir: Path | None = None,
-) -> str:
-    """Assemble the standalone offline One-Page Repository Orientation Dossier HTML."""
-    css_parts: list[str] = [
-        "/* === @vizz/web-kit layered CSS === */\n" + load_atlas_css(WEB_DIR),
-    ]
-    embedded_fonts, _font_desc = resolve_embedded_font_css(
-        fontset=fontset, font_cache=font_cache, fonts_dir=fonts_dir
-    )
-    if embedded_fonts:
-        css_parts.append(
-            "/* === compiled MetaBrowser Fontset/v1 CSS === */\n" + embedded_fonts
-        )
-    css_parts.append(
-        "/* === dossier.css === */\n" + (_HERE / "dossier.css").read_text(encoding="utf-8")
-    )
-    combined_css = _safe_inline_style("\n\n".join(css_parts))
-
-    js_parts: list[str] = []
-    for rel in WEB_KIT_SCRIPTS:
-        js_parts.append(f"/* === {rel} === */\n" + (WEB_DIR / rel).read_text(encoding="utf-8"))
-    for local_js in (
-        "dossier_plates_arch.js",
-        "dossier_plates_code.js",
-        "dossier_plate_treemap.js",
-        "dossier_plates_lenses_a1.js",
-        "dossier_plates_lenses_a2.js",
-        "dossier_plates_lenses_b.js",
-        "dossier_plates_lenses_c.js",
-        "dossier_plates_lenses_d.js",
-        "dossier_plates.js",
-        "dossier_app.js",
-    ):
-        js_parts.append(
-            f"/* === {local_js} === */\n" + (_HERE / local_js).read_text(encoding="utf-8")
-        )
-    combined_js = _safe_inline_script("\n\n;\n".join(js_parts))
-
+def _dossier_page_title(dossier: dict[str, Any]) -> str:
     repo_raw = dossier.get("repo")
     repo_info: dict[str, Any] = (
         cast("dict[str, Any]", repo_raw) if isinstance(repo_raw, dict) else {}
@@ -106,19 +71,23 @@ def render_dossier_html(
     repo_label = str(repo_info.get("fullName") or repo_info.get("name") or "Repository")
     head_sha = str(repo_info.get("headSha") or "")
     title_suffix = f" ({head_sha})" if head_sha else ""
-    page_title = html.escape(f"{repo_label}{title_suffix} · Repository Orientation Dossier")
+    return html.escape(f"{repo_label}{title_suffix} · Repository Orientation Dossier")
 
-    json_blob = escape_json_script(json.dumps(dossier, ensure_ascii=False, separators=(",", ":")))
 
+def _render_dossier_document(
+    *,
+    page_title: str,
+    head_styles: str,
+    body_scripts: str,
+    html_attrs: str = "",
+) -> str:
     return f"""<!DOCTYPE html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="light"{html_attrs}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{page_title}</title>
-<style>
-{combined_css}
-</style>
+{head_styles}
 </head>
 <body>
 <header class="dossier-deck" id="dossier-deck" role="banner"></header>
@@ -212,20 +181,118 @@ def render_dossier_html(
   </div>
 </div>
 
-<script>
-window.__VIZZ_DOSSIER__ = {json_blob};
-</script>
-<script>
-{combined_js}
-</script>
-<script>
-if (window.VizzDossierApp && typeof window.VizzDossierApp.mount === "function") {{
-  window.VizzDossierApp.mount(window.__VIZZ_DOSSIER__);
-}}
-</script>
+{body_scripts}
 </body>
 </html>
 """
+
+
+def render_dossier_html(
+    dossier: dict[str, Any],
+    *,
+    fontset: str | Path | None = None,
+    font_cache: Path | None = None,
+    fonts_dir: Path | None = None,
+    assets_dir: Path | None = None,
+) -> str:
+    """Assemble the standalone offline One-Page Repository Orientation Dossier HTML."""
+    root = assets_dir if assets_dir is not None else WEB_DIR
+    css_parts: list[str] = [
+        "/* === @vizz/web-kit layered CSS === */\n" + load_atlas_css(root),
+    ]
+    embedded_fonts, _font_desc = resolve_embedded_font_css(
+        fontset=fontset, font_cache=font_cache, fonts_dir=fonts_dir
+    )
+    if embedded_fonts:
+        css_parts.append("/* === compiled MetaBrowser Fontset/v1 CSS === */\n" + embedded_fonts)
+    css_parts.append(
+        "/* === dossier.css === */\n" + (root / "dossier.css").read_text(encoding="utf-8")
+    )
+    combined_css = _safe_inline_style("\n\n".join(css_parts))
+
+    js_parts: list[str] = []
+    for rel in (*WEB_KIT_SCRIPTS, *DOSSIER_SCRIPTS):
+        js_parts.append(f"/* === {rel} === */\n" + (root / rel).read_text(encoding="utf-8"))
+    combined_js = _safe_inline_script("\n\n;\n".join(js_parts))
+
+    json_blob = escape_json_script(json.dumps(dossier, ensure_ascii=False, separators=(",", ":")))
+    body_scripts = (
+        f"<script>\nwindow.__VIZZ_DOSSIER__ = {json_blob};\n</script>\n"
+        f"<script>\n{combined_js}\n</script>\n"
+        "<script>\n"
+        'if (window.VizzDossierApp && typeof window.VizzDossierApp.mount === "function") {\n'
+        "  window.VizzDossierApp.mount(window.__VIZZ_DOSSIER__);\n"
+        "}\n"
+        "</script>"
+    )
+    return _render_dossier_document(
+        page_title=_dossier_page_title(dossier),
+        head_styles=f"<style>\n{combined_css}\n</style>",
+        body_scripts=body_scripts,
+    )
+
+
+def render_live_dossier_html(
+    dossier: dict[str, Any],
+    *,
+    fontset: str | Path | None = None,
+    font_cache: Path | None = None,
+    fonts_dir: Path | None = None,
+    css_urls: Sequence[str] | None = None,
+    script_urls: Sequence[str] | None = None,
+    data_element_id: str = "dossier-data",
+) -> str:
+    """Render live-server dossier HTML referencing external stylesheets and scripts.
+
+    Embeds the dossier payload in a non-executable ``type="application/json"`` script
+    element and emits only external ``<script src="...">`` tags so strict
+    ``script-src 'self'`` Content-Security-Policy headers are satisfied.
+    """
+    entry = fonts.resolve_fontset(fontset, cache_dir=font_cache)
+    use_legacy_inline = (
+        entry.status == "not_cached"
+        and fonts_dir is not None
+        and discover_fonts_dir(fonts_dir) is not None
+    )
+    if use_legacy_inline:
+        font_css, _font_desc = resolve_embedded_font_css(
+            fontset=fontset, font_cache=font_cache, fonts_dir=fonts_dir
+        )
+        font_tag = f"<style>\n{_safe_inline_style(font_css)}\n</style>"
+    else:
+        font_tag = (
+            f'<link rel="stylesheet" id="vizz-fontset-css" '
+            f'href="{html.escape(entry.css_url, quote=True)}">'
+        )
+
+    if css_urls is not None:
+        style_tags = [
+            *(f'<link rel="stylesheet" href="{html.escape(u, quote=True)}">' for u in css_urls),
+            font_tag,
+        ]
+    else:
+        style_tags = [
+            '<link rel="stylesheet" href="/assets/atlas.css">',
+            font_tag,
+            '<link rel="stylesheet" href="/assets/dossier.css">',
+        ]
+
+    resolved_scripts = (
+        list(script_urls)
+        if script_urls is not None
+        else [f"/assets/{fn}" for fn in (*WEB_KIT_SCRIPTS, *DOSSIER_SCRIPTS)]
+    )
+    json_blob = escape_json_script(json.dumps(dossier, ensure_ascii=False, separators=(",", ":")))
+    script_tags = [
+        f'<script id="{html.escape(data_element_id, quote=True)}" type="application/json">{json_blob}</script>',
+        *(f'<script src="{html.escape(u, quote=True)}"></script>' for u in resolved_scripts),
+    ]
+    return _render_dossier_document(
+        page_title=_dossier_page_title(dossier),
+        head_styles="\n".join(style_tags),
+        body_scripts="\n".join(script_tags),
+        html_attrs=f' data-app-font="{html.escape(entry.id, quote=True)}"',
+    )
 
 
 def build_dossier_html(
@@ -235,21 +302,28 @@ def build_dossier_html(
     overlay_path: Path | None = None,
     dossier_json_path: Path | None = None,
     include_github: bool = False,
+    content_mode: ContentMode = "full",
     fontset: str | Path | None = None,
     font_cache: Path | None = None,
     fonts_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Extract (or load) a ``vizz.dossier/2`` payload and emit standalone HTML."""
+    if content_mode not in ("full", "none"):
+        raise ValueError(f"Invalid content_mode {content_mode!r}; expected 'full' or 'none'")
+
     if dossier_json_path is not None:
         loaded: Any = json.loads(dossier_json_path.read_text(encoding="utf-8"))
         if not isinstance(loaded, dict):
             raise TypeError(f"Expected JSON object in {dossier_json_path}")
         dossier: dict[str, Any] = cast("dict[str, Any]", loaded)
+        if content_mode == "none" and dossier.get("fileContentsGzB64"):
+            dossier = {**dossier, "fileContentsGzB64": ""}
     else:
         dossier = extract_dossier(
             repo_root,
             overlay_path=overlay_path,
             include_github=include_github,
+            content_mode=content_mode,
         )
     html_text = render_dossier_html(
         dossier, fontset=fontset, font_cache=font_cache, fonts_dir=fonts_dir
@@ -257,6 +331,9 @@ def build_dossier_html(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(out_path, html_text, encoding="utf-8")
     return dossier
+
+
+build_dossier = build_dossier_html
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -301,6 +378,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Deprecated KPress-only WOFF2 fallback directory (or set ATLAS_FONTS_DIR).",
     )
     parser.add_argument(
+        "--content-mode",
+        choices=("full", "none"),
+        default="full",
+        help="Embed gzipped full text of repo files ('full', default) or skip archive ('none').",
+    )
+    parser.add_argument(
         "--github",
         dest="include_github",
         action="store_true",
@@ -326,6 +409,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         overlay_path=args.overlay.resolve() if args.overlay else None,
         dossier_json_path=args.dossier_json.resolve() if args.dossier_json else None,
         include_github=args.include_github,
+        content_mode=cast("ContentMode", args.content_mode),
         fontset=args.fontset,
         font_cache=resolved_cache,
         fonts_dir=resolved_fonts_dir,
@@ -371,4 +455,4 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

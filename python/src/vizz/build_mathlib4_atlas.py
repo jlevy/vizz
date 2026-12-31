@@ -14,12 +14,18 @@ import re
 from collections.abc import Sequence
 from pathlib import Path
 
-from vizz import build_atlas, extract_mathlib4
-from vizz._assets import web_dir
+from vizz import extract_mathlib4
 from vizz.atomic_write import write_text_atomic
+from vizz.html_assets import (
+    WEB_DIR as WEB_DIR,
+)
+from vizz.html_assets import (
+    escape_json_script,
+    load_atlas_css,
+    resolve_embedded_font_css,
+)
 
 HERE = Path(__file__).resolve().parent
-WEB_DIR = web_dir()
 
 
 MATHLIB_EXTRA_CSS = """
@@ -257,11 +263,11 @@ def build_mathlib4_atlas(
         raise ValueError(f"Invalid base64 characters in content archive: {arch_path.name}")
     content_gz_b64 = _guard_inline_asset("script", content_gz_b64, "content archive")
 
-    fonts_css, font_desc = build_atlas.resolve_embedded_font_css(
+    fonts_css, font_desc = resolve_embedded_font_css(
         fontset=fontset, font_cache=font_cache, fonts_dir=fonts_dir
     )
     fonts_css = _guard_inline_asset("style", fonts_css, "embedded fonts css")
-    base_css = _guard_inline_asset("style", build_atlas.load_atlas_css(WEB_DIR), "atlas.css")
+    base_css = _guard_inline_asset("style", load_atlas_css(WEB_DIR), "atlas.css")
     extra_css = _guard_inline_asset("style", MATHLIB_EXTRA_CSS, "mathlib extra css")
 
     js_files = [
@@ -285,7 +291,7 @@ def build_mathlib4_atlas(
         "__FONTS_CSS__": fonts_css,
         "__BASE_CSS__": base_css,
         "__EXTRA_CSS__": extra_css,
-        "__DATA_JSON__": build_atlas.escape_json_script(raw_data),
+        "__DATA_JSON__": escape_json_script(raw_data),
         "__CONTENT_GZ_B64__": content_gz_b64,
         "__JS_BUNDLE__": js_bundle,
     }

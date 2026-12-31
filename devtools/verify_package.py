@@ -59,8 +59,10 @@ REQUIRED_WHEEL_MODULES: tuple[str, ...] = (
     "vizz/atlas_data.py",
     "vizz/atomic_write.py",
     "vizz/build_atlas.py",
+    "vizz/build_dossier.py",
     "vizz/build_mathlib4_atlas.py",
     "vizz/cli.py",
+    "vizz/extract_dossier.py",
     "vizz/extract_fdu_graph.py",
     "vizz/extract_mathlib4.py",
     "vizz/fdu_graph.py",
@@ -79,6 +81,7 @@ REQUIRED_WHEEL_MODULES: tuple[str, ...] = (
     "vizz/data/fontsets/system.fontset.json",
     "vizz/git_history.py",
     "vizz/graph_analysis.py",
+    "vizz/html_assets.py",
     "vizz/metabrowser_palette.py",
     "vizz/profiles.py",
     "vizz/serve.py",
@@ -87,6 +90,7 @@ REQUIRED_WHEEL_MODULES: tuple[str, ...] = (
 
 REQUIRED_WEB_ASSETS: tuple[str, ...] = (
     "atlas.css",
+    "dossier.css",
     "vizdoc.js",
     "viz_canvas.js",
     "atlas_shell.js",
@@ -99,6 +103,16 @@ REQUIRED_WEB_ASSETS: tuple[str, ...] = (
     "atlas_views_b.js",
     "atlas_views_c.js",
     "atlas_views_d.js",
+    "dossier_app.js",
+    "dossier_plate_treemap.js",
+    "dossier_plates.js",
+    "dossier_plates_arch.js",
+    "dossier_plates_code.js",
+    "dossier_plates_lenses_a1.js",
+    "dossier_plates_lenses_a2.js",
+    "dossier_plates_lenses_b.js",
+    "dossier_plates_lenses_c.js",
+    "dossier_plates_lenses_d.js",
     "mathlib4_app.js",
     "mathlib4_views_a.js",
     "mathlib4_views_b.js",
@@ -438,7 +452,7 @@ def smoke_test_wheel(
         import_code = (
             "from pathlib import Path\n"
             "import vizz\n"
-            "from vizz import serve, fdu_graph, fonts, git_history, graph_analysis, profiles\n"
+            "from vizz import build_dossier, extract_dossier, fdu_graph, fonts, git_history, graph_analysis, html_assets, profiles, serve\n"
             "from vizz._assets import web_dir\n"
             f"repo_root = Path({str(repo_abs)!r})\n"
             "pkg_root = Path(vizz.__file__).resolve().parent\n"
@@ -458,6 +472,10 @@ def smoke_test_wheel(
             "assert callable(graph_analysis.compute_bowtie_watershed)\n"
             "assert callable(profiles.detect_profile)\n"
             "assert callable(profiles.resolve_taxonomy)\n"
+            "assert callable(extract_dossier.extract_dossier)\n"
+            "assert callable(build_dossier.render_dossier_html)\n"
+            "assert callable(build_dossier.render_live_dossier_html)\n"
+            "assert callable(html_assets.resolve_embedded_font_css)\n"
         )
         subprocess.run(
             [*base_cmd, "python", "-I", "-c", import_code],

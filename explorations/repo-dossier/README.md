@@ -1,5 +1,14 @@
 # Repository Orientation Dossier
 
+> **Promoted to core `vizz`:** The Dossier Python engine and builder now live in
+> [`python/src/vizz/extract_dossier.py`](../../python/src/vizz/extract_dossier.py) and
+> [`python/src/vizz/build_dossier.py`](../../python/src/vizz/build_dossier.py), the
+> stylesheet and interactive plates live in [`typescript/src/`](../../typescript/src/)
+> (`dossier.css`, `dossier_app.js`, `dossier_plate*.js`), and the CI-gated test suites
+> live in [`python/tests/test_dossier.py`](../../python/tests/test_dossier.py) and
+> [`typescript/tests/test_dossier_ui.mjs`](../../typescript/tests/test_dossier_ui.mjs).
+> This directory retains the example `vizz_overlay.json` overlay for `make dossier`.
+
 Standalone one-page repository orientation dossier dogfooding `vizz`, `fdu >= 0.8.0`,
 and all seven `@vizz/web-kit` modules (`VizDoc`, `VizCanvas`, `TooltipDock`,
 `CanvasMotion`, `AtlasShell`, `CodeRiver`, and `PlateRegistry`).
@@ -59,11 +68,11 @@ make dossier
 
 # Build a zero-overlay dossier for any local Git repository
 UV_CONFIG_FILE=$(pwd)/python/uv.toml uv run --project python --locked \
-  python explorations/repo-dossier/build_dossier.py /path/to/repo --out dist/repo-dossier.html
+  python -m vizz.build_dossier /path/to/repo --out dist/repo-dossier.html
 
 # Optional: add a curated vizz.dossier.overlay/2 file, select a fontset, or fetch GitHub metadata
 UV_CONFIG_FILE=$(pwd)/python/uv.toml uv run --project python --locked \
-  python explorations/repo-dossier/build_dossier.py /path/to/repo \
+  python -m vizz.build_dossier /path/to/repo \
     --overlay /path/to/overlay.json \
     --fontset public \
     --out dist/repo-dossier.html --github
@@ -77,8 +86,8 @@ override defaults without passing flags every time.
 
 ```shell
 UV_CONFIG_FILE=$(pwd)/python/uv.toml uv run --project python --locked \
-  pytest -v explorations/repo-dossier/test_extract_dossier.py
-node --test explorations/repo-dossier/test_dossier_ui.mjs
+  pytest -v python/tests/test_dossier.py
+node --test typescript/tests/test_dossier_ui.mjs
 ```
 
 <!-- This document follows common-doc-guidelines.md.

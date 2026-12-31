@@ -39,7 +39,7 @@ The design system is organized into three tiers:
 | [layout.css](../typescript/src/styles/layout.css) | Layer 2 | Base reset, inline `code` scale, zero-specificity focus base, `@supports`-gated scrollbars, `forced-colors` tokens, sticky deck, hero, distribution bar, and plate framing |
 | [components.css](../typescript/src/styles/components.css) | Layer 3 | Shared controls (`.seg`, `.zoom-ctl`, `.cat-pill`, `.rail-mode-seg`, `.vd-presets`), `TooltipDock` panel, `VizDoc` reader, `.md-reader`, syntax tokens, `forced-colors`, and reduced-motion safety net |
 | [atlas.css](../typescript/src/atlas.css) | Bundled | Exact byte-for-byte concatenation of `tokens.css`, `layout.css`, and `components.css` (enforced by contract tests) |
-| [dossier.css](../explorations/repo-dossier/dossier.css) | Workbench | 7-Band orientation dossier, left Atlas Directory sidebar, `.seg-group`, unified zoom groups, README card, commits and PR activity strip, Cycle Inspector, and Plate Focus Modal |
+| [dossier.css](../typescript/src/dossier.css) | Workbench | 7-Band orientation dossier, left Atlas Directory sidebar, `.seg-group`, unified zoom groups, README card, commits and PR activity strip, Cycle Inspector, and Plate Focus Modal |
 | [plugins/metabrowser-atlas/styles.css](../plugins/metabrowser-atlas/styles.css) | Host plugin | `.mb-vizz-atlas-*` styles bound to MetaBrowser host tokens with OKLCH-only fallbacks |
 | [plugins/metabrowser-vizdoc/styles.css](../plugins/metabrowser-vizdoc/styles.css) | Host plugin | `.mb-vizdoc-*` styles bound to MetaBrowser host tokens with OKLCH-only fallbacks |
 
@@ -332,7 +332,7 @@ multi-scale inspection subsystems:
    Share modes, optional PR merge-line markers, a pinned PR lineage bar, and clickable
    modified-file chips with square `--swatch-radius` indicators.
 6. **Complexity Contour Terrain, Review Lens, Cycle Inspector, and 7-Band Workbench
-   (`dossier.css`, `explorations/repo-dossier/`):**
+   (`dossier.css`, `typescript/src/`, `python/src/vizz/`):**
    Separates the deterministic `vizz.dossier/2` empirical base from optional
    commit-stamped `vizz.dossier.overlay/2` spatial annotations behind a global Review
    Lens toggle, surfaces Tarjan strongly connected code cycles in `#cycle-inspector-popover`

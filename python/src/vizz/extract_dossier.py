@@ -17,37 +17,25 @@ import posixpath
 import re
 import shutil
 import subprocess
-import sys
 import time
 import tomllib
 from collections import Counter, defaultdict, deque
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
-try:
-    from vizz import (
-        atomic_write,
-        fdu_graph,
-        git_history,
-        graph_analysis,
-        metabrowser_palette,
-        profiles,
-    )
-except ImportError:
-    _py_src = Path(__file__).resolve().parents[2] / "python" / "src"
-    if _py_src.is_dir():
-        sys.path.insert(0, str(_py_src))
-    from vizz import (
-        atomic_write,
-        fdu_graph,
-        git_history,
-        graph_analysis,
-        metabrowser_palette,
-        profiles,
-    )
+from vizz import (
+    atomic_write,
+    fdu_graph,
+    git_history,
+    graph_analysis,
+    metabrowser_palette,
+    profiles,
+)
+
+ContentMode = Literal["full", "none"]
 
 SCHEMA_VERSION = "vizz.dossier/2"
 MAX_EMBED_BYTES = 512 * 1024
@@ -348,9 +336,7 @@ _PLANNED_RE = re.compile(
     re.IGNORECASE,
 )
 _PR_MERGE_RE = re.compile(r"^Merge pull request #(\d+)\b", re.IGNORECASE)
-_PR_MERGE_FROM_RE = re.compile(
-    r"^Merge pull request #\d+\s+from\s+[^/\s]+/(.+)$", re.IGNORECASE
-)
+_PR_MERGE_FROM_RE = re.compile(r"^Merge pull request #\d+\s+from\s+[^/\s]+/(.+)$", re.IGNORECASE)
 _PR_PARENS_NUM_RE = re.compile(r"\(#(\d+)\)")
 _PR_TRAILING_NUM_RE = re.compile(r"\s*\(#\d+\)\s*$")
 _HASHED_CHUNK_RE = re.compile(
@@ -984,9 +970,7 @@ _RIVER_ECOSYSTEM_DIRS: frozenset[str] = frozenset(
 _RIVER_MODULE_TEST_DIRS: frozenset[str] = frozenset(
     {"tests", "test", "__tests__", "spec", "specs", "e2e"}
 )
-_RIVER_MODULE_DOC_DIRS: frozenset[str] = frozenset(
-    {"docs", "doc", "documentation", "guides"}
-)
+_RIVER_MODULE_DOC_DIRS: frozenset[str] = frozenset({"docs", "doc", "documentation", "guides"})
 
 
 def _classify_river_module(rel: str) -> str:
@@ -1154,7 +1138,9 @@ def _build_pr_lineage(
             mainline_shas = set(commit_full_shas)
         else:
             local_parents = {
-                commit_full_shas[i]: commits[i][3] for i in range(len(commits)) if commit_full_shas[i]
+                commit_full_shas[i]: commits[i][3]
+                for i in range(len(commits))
+                if commit_full_shas[i]
             }
             cur: str | None = commit_full_shas[-1] if commit_full_shas else None
             while cur and cur in local_parents and cur not in mainline_shas:
@@ -1276,11 +1262,19 @@ def _build_pr_lineage(
         pr_paths.append(rel_p)
         pr_categories.append(_classify_river_category(rel_p))
         lang_id = _classify_file_family(rel_p)
-        if chosen_languages is not None and lang_id not in chosen_languages and "other" in chosen_languages:
+        if (
+            chosen_languages is not None
+            and lang_id not in chosen_languages
+            and "other" in chosen_languages
+        ):
             lang_id = "other"
         pr_languages.append(lang_id)
         mod_id = _classify_river_module(rel_p)
-        if chosen_modules is not None and mod_id not in chosen_modules and "other" in chosen_modules:
+        if (
+            chosen_modules is not None
+            and mod_id not in chosen_modules
+            and "other" in chosen_modules
+        ):
             mod_id = "other"
         pr_subsystems.append(mod_id)
         combined_ts = sorted(set(file_mod_ts.get(rel_p, ())) | set(extra_file_ts.get(rel_p, ())))
@@ -1358,7 +1352,9 @@ def _collect_git_data(
         [t for t in (_run_git(repo_root, ["tag", "--list"]) or "").splitlines() if t.strip()]
     )
 
-    commit_count_str = (_run_git(repo_root, ["rev-list", "--count", "HEAD"], timeout=5.0) or "").strip()
+    commit_count_str = (
+        _run_git(repo_root, ["rev-list", "--count", "HEAD"], timeout=5.0) or ""
+    ).strip()
     total_head_commits = int(commit_count_str) if commit_count_str.isdigit() else 0
 
     def _build_log_args(*, first_parent: bool) -> list[str]:
@@ -2565,9 +2561,7 @@ def _resolve_all_edges(
             dparts = [seg for seg in dname.split("/") if seg]
             if not dparts:
                 continue
-            direct_prefix = any(
-                dname == q or dname.startswith(f"{q}/") for q in quoted if "/" in q
-            )
+            direct_prefix = any(dname == q or dname.startswith(f"{q}/") for q in quoted if "/" in q)
             segmented_match = len(dparts) >= 2 and dparts[0] in quoted and dparts[1] in quoted
             hatch_top_match = is_hatch and dparts[0] in quoted
             if direct_prefix or segmented_match or hatch_top_match:
@@ -5553,9 +5547,15 @@ def _select_symbols(entities: Sequence[fdu_graph.NativeEntity]) -> list[dict[str
 
 
 def extract_dossier(
-    repo_root: Path, *, overlay_path: Path | None = None, include_github: bool = False
+    repo_root: Path,
+    *,
+    overlay_path: Path | None = None,
+    include_github: bool = False,
+    content_mode: ContentMode = "full",
 ) -> dict[str, Any]:
     """Extract a complete `vizz.dossier/2` JSON-serializable orientation dossier."""
+    if content_mode not in ("full", "none"):
+        raise ValueError(f"Invalid content_mode {content_mode!r}; expected 'full' or 'none'")
     root = repo_root.resolve(strict=True)
     if not root.is_dir():
         raise FileNotFoundError(f"Repository root is not a directory: {root}")
@@ -5918,17 +5918,21 @@ def extract_dossier(
         "annotations": annotations,
         "diagnostics": diagnostics,
         "overlay": overlay,
-        "fileContentsGzB64": _build_contents_gz_b64(
-            records,
-            texts,
-            roles,
-            docs_catalog,
-            readme_path=str(readme["path"]) if readme is not None else None,
-            files=files,
-            packages=packages,
-            annotations=annotations,
-            recent_commits=recent_commits,
-            recency=recency,
+        "fileContentsGzB64": (
+            _build_contents_gz_b64(
+                records,
+                texts,
+                roles,
+                docs_catalog,
+                readme_path=str(readme["path"]) if readme is not None else None,
+                files=files,
+                packages=packages,
+                annotations=annotations,
+                recent_commits=recent_commits,
+                recency=recency,
+            )
+            if content_mode == "full"
+            else ""
         ),
     }
 
@@ -5946,9 +5950,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=False,
         help="Query read-only GitHub metadata via `gh` (default: --no-github).",
     )
+    parser.add_argument(
+        "--content-mode",
+        choices=("full", "none"),
+        default="full",
+        help="Embed gzipped repo file archive ('full', default) or skip archive ('none').",
+    )
     args = parser.parse_args(argv)
     dossier = extract_dossier(
-        args.repo_path, overlay_path=args.overlay, include_github=bool(args.github)
+        args.repo_path,
+        overlay_path=args.overlay,
+        include_github=bool(args.github),
+        content_mode=cast("ContentMode", args.content_mode),
     )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     atomic_write.write_text_atomic(
