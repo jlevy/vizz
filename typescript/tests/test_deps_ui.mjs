@@ -1853,3 +1853,547 @@ test("A7, A11, A12, A13, B2: Treemap drill reset, explicit row collapse under fi
 
   handle.dispose();
 });
+
+// ── 7. Phase 4 (vz-ygmb): Lean 4 / Lake / Reservoir UI & Plate Tests ─────
+
+function buildLean4Fixture() {
+  const mathlibRev = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+  const aesopRev = "b2c3d4e5f60718293a4b5c6d7e8f901234567890";
+  const batteriesRev = "c3d4e5f60718293a4b5c6d7e8f9012345678901a";
+  const qqRev = "d4e5f60718293a4b5c6d7e8f9012345678901ab2";
+  const lintRev = "e5f60718293a4b5c6d7e8f9012345678901ab2c3";
+  const docGenRev = "f60718293a4b5c6d7e8f9012345678901ab2c3d4";
+  const toolchain = "leanprover/lean4:v4.38.0-rc2";
+
+  const rootPurl = "pkg:generic/lean-proof-lab@local";
+  const mathlibPurl = `pkg:github/leanprover-community/mathlib4@${mathlibRev}`;
+  const aesopPurl = `pkg:github/leanprover-community/aesop@${aesopRev}`;
+  const batteriesPurl = `pkg:github/leanprover-community/batteries@${batteriesRev}`;
+  const qqPurl = `pkg:github/leanprover-community/quote4@${qqRev}`;
+  const lintPurl = `pkg:github/leanprover-community/batteries-lint@${lintRev}`;
+  const docGenPurl = `pkg:github/leanprover/doc-gen4@${docGenRev}`;
+
+  const nodes = {
+    [rootPurl]: {
+      purl: rootPurl,
+      ecosystem: "lean",
+      name: "lean-proof-lab",
+      version: "local",
+      leanToolchain: toolchain,
+      isRoot: true,
+      isWorkspace: true,
+      depth: 0,
+      runtimeReachable: true,
+      scopes: [],
+      inDegree: 0,
+      outDegree: 4,
+      exclusiveSubtreeNodes: 0,
+      exclusiveSubtreeBytes: 0,
+      activePlatform: true,
+      licenses: ["Apache-2.0"],
+      advisoryIds: [],
+    },
+    [mathlibPurl]: {
+      purl: mathlibPurl,
+      ecosystem: "lean",
+      name: "mathlib",
+      version: mathlibRev,
+      latestVersion: "99887766554433221100ffeeddccbbaa99887766",
+      leanToolchain: toolchain,
+      isRoot: false,
+      isWorkspace: false,
+      depth: 1,
+      runtimeReachable: true,
+      scopes: ["runtime"],
+      inDegree: 1,
+      outDegree: 2,
+      exclusiveSubtreeNodes: 2,
+      exclusiveSubtreeBytes: 4200000,
+      artifactBytes: 3900000,
+      activePlatformBytes: 3900000,
+      activePlatform: true,
+      releaseAgeDays: 9,
+      licenses: ["Apache-2.0"],
+      scorecardScore: 8.4,
+      sourceRepo: "https://github.com/leanprover-community/mathlib4",
+      advisoryIds: [],
+    },
+    [aesopPurl]: {
+      purl: aesopPurl,
+      ecosystem: "lean",
+      name: "aesop",
+      version: aesopRev,
+      leanToolchain: toolchain,
+      isRoot: false,
+      isWorkspace: false,
+      depth: 1,
+      runtimeReachable: true,
+      scopes: ["runtime"],
+      inDegree: 1,
+      outDegree: 1,
+      exclusiveSubtreeNodes: 1,
+      exclusiveSubtreeBytes: 510000,
+      artifactBytes: 510000,
+      activePlatformBytes: 510000,
+      activePlatform: true,
+      releaseAgeDays: 28,
+      licenses: ["Apache-2.0"],
+      scorecardScore: 7.8,
+      sourceRepo: "https://github.com/leanprover-community/aesop",
+      advisoryIds: [],
+    },
+    [batteriesPurl]: {
+      purl: batteriesPurl,
+      ecosystem: "lean",
+      name: "batteries",
+      version: batteriesRev,
+      leanToolchain: toolchain,
+      isRoot: false,
+      isWorkspace: false,
+      depth: 2,
+      runtimeReachable: true,
+      scopes: ["runtime"],
+      inDegree: 2,
+      outDegree: 0,
+      exclusiveSubtreeNodes: 1,
+      exclusiveSubtreeBytes: 840000,
+      artifactBytes: 840000,
+      activePlatformBytes: 840000,
+      activePlatform: true,
+      releaseAgeDays: 35,
+      licenses: ["Apache-2.0"],
+      scorecardScore: 8.2,
+      sourceRepo: "https://github.com/leanprover-community/batteries",
+      advisoryIds: [],
+    },
+    [qqPurl]: {
+      purl: qqPurl,
+      ecosystem: "lean",
+      name: "Qq",
+      version: qqRev,
+      leanToolchain: toolchain,
+      isRoot: false,
+      isWorkspace: false,
+      depth: 2,
+      runtimeReachable: true,
+      scopes: ["runtime"],
+      inDegree: 1,
+      outDegree: 0,
+      exclusiveSubtreeNodes: 1,
+      exclusiveSubtreeBytes: 300000,
+      artifactBytes: 300000,
+      activePlatformBytes: 300000,
+      activePlatform: true,
+      releaseAgeDays: 120,
+      licenses: ["Apache-2.0"],
+      scorecardScore: 7.5,
+      sourceRepo: "https://github.com/leanprover-community/quote4",
+      advisoryIds: [],
+    },
+    [lintPurl]: {
+      purl: lintPurl,
+      ecosystem: "lean",
+      name: "batteries-lint",
+      version: lintRev,
+      leanToolchain: toolchain,
+      isRoot: false,
+      isWorkspace: false,
+      depth: 1,
+      runtimeReachable: false,
+      scopes: ["dev"],
+      inDegree: 1,
+      outDegree: 0,
+      exclusiveSubtreeNodes: 1,
+      exclusiveSubtreeBytes: 120000,
+      artifactBytes: 120000,
+      activePlatformBytes: 120000,
+      activePlatform: true,
+      releaseAgeDays: 45,
+      licenses: ["Apache-2.0"],
+      scorecardScore: 7.1,
+      sourceRepo: "https://github.com/leanprover-community/batteries",
+      advisoryIds: [],
+    },
+    [docGenPurl]: {
+      purl: docGenPurl,
+      ecosystem: "lean",
+      name: "doc-gen4",
+      version: docGenRev,
+      leanToolchain: toolchain,
+      isRoot: false,
+      isWorkspace: false,
+      depth: 1,
+      runtimeReachable: false,
+      scopes: ["optional"],
+      inDegree: 1,
+      outDegree: 0,
+      exclusiveSubtreeNodes: 1,
+      exclusiveSubtreeBytes: 240000,
+      artifactBytes: 240000,
+      activePlatformBytes: 240000,
+      activePlatform: true,
+      releaseAgeDays: 60,
+      licenses: ["Apache-2.0"],
+      scorecardScore: 7.0,
+      sourceRepo: "https://github.com/leanprover/doc-gen4",
+      advisoryIds: [],
+    },
+  };
+
+  const edges = [
+    { source: rootPurl, target: mathlibPurl, scope: "runtime", requirement: "v4.38.0-rc2" },
+    { source: rootPurl, target: aesopPurl, scope: "runtime", requirement: "main" },
+    { source: rootPurl, target: lintPurl, scope: "dev", requirement: "lintDriver" },
+    { source: rootPurl, target: docGenPurl, scope: "optional", condition: 'meta if get_config? env = some "dev"' },
+    { source: mathlibPurl, target: batteriesPurl, scope: "runtime", requirement: batteriesRev },
+    { source: mathlibPurl, target: qqPurl, scope: "runtime", requirement: qqRev },
+    { source: aesopPurl, target: batteriesPurl, scope: "runtime", requirement: batteriesRev },
+  ];
+
+  return {
+    schema: "vizz.deps/1",
+    generatedAt: "2026-12-31T18:00:00.000000Z",
+    repoName: "lean-proof-lab",
+    ecosystems: ["lean"],
+    lockfiles: ["lake-manifest.json"],
+    roots: [rootPurl],
+    nodes,
+    edges,
+    advisories: {},
+    metrics: {
+      totalNodes: Object.keys(nodes).length,
+      externalNodes: 6,
+      workspaceNodes: 1,
+      totalEdges: edges.length,
+      runtimeNodes: 4,
+      devOnlyNodes: 1,
+      buildOnlyNodes: 0,
+      duplicateVersionsCount: 0,
+      peerSplitsCount: 0,
+      coolOffWindowDays: 14,
+      coolOffViolationsCount: 1,
+      cyclesCount: 0,
+      cycles: [],
+      leanToolchains: [toolchain],
+      licenseDistribution: { "Apache-2.0": 6 },
+      cveSummary: {
+        uniqueAdvisories: 0,
+        affectedPackagesTotal: 0,
+        affectedPackagesRuntime: 0,
+        affectedPackagesDevOnly: 0,
+        bySeverity: { CRITICAL: 0, HIGH: 0, MODERATE: 0, LOW: 0, UNKNOWN: 0 },
+      },
+      totalActivePlatformBytes: 5910000,
+      totalLockfileBytes: 5910000,
+    },
+    _refs: {
+      rootPurl,
+      mathlibPurl,
+      aesopPurl,
+      batteriesPurl,
+      qqPurl,
+      lintPurl,
+      docGenPurl,
+      mathlibRev,
+      aesopRev,
+      batteriesRev,
+      toolchain,
+    },
+  };
+}
+
+test("ECOSYSTEM_COLORS defines light.lean and dark.lean distinct from cargo, pypi, and npm", () => {
+  assert.equal(DepsPlates.ECOSYSTEM_COLORS.light.lean, "#6d4aff");
+  assert.equal(DepsPlates.ECOSYSTEM_COLORS.dark.lean, "#a992ff");
+
+  for (const mode of ["light", "dark"]) {
+    const pal = DepsPlates.ECOSYSTEM_COLORS[mode];
+    const distinct = new Set([pal.cargo, pal.pypi, pal.npm, pal.lean, pal.unknown]);
+    assert.equal(distinct.size, 5, `${mode} ecosystem colors must all be distinct`);
+  }
+
+  const leanNode = { ecosystem: "lean", scopes: ["runtime"], runtimeReachable: true };
+  assert.equal(DepsPlates.resolveDepNodeColor(leanNode, "ecosystem", false, {}), "#6d4aff");
+  assert.equal(DepsPlates.resolveDepNodeColor(leanNode, "ecosystem", true, {}), "#a992ff");
+});
+
+test("formatDepVersion shortens 40-char hex git SHAs to 12 chars and leaves semver strings intact", () => {
+  const lowerSha = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+  const upperSha = "A1B2C3D4E5F60718293A4B5C6D7E8F9012345678";
+  const mixedSha = "DeAdBeEf0123456789abcdef0123456789abcdef";
+
+  for (const fn of [DepsApp.formatDepVersion, DepsPlates.formatDepVersion]) {
+    assert.equal(typeof fn, "function");
+    assert.equal(fn(lowerSha), "a1b2c3d4e5f6");
+    assert.equal(fn(upperSha), "A1B2C3D4E5F6");
+    assert.equal(fn(mixedSha), "DeAdBeEf0123");
+    assert.equal(fn("1.0.210"), "1.0.210");
+    assert.equal(fn("0.1.0-rc.2+build.4"), "0.1.0-rc.2+build.4");
+    assert.equal(fn("v4.38.0-rc2"), "v4.38.0-rc2");
+    assert.equal(fn("local"), "local");
+    assert.equal(fn(lowerSha.slice(0, 39)), lowerSha.slice(0, 39), "39-char hex must stay intact");
+    assert.equal(fn(`${lowerSha}a`), `${lowerSha}a`, "41-char hex must stay intact");
+    assert.equal(fn(`${lowerSha.slice(0, 39)}g`), `${lowerSha.slice(0, 39)}g`, "non-hex 40-char must stay intact");
+    assert.equal(fn(""), "");
+    assert.equal(fn(null), "");
+    assert.equal(fn(undefined), "");
+  }
+});
+
+test("all 6 Canvas2D plates render a Lean 4 / Lake graph cleanly with compact 12-char commit SHAs", () => {
+  const fx = buildLean4Fixture();
+  const { mathlibPurl, batteriesPurl, lintPurl, mathlibRev } = fx._refs;
+  const shortMathlibRev = mathlibRev.slice(0, 12);
+
+  const registry = PlateRegistry.createPlateRegistry();
+  DepsPlates.registerDepsPlates(registry, { VizCanvas });
+
+  const dims = { w: 720, h: 420, dpr: 2 };
+  const palLight = AtlasShell.DEFAULT_PALETTES.light;
+  const palDark = AtlasShell.DEFAULT_PALETTES.dark;
+
+  const variants = [
+    { id: "deps_treemap", state: { measure: "exclusiveNodes", colorAxis: "ecosystem", ecosystem: "lean" } },
+    { id: "deps_treemap", state: { measure: "activeBytes", colorAxis: "age", drillEcosystem: "lean" } },
+    { id: "deps_bowtie", state: { scopes: ["runtime", "optional", "dev"], ecosystem: "lean" } },
+    { id: "deps_radial", state: { ecosystem: "lean" } },
+    { id: "deps_watershed", state: { mode: "watershed", measure: "exclusiveNodes", ecosystem: "lean" } },
+    { id: "deps_watershed", state: { mode: "hive", ecosystem: "lean" } },
+    { id: "deps_matrix", state: { metric: "reach", ecosystem: "lean" } },
+    { id: "deps_terrain", state: { xAxis: "fanIn", yAxis: "riskScore", colorAxis: "ecosystem", ecosystem: "lean" } },
+  ];
+
+  const extractTexts = (ops) =>
+    ops.filter((op) => Array.isArray(op) && op[0] === "fillText").map((op) => String(op[1]));
+
+  for (const v of variants) {
+    const def = registry.get(v.id);
+    const baseSurfaces = [];
+    const renderer = PlateRegistry.createPlateRenderer(def, {
+      surfaceFactory: (pw, ph) => {
+        const s = createMockSurface(pw, ph);
+        baseSurfaces.push(s);
+        return s;
+      },
+    });
+
+    const ctxLight = createMockCtx();
+    const res = renderer.render(ctxLight, fx, v.state, dims, palLight, null);
+    assert.ok(res && res.layout, `${v.id} rendered Lean 4 layout`);
+    assert.equal(ctxLight.getSaveDepth(), 0, `${v.id} balanced save/restore (light)`);
+
+    // Pick a real painted Lean target and exercise hitTest -> overlay -> onClick
+    let probe = null;
+    if (v.id === "deps_treemap") {
+      const c = res.layout.cells.find((x) => x.purl === mathlibPurl) || res.layout.cells[0];
+      probe = { x: c.x + c.w * 0.5, y: c.y + c.h * 0.5 };
+      assert.ok(res.layout.cells.some((x) => x.purl === lintPurl && x.devOnly), "treemap hatches lintDriver dev node");
+      assert.ok(res.layout.cells.some((x) => x.purl === batteriesPurl && x.ownerKey === "__shared__"), "treemap places diamond batteries in Shared Hubs");
+    } else if (v.id === "deps_bowtie") {
+      const it = res.layout.items.find((x) => x.purl === mathlibPurl) || res.layout.items[0];
+      probe = { x: it.cx, y: it.cy };
+      const batItem = res.layout.items.find((x) => x.purl === batteriesPurl);
+      assert.ok(batItem && batItem.col === 1, "bowtie places diamond batteries on shared-hub center spine");
+    } else if (v.id === "deps_radial") {
+      const tn = res.layout.treeNodes.find((x) => x.purl === mathlibPurl) || res.layout.treeNodes[0];
+      probe = { x: tn.x, y: tn.y };
+      assert.equal(res.layout.sectors.length, 6, "radial renders all 6 external Lean packages");
+    } else if (v.id === "deps_watershed") {
+      if (v.state.mode === "hive") {
+        const hn = res.layout.hiveNodes.find((x) => x.purl === mathlibPurl) || res.layout.hiveNodes[0];
+        probe = { x: hn.x, y: hn.y };
+      } else {
+        const b = res.layout.basins.find((x) => x.purl === mathlibPurl) || res.layout.basins[0];
+        probe = { x: b.x + 28, y: b.cy };
+        assert.ok(res.layout.aquifer.some((a) => a.purl === batteriesPurl), "watershed places diamond batteries in shared aquifer");
+      }
+    } else if (v.id === "deps_matrix") {
+      const mc = res.layout.cells.find((x) => x.hubPurl === batteriesPurl) || res.layout.cells[0];
+      probe = { x: mc.x + mc.w * 0.5, y: mc.y + mc.h * 0.5 };
+    } else if (v.id === "deps_terrain") {
+      const pt = res.layout.points.find((x) => x.purl === mathlibPurl) || res.layout.points[0];
+      probe = { x: pt.x, y: pt.y };
+    }
+
+    const hit = renderer.hitTest(probe.x, probe.y, v.state);
+    assert.ok(hit && hit.purl, `${v.id} hitTest hit Lean node`);
+    const clickRes = renderer.onClick(hit, v.state);
+    assert.ok(clickRes && clickRes.action, `${v.id} onClick returned action`);
+    if (v.id === "deps_bowtie" && hit.purl === mathlibPurl) {
+      // Removing mathlib drops mathlib + Qq (2 pkgs), NOT shared diamond batteries (still reached by aesop)
+      assert.equal(clickRes.dropSavings.nodes, 2);
+    }
+
+    const ctxDark = createMockCtx();
+    renderer.render(ctxDark, fx, v.state, dims, palDark, { purl: hit.purl, hit });
+    assert.equal(ctxDark.getSaveDepth(), 0, `${v.id} balanced save/restore (dark overlay)`);
+
+    // Assert compact 12-char commit SHAs (never overflowing 40-char rev) across both baseSurface & overlay ops
+    const baseTexts = baseSurfaces.flatMap((s) => extractTexts(s.ctx.ops));
+    const drawnTexts = [...baseTexts, ...extractTexts(ctxLight.ops), ...extractTexts(ctxDark.ops)];
+    for (const t of drawnTexts) {
+      assert.equal(t.includes(mathlibRev), false, `${v.id} must format 40-char SHA compactly on canvas, got: ${t}`);
+    }
+    if (
+      v.id === "deps_treemap" ||
+      (v.id === "deps_watershed" && v.state.mode === "watershed") ||
+      v.id === "deps_terrain"
+    ) {
+      assert.ok(
+        drawnTexts.some((t) => t.includes(shortMathlibRev)),
+        `${v.id} should render compact 12-char SHA ${shortMathlibRev}`
+      );
+    }
+    if (v.id === "deps_matrix") {
+      assert.ok(
+        drawnTexts.some((t) => t.includes(fx._refs.batteriesRev.slice(0, 12))),
+        "deps_matrix hover pill should render compact 12-char batteries SHA"
+      );
+    }
+
+    renderer.dispose();
+  }
+});
+
+test("Lean 4 / Lake graph integrates with buildTreeModel, findReversePathsToRoots, buildPackageTooltipSpec, buildDepsSearchIndex, and mountDepsWorkbench with XSS safety", () => {
+  const fx = buildLean4Fixture();
+  const { rootPurl, mathlibPurl, aesopPurl, batteriesPurl, lintPurl, docGenPurl, mathlibRev, aesopRev, batteriesRev, toolchain } = fx._refs;
+  const shortMathlib = mathlibRev.slice(0, 12);
+  const shortAesop = aesopRev.slice(0, 12);
+
+  // 1. buildTreeModel: scope bands, diamond batteries, lintDriver dev edge, optional edge, toolchain search
+  const model = DepsApp.buildTreeModel(fx);
+  assert.equal(model.totalExternalNodes, 6);
+  const byBand = Object.fromEntries(model.bands.map((b) => [b.id, b]));
+  assert.equal(byBand.runtime.directCount, 2, "mathlib + aesop direct in runtime band");
+  assert.equal(byBand.dev.directCount, 1, "lintDriver direct in dev band");
+  assert.equal(byBand.dev.rows[0].purl, lintPurl);
+  assert.equal(byBand.dev.rows[0].requirement, "lintDriver");
+  assert.equal(byBand.optional_peer.directCount, 1, "meta-if doc-gen4 direct in optional/peer band");
+  assert.equal(byBand.optional_peer.rows[0].purl, docGenPurl);
+
+  // Diamond batteries: expanded under first parent, isDiamondRepeat under second, sharedCount >= 2
+  const batRows = [];
+  for (const r of byBand.runtime.rows) {
+    for (const c of r.children) {
+      if (c.purl === batteriesPurl) batRows.push(c);
+    }
+  }
+  assert.equal(batRows.length, 2, "batteries appears under both mathlib and aesop");
+  assert.ok(batRows.every((r) => r.sharedCount >= 2), "batteries annotated with sharedCount >= 2");
+  assert.equal(batRows.filter((r) => r.isDiamondRepeat).length, 1, "second batteries occurrence marked isDiamondRepeat");
+
+  // Ecosystem & toolchain query filtering
+  assert.equal(DepsApp.buildTreeModel(fx, { ecosystem: "lean" }).totalMatchedNodes, 6);
+  assert.equal(DepsApp.buildTreeModel(fx, { query: "v4.38.0-rc2" }).totalMatchedNodes, 6);
+
+  // 2. findReversePathsToRoots: both shortest paths to diamond batteries
+  const batPaths = DepsApp.findReversePathsToRoots(fx, batteriesPurl, 6);
+  assert.equal(batPaths.length, 2);
+  assert.deepEqual(
+    batPaths.map((p) => p.purls),
+    [
+      [rootPurl, aesopPurl, batteriesPurl],
+      [rootPurl, mathlibPurl, batteriesPurl],
+    ]
+  );
+
+  // 3. buildPackageTooltipSpec: full 40-char rev + Lean Toolchain row + lean violet badge
+  const spec = DepsApp.buildPackageTooltipSpec(fx.nodes[mathlibPurl], fx);
+  assert.equal(spec.title, `mathlib@${mathlibRev}`);
+  assert.equal(spec.path, mathlibPurl);
+  assert.equal(spec.badges[0].label, "lean");
+  assert.equal(spec.badges[0].color, "#6d4aff");
+  assert.ok(
+    spec.rows.some((r) => r.label === "Git Commit" && r.value === mathlibRev),
+    "tooltip includes full 40-char Git Commit row"
+  );
+  assert.ok(
+    spec.rows.some((r) => r.label === "Lean Toolchain" && r.value === toolchain),
+    "tooltip includes Lean Toolchain row"
+  );
+  assert.ok(spec.html.includes(mathlibRev), "tooltip HTML preserves full 40-char commit SHA");
+  assert.ok(spec.html.includes("Lean Toolchain"), "tooltip HTML renders Lean Toolchain label");
+  assert.ok(spec.html.includes(toolchain), "tooltip HTML renders toolchain value");
+
+  // 4. buildDepsSearchIndex: preserves full 40-char rev & indexes short SHA + toolchain
+  const index = DepsApp.buildDepsSearchIndex(fx);
+  const mathlibItem = index.find((i) => i.type === "package" && i.purl === mathlibPurl);
+  assert.ok(mathlibItem);
+  assert.equal(mathlibItem.version, mathlibRev);
+  assert.equal(mathlibItem.title, `mathlib@${mathlibRev}`);
+  assert.ok(DepsApp.searchDepsIndex(index, mathlibRev).some((i) => i.purl === mathlibPurl));
+  assert.ok(DepsApp.searchDepsIndex(index, shortMathlib).some((i) => i.purl === mathlibPurl));
+  assert.ok(DepsApp.searchDepsIndex(index, "v4.38.0-rc2").some((i) => i.purl === mathlibPurl));
+
+  // 5. mountDepsWorkbench: deck toolchain chip, ecosystem pill, compact 12-char tree rows & drawer
+  const { doc, win } = createMockDoc();
+  const container = createMockElement("div", "lean-wb", doc);
+  doc.body.appendChild(container);
+
+  const handle = DepsApp.mountDepsWorkbench(container, fx, {
+    doc,
+    win,
+    VizCanvas,
+    PlateRegistry,
+    TooltipDock,
+    AtlasShell,
+    DepsPlates,
+  });
+
+  const deck = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-deck"));
+  assert.ok(deck && deck.innerHTML.includes(`Lean ${toolchain}`), "deck header displays Lean toolchain chip");
+  assert.ok(deck.innerHTML.includes("deps-toolchain-chip"), "deck toolchain chip uses .deps-toolchain-chip");
+  assert.ok(deck.innerHTML.includes("deps-eco-swatch is-lean"), "deck displays lean ecosystem swatch");
+
+  const filterBar = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-filter-bar"));
+  assert.ok(filterBar && filterBar.innerHTML.includes('data-filter-eco="lean"'), "filter bar displays lean ecosystem pill");
+
+  const treeScroll = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-tree-scroll"));
+  assert.ok(treeScroll && treeScroll.innerHTML.includes(`>${shortMathlib}<`), "tree row displays compact 12-char commit SHA");
+  assert.ok(treeScroll.innerHTML.includes(`data-full-version="${mathlibRev}"`), "tree row preserves full 40-char rev metadata");
+  assert.equal(/\stitle="/.test(treeScroll.innerHTML), false, "tree HTML omits native title attribute");
+
+  handle.selectPackage(batteriesPurl);
+  const drawer = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-drawer"));
+  assert.ok(drawer && drawer.hidden === false);
+  assert.ok(drawer.innerHTML.includes(`mathlib@${shortMathlib}`), "drawer path uses compact 12-char mathlib SHA");
+  assert.ok(drawer.innerHTML.includes(`aesop@${shortAesop}`), "drawer path uses compact 12-char aesop SHA");
+  assert.ok(drawer.innerHTML.includes(batteriesRev), "drawer displays full 40-char batteries commit SHA");
+  assert.ok(drawer.innerHTML.includes(toolchain), "drawer displays Lean Toolchain stat");
+
+  // Auto-population of lean ecosystem pill when payload.ecosystems is omitted
+  const noEcoFx = structuredClone(fx);
+  delete noEcoFx.ecosystems;
+  handle.updatePayload(noEcoFx);
+  assert.ok(filterBar.innerHTML.includes('data-filter-eco="lean"'), "filter bar auto-populates lean from nodes");
+
+  // 6. XSS hardening on leanToolchain, metrics.leanToolchains, and javascript: sourceRepo
+  const xssFx = structuredClone(fx);
+  const evilTc = '<script>alert("tc")</script><img src=x onerror="evil()">';
+  xssFx.nodes[mathlibPurl].leanToolchain = evilTc;
+  xssFx.nodes[mathlibPurl].sourceRepo = "javascript:alert(1)";
+  xssFx.metrics.leanToolchains = [evilTc];
+
+  const xssSpec = DepsApp.buildPackageTooltipSpec(xssFx.nodes[mathlibPurl], xssFx);
+  assert.equal(xssSpec.safeRepoUrl, null);
+  assert.equal(xssSpec.html.includes("<script"), false);
+  assert.equal(xssSpec.html.includes("<img"), false);
+  assert.equal(xssSpec.html.includes("javascript:"), false);
+  assert.ok(xssSpec.html.includes("&lt;script&gt;"));
+
+  const xssIdx = DepsApp.buildDepsSearchIndex(xssFx);
+  const xssSearchHtml = xssIdx.map((it) => DepsApp.renderSearchItemHtml(it, VizCanvas)).join("\n");
+  assert.equal(xssSearchHtml.includes("<script"), false);
+  assert.equal(xssSearchHtml.includes("<img"), false);
+
+  handle.updatePayload(xssFx);
+  handle.selectPackage(mathlibPurl);
+  assert.equal(deck.innerHTML.includes("<script"), false, "deck escapes hostile leanToolchains");
+  assert.equal(deck.innerHTML.includes("<img"), false);
+  assert.ok(deck.innerHTML.includes("&lt;script&gt;"));
+  assert.equal(drawer.innerHTML.includes("<script"), false, "drawer escapes hostile leanToolchain");
+  assert.equal(drawer.innerHTML.includes("javascript:"), false);
+
+  handle.dispose();
+});

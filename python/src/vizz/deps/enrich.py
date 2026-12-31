@@ -6,7 +6,7 @@ import http.client
 import json
 import math
 import urllib.parse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -24,7 +24,15 @@ from vizz.deps.models import (
     normalize_http_repo_url,
     normalize_iso_microseconds,
     normalize_severity,
+    parse_github_owner_repo,
     parse_iso_timestamp,
+)
+from vizz.deps.parsers_lean import (
+    fetch_github_commit_date,
+    fetch_reservoir_json,
+    is_hex40_rev,
+    resolve_lean_reservoir_scope_pkg,
+    select_reservoir_latest_version,
 )
 
 DEPS_DEV_API_BASE = "https://api.deps.dev"
@@ -109,11 +117,13 @@ class EnrichStats:
 
 
 def _is_enrichable_node(node: DepNode) -> bool:
-    """Return True if ``node`` represents a pinned external registry package."""
+    """Return True if ``node`` represents a pinned external registry or Lean git package."""
     if node.is_workspace:
         return False
     if not node.version or node.version == "local":
         return False
+    if node.ecosystem == "lean":
+        return node.source_kind == "git"
     return node.source_kind == "registry"
 
 
@@ -420,6 +430,8 @@ def _parse_deps_dev_project(project_id: str, project_doc: dict[str, Any] | None)
             "projectId": project_id,
             "scorecardScore": None,
             "stars": None,
+            "license": None,
+            "description": None,
         }
     scorecard = _as_dict(project_doc.get("scorecard"))
     score_val: float | None = None
@@ -431,10 +443,22 @@ def _parse_deps_dev_project(project_id: str, project_doc: dict[str, Any] | None)
     stars_val = (
         int(stars_raw) if not isinstance(stars_raw, bool) and isinstance(stars_raw, int) else None
     )
+    lic_raw = project_doc.get("license")
+    lic_val = (
+        lic_raw.strip()
+        if isinstance(lic_raw, str)
+        and lic_raw.strip()
+        and lic_raw.strip().upper() not in ("UNKNOWN", "NOASSERTION")
+        else None
+    )
+    desc_raw = project_doc.get("description")
+    desc_val = desc_raw.strip() if isinstance(desc_raw, str) and desc_raw.strip() else None
     return {
         "projectId": project_id,
         "scorecardScore": score_val,
         "stars": stars_val,
+        "license": lic_val,
+        "description": desc_val,
     }
 
 
@@ -851,7 +875,14 @@ def _fetch_osv_querybatch(
             pages += 1
             queries: list[dict[str, Any]] = []
             for node, token in pending:
-                query: dict[str, Any] = {"package": {"purl": node.purl}}
+                if (
+                    node.ecosystem == "lean"
+                    and node.source_kind == "git"
+                    and is_hex40_rev(node.version)
+                ):
+                    query: dict[str, Any] = {"commit": node.version.strip().lower()}
+                else:
+                    query = {"package": {"purl": node.purl}}
                 if token:
                     query["page_token"] = token
                 queries.append(query)
@@ -1040,6 +1071,167 @@ def _hydrate_osv_details(
     return hydrated, failed_vids, offline_missing_vids
 
 
+def _enrich_lean_tier1_reservoir(
+    lean_nodes: list[DepNode],
+    *,
+    cache: DepsCache,
+    pool: RateLimitedHttpPool | None,
+    options: DepsOptions,
+    skip_network: bool,
+    graph: DepsGraph,
+    stats: EnrichStats,
+) -> set[str]:
+    """Enrich Lean 4 git nodes via Reservoir static index + GitHub commit-date fallback.
+
+    Returns the set of Lean node PURLs enriched with Reservoir or commit-date metadata.
+    """
+    enriched_purls: set[str] = set()
+    if not lean_nodes:
+        return enriched_purls
+
+    effective_opts = replace(options, offline=True) if skip_network else options
+    active_pool = None if skip_network else pool
+
+    # 1. Deduplicate unique Reservoir (owner_lo, pkg_lo) targets
+    pkg_targets: dict[tuple[str, str], tuple[str, str]] = {}
+    node_pkg_key: dict[str, tuple[str, str]] = {}
+    for node in lean_nodes:
+        pair = resolve_lean_reservoir_scope_pkg(node)
+        if pair is None:
+            continue
+        owner, pkg = pair
+        norm_key = (owner.lower(), pkg.lower())
+        pkg_targets.setdefault(norm_key, (owner, pkg))
+        node_pkg_key[node.purl] = norm_key
+
+    meta_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    vers_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+
+    if pkg_targets:
+        fetch_items = [(k, pkg_targets[k][0], pkg_targets[k][1]) for k in sorted(pkg_targets)]
+
+        def _fetch_pkg_pair(
+            item: tuple[tuple[str, str], str, str],
+        ) -> tuple[
+            tuple[str, str],
+            dict[str, Any] | None,
+            bool,
+            str | None,
+            dict[str, Any] | None,
+            bool,
+            str | None,
+        ]:
+            key, owner, pkg = item
+            m_doc, m_hit, m_warn = fetch_reservoir_json(
+                owner, pkg, "metadata", cache=cache, pool=active_pool, options=effective_opts
+            )
+            v_doc, v_hit, v_warn = fetch_reservoir_json(
+                owner, pkg, "versions", cache=cache, pool=active_pool, options=effective_opts
+            )
+            return key, m_doc, m_hit, m_warn, v_doc, v_hit, v_warn
+
+        results = (
+            active_pool.map_tasks(_fetch_pkg_pair, fetch_items, max_workers=8)
+            if active_pool is not None
+            else [_fetch_pkg_pair(it) for it in fetch_items]
+        )
+        for key, m_doc, m_hit, m_warn, v_doc, v_hit, v_warn in results:
+            if m_hit:
+                stats.cache_hits += 1
+            if v_hit:
+                stats.cache_hits += 1
+            if m_warn:
+                _append_warning(graph, stats, m_warn)
+            if v_warn:
+                _append_warning(graph, stats, v_warn)
+            if m_doc is not None:
+                meta_by_key[key] = m_doc
+            if v_doc is not None:
+                vers_by_key[key] = v_doc
+
+    # Apply Reservoir metadata & versions onto Lean nodes
+    missing_date_nodes: list[tuple[DepNode, str, str]] = []
+    for node in lean_nodes:
+        key = node_pkg_key.get(node.purl)
+        if key is not None:
+            meta = meta_by_key.get(key)
+            if meta is not None:
+                enriched_purls.add(node.purl)
+                lic_raw = meta.get("license")
+                if (
+                    isinstance(lic_raw, str)
+                    and lic_raw.strip()
+                    and lic_raw.strip().upper() not in ("UNKNOWN", "NOASSERTION")
+                    and (not node.licenses or node.licenses == ["UNKNOWN"])
+                ):
+                    node.licenses = [lic_raw.strip()]
+                desc_raw = meta.get("description")
+                if isinstance(desc_raw, str) and desc_raw.strip() and not node.description:
+                    node.description = desc_raw.strip()
+                stars_raw = meta.get("stars")
+                if (
+                    node.stars is None
+                    and not isinstance(stars_raw, bool)
+                    and isinstance(stars_raw, int)
+                ):
+                    node.stars = stars_raw
+
+            vdoc = vers_by_key.get(key)
+            if vdoc is not None:
+                latest_rev, by_rev = select_reservoir_latest_version(vdoc)
+                if latest_rev is not None:
+                    enriched_purls.add(node.purl)
+                    node.latest_version = latest_rev
+                    node.is_default = node.version == latest_rev
+                hit = by_rev.get(node.version)
+                if hit is not None:
+                    enriched_purls.add(node.purl)
+                    raw_date = hit.get("date")
+                    if isinstance(raw_date, str) and raw_date.strip() and not node.published_at:
+                        node.published_at = raw_date.strip()
+                    raw_tc = hit.get("toolchain")
+                    if isinstance(raw_tc, str) and raw_tc.strip() and not node.lean_toolchain:
+                        node.lean_toolchain = raw_tc.strip()
+
+        # 2. Fallback to api.github.com/repos/<o>/<r>/commits/<rev> ONLY on versions.json miss
+        if not node.published_at and is_hex40_rev(node.version):
+            gh = parse_github_owner_repo(node.source_repo)
+            if gh is not None:
+                missing_date_nodes.append((node, gh[0], gh[1]))
+
+    if missing_date_nodes:
+
+        def _fetch_commit(
+            item: tuple[DepNode, str, str],
+        ) -> tuple[DepNode, str | None, bool, str | None]:
+            nd, gh_owner, gh_repo = item
+            iso_date, was_hit, warn = fetch_github_commit_date(
+                gh_owner,
+                gh_repo,
+                nd.version,
+                cache=cache,
+                pool=active_pool,
+                offline=skip_network,
+            )
+            return nd, iso_date, was_hit, warn
+
+        commit_results = (
+            active_pool.map_tasks(_fetch_commit, missing_date_nodes, max_workers=2)
+            if active_pool is not None
+            else [_fetch_commit(it) for it in missing_date_nodes]
+        )
+        for nd, iso_date, was_hit, warn in commit_results:
+            if was_hit:
+                stats.cache_hits += 1
+            if warn:
+                _append_warning(graph, stats, warn)
+            if iso_date and not nd.published_at:
+                nd.published_at = iso_date
+                enriched_purls.add(nd.purl)
+
+    return enriched_purls
+
+
 def _apply_node_enrichment(
     node: DepNode,
     *,
@@ -1047,9 +1239,13 @@ def _apply_node_enrichment(
     project_records: dict[str, dict[str, Any]],
     advisory_ids: list[str],
     now_dt: datetime,
+    extra_project_ids: list[str] | None = None,
+    pre_enriched: bool = False,
 ) -> bool:
     """Apply cached/fetched Tier-1 metadata onto ``node``. Returns True if enriched."""
-    enriched = False
+    enriched = pre_enriched
+    project_ids_to_apply: list[str] = []
+
     if version_rec is not None:
         if version_rec.get("found") is True:
             enriched = True
@@ -1079,21 +1275,42 @@ def _apply_node_enrichment(
             node.attestations_verified = max(node.attestations_verified, att_raw)
 
         for pid in _as_list(version_rec.get("sourceRepoProjectIds")):
-            if not isinstance(pid, str):
-                continue
-            proj = project_records.get(pid)
-            if proj is None:
-                continue
-            sc = proj.get("scorecardScore")
-            if (
-                node.scorecard_score is None
-                and not isinstance(sc, bool)
-                and isinstance(sc, (int, float))
-            ):
-                node.scorecard_score = float(sc)
-            stars = proj.get("stars")
-            if node.stars is None and not isinstance(stars, bool) and isinstance(stars, int):
-                node.stars = stars
+            if isinstance(pid, str) and pid not in project_ids_to_apply:
+                project_ids_to_apply.append(pid)
+
+    if extra_project_ids:
+        for pid in extra_project_ids:
+            if pid not in project_ids_to_apply:
+                project_ids_to_apply.append(pid)
+
+    for pid in project_ids_to_apply:
+        proj = project_records.get(pid)
+        if proj is None:
+            continue
+        sc = proj.get("scorecardScore")
+        if (
+            node.scorecard_score is None
+            and not isinstance(sc, bool)
+            and isinstance(sc, (int, float))
+        ):
+            node.scorecard_score = float(sc)
+            enriched = True
+        stars = proj.get("stars")
+        if node.stars is None and not isinstance(stars, bool) and isinstance(stars, int):
+            node.stars = stars
+            enriched = True
+        lic = proj.get("license")
+        if (
+            isinstance(lic, str)
+            and lic.strip()
+            and (not node.licenses or node.licenses == ["UNKNOWN"])
+        ):
+            node.licenses = [lic.strip()]
+            enriched = True
+        desc = proj.get("description")
+        if isinstance(desc, str) and desc.strip() and not node.description:
+            node.description = desc.strip()
+            enriched = True
 
     if node.published_at:
         pub_dt = parse_iso_timestamp(node.published_at)
@@ -1141,11 +1358,15 @@ def enrich_graph_tier1(
     skip_deps_dev_network = options.offline or advisories_only
 
     try:
+        deps_dev_version_nodes = [n for n in enrichable if n.ecosystem in _DEPS_DEV_SYSTEMS]
+        lean_nodes = [n for n in enrichable if n.ecosystem == "lean"]
+
         # ── 1. Version metadata (cache + deps.dev versionbatch / v3 fallback) ──
+        # Note: deps.dev has no LEAN system, so skip versionbatch for Lean nodes.
         version_records: dict[str, dict[str, Any]] = {}
         uncached_versions: list[DepNode] = []
 
-        for node in enrichable:
+        for node in deps_dev_version_nodes:
             key = f"{node.name}@{node.version}"
             if skip_deps_dev_network:
                 entry = cache.get(
@@ -1204,7 +1425,24 @@ def enrich_graph_tier1(
             1 for n in enrichable if n.purl not in version_records
         )
 
+        # ── 1b. Lean 4 Reservoir static index + GitHub commit-date fallback ────
+        lean_enriched_purls = _enrich_lean_tier1_reservoir(
+            lean_nodes,
+            cache=cache,
+            pool=active_pool,
+            options=options,
+            skip_network=skip_deps_dev_network,
+            graph=graph,
+            stats=stats,
+        )
+
         # ── 2. Project Scorecard & stars (cache + deps.dev projectbatch) ───────
+        lean_project_id_by_purl: dict[str, str] = {}
+        for node in lean_nodes:
+            gh = parse_github_owner_repo(node.source_repo)
+            if gh is not None:
+                lean_project_id_by_purl[node.purl] = f"github.com/{gh[0]}/{gh[1]}"
+
         project_records: dict[str, dict[str, Any]] = {}
         if options.include_scorecard:
             unique_project_ids = sorted(
@@ -1214,6 +1452,7 @@ def enrich_graph_tier1(
                     for pid in _as_list(rec.get("sourceRepoProjectIds"))
                     if isinstance(pid, str) and pid
                 }
+                | set(lean_project_id_by_purl.values())
             )
             uncached_projects: list[str] = []
             for pid in unique_project_ids:
@@ -1356,12 +1595,19 @@ def enrich_graph_tier1(
         # ── 4. Apply enriched metadata onto DepNode instances ──────────────────
         now_dt = parse_iso_timestamp(graph.generated_at) or datetime.now(UTC)
         for node in enrichable:
+            extra_pids = (
+                [lean_project_id_by_purl[node.purl]]
+                if node.purl in lean_project_id_by_purl
+                else None
+            )
             was_enriched = _apply_node_enrichment(
                 node,
                 version_rec=version_records.get(node.purl),
                 project_records=project_records,
                 advisory_ids=node_advisory_ids.get(node.purl, []),
                 now_dt=now_dt,
+                extra_project_ids=extra_pids,
+                pre_enriched=node.purl in lean_enriched_purls,
             )
             if was_enriched:
                 stats.enriched_count += 1

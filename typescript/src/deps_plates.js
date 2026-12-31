@@ -10,15 +10,26 @@
       cargo: "#c86222",
       pypi: "#1f78c1",
       npm: "#1b8a6b",
+      lean: "#6d4aff",
       unknown: "#6b7280",
     }),
     dark: Object.freeze({
       cargo: "#eb9a5c",
       pypi: "#68b5f8",
       npm: "#4fd1a5",
+      lean: "#a992ff",
       unknown: "#9ca3af",
     }),
   });
+
+  const GIT_SHA40_RE = /^[0-9a-f]{40}$/i;
+
+  function formatDepVersion(ver) {
+    if (ver == null) return "";
+    const s = String(ver);
+    const trimmed = s.trim();
+    return GIT_SHA40_RE.test(trimmed) ? trimmed.slice(0, 12) : s;
+  }
 
   const SCOPE_COLORS = Object.freeze({
     light: Object.freeze({
@@ -1096,7 +1107,9 @@
               pal.text
             );
             if (c.h >= 32 && c.w >= 56) {
-              const sub = `${c.node.version} · ${fmtTreemapMeasure(c.value, layout.measure, layout.hasByteData)}`;
+              const verDisp = formatDepVersion(c.node.version);
+              const measDisp = fmtTreemapMeasure(c.value, layout.measure, layout.hasByteData);
+              const sub = verDisp ? `${verDisp} · ${measDisp}` : measDisp;
               drawClippedText(
                 VC,
                 ctx,
@@ -2498,7 +2511,7 @@
             drawClippedText(
               VC,
               ctx,
-              `${b.node.name}@${b.node.version}`,
+              `${b.node.name}@${formatDepVersion(b.node.version)}`,
               20,
               b.cy,
               b.leftColW - 12,
@@ -3035,7 +3048,9 @@
         // Column headers (angled cleanly via translate/rotate or compact vertical text)
         for (let c = 0; c < layout.cols.length; c++) {
           const col = layout.cols[c];
-          const lbl = col.isDup ? `${col.node.name}@${col.node.version}` : col.node.name;
+          const lbl = col.isDup
+            ? `${col.node.name}@${formatDepVersion(col.node.version)}`
+            : col.node.name;
           ctx.save();
           ctx.translate(col.x + col.w * 0.5, layout.gridY - 5);
           if (typeof ctx.rotate === "function") ctx.rotate(-Math.PI * 0.32);
@@ -3113,7 +3128,7 @@
             strokeStyle: hit.isVuln ? pal.statusError : pal.accent,
             lineWidth: 2,
           });
-          const label = `${hit.directNode.name} -> ${hit.node.name}@${hit.node.version} · ${hit.hops} hop${hit.hops === 1 ? "" : "s"}`;
+          const label = `${hit.directNode.name} -> ${hit.node.name}@${formatDepVersion(hit.node.version)} · ${hit.hops} hop${hit.hops === 1 ? "" : "s"}`;
           const pillW = Math.min(layout.w - 20, Math.max(150, label.length * 6.2 + 16));
           VC.drawPill(ctx, layout.w - pillW - 10, layout.h - 24, pillW, 19, {
             radius: 3,
@@ -3521,7 +3536,7 @@
         ctx.arc(pt.x, pt.y, pt.r + 4, 0, Math.PI * 2);
         ctx.stroke();
 
-        const tag = `${pt.node.name}@${pt.node.version} · risk ${pt.risk} · age ${fmtAgeDays(pt.node.releaseAgeDays)}`;
+        const tag = `${pt.node.name}@${formatDepVersion(pt.node.version)} · risk ${pt.risk} · age ${fmtAgeDays(pt.node.releaseAgeDays)}`;
         const pillW = Math.min(layout.w - 24, Math.max(150, tag.length * 6.1 + 16));
         const px = clamp(pt.x - pillW * 0.5, 10, layout.w - pillW - 10);
         const py = pt.y > layout.padT + 34 ? pt.y - pt.r - 26 : pt.y + pt.r + 8;
@@ -3586,6 +3601,7 @@
     SCOPE_COLORS,
     SEVERITY_COLORS,
     LICENSE_COLORS,
+    formatDepVersion,
     classifyLicenseFamily,
     maxNodeSeverity,
     computeRiskScore,

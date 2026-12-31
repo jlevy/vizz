@@ -46,6 +46,7 @@ _LOCKFILE_MAP: dict[str, tuple[Ecosystem, str]] = {
     "package-lock.json": ("npm", "npm"),
     "bun.lock": ("npm", "bun"),
     "yarn.lock": ("npm", "yarn"),
+    "lake-manifest.json": ("lean", "lake"),
 }
 
 _UNLOCKED_MANIFEST_MAP: dict[str, Ecosystem] = {
@@ -53,6 +54,8 @@ _UNLOCKED_MANIFEST_MAP: dict[str, Ecosystem] = {
     "pyproject.toml": "pypi",
     "requirements.txt": "pypi",
     "package.json": "npm",
+    "lakefile.toml": "lean",
+    "lakefile.lean": "lean",
 }
 
 _SEVERITY_ORDER: tuple[SeverityLevel, ...] = (
@@ -63,7 +66,7 @@ _SEVERITY_ORDER: tuple[SeverityLevel, ...] = (
     "UNKNOWN",
 )
 
-_SORTED_ECOSYSTEMS: tuple[Ecosystem, ...] = ("cargo", "npm", "pypi")
+_SORTED_ECOSYSTEMS: tuple[Ecosystem, ...] = ("cargo", "lean", "npm", "pypi")
 
 
 def discover_lockfiles(
@@ -327,16 +330,25 @@ def _is_exempt_from_cool_off(node: DepNode, exceptions: tuple[str, ...]) -> bool
     if not exceptions:
         return False
     encoded_unversioned = make_purl(node.ecosystem, node.name, "0").rsplit("@", 1)[0]
+    purl_unversioned = node.purl.split("#", 1)[0].split("?", 1)[0].rsplit("@", 1)[0]
     raw_unversioned = f"pkg:{node.ecosystem}/{node.name}"
     eco_colon = f"{node.ecosystem}:{node.name}"
     for raw_exc in exceptions:
         exc = raw_exc.strip()
         if not exc:
             continue
-        if exc in (node.purl, encoded_unversioned, raw_unversioned, eco_colon, node.name):
+        if exc in (
+            node.purl,
+            purl_unversioned,
+            encoded_unversioned,
+            raw_unversioned,
+            eco_colon,
+            node.name,
+        ):
             return True
         if "*" in exc and (
-            fnmatch.fnmatchcase(raw_unversioned, exc)
+            fnmatch.fnmatchcase(purl_unversioned, exc)
+            or fnmatch.fnmatchcase(raw_unversioned, exc)
             or fnmatch.fnmatchcase(encoded_unversioned, exc)
             or fnmatch.fnmatchcase(eco_colon, exc)
             or fnmatch.fnmatchcase(node.name, exc)
@@ -743,6 +755,9 @@ def compute_graph_analytics(
             "hasInstallScript": sum(1 for n in external_nodes if n.has_install_script),
         },
     }
+    lean_toolchains = sorted({n.lean_toolchain for n in nodes.values() if n.lean_toolchain})
+    if lean_toolchains:
+        graph.metrics["leanToolchains"] = lean_toolchains
     return graph
 
 

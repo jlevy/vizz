@@ -403,6 +403,13 @@ def test_default_host_configs_match_spec() -> None:
         "registry.npmjs.org": HostRateConfig(
             rate=10.0, burst=20.0, max_concurrency=10, batch_size=1
         ),
+        "reservoir.lean-lang.org": HostRateConfig(
+            rate=10.0, burst=20.0, max_concurrency=8, batch_size=1
+        ),
+        "raw.githubusercontent.com": HostRateConfig(
+            rate=15.0, burst=30.0, max_concurrency=10, batch_size=1
+        ),
+        "api.github.com": HostRateConfig(rate=2.0, burst=5.0, max_concurrency=2, batch_size=1),
     }
     assert expected == DEFAULT_HOST_CONFIGS
 

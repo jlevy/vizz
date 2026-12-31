@@ -11,11 +11,11 @@ from typing import Any, Literal
 
 SCHEMA_VERSION = "vizz.deps/1"
 
-Ecosystem = Literal["cargo", "pypi", "npm"]
+Ecosystem = Literal["cargo", "pypi", "npm", "lean"]
 EdgeScope = Literal["runtime", "dev", "build", "optional", "peer"]
 SeverityLevel = Literal["CRITICAL", "HIGH", "MODERATE", "LOW", "UNKNOWN"]
 
-VALID_ECOSYSTEMS: tuple[Ecosystem, ...] = ("cargo", "pypi", "npm")
+VALID_ECOSYSTEMS: tuple[Ecosystem, ...] = ("cargo", "pypi", "npm", "lean")
 VALID_SCOPES: tuple[EdgeScope, ...] = ("runtime", "dev", "build", "optional", "peer")
 
 SEVERITY_RANK: dict[str, int] = {
@@ -40,6 +40,11 @@ _SHORTHAND_HOSTS: dict[str, str] = {
     "gitlab:": "gitlab.com",
     "bitbucket:": "bitbucket.org",
 }
+_GITHUB_URL_RE = re.compile(
+    r"^(?:https?://|git://|ssh://git@|git@)?github\.com[:/]"
+    r"(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+?)(?:\.git)?/?$",
+    re.IGNORECASE,
+)
 
 
 def normalize_http_repo_url(raw: str | None) -> str | None:
@@ -103,6 +108,20 @@ def normalize_http_repo_url(raw: str | None) -> str | None:
     return candidate
 
 
+def parse_github_owner_repo(url: str | None) -> tuple[str, str] | None:
+    """Parse a GitHub repository URL or ``github.com/<owner>/<repo>`` into ``(owner, repo)``."""
+    if not url:
+        return None
+    m = _GITHUB_URL_RE.match(url.strip())
+    if not m:
+        return None
+    owner = m.group("owner")
+    repo = m.group("repo")
+    if owner in (".", "..") or repo in ("", ".", ".."):
+        return None
+    return owner, repo
+
+
 def normalize_pypi_name(name: str) -> str:
     """Canonicalize a Python distribution name according to PEP 503."""
     return _PEP503_RE.sub("-", name.strip()).lower()
@@ -116,12 +135,54 @@ def normalize_pkg_name(ecosystem: Ecosystem, name: str) -> str:
     return cleaned
 
 
+def make_lean_purl(
+    name: str,
+    rev: str | None = None,
+    *,
+    source_repo: str | None = None,
+    sub_dir: str | None = None,
+) -> str:
+    """Build a standards-compliant PURL for a Lean 4 / Lake package.
+
+    Emits ``pkg:github/<owner>/<repo>@<ver>[#<subDir>]`` when ``source_repo`` is a
+    GitHub URL (compatible with CycloneDX 1.6 and SPDX 2.3), and falls back to
+    ``pkg:generic/<name>@<ver>[?vcs_url=...][#<subDir>]`` otherwise.
+    """
+    ver = (rev or "").strip() or "local"
+    subpath_suffix = ""
+    if sub_dir:
+        segments = [
+            urllib.parse.quote(seg, safe="")
+            for seg in sub_dir.strip().strip("/").split("/")
+            if seg and seg != "."
+        ]
+        if segments:
+            subpath_suffix = "#" + "/".join(segments)
+
+    gh = parse_github_owner_repo(source_repo)
+    if gh is not None:
+        owner, repo = gh
+        return (
+            f"pkg:github/{urllib.parse.quote(owner, safe='')}/"
+            f"{urllib.parse.quote(repo, safe='')}@{urllib.parse.quote(ver, safe='')}"
+            f"{subpath_suffix}"
+        )
+
+    cleaned = name.strip() or "unknown"
+    base = f"pkg:generic/{urllib.parse.quote(cleaned, safe='')}@{urllib.parse.quote(ver, safe='')}"
+    if source_repo and source_repo.strip():
+        base = f"{base}?vcs_url={urllib.parse.quote(source_repo.strip(), safe='')}"
+    return f"{base}{subpath_suffix}"
+
+
 def make_purl(ecosystem: Ecosystem, name: str, version: str | None = None) -> str:
-    """Build a canonical Package URL (PURL) for Rust, Python, or Node packages.
+    """Build a canonical Package URL (PURL) for Rust, Python, Node, or Lean 4 packages.
 
     Scoped npm packages (``@scope/name``) percent-encode the leading ``@`` as
     ``%40`` while keeping the slash separator, matching ``deps.dev`` and PURL specs.
     """
+    if ecosystem == "lean":
+        return make_lean_purl(name, version)
     ver = (version or "").strip() or "local"
     if ecosystem == "pypi":
         norm = normalize_pypi_name(name)
@@ -140,16 +201,28 @@ def make_purl(ecosystem: Ecosystem, name: str, version: str | None = None) -> st
 
 
 def parse_purl(purl: str) -> tuple[Ecosystem, str, str]:
-    """Parse a canonical ``pkg:<eco>/<name>@<ver>`` PURL into ``(ecosystem, name, version)``."""
+    """Parse a canonical PURL into ``(ecosystem, name, version)``.
+
+    Supports ``pkg:cargo/...``, ``pkg:pypi/...``, ``pkg:npm/...``, as well as
+    Lean 4 ``pkg:github/<owner>/<repo>@<rev>[#<subDir>]`` and
+    ``pkg:generic/<name>@<ver>[?vcs_url=...][#<subDir>]`` PURLs (stripping
+    qualifiers and subpaths cleanly).
+    """
     if not purl.startswith("pkg:"):
         raise ValueError(f"Invalid PURL (missing 'pkg:' prefix): {purl!r}")
     body = purl[4:]
     if "/" not in body:
         raise ValueError(f"Invalid PURL (missing ecosystem separator): {purl!r}")
-    eco_raw, rest = body.split("/", 1)
-    if eco_raw not in ("cargo", "pypi", "npm"):
+    eco_raw, rest_raw = body.split("/", 1)
+    # Strip #subpath then ?qualifiers per PURL specification
+    rest = rest_raw.split("#", 1)[0].split("?", 1)[0]
+
+    if eco_raw in ("cargo", "pypi", "npm"):
+        eco: Ecosystem = eco_raw
+    elif eco_raw in ("lean", "github", "generic"):
+        eco = "lean"
+    else:
         raise ValueError(f"Unsupported PURL ecosystem {eco_raw!r}: {purl!r}")
-    eco: Ecosystem = eco_raw
     # Split off version on the last '@' after index 0 so scoped npm names stay intact
     # even when unencoded and unversioned (e.g., 'pkg:npm/@scope/name').
     at_idx = rest.rfind("@")
@@ -158,11 +231,15 @@ def parse_purl(purl: str) -> tuple[Ecosystem, str, str]:
         version = urllib.parse.unquote(ver_part)
     else:
         name_part, version = rest, ""
+
     if eco == "npm" and "/" in name_part:
         scope_enc, pkg_enc = name_part.split("/", 1)
         name = f"{urllib.parse.unquote(scope_enc)}/{urllib.parse.unquote(pkg_enc)}"
+    elif eco == "lean" and "/" in name_part:
+        name = "/".join(urllib.parse.unquote(seg) for seg in name_part.split("/"))
     else:
         name = urllib.parse.unquote(name_part)
+
     if eco == "pypi":
         name = normalize_pypi_name(name)
     return eco, name, version
@@ -335,6 +412,8 @@ class DepNode:
     description: str | None = None
     rust_version: str | None = None
     requires_python: str | None = None
+    lean_toolchain: str | None = None
+    lean_scope: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -376,6 +455,7 @@ class DepNode:
             "description": self.description,
             "rustVersion": self.rust_version,
             "requiresPython": self.requires_python,
+            "leanToolchain": self.lean_toolchain,
         }
 
 
@@ -489,12 +569,14 @@ __all__ = [
     "EdgeScope",
     "SeverityLevel",
     "cvss_score_to_severity",
+    "make_lean_purl",
     "make_purl",
     "normalize_http_repo_url",
     "normalize_iso_microseconds",
     "normalize_pkg_name",
     "normalize_pypi_name",
     "normalize_severity",
+    "parse_github_owner_repo",
     "parse_iso_timestamp",
     "parse_purl",
 ]

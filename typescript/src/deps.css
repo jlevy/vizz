@@ -87,6 +87,7 @@
   .deps-ver,
   .deps-ver-latest,
   .deps-purl-code,
+  .deps-toolchain-chip,
   .deps-kpi-val,
   .deps-kpi-label,
   .deps-license-tag,
@@ -326,6 +327,15 @@
   font-weight: var(--mb-mono-body-weight);
 }
 
+.deps-meta-chip.deps-toolchain-chip {
+  font-family: var(--font-mono);
+  font-size: calc(var(--inline-code-scale) * 11.5px);
+  font-weight: var(--mb-mono-body-weight);
+  background: var(--lean-soft);
+  border-color: var(--lean-border);
+  color: var(--lean);
+}
+
 .deps-eco-swatch {
   width: var(--swatch-size);
   height: var(--swatch-size);
@@ -345,6 +355,11 @@
 
 .deps-eco-swatch.is-npm {
   background: var(--ft-code);
+}
+
+.deps-eco-swatch.is-lean,
+.deps-eco-lean {
+  background: var(--ft-jsonl);
 }
 
 .deps-deck-actions {
@@ -874,6 +889,13 @@
   font-weight: var(--weight-normal);
   color: var(--text-sec);
   font-variant-numeric: tabular-nums;
+}
+
+.deps-ver.is-sha,
+.deps-ver-latest.is-sha {
+  font-family: var(--font-mono);
+  font-size: calc(var(--inline-code-scale) * 11.5px);
+  font-weight: var(--mb-mono-body-weight);
 }
 
 .deps-ver-latest {
