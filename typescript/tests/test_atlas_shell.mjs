@@ -2274,10 +2274,7 @@ test("tokens.css satisfies OKLCH purity, WCAG status hue invariance, and MetaBro
 test("components.css, layout.css, and dossier.css satisfy joined chooser, zoom group, swatch, measure, scrollbar, and forced-colors contracts", () => {
   const layout = fs.readFileSync(path.join(SRC_DIR, "styles", "layout.css"), "utf8");
   const components = fs.readFileSync(path.join(SRC_DIR, "styles", "components.css"), "utf8");
-  const dossier = fs.readFileSync(
-    path.resolve(SRC_DIR, "..", "..", "explorations", "repo-dossier", "dossier.css"),
-    "utf8"
-  );
+  const dossier = fs.readFileSync(path.join(SRC_DIR, "dossier.css"), "utf8");
 
   const layoutClean = layout.replace(/\/\*[\s\S]*?\*\//g, "");
   const compClean = components.replace(/\/\*[\s\S]*?\*\//g, "");

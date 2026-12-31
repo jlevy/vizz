@@ -9,7 +9,7 @@
   let _localVizCanvas = null;
   if (typeof require === "function") {
     try {
-      const vc = require("../../typescript/src/viz_canvas.js");
+      const vc = require("./viz_canvas.js");
       if (vc && typeof vc === "object") _localVizCanvas = vc;
     } catch (_err) {
       // Standalone or bundled browser runtime without sibling Node require

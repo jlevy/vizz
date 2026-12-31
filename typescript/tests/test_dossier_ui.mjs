@@ -10,7 +10,9 @@ import test from "node:test";
 
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const WEB_KIT_DIR = path.resolve(__dirname, "..", "..", "typescript", "src");
+const WEB_KIT_DIR = path.resolve(__dirname, "..", "src");
+const REPO_ROOT = path.resolve(__dirname, "..", "..");
+const BUILD_DOSSIER_PY = path.join(REPO_ROOT, "python", "src", "vizz", "build_dossier.py");
 
 const VizCanvas = require(path.join(WEB_KIT_DIR, "viz_canvas.js"));
 const VizDoc = require(path.join(WEB_KIT_DIR, "vizdoc.js"));
@@ -18,8 +20,8 @@ const TooltipDock = require(path.join(WEB_KIT_DIR, "tooltip_dock.js"));
 const AtlasShell = require(path.join(WEB_KIT_DIR, "atlas_shell.js"));
 const CodeRiver = require(path.join(WEB_KIT_DIR, "code_river.js"));
 const PlateRegistry = require(path.join(WEB_KIT_DIR, "plate_registry.js"));
-const DossierPlates = require(path.join(__dirname, "dossier_plates.js"));
-const DossierApp = require(path.join(__dirname, "dossier_app.js"));
+const DossierPlates = require(path.join(WEB_KIT_DIR, "dossier_plates.js"));
+const DossierApp = require(path.join(WEB_KIT_DIR, "dossier_app.js"));
 
 // ── Mock Canvas2D Context & Lightweight Fake DOM ──────────────────────────
 
@@ -613,7 +615,7 @@ test("dossier_app: UMD/CJS module exports cleanly without globalThis pollution",
     assert.equal(typeof DossierApp[fn], "function", `missing export ${fn}`);
   }
   const browserSandbox = { window: {} };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "dossier_app.js"), "utf-8"), browserSandbox);
+  vm.runInNewContext(fs.readFileSync(path.join(WEB_KIT_DIR, "dossier_app.js"), "utf-8"), browserSandbox);
   assert.equal(typeof browserSandbox.window.VizzDossierApp.mount, "function");
 });
 
@@ -853,7 +855,7 @@ test("B1: safeColor strictly rejects CSS url(...) injection in both Node and sta
 
   // Standalone VM without VizCanvas uses strict hex-only fallback
   const sandbox = { window: {} };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "dossier_app.js"), "utf-8"), sandbox);
+  vm.runInNewContext(fs.readFileSync(path.join(WEB_KIT_DIR, "dossier_app.js"), "utf-8"), sandbox);
   assert.equal(sandbox.window.VizzDossierApp.safeColor("rgb(0,0,0) url(https://evil.com/x)"), "#64748b");
   assert.equal(sandbox.window.VizzDossierApp.safeColor("rgb(0,0,0) url(javascript:alert(1))", "#157a4c"), "#157a4c");
   assert.equal(sandbox.window.VizzDossierApp.safeColor("#157a4c"), "#157a4c");
@@ -3570,7 +3572,7 @@ test("Layer 5 (Semantic fdu Lines of Code Table): loc_summary scopes, sorting, i
 });
 
 test("dossier.css typography contract: zero hardcoded numeric font-weights and zero -webkit-font-smoothing", () => {
-  const css = fs.readFileSync(path.join(__dirname, "dossier.css"), "utf8");
+  const css = fs.readFileSync(path.join(WEB_KIT_DIR, "dossier.css"), "utf8");
   const noComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
   assert.equal(
     noComments.includes("-webkit-font-smoothing"),
@@ -3590,7 +3592,7 @@ test("dossier.css typography contract: zero hardcoded numeric font-weights and z
 
 test("dossier_plate*.js Canvas2D typography contract: zero hardcoded numeric font weights", () => {
   const plateFiles = fs
-    .readdirSync(__dirname)
+    .readdirSync(WEB_KIT_DIR)
     .filter((f) => /^dossier_plate.*\.js$/.test(f))
     .sort();
   assert.ok(plateFiles.length >= 8, `expected at least 8 dossier_plate*.js files, found ${plateFiles.length}`);
@@ -3603,7 +3605,7 @@ test("dossier_plate*.js Canvas2D typography contract: zero hardcoded numeric fon
 
   const offenders = [];
   for (const name of plateFiles) {
-    const src = fs.readFileSync(path.join(__dirname, name), "utf8");
+    const src = fs.readFileSync(path.join(WEB_KIT_DIR, name), "utf8");
     const lines = src.split("\n");
     lines.forEach((line, idx) => {
       for (const re of [directWeightRe, ternaryWeightRe, quotedWeightRe]) {
@@ -3669,7 +3671,7 @@ test("vz-whj2 regression: 8,282-line Python syntax highlighting, >2MiB/minified 
     assert.ok(bigPyHtml.includes('<span class="tok-string">&quot;&quot;&quot;Module docstring for large Python worker.&quot;&quot;&quot;</span>'));
     assert.ok(bigPyHtml.includes('<span class="tok-string">    Walks steps in order for every batch.</span>'), "middle line of multi-line Python docstring must stay tok-string (no tok-keyword on in/for)");
     assert.ok(bigPyHtml.includes('<span class="tok-string">    Handles retries and telemetry.&quot;&quot;&quot;</span>'));
-    const dossierCssSrc = fs.readFileSync(path.join(__dirname, "dossier.css"), "utf-8");
+    const dossierCssSrc = fs.readFileSync(path.join(WEB_KIT_DIR, "dossier.css"), "utf-8");
     assert.match(dossierCssSrc, /\.reader-outline-btn[^{]*\{[^}]*flex-shrink:\s*0/, ".reader-outline-btn must set flex-shrink: 0 so Symbol Outline rows never squish");
     assert.match(dossierCssSrc, /\.masthead-title\s*\{[^}]*font-weight:\s*var\(--mb-prose-heading-weight\)/, ".masthead-title must use regular MetaBrowser --mb-prose-heading-weight");
     assert.match(dossierCssSrc, /\.band-title\s*\{[^}]*font-weight:\s*var\(--mb-prose-heading-weight\)/, ".band-title must use regular MetaBrowser --mb-prose-heading-weight");
@@ -3782,7 +3784,7 @@ test("vz-whj2 regression: 8,282-line Python syntax highlighting, >2MiB/minified 
     const barSnapshot = minimapBar.children.map((c) => `${c.id}:${c.textContent}:${c.innerHTML}`).join(" ");
     assert.equal(barSnapshot.includes("TileRibbon"), false, "minimap toolbar must not display TileRibbon jargon");
     assert.equal(barSnapshot.includes("FitStrip"), false, "minimap toolbar must not display FitStrip jargon");
-    const buildPySrc = fs.readFileSync(path.join(__dirname, "build_dossier.py"), "utf-8");
+    const buildPySrc = fs.readFileSync(BUILD_DOSSIER_PY, "utf-8");
     assert.equal(buildPySrc.includes(">TileRibbon<"), false, "build_dossier.py must not render TileRibbon button");
     assert.equal(buildPySrc.includes(">FitStrip<"), false, "build_dossier.py must not render FitStrip button");
     assert.ok(buildPySrc.includes('id="reader-fit-btn"'), "build_dossier.py must render unified #reader-fit-btn");
@@ -4610,7 +4612,7 @@ test("vz-yh13 UI chrome contract: zero forbidden meta-commentary, algorithm jarg
     const reg = PlateRegistry.createPlateRegistry();
     DossierPlates.registerDossierPlates(reg, { VizCanvas, VizDoc });
     const plateTitles = reg.list().map((p) => p.title || "").join("\n");
-    const buildPySrc = fs.readFileSync(path.join(__dirname, "build_dossier.py"), "utf8");
+    const buildPySrc = fs.readFileSync(BUILD_DOSSIER_PY, "utf8");
     const htmlShellMatch = buildPySrc.match(/return f"""<!DOCTYPE html>[\s\S]*?<\/html>\n"""/);
     const buildHtmlChrome = (htmlShellMatch ? htmlShellMatch[0] : "").replace(/<!--[\s\S]*?-->/g, "");
     const combinedChrome = `${uiHtml}\n${plateTitles}\n${buildHtmlChrome}`;
@@ -4650,7 +4652,7 @@ test("vz-yh13 UI chrome contract: zero forbidden meta-commentary, algorithm jarg
     }
 
     // Verify no hardcoded repo-specific rewrites exist in dossier_app.js source
-    const appSrc = fs.readFileSync(path.join(__dirname, "dossier_app.js"), "utf8");
+    const appSrc = fs.readFileSync(path.join(WEB_KIT_DIR, "dossier_app.js"), "utf8");
     assert.equal(appSrc.includes("metabrowser-atlas"), false);
     assert.equal(appSrc.includes("Vizz Atlas Plugin"), false);
 
