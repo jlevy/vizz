@@ -163,6 +163,27 @@ function createMockElement(tag, id, doc) {
         }
         doc._docThumbCanvases = canvases;
       }
+      if (el.id === "marginalia-list") {
+        const notes = [];
+        const noteRe = /<article\b([^>]*\bclass="[^"]*\bmargin-note\b[^"]*"[^>]*)>/g;
+        let nm;
+        while ((nm = noteRe.exec(inner)) !== null) {
+          const nAttrs = nm[1];
+          const nel = createMockElement("article", "", doc);
+          const clsM = /\bclass="([^"]*)"/.exec(nAttrs);
+          if (clsM) nel.className = clsM[1];
+          const annM = /\bdata-ann-id="([^"]*)"/.exec(nAttrs);
+          if (annM) nel.setAttribute("data-ann-id", annM[1]);
+          const numM = /\bdata-ann-num="([^"]*)"/.exec(nAttrs);
+          if (numM) nel.setAttribute("data-ann-num", numM[1]);
+          nel._scrollIntoViewCalls = [];
+          nel._focusCalls = [];
+          nel.scrollIntoView = (arg) => { nel._scrollIntoViewCalls.push(arg); };
+          nel.focus = (arg) => { nel._focusCalls.push(arg); };
+          notes.push(nel);
+        }
+        doc._marginNotes = notes;
+      }
     },
     get textContent() { return text; },
     set textContent(v) { text = String(v == null ? "" : v); },
@@ -173,6 +194,17 @@ function createMockElement(tag, id, doc) {
       children.push(child);
       if (child && child.id && doc && doc._byId && !doc._byId.has(child.id)) {
         doc._byId.set(child.id, child);
+      }
+      return child;
+    },
+    removeChild(child) {
+      const idx = children.indexOf(child);
+      if (idx >= 0) children.splice(idx, 1);
+      if (child) {
+        child.parentNode = null;
+        if (child.id && doc && doc._byId && doc._byId.get(child.id) === child) {
+          doc._byId.delete(child.id);
+        }
       }
       return child;
     },
@@ -199,6 +231,9 @@ function createMockElement(tag, id, doc) {
     querySelectorAll(sel) {
       if (sel === "canvas.doc-thumb-canvas" && el.id === "docs-contact-strip") {
         return Array.isArray(doc._docThumbCanvases) ? doc._docThumbCanvases : [];
+      }
+      if (sel === ".margin-note" && (el.id === "marginalia-list" || el.id === "marginalia-col")) {
+        return Array.isArray(doc._marginNotes) ? doc._marginNotes : [];
       }
       if (el.id === "pop-section" && sel.includes("data-family") && doc._familyElsByHost) {
         const out = [];
@@ -3753,6 +3788,431 @@ test("vz-whj2 regression: 8,282-line Python syntax highlighting, >2MiB/minified 
 
     app.closeReader();
     app.dispose();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("vz-et13: extractCodeCycleSccs & findRepresentativeCycleLoop compute deterministic SCCs, closed loops, and cap long rings", () => {
+  const dossier = makeSyntheticDossier({ withOverlay: false });
+  // Add a 3-file cycle (SCC #1: files 20 -> 21 -> 22 -> 20, plus shortcut 20 -> 22 & private-piercing)
+  // and a 2-file cycle (SCC #2: files 30 <-> 31), keeping files 0..5 acyclic.
+  dossier.files.push(
+    { i: 20, path: "python/src/cycle/alpha.py", name: "alpha.py", dir: "python/src/cycle", packageId: "python", group: "python", zone: "core", role: "authored-source", category: "code", family: "python", colorLight: "#0285d5", colorDark: "#5caef3", loc: 340, physicalLoc: 380, bytes: 9200, symbolCount: 6, symbols: [], inCode: 2, outCode: 2, inAll: 2, outAll: 2, wsiCode: 3, wsoCode: 3, layerCode: 1, shellCode: "core", cycCode: 1, tangleIndex: 14, bornTs: 1766600000, modTs: 1766603600, commits: 8, exported: true, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "Alpha cycle hub." },
+    { i: 21, path: "python/src/cycle/beta.py", name: "beta.py", dir: "python/src/cycle", packageId: "python", group: "python", zone: "core", role: "authored-source", category: "code", family: "python", colorLight: "#0285d5", colorDark: "#5caef3", loc: 260, physicalLoc: 290, bytes: 7100, symbolCount: 4, symbols: [], inCode: 1, outCode: 1, inAll: 1, outAll: 1, wsiCode: 3, wsoCode: 3, layerCode: 1, shellCode: "core", cycCode: 1, tangleIndex: 10, bornTs: 1766600000, modTs: 1766603600, commits: 5, exported: true, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "Beta cycle member." },
+    { i: 22, path: "plugins/host/gamma.py", name: "gamma.py", dir: "plugins/host", packageId: "host-plugin", group: "plugins", zone: "plugin", role: "authored-source", category: "code", family: "python", colorLight: "#0285d5", colorDark: "#5caef3", loc: 190, physicalLoc: 220, bytes: 5400, symbolCount: 3, symbols: [], inCode: 2, outCode: 1, inAll: 2, outAll: 1, wsiCode: 3, wsoCode: 3, layerCode: 1, shellCode: "core", cycCode: 1, tangleIndex: 9, bornTs: 1766600000, modTs: 1766603600, commits: 4, exported: false, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "contract-only", complexityBalance: null, lead: "Gamma plugin member." },
+    { i: 30, path: "typescript/src/loop/left.js", name: "left.js", dir: "typescript/src/loop", packageId: "typescript", group: "typescript", zone: "web", role: "authored-source", category: "code", family: "javascript", colorLight: "#b87408", colorDark: "#f0b443", loc: 180, physicalLoc: 205, bytes: 4800, symbolCount: 3, symbols: [], inCode: 1, outCode: 1, inAll: 1, outAll: 1, wsiCode: 2, wsoCode: 2, layerCode: 1, shellCode: "core", cycCode: 1, tangleIndex: 6, bornTs: 1766600000, modTs: 1766603600, commits: 3, exported: true, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "Left JS loop." },
+    { i: 31, path: "typescript/src/loop/right.js", name: "right.js", dir: "typescript/src/loop", packageId: "typescript", group: "typescript", zone: "web", role: "authored-source", category: "code", family: "javascript", colorLight: "#b87408", colorDark: "#f0b443", loc: 145, physicalLoc: 165, bytes: 3900, symbolCount: 2, symbols: [], inCode: 1, outCode: 1, inAll: 1, outAll: 1, wsiCode: 2, wsoCode: 2, layerCode: 1, shellCode: "core", cycCode: 1, tangleIndex: 6, bornTs: 1766600000, modTs: 1766603600, commits: 2, exported: true, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "Right JS loop." }
+  );
+  dossier.edges.code.push(
+    { f: 20, t: 21, k: "static-import", w: 1, cyc: 1, privatePiercing: false },
+    { f: 21, t: 22, k: "static-import", w: 1, cyc: 1, privatePiercing: false },
+    { f: 22, t: 20, k: "static-import", w: 1, cyc: 1, privatePiercing: true },
+    { f: 20, t: 22, k: "uses_type", w: 1, cyc: 1, privatePiercing: false },
+    { f: 30, t: 31, k: "static-import", w: 1, cyc: 1, privatePiercing: false },
+    { f: 31, t: 30, k: "static-import", w: 1, cyc: 1, privatePiercing: false }
+  );
+
+  const sccs = DossierApp.extractCodeCycleSccs(dossier);
+  assert.equal(sccs.length, 2);
+  assert.equal(sccs[0].id, "code-scc-1");
+  assert.equal(sccs[0].rank, 1);
+  assert.equal(sccs[0].size, 3);
+  assert.equal(sccs[0].edgeCount, 4);
+  assert.deepEqual(sccs[0].packages, ["host-plugin", "python"]);
+  // Highest intra-cycle degree file (alpha.py: deg 3, LOC 340 > gamma.py: deg 3, LOC 190 > beta.py: deg 2)
+  assert.equal(sccs[0].files[0].path, "python/src/cycle/alpha.py");
+  assert.equal(sccs[0].files[1].path, "plugins/host/gamma.py");
+  assert.equal(sccs[0].files[2].path, "python/src/cycle/beta.py");
+
+  assert.equal(sccs[1].id, "code-scc-2");
+  assert.equal(sccs[1].rank, 2);
+  assert.equal(sccs[1].size, 2);
+  assert.equal(sccs[1].edgeCount, 2);
+  assert.deepEqual(sccs[1].packages, ["typescript"]);
+
+  // Shortest closed cycle loop from beta.py (21): 21 -> 22 -> 20 -> 21
+  const betaLoop = DossierApp.findRepresentativeCycleLoop(sccs[0], 21);
+  assert.deepEqual(betaLoop.map((f) => f.name), ["beta.py", "gamma.py", "alpha.py", "beta.py"]);
+  // Shortest closed cycle loop from alpha.py (20): direct 2-hop cycle 20 -> 22 -> 20
+  const alphaLoop = DossierApp.findRepresentativeCycleLoop(sccs[0], 20);
+  assert.deepEqual(alphaLoop.map((f) => f.name), ["alpha.py", "gamma.py", "alpha.py"]);
+  // Default focus picks highest-degree node in SCC #2
+  const scc2Loop = DossierApp.findRepresentativeCycleLoop(sccs[1], null);
+  assert.deepEqual(scc2Loop.map((f) => f.name), ["left.js", "right.js", "left.js"]);
+
+  // Degenerate / acyclic graph returns []
+  assert.deepEqual(DossierApp.extractCodeCycleSccs(makeSyntheticDossier({ withOverlay: false })), []);
+
+  // Long 16-node directed ring caps cleanly at <= 13 records (12 display steps) while preserving closure [f0, ..., f0]
+  const ringFiles = [];
+  const ringEdges = [];
+  for (let k = 0; k < 16; k++) {
+    ringFiles.push({ i: k, path: `pkg/n${String(k).padStart(2, "0")}.py`, name: `n${k}.py`, packageId: "pkg", loc: 50 });
+    ringEdges.push({ f: k, t: (k + 1) % 16, k: "imports", cyc: 1 });
+  }
+  const ringSccs = DossierApp.extractCodeCycleSccs({ files: ringFiles, edges: { code: ringEdges } });
+  assert.equal(ringSccs.length, 1);
+  assert.equal(ringSccs[0].size, 16);
+  const ringLoop = DossierApp.findRepresentativeCycleLoop(ringSccs[0], 0);
+  assert.ok(ringLoop.length <= 13, `expected capped loop length <= 13, got ${ringLoop.length}`);
+  assert.equal(ringLoop[0].i, 0);
+  assert.equal(ringLoop[ringLoop.length - 1].i, 0);
+  assert.ok(ringLoop.omittedSteps > 0);
+});
+
+test("vz-et13: complexity_terrain badge/pill hit-test, Review Lens scroll/highlight, Terrain Legend, Cycle Inspector Popover, Modal & XSS safety", async () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dossier = makeSyntheticDossier({ withOverlay: true });
+    const rawMap = JSON.parse(zlib.gunzipSync(Buffer.from(dossier.fileContentsGzB64, "base64")).toString("utf-8"));
+    rawMap["python/src/cycle/alpha.py"] = "from cycle import beta\ndef run_alpha():\n    return beta.run_beta()\n";
+    rawMap["python/src/cycle/beta.py"] = "from host import gamma\ndef run_beta():\n    return gamma.run_gamma()\n";
+    rawMap["plugins/host/gamma.py"] = "from cycle import alpha\ndef run_gamma():\n    return alpha.run_alpha()\n";
+    rawMap["typescript/src/loop/left.js"] = "import { r } from './right.js';\nexport const l = () => r();\n";
+    rawMap["typescript/src/loop/right.js"] = "import { l } from './left.js';\nexport const r = () => l();\n";
+    dossier.fileContentsGzB64 = zlib.gzipSync(Buffer.from(JSON.stringify(rawMap), "utf-8")).toString("base64");
+
+    dossier.files.push(
+      { i: 20, path: "python/src/cycle/alpha.py", name: "alpha.py", dir: "python/src/cycle", packageId: "python", group: "python", zone: "core", role: "authored-source", category: "code", family: "python", colorLight: "#0285d5", colorDark: "#5caef3", loc: 520, physicalLoc: 560, bytes: 14200, symbolCount: 8, symbols: [{ n: "run_alpha", k: "function", l: 2, e: 3 }], inCode: 2, outCode: 2, inAll: 2, outAll: 2, wsiCode: 3, wsoCode: 3, layerCode: 1, shellCode: "core", cycCode: 1, tangleIndex: 18, bornTs: 1766600000, modTs: 1766603600, commits: 11, exported: true, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "Alpha cycle hub." },
+      { i: 21, path: "python/src/cycle/beta.py", name: "beta.py", dir: "python/src/cycle", packageId: "python", group: "python", zone: "core", role: "authored-source", category: "code", family: "python", colorLight: "#0285d5", colorDark: "#5caef3", loc: 310, physicalLoc: 350, bytes: 8900, symbolCount: 5, symbols: [{ n: "run_beta", k: "function", l: 2, e: 3 }], inCode: 1, outCode: 1, inAll: 1, outAll: 1, wsiCode: 3, wsoCode: 3, layerCode: 1, shellCode: "core", cycCode: 1, tangleIndex: 10, bornTs: 1766600000, modTs: 1766603600, commits: 6, exported: true, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "Beta cycle file." },
+      { i: 22, path: "plugins/host/gamma.py", name: "gamma.py", dir: "plugins/host", packageId: "host-plugin", group: "plugins", zone: "plugin", role: "authored-source", category: "code", family: "python", colorLight: "#0285d5", colorDark: "#5caef3", loc: 240, physicalLoc: 270, bytes: 6500, symbolCount: 4, symbols: [{ n: "run_gamma", k: "function", l: 2, e: 3 }], inCode: 2, outCode: 1, inAll: 2, outAll: 1, wsiCode: 3, wsoCode: 3, layerCode: 1, shellCode: "core", cycCode: 1, tangleIndex: 11, bornTs: 1766600000, modTs: 1766603600, commits: 5, exported: false, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "contract-only", complexityBalance: null, lead: "Gamma plugin cycle file." },
+      { i: 30, path: "typescript/src/loop/left.js", name: "left.js", dir: "typescript/src/loop", packageId: "typescript", group: "typescript", zone: "web", role: "authored-source", category: "code", family: "javascript", colorLight: "#b87408", colorDark: "#f0b443", loc: 185, physicalLoc: 210, bytes: 5100, symbolCount: 3, symbols: [{ n: "l", k: "function", l: 2, e: 2 }], inCode: 1, outCode: 1, inAll: 1, outAll: 1, wsiCode: 2, wsoCode: 2, layerCode: 1, shellCode: "core", cycCode: 1, tangleIndex: 6, bornTs: 1766600000, modTs: 1766603600, commits: 3, exported: true, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "Left JS loop." },
+      { i: 31, path: "typescript/src/loop/right.js", name: "right.js", dir: "typescript/src/loop", packageId: "typescript", group: "typescript", zone: "web", role: "authored-source", category: "code", family: "javascript", colorLight: "#b87408", colorDark: "#f0b443", loc: 160, physicalLoc: 180, bytes: 4200, symbolCount: 2, symbols: [{ n: "r", k: "function", l: 2, e: 2 }], inCode: 1, outCode: 1, inAll: 1, outAll: 1, wsiCode: 2, wsoCode: 2, layerCode: 1, shellCode: "core", cycCode: 1, tangleIndex: 6, bornTs: 1766600000, modTs: 1766603600, commits: 2, exported: true, isWrapper: false, isMonolith: false, schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "Right JS loop." }
+    );
+    dossier.edges.code.push(
+      { f: 20, t: 21, k: "static-import", w: 1, cyc: 1, privatePiercing: false },
+      { f: 21, t: 22, k: "static-import", w: 1, cyc: 1, privatePiercing: false },
+      { f: 22, t: 20, k: "static-import", w: 1, cyc: 1, privatePiercing: true },
+      { f: 20, t: 22, k: "uses_type", w: 1, cyc: 1, privatePiercing: false },
+      { f: 30, t: 31, k: "static-import", w: 1, cyc: 1, privatePiercing: false },
+      { f: 31, t: 30, k: "static-import", w: 1, cyc: 1, privatePiercing: false }
+    );
+    dossier.kpis.codeCycles = 2;
+    dossier.annotations.unshift({
+      id: "code-cycles",
+      scope: "cluster",
+      targets: ["python/src/cycle/alpha.py", "python/src/cycle/beta.py", "plugins/host/gamma.py", "typescript/src/loop/left.js", "typescript/src/loop/right.js"],
+      packages: ["python", "host-plugin", "typescript"],
+      lineRange: null,
+      posture: "boundary-friction",
+      provenance: "measured",
+      title: "2 circular code dependency SCC(s) across 5 file(s)",
+      observation: "5 source files participate in 2 strongly connected cycles in the code import graph.",
+      whyItMatters: "Circular dependencies blur package boundaries and widen change blast radius.",
+      evidence: "2 code SCCs",
+    });
+    dossier.annotations.push({
+      id: "h-doc-loop",
+      scope: "cluster",
+      targets: ["README.md", "docs/guide.md"],
+      packages: ["docs"],
+      lineRange: null,
+      posture: "structural-note",
+      provenance: "measured",
+      title: "Pure code DAG (0 cycles); 1 Markdown link loop(s) isolated",
+      observation: "Doc navigation ring.",
+      whyItMatters: "Separated from code cycles.",
+      evidence: "0 code cycles",
+    });
+
+    // 1. Direct complexity_terrain plate hitTest verification:
+    const reg = PlateRegistry.createPlateRegistry();
+    DossierPlates.registerDossierPlates(reg, { VizCanvas, VizDoc });
+    const terDef = reg.get("complexity_terrain");
+    const layout = terDef.computeLayout(dossier, { showReviewLens: true, includeAllRoles: false }, { w: 800, h: 460, dpr: 1 });
+    terDef.paintBase(createMockCtx(), layout, AtlasShell.DEFAULT_PALETTES.light);
+
+    const cycAnnItem = layout.annItems.find((it) => it.annotation.id === "code-cycles");
+    const nonCycAnnItem = layout.annItems.find((it) => it.annotation.id === "ann-essential");
+    const docLoopAnnItem = layout.annItems.find((it) => it.annotation.id === "h-doc-loop");
+    assert.ok(cycAnnItem && cycAnnItem.isCycleAnnotation === true);
+    assert.ok(nonCycAnnItem && nonCycAnnItem.isCycleAnnotation === false);
+    assert.ok(docLoopAnnItem && docLoopAnnItem.isCycleAnnotation === false, "doc-link loop with 0 code cycles must NOT be misclassified as a code cycle");
+    assert.ok(cycAnnItem.badgeBox && cycAnnItem.showLabel && cycAnnItem.labelBox, "focal cycle annotation must record badgeBox & labelBox");
+
+    // Clicking cycle annotation badge AND focal label pill both return annotation with isCycleAnnotation=true
+    const badgeHit = terDef.hitTest(layout, cycAnnItem.badgeX, cycAnnItem.badgeY);
+    assert.equal(badgeHit.type, "annotation");
+    assert.equal(badgeHit.annotation.id, "code-cycles");
+    assert.equal(badgeHit.isCycleAnnotation, true);
+
+    const labelCx = cycAnnItem.labelBox.x + cycAnnItem.labelBox.w * 0.5;
+    const labelCy = cycAnnItem.labelBox.y + cycAnnItem.labelBox.h * 0.5;
+    // Even if a file glyph sits directly underneath the focal callout pill, cycle label pill wins!
+    layout.pts.push({ f: dossier.files[0], x: labelCx, y: labelCy, r: 6, shape: "circle", primaryAnn: null, primaryAnnIndex: null });
+    const labelHit = terDef.hitTest(layout, labelCx, labelCy);
+    assert.equal(labelHit.type, "annotation");
+    assert.equal(labelHit.annotation.id, "code-cycles");
+    assert.equal(labelHit.isCycleAnnotation, true);
+    layout.pts.pop();
+
+    // Non-cycle annotation badge returns isCycleAnnotation=false
+    const nonCycBadgeHit = terDef.hitTest(layout, nonCycAnnItem.badgeX, nonCycAnnItem.badgeY);
+    assert.equal(nonCycBadgeHit.type, "annotation");
+    assert.equal(nonCycBadgeHit.annotation.id, "ann-essential");
+    assert.equal(nonCycBadgeHit.isCycleAnnotation, false);
+
+    // Cycle file glyph returns isCycleFile=true; non-cycle file glyph returns isCycleFile=false
+    const betaPt = layout.pts.find((p) => p.f.i === 21);
+    const enginePt = layout.pts.find((p) => p.f.i === 0);
+    assert.ok(betaPt && enginePt);
+    const betaHit = terDef.hitTest(layout, betaPt.x, betaPt.y);
+    assert.equal(betaHit.type, "file");
+    assert.equal(betaHit.file.i, 21);
+    assert.equal(betaHit.isCycleFile, true);
+    const engineHit = terDef.hitTest(layout, enginePt.x, enginePt.y);
+    assert.equal(engineHit.type, "file");
+    assert.equal(engineHit.file.i, 0);
+    assert.equal(engineHit.isCycleFile, false);
+
+    // 2. Mount full dossier app & verify Band 3 Terrain Legend, Review Lens scroll/highlight & Cycle Inspector
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+
+    // 2a. Verify Terrain Legend strip renders cleanly with shading & solid vs dashed box explanations
+    const legendBar = doc.getElementById("terrain-legend-bar");
+    const band3Html = doc.getElementById("band-complexity").innerHTML;
+    assert.ok(legendBar, "Band 3 must render #terrain-legend-bar");
+    assert.ok(band3Html.includes("terrain-density-ramp"), "Terrain legend must include KDE shading ramp swatch");
+    assert.ok(band3Html.includes("Light &rarr; Dark = File density (KDE)"));
+    assert.ok(band3Html.includes("Solid box/halo = Single-file Review Lens callout"));
+    assert.ok(band3Html.includes("Dashed box = Multi-file cluster"));
+    assert.ok(band3Html.includes("Dashed lines = Quadrant dividers"));
+    assert.ok(band3Html.includes("Dotted hollow = Post-cutoff"));
+
+    // 2b. Verify cycle sidenote card includes `Inspect Cycle Links` trigger button while non-cycle notes (including h-doc-loop) do not
+    const margList = doc.getElementById("marginalia-list");
+    assert.ok(margList.innerHTML.includes('data-open-cycle-inspector="1"'));
+    assert.ok(margList.innerHTML.includes("Inspect Cycle Links"));
+    assert.equal((margList.innerHTML.match(/data-open-cycle-inspector="1"/g) || []).length, 1);
+
+    // 2c. Clicking ANY numbered Review Lens badge or focal callout pill on inline Band 3 complexity_terrain
+    //     scrolls smoothly to and highlights the matching Review Lens note — NEVER opens File Reader!
+    const terrainCanvas = doc.getElementById("canvas-complexity_terrain");
+    const readerBg = doc.getElementById("reader-bg");
+    // Even if postureFilter currently hides essential-core, clicking its badge resets postureFilter and highlights it
+    const band3 = doc.getElementById("band-complexity");
+    const fakePostureBtn = doc.createElement("button");
+    fakePostureBtn.setAttribute("data-posture", "boundary-friction");
+    fakePostureBtn.closest = (sel) => (sel === "[data-posture]" ? fakePostureBtn : null);
+    band3.dispatchEvent({ type: "click", target: fakePostureBtn });
+    assert.equal(app.state.postureFilter, "boundary-friction");
+
+    terrainCanvas.dispatchEvent({ type: "click", clientX: nonCycAnnItem.badgeX, clientY: nonCycAnnItem.badgeY });
+    assert.equal(app.state.postureFilter, "all", "clicking a filtered-out annotation badge resets posture filter to reveal the note");
+    assert.equal(readerBg.classList.contains("is-open"), false, "clicking a non-cycle annotation badge must NOT open File Reader");
+    assert.equal(app.state.selectedAnnotationId, "ann-essential");
+    const matchedEssential = doc._marginNotes.find((n) => n.getAttribute("data-ann-id") === "ann-essential");
+    assert.ok(matchedEssential && matchedEssential.classList.contains("is-selected") && matchedEssential.classList.contains("is-active"));
+    assert.equal(matchedEssential._scrollIntoViewCalls.length, 1);
+    assert.deepEqual(matchedEssential._scrollIntoViewCalls[0], { behavior: "smooth", block: "nearest" });
+
+    // Clicking the cycle annotation focal callout pill on inline Band 3 ALSO scrolls to & highlights the cycle sidenote (no single-file jump!)
+    terrainCanvas.dispatchEvent({ type: "click", clientX: labelCx, clientY: labelCy });
+    assert.equal(readerBg.classList.contains("is-open"), false, "clicking a cycle annotation callout pill must NOT open single-file Reader");
+    assert.equal(app.state.selectedAnnotationId, "code-cycles");
+    const matchedCycleNote = doc._marginNotes.find((n) => n.getAttribute("data-ann-id") === "code-cycles");
+    assert.ok(matchedCycleNote && matchedCycleNote.classList.contains("is-selected") && matchedCycleNote.classList.contains("is-active"));
+    assert.equal(matchedEssential.classList.contains("is-selected"), false, "previous note selection must clear");
+    assert.equal(matchedCycleNote._scrollIntoViewCalls.length, 1);
+    assert.deepEqual(matchedCycleNote._scrollIntoViewCalls[0], { behavior: "smooth", block: "nearest" });
+
+    // 2d. Clicking `Inspect Cycle Links ->` inside the cycle Review Lens sidenote opens #cycle-inspector-popover with SCC switcher tabs
+    const fakeInspectBtn = doc.createElement("button");
+    fakeInspectBtn.setAttribute("data-open-cycle-inspector", "1");
+    fakeInspectBtn.setAttribute("data-ann-id", "code-cycles");
+    fakeInspectBtn.closest = (sel) => (sel === "[data-open-cycle-inspector]" ? fakeInspectBtn : null);
+    band3.dispatchEvent({ type: "click", target: fakeInspectBtn, stopPropagation() {} });
+
+    const cycPop = doc.getElementById("cycle-inspector-popover");
+    assert.ok(cycPop && cycPop.classList.contains("is-open"), "Inspect Cycle Links button must open #cycle-inspector-popover");
+    assert.equal(cycPop.getAttribute("role"), "dialog");
+    assert.equal(cycPop.getAttribute("aria-modal"), "true");
+    assert.equal(cycPop.getAttribute("aria-labelledby"), "cycle-inspector-title");
+    assert.ok(cycPop.innerHTML.includes("Cycle #1"));
+    assert.ok(cycPop.innerHTML.includes("#1 (3f)") && cycPop.innerHTML.includes("#2 (2f)"), "multi-SCC switcher tabs must render");
+    assert.ok(cycPop.innerHTML.includes("alpha.py") && cycPop.innerHTML.includes("beta.py") && cycPop.innerHTML.includes("gamma.py"));
+    assert.ok(cycPop.innerHTML.includes("private-piercing"));
+
+    // Switch SCC tab to #2 -> updates displayed files & links live!
+    const fakeTab2 = doc.createElement("button");
+    fakeTab2.setAttribute("data-cycle-scc-idx", "1");
+    fakeTab2.closest = (sel) => (sel === "[data-cycle-scc-idx]" ? fakeTab2 : null);
+    cycPop.dispatchEvent({ type: "click", target: fakeTab2 });
+    assert.ok(cycPop.innerHTML.includes("Cycle #2"));
+    assert.ok(cycPop.innerHTML.includes("left.js") && cycPop.innerHTML.includes("right.js"));
+    assert.equal(cycPop.innerHTML.includes("alpha.py"), false, "switching to SCC #2 must replace SCC #1 files");
+
+    app.closeCycleInspector();
+    assert.equal(cycPop.classList.contains("is-open"), false);
+
+    // 2e. Clicking a cycle file glyph (beta.py) on complexity_terrain opens #cycle-inspector-popover focused on beta.py (NOT single-file Reader!)
+    terrainCanvas.dispatchEvent({ type: "click", clientX: betaPt.x, clientY: betaPt.y });
+    assert.equal(readerBg.classList.contains("is-open"), false, "clicking a cycle file glyph must NOT jump directly to single-file Reader");
+    assert.equal(cycPop.classList.contains("is-open"), true, "clicking a cycle file glyph must open #cycle-inspector-popover");
+    assert.ok(cycPop.innerHTML.includes("Open beta.py"), "header must offer prominent Open <filename> button");
+    assert.ok(cycPop.innerHTML.includes("Touching beta.py"), "edge filter toggle must appear for focused cycle file");
+    assert.ok(cycPop.innerHTML.includes('data-cycle-open-file="python/src/cycle/beta.py"'));
+    assert.ok(cycPop.innerHTML.includes('data-cycle-open-file="plugins/host/gamma.py"'));
+
+    // Toggle edge filter to Touching beta.py -> shows only 2 edges touching beta.py (out of 4)
+    const fakeFiltFocused = doc.createElement("button");
+    fakeFiltFocused.setAttribute("data-cycle-edge-filter", "focused");
+    fakeFiltFocused.closest = (sel) => (sel === "[data-cycle-edge-filter]" ? fakeFiltFocused : null);
+    cycPop.dispatchEvent({ type: "click", target: fakeFiltFocused });
+    assert.ok(cycPop.innerHTML.includes("Directed Cycle Links (2 of 4)"));
+
+    // 2f. Clicking an individual file button in #cycle-inspector-popover opens the File Reader for that file,
+    //     and closing the Reader via Escape leaves #cycle-inspector-popover open underneath!
+    const fakeOpenGamma = doc.createElement("button");
+    fakeOpenGamma.setAttribute("data-cycle-open-file", "plugins/host/gamma.py");
+    fakeOpenGamma.closest = (sel) => (sel === "[data-cycle-open-file]" ? fakeOpenGamma : null);
+    cycPop.dispatchEvent({ type: "click", target: fakeOpenGamma });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(readerBg.classList.contains("is-open"), true, "clicking a file button in Cycle Inspector must open File Reader");
+    assert.ok(doc.getElementById("reader-head").innerHTML.includes("gamma.py"));
+    assert.equal(cycPop.classList.contains("is-open"), true, "Cycle Inspector must stay open beneath File Reader");
+
+    // Press Escape once -> closes Reader ONLY, leaving Cycle Inspector open!
+    const dispatchDocKey = (key) => {
+      const fns = doc._docListeners.get("keydown") || [];
+      fns.forEach((fn) => fn({ key, target: doc.documentElement, preventDefault() {} }));
+    };
+    dispatchDocKey("Escape");
+    assert.equal(readerBg.classList.contains("is-open"), false, "first Escape must close File Reader");
+    assert.equal(cycPop.classList.contains("is-open"), true, "closing Reader must return to open Cycle Inspector");
+
+    // Press Escape a second time -> closes Cycle Inspector!
+    dispatchDocKey("Escape");
+    assert.equal(cycPop.classList.contains("is-open"), false, "second Escape must close Cycle Inspector");
+    assert.equal(cycPop.getAttribute("aria-hidden"), "true");
+
+    // 2g. Full-Screen Focus Modal: clicking a cycle annotation badge opens #cycle-inspector-popover directly!
+    app.openPlateModal("complexity_terrain");
+    const modalCanvas = doc.getElementById("canvas-plate-modal");
+    const modalLayout = terDef.computeLayout(dossier, { showReviewLens: true, includeAllRoles: false }, { w: 800, h: 460, dpr: 1 });
+    const modalCycAnn = modalLayout.annItems.find((it) => it.annotation.id === "code-cycles");
+    modalCanvas.dispatchEvent({ type: "click", clientX: modalCycAnn.badgeX, clientY: modalCycAnn.badgeY });
+    assert.equal(cycPop.classList.contains("is-open"), true, "clicking cycle annotation badge inside Full-Screen Modal must open Cycle Inspector");
+    assert.equal(readerBg.classList.contains("is-open"), false);
+    // Escape closes Cycle Inspector first while Plate Modal stays open, then second Escape closes Plate Modal
+    dispatchDocKey("Escape");
+    assert.equal(cycPop.classList.contains("is-open"), false);
+    assert.equal(doc.getElementById("plate-modal").classList.contains("is-open"), true);
+    dispatchDocKey("Escape");
+    assert.equal(doc.getElementById("plate-modal").classList.contains("is-open"), false);
+
+    // 2h. Clicking a non-cycle file glyph (engine.py) on complexity_terrain STILL opens File Reader directly!
+    terrainCanvas.dispatchEvent({ type: "click", clientX: enginePt.x, clientY: enginePt.y });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(cycPop.classList.contains("is-open"), false, "non-cycle file must not open Cycle Inspector");
+    assert.equal(readerBg.classList.contains("is-open"), true, "non-cycle file must open File Reader directly");
+    assert.ok(doc.getElementById("reader-head").innerHTML.includes("engine.py"));
+    app.closeReader();
+    app.dispose();
+    assert.equal(doc._countGlobalListeners(), 0);
+
+    // 3. XSS escaping & >40 edge cap + Show all button inside #cycle-inspector-popover
+    const { doc: docXss, win: winXss } = createFakeDom();
+    globalThis.document = docXss;
+    globalThis.window = winXss;
+    const xssDossier = makeSyntheticDossier({ withOverlay: false });
+    const payload = '<img src=x onerror="alert(1)"><script>boom()</script>';
+    // Build a 10-file clique (90 directed edges > 40 cap) with hostile names/paths/packages/edge kinds
+    for (let k = 0; k < 10; k++) {
+      xssDossier.files.push({
+        i: 80 + k,
+        path: `evil/${k}/${payload}.py`,
+        name: `mod_${k}_${payload}.py`,
+        dir: `evil/${k}`,
+        packageId: `pkg_${payload}`,
+        group: "evil",
+        zone: "core",
+        role: "authored-source",
+        category: "code",
+        family: "python",
+        colorLight: "#0285d5",
+        colorDark: "#5caef3",
+        loc: 100 + k,
+        physicalLoc: 110 + k,
+        bytes: 2000,
+        symbolCount: 2,
+        symbols: [],
+        inCode: 9,
+        outCode: 9,
+        inAll: 9,
+        outAll: 9,
+        wsiCode: 9,
+        wsoCode: 9,
+        layerCode: 1,
+        shellCode: "core",
+        cycCode: 1,
+        tangleIndex: 20,
+        bornTs: 1766600000,
+        modTs: 1766603600,
+        commits: 2,
+        exported: true,
+        isWrapper: false,
+        isMonolith: false,
+        schemaKeys: [],
+        maturity: "alpha-verified",
+        complexityBalance: null,
+        lead: "",
+      });
+    }
+    for (let a = 0; a < 10; a++) {
+      for (let b = 0; b < 10; b++) {
+        if (a === b) continue;
+        xssDossier.edges.code.push({ f: 80 + a, t: 80 + b, k: `imp_${payload}`, cyc: 1, privatePiercing: false });
+      }
+    }
+    const appXss = DossierApp.mount(xssDossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+    assert.equal(appXss.openCycleInspector({ sccIdx: 0 }), true);
+    const xssPop = docXss.getElementById("cycle-inspector-popover");
+    assert.equal(xssPop.innerHTML.includes("<img src=x"), false, "hostile <img> must be escaped");
+    assert.equal(xssPop.innerHTML.includes("<script>"), false, "hostile <script> must be escaped");
+    assert.ok(xssPop.innerHTML.includes("&lt;img src=x"), "escaped filename payload must appear safely");
+    assert.equal((xssPop.innerHTML.match(/class="cycle-edge-row/g) || []).length, 40, "edge list must cap initial render at 40 rows");
+    assert.ok(xssPop.innerHTML.includes("Show all 90 links (+50 more)"));
+
+    const fakeShowAll = docXss.createElement("button");
+    fakeShowAll.setAttribute("data-cycle-show-all-edges", "1");
+    fakeShowAll.closest = (sel) => (sel === "[data-cycle-show-all-edges]" ? fakeShowAll : null);
+    xssPop.dispatchEvent({ type: "click", target: fakeShowAll });
+    assert.equal((xssPop.innerHTML.match(/class="cycle-edge-row/g) || []).length, 90, "Show all must expand to all 90 cycle links");
+
+    appXss.dispose();
+    assert.equal(docXss._countGlobalListeners(), 0);
+
+    // 4. Degenerate data fallback: file marked cycCode=1 with 0 actual code SCCs falls back cleanly to openReader
+    const { doc: docDeg, win: winDeg } = createFakeDom();
+    globalThis.document = docDeg;
+    globalThis.window = winDeg;
+    const degDossier = makeSyntheticDossier({ withOverlay: false });
+    degDossier.files[0].cycCode = 1; // marked cyclic, yet edges.code has 0 SCCs
+    const appDeg = DossierApp.mount(degDossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+    const degLayout = terDef.computeLayout(degDossier, { showReviewLens: true, includeAllRoles: false }, { w: 800, h: 460, dpr: 1 });
+    const degPt0 = degLayout.pts.find((p) => p.f.i === 0);
+    docDeg.getElementById("canvas-complexity_terrain").dispatchEvent({ type: "click", clientX: degPt0.x, clientY: degPt0.y });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(docDeg.getElementById("reader-bg").classList.contains("is-open"), true, "degenerate cycCode=1 with 0 SCCs must fall back to File Reader");
+    appDeg.dispose();
+    assert.equal(docDeg._countGlobalListeners(), 0);
   } finally {
     if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
     if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
