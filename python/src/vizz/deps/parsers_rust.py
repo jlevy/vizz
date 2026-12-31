@@ -38,6 +38,47 @@ _CARGO_SECTION_SCOPES: tuple[tuple[str, EdgeScope], ...] = (
     ("dev-dependencies", "dev"),
     ("build-dependencies", "build"),
 )
+_SKIP_CONFIG_DIRS: frozenset[str] = frozenset(
+    {
+        ".git",
+        "node_modules",
+        "target",
+        ".venv",
+        "venv",
+        "dist",
+        "build",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".tox",
+        ".eggs",
+        ".next",
+        ".nuxt",
+    }
+)
+_DENY_COOL_OFF_KEYS: tuple[str, ...] = (
+    "exclude-newer-package",
+    "exclude-newer-exempt",
+    "cool-off-exempt",
+    "cool-off-allow",
+    "cool_off_exempt",
+    "cool_off_allow",
+    "minimum-release-age-exclude",
+    "release-age-exempt",
+    "exempt",
+)
+_DENY_COOL_OFF_SUBTABLES: tuple[str, ...] = ("cool-off", "cool_off")
+_DENY_COOL_OFF_SUBKEYS: tuple[str, ...] = (
+    "allow",
+    "exempt",
+    "exclude",
+    "packages",
+    "crates",
+    "exclude-newer-package",
+)
+_COOL_OFF_REASON_RE = re.compile(r"cool[-_\s]?off|release[-_\s]?age|first[-_\s]?party", re.I)
+_CRATE_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 
 
 def _default_extern_name(pkg: dict[str, Any]) -> str:
@@ -805,4 +846,126 @@ def parse_cargo_workspace(
     return roots, nodes, edges, warnings
 
 
-__all__ = ["parse_cargo_workspace"]
+def _normalize_deny_crate_spec(raw: str) -> str | None:
+    """Extract a canonical ``pkg:cargo/<name>`` exemption from a cargo-deny crate spec."""
+    s = raw.strip()
+    if not s:
+        return None
+    if s.startswith(("http://", "https://", "git+", "registry+", "sparse+")):
+        return None
+    if s.startswith("pkg:"):
+        return s.rsplit("@", 1)[0] if "@" in s else s
+    # Strip optional version suffix: "crate@1.0.0", "crate:1.0.0", "crate=1.0.0", "crate 1.0.0"
+    for sep in ("@", ":", "=", " "):
+        if sep in s:
+            s = s.split(sep, 1)[0].strip()
+    if not s or not _CRATE_NAME_RE.match(s):
+        return None
+    return f"pkg:cargo/{s}"
+
+
+def _collect_deny_exempt_entries(val: Any, out: set[str]) -> None:
+    """Collect crate exemptions from a TOML string, list of strings/dicts, or dict."""
+    if isinstance(val, str):
+        hit = _normalize_deny_crate_spec(val)
+        if hit is not None:
+            out.add(hit)
+        return
+    if isinstance(val, dict):
+        d = cast(dict[str, Any], val)
+        # Single crate entry dict: { name = "foo" } or { crate = "foo@1.0" }
+        if "name" in d or "crate" in d:
+            raw_spec = d.get("crate") or d.get("name")
+            if isinstance(raw_spec, str):
+                hit = _normalize_deny_crate_spec(raw_spec)
+                if hit is not None:
+                    out.add(hit)
+            return
+        # Table mapping crate name -> policy value (e.g. [exclude-newer-package])
+        for k, v in d.items():
+            if v is None:
+                continue
+            hit = _normalize_deny_crate_spec(str(k))
+            if hit is not None:
+                out.add(hit)
+        return
+    if isinstance(val, list):
+        for item in _as_list(val):
+            _collect_deny_exempt_entries(item, out)
+
+
+def read_deny_cool_off_exemptions(repo_root: Path) -> list[str]:
+    """Read cool-off crate exemptions from ``deny.toml`` files under ``repo_root``.
+
+    Inspects ``deny.toml`` at ``repo_root`` and subdirectories (up to depth 4,
+    skipping build/cache directories) for ``exclude-newer-package``,
+    ``[cool-off]``, and ``[advisories]`` / ``[bans]`` / ``[sources]`` cool-off
+    allow/exempt entries without failing on or misinterpreting standard
+    ``cargo-deny`` configurations.
+    """
+    resolved_root = repo_root.resolve()
+    if not resolved_root.exists() or not resolved_root.is_dir():
+        return []
+
+    found: set[str] = set()
+    max_depth = 4
+
+    for dirpath, dirnames, filenames in os.walk(resolved_root, followlinks=False):
+        cur = Path(dirpath)
+        depth = len(cur.relative_to(resolved_root).parts)
+        if depth >= max_depth:
+            dirnames[:] = []
+        else:
+            dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_CONFIG_DIRS)
+        if "deny.toml" not in filenames:
+            continue
+
+        deny_path = cur / "deny.toml"
+        try:
+            with deny_path.open("rb") as f:
+                data = tomllib.load(f)
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+
+        # Top-level cool-off keys and [cool-off] / [cool_off] tables
+        for key in _DENY_COOL_OFF_KEYS:
+            if key in data:
+                _collect_deny_exempt_entries(data[key], found)
+        for sub_name in _DENY_COOL_OFF_SUBTABLES:
+            sub_tbl = _as_dict(data.get(sub_name))
+            for sub_key in _DENY_COOL_OFF_SUBKEYS:
+                if sub_key in sub_tbl:
+                    _collect_deny_exempt_entries(sub_tbl[sub_key], found)
+
+        # Section-scoped cool-off entries in [advisories], [bans], [sources]
+        for sec_name in ("advisories", "bans", "sources"):
+            sec_tbl = _as_dict(data.get(sec_name))
+            if not sec_tbl:
+                continue
+            for key in _DENY_COOL_OFF_KEYS:
+                if key in sec_tbl:
+                    _collect_deny_exempt_entries(sec_tbl[key], found)
+            for sub_name in _DENY_COOL_OFF_SUBTABLES:
+                sub_tbl = _as_dict(sec_tbl.get(sub_name))
+                for sub_key in _DENY_COOL_OFF_SUBKEYS:
+                    if sub_key in sub_tbl:
+                        _collect_deny_exempt_entries(sub_tbl[sub_key], found)
+
+            # Standard cargo-deny [sources] uses allow-registry / allow-git / allow-org;
+            # a bare [sources].allow list with crate names is a custom cool-off allowlist.
+            if sec_name == "sources" and "allow" in sec_tbl:
+                _collect_deny_exempt_entries(sec_tbl["allow"], found)
+
+            # In [bans].allow, only include entries explicitly annotated for cool-off/first-party
+            if sec_name == "bans" and isinstance(sec_tbl.get("allow"), list):
+                for item in _as_list(sec_tbl["allow"]):
+                    if isinstance(item, dict):
+                        item_d = cast(dict[str, Any], item)
+                        reason = str(item_d.get("reason") or "")
+                        if _COOL_OFF_REASON_RE.search(reason):
+                            _collect_deny_exempt_entries(item_d, found)
+
+    return sorted(found)
+
+
+__all__ = ["parse_cargo_workspace", "read_deny_cool_off_exemptions"]

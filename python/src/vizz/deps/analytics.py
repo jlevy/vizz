@@ -9,6 +9,7 @@ versions, peer splits, Tarjan SCC cycles, license distribution, and CVE summarie
 
 from __future__ import annotations
 
+import fnmatch
 from collections import Counter, defaultdict, deque
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,6 +30,9 @@ from vizz.deps.models import (
     parse_iso_timestamp,
     parse_purl,
 )
+from vizz.deps.parsers_node import read_pnpm_cool_off_exemptions
+from vizz.deps.parsers_python import read_uv_cool_off_exemptions
+from vizz.deps.parsers_rust import read_deny_cool_off_exemptions
 from vizz.deps.walk import DEFAULT_SKIP_DIRS, walk_non_ignored_repo
 
 SKIP_DISCOVERY_DIRS: frozenset[str] = DEFAULT_SKIP_DIRS
@@ -36,8 +40,12 @@ SKIP_DISCOVERY_DIRS: frozenset[str] = DEFAULT_SKIP_DIRS
 _LOCKFILE_MAP: dict[str, tuple[Ecosystem, str]] = {
     "Cargo.lock": ("cargo", "cargo"),
     "uv.lock": ("pypi", "uv"),
+    "poetry.lock": ("pypi", "poetry"),
+    "pdm.lock": ("pypi", "pdm"),
     "pnpm-lock.yaml": ("npm", "pnpm"),
     "package-lock.json": ("npm", "npm"),
+    "bun.lock": ("npm", "bun"),
+    "yarn.lock": ("npm", "yarn"),
 }
 
 _UNLOCKED_MANIFEST_MAP: dict[str, Ecosystem] = {
@@ -118,6 +126,24 @@ def discover_unlocked_manifests(
                 found.append((cur / fname).relative_to(resolved_root).as_posix())
     found.sort()
     return found
+
+
+def discover_first_party_exemptions(repo_root: Path) -> list[str]:
+    """Discover first-party cool-off exemptions across uv, pnpm, and cargo-deny configs.
+
+    Aggregates ``uv.toml`` / ``pyproject.toml`` (``exclude-newer-package``),
+    ``pnpm-workspace.yaml`` (``minimumReleaseAgeExclude``), and ``deny.toml``
+    cool-off allow/exempt entries into a deduplicated, sorted list of canonical
+    unversioned PURLs.
+    """
+    resolved = repo_root.resolve()
+    if not resolved.exists() or not resolved.is_dir():
+        return []
+    exemptions: set[str] = set()
+    exemptions.update(read_uv_cool_off_exemptions(resolved))
+    exemptions.update(read_pnpm_cool_off_exemptions(resolved))
+    exemptions.update(read_deny_cool_off_exemptions(resolved))
+    return sorted(exemptions)
 
 
 def _effective_active_bytes(node: DepNode) -> int:
@@ -308,6 +334,13 @@ def _is_exempt_from_cool_off(node: DepNode, exceptions: tuple[str, ...]) -> bool
         if not exc:
             continue
         if exc in (node.purl, encoded_unversioned, raw_unversioned, eco_colon, node.name):
+            return True
+        if "*" in exc and (
+            fnmatch.fnmatchcase(raw_unversioned, exc)
+            or fnmatch.fnmatchcase(encoded_unversioned, exc)
+            or fnmatch.fnmatchcase(eco_colon, exc)
+            or fnmatch.fnmatchcase(node.name, exc)
+        ):
             return True
         if exc.startswith("pkg:"):
             try:
@@ -716,6 +749,7 @@ def compute_graph_analytics(
 __all__ = [
     "SKIP_DISCOVERY_DIRS",
     "compute_graph_analytics",
+    "discover_first_party_exemptions",
     "discover_lockfiles",
     "discover_unlocked_manifests",
 ]
