@@ -2632,20 +2632,63 @@ test("Layer 3 (Upgraded Reader & ⌘K): TileRibbon↔FitStrip toggle, 8-slider L
       plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
     });
 
-    // Open 1,200-line file -> initially renders first 500 lines + .code-load-more-btn
+    // Open 1,200-line file (<= 2,000 eager threshold) -> renders all 1,200 lines immediately with zero pager friction
     await app.openReader("python/src/core/big_module.py", 1);
     const mainEl = doc.getElementById("reader-main");
-    assert.equal((mainEl.innerHTML.match(/<tr data-line="/g) || []).length, 500);
-    assert.ok(mainEl.innerHTML.includes("code-load-more-btn"));
-    assert.ok(mainEl.innerHTML.includes("Show next 500 lines"));
-    assert.ok(mainEl.innerHTML.includes("Show all 1,200 lines"));
+    assert.equal((mainEl.innerHTML.match(/<tr data-line="/g) || []).length, 1200);
+    assert.equal(mainEl.innerHTML.includes("code-scroll-sentinel"), false);
 
-    // Clicking "Show next 500 lines" expands to 1,000 lines
-    const fakeNextBtn = doc.createElement("button");
-    fakeNextBtn.setAttribute("data-code-pager", "next");
-    fakeNextBtn.closest = (sel) => (sel === "[data-code-pager]" ? fakeNextBtn : null);
-    mainEl.dispatchEvent({ type: "click", target: fakeNextBtn });
-    assert.equal((mainEl.innerHTML.match(/<tr data-line="/g) || []).length, 1000);
+    // Very long file (> 2,000 lines) renders generous 1,200-line initial window and auto-loads on scroll
+    const longText = Array.from({ length: 3200 }, (_, i) => `def fn_${i + 1}(): return ${i + 1}`).join("\n") + "\n";
+    const longHtml = DossierApp.renderSourceHtml(longText, 1, "python", { vizDoc: VizDoc });
+    assert.equal((longHtml.match(/<tr data-line="/g) || []).length, 1200);
+    assert.ok(longHtml.includes('data-code-sentinel="next"'));
+    assert.ok(longHtml.includes("Scroll to load more"));
+
+    // Verify bidirectional load-on-scroll directly in mounted reader
+    const longFile = {
+      i: 999, path: "python/src/core/long_module.py", name: "long_module.py", dir: "python/src/core",
+      packageId: "vizz", group: "python", zone: "core", role: "authored-source", category: "code",
+      family: "python", colorLight: "#0285d5", colorDark: "#5caef3", loc: 3200, physicalLoc: 3200,
+      bytes: longText.length, symbolCount: 10, symbols: [], inCode: 1, outCode: 1, inAll: 1, outAll: 1,
+    };
+    const origArchive = JSON.parse(zlib.gunzipSync(Buffer.from(dossier.fileContentsGzB64, "base64")).toString("utf-8"));
+    origArchive[longFile.path] = longText;
+    const dLong = { ...dossier, files: [...dossier.files, longFile], fileContentsGzB64: zlib.gzipSync(Buffer.from(JSON.stringify(origArchive))).toString("base64") };
+    const { doc: docL, win: winL } = createFakeDom();
+    globalThis.document = docL;
+    globalThis.window = winL;
+    const appLong = DossierApp.mount(dLong, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+    await appLong.openReader(longFile.path, 1);
+    const mainLong = docL.getElementById("reader-main");
+    assert.equal((mainLong.innerHTML.match(/<tr data-line="/g) || []).length, 1200);
+    mainLong.scrollHeight = 18000;
+    mainLong.clientHeight = 700;
+    mainLong.scrollTop = 17100;
+    mainLong.dispatchEvent({ type: "scroll" });
+    assert.equal((mainLong.innerHTML.match(/<tr data-line="/g) || []).length, 2000);
+    mainLong.scrollTop = 17200;
+    mainLong.dispatchEvent({ type: "scroll" });
+    assert.equal((mainLong.innerHTML.match(/<tr data-line="/g) || []).length, 2800);
+    mainLong.scrollTop = 17300;
+    mainLong.dispatchEvent({ type: "scroll" });
+    assert.equal((mainLong.innerHTML.match(/<tr data-line="/g) || []).length, 3200);
+    assert.equal(mainLong.innerHTML.includes('data-code-sentinel="next"'), false);
+
+    // Opening deep mid-file (> 2,000 lines) and scrolling up auto-loads earlier lines
+    await appLong.openReader(longFile.path, 2200);
+    assert.ok(mainLong.innerHTML.includes('data-code-sentinel="prev"'));
+    mainLong.scrollTop = 120;
+    mainLong.dispatchEvent({ type: "scroll" });
+    const afterUp = (mainLong.innerHTML.match(/<tr data-line="/g) || []).length;
+    assert.ok(afterUp > 1200, `expected upward auto-load > 1200 lines, got ${afterUp}`);
+    appLong.closeReader();
+    appLong.dispose();
+    globalThis.document = doc;
+    globalThis.window = win;
 
     // TileRibbon ↔ FitStrip rail toggle
     assert.equal(app.state.readerRailMode, "ribbon");

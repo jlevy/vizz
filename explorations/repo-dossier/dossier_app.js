@@ -143,7 +143,9 @@
     { id: "sketch", label: "Sketch" },
   ];
   const COMMITS_INITIAL_CAP = 12;
-  const CODE_PAGE_LINES = 500;
+  const CODE_EAGER_LINES = 2000;
+  const CODE_PAGE_LINES = 1200;
+  const CODE_SCROLL_CHUNK = 800;
   const LARGE_SOURCE_BYTES = 262144;
   const VALID_READINESS_TONES = new Set(["success", "attention", "severe", "danger", "muted"]);
   const normalizeColorAxis = (raw) => {
@@ -666,6 +668,25 @@
     return (last < line.length ? res + esc(line.slice(last)) : res) || " ";
   }
 
+  function renderSourceRowsHtml(lines, startLine, endLine, target, family, doHi) {
+    const rows = [];
+    for (let idx = startLine - 1; idx < endLine; idx++) {
+      const ln = idx + 1;
+      rows.push(`<tr data-line="${ln}"${ln === target ? ' class="src-row-target"' : ""}><td class="src-ln">${ln}</td><td class="src-code">${doHi ? highlightCodeLine(lines[idx], family) : (esc(lines[idx]) || " ")}</td></tr>`);
+    }
+    return rows.join("");
+  }
+
+  function renderSourceSentinelHtml(kind, winStart, winEnd, total) {
+    if (kind === "prev" && winStart > 1) {
+      return `<div class="code-scroll-sentinel is-top" data-code-sentinel="prev"><span>Lines 1&ndash;${fmtNum(winStart - 1)} above &middot; Scroll up to load automatically</span><button type="button" class="code-scroll-link" data-code-pager="prev">Load to line 1</button></div>`;
+    }
+    if (kind === "next" && winEnd < total) {
+      return `<div class="code-scroll-sentinel is-bottom" data-code-sentinel="next"><span>Showing through line ${fmtNum(winEnd)} of ${fmtNum(total)} &middot; Scroll to load more</span><button type="button" class="code-scroll-link" data-code-pager="all">Load all ${fmtNum(total)} lines</button></div>`;
+    }
+    return "";
+  }
+
   function renderSourceHtml(text, targetLine, family, opts) {
     const o = opts && typeof opts === "object" ? opts : {};
     const raw = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
@@ -682,11 +703,12 @@
       return `<div class="src-table-wrap"><pre class="src-large-pre" data-line="1">${chunks.map((ch) => `<span class="src-chunk">${esc(ch)}</span>`).join("")}</pre></div>`;
     }
     const lines = raw.split("\n"), total = lines.length;
+    const eagerLimit = Number(o.eagerLines) > 0 ? Math.round(Number(o.eagerLines)) : CODE_EAGER_LINES;
     const pageSize = Number(o.pageSize) > 0 ? Math.round(Number(o.pageSize)) : CODE_PAGE_LINES;
     let winStart = Number(o.startLine) > 0 ? clamp(Math.round(Number(o.startLine)), 1, total) : 1;
     let winEnd = Number(o.endLine) > 0 ? clamp(Math.round(Number(o.endLine)), winStart, total) : total;
-    if (o.endLine == null && total > pageSize) {
-      if (target > pageSize - 50) {
+    if (o.endLine == null && total > eagerLimit) {
+      if (target > pageSize - 100) {
         winStart = Math.max(1, target - Math.floor(pageSize * 0.3));
         winEnd = Math.min(total, winStart + pageSize - 1);
       } else {
@@ -694,21 +716,11 @@
         winEnd = Math.min(total, pageSize);
       }
     }
-    const doHi = total <= 5000;
-    const rows = [];
-    for (let idx = winStart - 1; idx < winEnd; idx++) {
-      const ln = idx + 1;
-      rows.push(`<tr data-line="${ln}"${ln === target ? ' class="src-row-target"' : ""}><td class="src-ln">${ln}</td><td class="src-code">${doHi ? highlightCodeLine(lines[idx], family) : (esc(lines[idx]) || " ")}</td></tr>`);
-    }
-    const prevBtn = winStart > 1
-      ? `<button type="button" class="code-load-more-btn" data-code-pager="prev">Show earlier lines (1&ndash;${fmtNum(winStart - 1)})</button>`
-      : "";
-    const remAfter = total - winEnd;
-    const nextCount = Math.min(pageSize, remAfter);
-    const nextBar = remAfter > 0
-      ? `<div class="code-pager-bar" style="display:flex;gap:8px"><button type="button" class="code-load-more-btn" data-code-pager="next">Show next ${fmtNum(nextCount)} lines (${fmtNum(winEnd + 1)}&ndash;${fmtNum(winEnd + nextCount)})</button><button type="button" class="code-load-more-btn" data-code-pager="all">Show all ${fmtNum(total)} lines</button></div>`
-      : "";
-    return `<div class="src-table-wrap">${prevBtn}<table class="src-table"><tbody>${rows.join("")}</tbody></table>${nextBar}</div>`;
+    const doHi = total <= 6000;
+    const rowsHtml = renderSourceRowsHtml(lines, winStart, winEnd, target, family, doHi);
+    const prevBar = renderSourceSentinelHtml("prev", winStart, winEnd, total);
+    const nextBar = renderSourceSentinelHtml("next", winStart, winEnd, total);
+    return `<div class="src-table-wrap">${prevBar}<table class="src-table"><tbody>${rowsHtml}</tbody></table>${nextBar}</div>`;
   }
 
   function computeLiveSccSummary(dossier, includeDocLinks) {
@@ -1470,13 +1482,31 @@
       syncFitStripViewport();
     }
 
+    function computeVisibleLineWindow() {
+      const total = Math.max(1, readerTotalLines || 1);
+      if (!readerMain) return { topLine: 1, bottomLine: total, totalLines: total };
+      const ss = readerSourceState;
+      const winStart = (ss && !ss.isLarge && ss.startLine) ? ss.startLine : 1;
+      const winEnd = (ss && !ss.isLarge && ss.endLine) ? ss.endLine : total;
+      const winLines = Math.max(1, winEnd - winStart + 1);
+      const scrollH = Math.max(1, readerMain.scrollHeight || 1);
+      const clientH = Math.max(1, readerMain.clientHeight || 1);
+      const maxS = Math.max(1, scrollH - clientH);
+      const frac = clamp((readerMain.scrollTop || 0) / maxS, 0, 1);
+      const spanFrac = clamp(clientH / scrollH, 0.04, 1);
+      const visibleCount = Math.max(1, Math.round(spanFrac * winLines));
+      const maxTop = Math.max(winStart, winEnd - visibleCount + 1);
+      const topLine = clamp(Math.round(winStart + frac * (maxTop - winStart)), 1, total);
+      const bottomLine = clamp(topLine + visibleCount - 1, Math.min(total, topLine + 1), total);
+      return { topLine, bottomLine, totalLines: total };
+    }
+
     function syncFitStripViewport() {
       if (!readerFitVpEl || !readerMain || !readerFitHostEl || state.readerRailMode !== "fit") return;
       const hostH = Math.max(160, readerFitHostEl.clientHeight || 480);
-      const scrollH = Math.max(1, readerMain.scrollHeight || 1);
-      const clientH = Math.max(1, readerMain.clientHeight || 1);
-      const topFrac = clamp((readerMain.scrollTop || 0) / scrollH, 0, 1);
-      const spanFrac = clamp(clientH / scrollH, 0.04, 1);
+      const w = computeVisibleLineWindow();
+      const topFrac = clamp((w.topLine - 1) / Math.max(1, w.totalLines), 0, 1);
+      const spanFrac = clamp((w.bottomLine - w.topLine + 1) / Math.max(1, w.totalLines), 0.04, 1);
       readerFitVpEl.style.top = `${Math.round(topFrac * hostH)}px`;
       readerFitVpEl.style.height = `${Math.max(14, Math.round(spanFrac * hostH))}px`;
     }
@@ -1573,22 +1603,92 @@
       }
     }
 
+    let extendingSource = false;
     function paintCurrentSourceWindow() {
       if (!readerMain || !readerSourceState) return;
       const ss = readerSourceState;
       readerMain.innerHTML = `${readerBannerHtml}${renderSourceHtml(ss.text, ss.targetLine, ss.family, {
-        startLine: ss.startLine, endLine: ss.endLine, pageSize: CODE_PAGE_LINES, vizDoc: VZ,
+        startLine: ss.startLine, endLine: ss.endLine, eagerLines: CODE_EAGER_LINES, pageSize: CODE_PAGE_LINES, vizDoc: VZ,
       })}`;
+    }
+
+    function extendSourceWindow(dir) {
+      const ss = readerSourceState;
+      if (!readerMain || !ss || ss.isLarge || extendingSource) return false;
+      const doHi = ss.totalLines <= 6000;
+      const tbody = typeof readerMain.querySelector === "function" ? readerMain.querySelector(".src-table tbody") : null;
+      const canInsert = !!(tbody && typeof tbody.insertAdjacentHTML === "function");
+      if (dir === "next" && ss.endLine < ss.totalLines) {
+        extendingSource = true;
+        try {
+          const oldEnd = ss.endLine;
+          const nextEnd = Math.min(ss.totalLines, oldEnd + CODE_SCROLL_CHUNK);
+          ss.endLine = nextEnd;
+          if (canInsert) {
+            tbody.insertAdjacentHTML("beforeend", renderSourceRowsHtml(ss.lines, oldEnd + 1, nextEnd, ss.targetLine, ss.family, doHi));
+            const botSent = readerMain.querySelector('[data-code-sentinel="next"]');
+            if (botSent) {
+              if (nextEnd >= ss.totalLines) botSent.remove();
+              else botSent.outerHTML = renderSourceSentinelHtml("next", ss.startLine, ss.endLine, ss.totalLines);
+            }
+          } else {
+            paintCurrentSourceWindow();
+          }
+          return true;
+        } finally {
+          extendingSource = false;
+        }
+      }
+      if (dir === "prev" && ss.startLine > 1) {
+        extendingSource = true;
+        try {
+          const oldStart = ss.startLine;
+          const nextStart = Math.max(1, oldStart - CODE_SCROLL_CHUNK);
+          ss.startLine = nextStart;
+          if (canInsert) {
+            const prevScrollH = readerMain.scrollHeight || 0;
+            tbody.insertAdjacentHTML("afterbegin", renderSourceRowsHtml(ss.lines, nextStart, oldStart - 1, ss.targetLine, ss.family, doHi));
+            const topSent = readerMain.querySelector('[data-code-sentinel="prev"]');
+            if (topSent) {
+              if (nextStart <= 1) topSent.remove();
+              else topSent.outerHTML = renderSourceSentinelHtml("prev", ss.startLine, ss.endLine, ss.totalLines);
+            }
+            const deltaH = (readerMain.scrollHeight || 0) - prevScrollH;
+            if (deltaH > 0) readerMain.scrollTop = (readerMain.scrollTop || 0) + deltaH;
+          } else {
+            paintCurrentSourceWindow();
+          }
+          return true;
+        } finally {
+          extendingSource = false;
+        }
+      }
+      return false;
+    }
+
+    function maybeAutoLoadSourceOnScroll() {
+      const ss = readerSourceState;
+      if (!readerMain || !ss || ss.isLarge || extendingSource) return;
+      const scrollTop = readerMain.scrollTop || 0;
+      const clientH = readerMain.clientHeight || 0;
+      const scrollH = readerMain.scrollHeight || 0;
+      if (ss.endLine < ss.totalLines && scrollH > 0 && (scrollTop + clientH >= scrollH - 640)) {
+        extendSourceWindow("next");
+      } else if (ss.startLine > 1 && scrollTop <= 420) {
+        extendSourceWindow("prev");
+      }
     }
 
     function syncRibbonWindow() {
       if (!readerMain || !readerTotalLines) return;
       if (state.readerRailMode === "fit") { syncFitStripViewport(); return; }
       if (!tileRibbon) return;
-      const maxS = Math.max(1, readerMain.scrollHeight - readerMain.clientHeight);
-      const topLine = Math.max(1, Math.round(1 + clamp(readerMain.scrollTop / maxS, 0, 1) * (readerTotalLines - 1)));
-      const span = clamp(readerMain.clientHeight / Math.max(1, readerMain.scrollHeight), 0.05, 1);
-      tileRibbon.setLineWindow({ topLine, bottomLine: Math.min(readerTotalLines, Math.max(topLine + 1, Math.round(topLine + span * readerTotalLines))), totalLines: readerTotalLines });
+      tileRibbon.setLineWindow(computeVisibleLineWindow());
+    }
+
+    function onReaderMainScroll() {
+      maybeAutoLoadSourceOnScroll();
+      syncRibbonWindow();
     }
 
     function scrollReaderToLine(line) {
@@ -1601,9 +1701,9 @@
         syncRibbonWindow();
         return;
       }
-      if (readerSourceState && readerSourceState.totalLines > CODE_PAGE_LINES && (target < readerSourceState.startLine || target > readerSourceState.endLine)) {
+      if (readerSourceState && readerSourceState.totalLines > CODE_EAGER_LINES && (target < readerSourceState.startLine || target > readerSourceState.endLine)) {
         readerSourceState.targetLine = target;
-        readerSourceState.startLine = Math.max(1, target - 150);
+        readerSourceState.startLine = Math.max(1, target - Math.floor(CODE_PAGE_LINES * 0.3));
         readerSourceState.endLine = Math.min(readerSourceState.totalLines, readerSourceState.startLine + CODE_PAGE_LINES - 1);
         paintCurrentSourceWindow();
       }
@@ -1690,11 +1790,15 @@
       renderReaderSidebar(f, edgesPair);
       readerMain.innerHTML = `<div style="padding:18px;font-size:12.5px;color:var(--text-muted)">Loading ${esc(f.path)}…</div>`;
       let rawText = contentLoader ? await contentLoader.getText(f.path) : null;
-      if (rawText == null) rawText = await fetchLiveFileText(f.path);
+      const isArchiveTruncated = typeof rawText === "string" && rawText.includes("truncated for offline dossier archive");
+      if (rawText == null || isArchiveTruncated) {
+        const liveTxt = await fetchLiveFileText(f.path);
+        if (liveTxt != null) rawText = liveTxt;
+      }
       if (disposed || !readerOpen || readerFile !== f) return;
       const text = rawText != null ? rawText : buildStructuralFallbackText(f, doc);
       const normText = trimTrailingNl(text);
-      const textLines = normText.split("\n");
+      const textLines = normText.replace(/\r\n?/g, "\n").split("\n");
       readerTotalLines = Math.max(1, textLines.length);
       readerBannerHtml = renderReaderReviewBanner(f);
       const lineNum = Number(targetLine) || 1;
@@ -1704,8 +1808,8 @@
         const total = textLines.length;
         const isLarge = text.length > LARGE_SOURCE_BYTES;
         let startLine = 1, endLine = total;
-        if (!isLarge && total > CODE_PAGE_LINES) {
-          if (lineNum > CODE_PAGE_LINES - 50) {
+        if (!isLarge && total > CODE_EAGER_LINES) {
+          if (lineNum > CODE_PAGE_LINES - 100) {
             startLine = Math.max(1, lineNum - Math.floor(CODE_PAGE_LINES * 0.3));
             endLine = Math.min(total, startLine + CODE_PAGE_LINES - 1);
           } else {
@@ -1713,7 +1817,7 @@
             endLine = Math.min(total, CODE_PAGE_LINES);
           }
         }
-        readerSourceState = { text, family: f.family, targetLine: lineNum, startLine, endLine, totalLines: total, isLarge };
+        readerSourceState = { text: normText, lines: textLines, family: f.family, targetLine: lineNum, startLine, endLine, totalLines: total, isLarge };
         paintCurrentSourceWindow();
       }
       if (VZ && (VZ.mountTileRibbon || VZ.renderFitStrip)) {
@@ -1761,15 +1865,14 @@
       });
     }
     if (readerMain) {
-      addListener(readerMain, "scroll", syncRibbonWindow, { passive: true });
+      addListener(readerMain, "scroll", onReaderMainScroll, { passive: true });
       addListener(readerMain, "click", (ev) => {
         const pager = ev.target && ev.target.closest && ev.target.closest("[data-code-pager]");
         if (pager && readerSourceState) {
           const act = pager.getAttribute("data-code-pager");
-          if (act === "next") readerSourceState.endLine = Math.min(readerSourceState.totalLines, readerSourceState.endLine + CODE_PAGE_LINES);
-          else if (act === "prev") readerSourceState.startLine = 1;
-          else if (act === "all") { readerSourceState.startLine = 1; readerSourceState.endLine = readerSourceState.totalLines; }
-          paintCurrentSourceWindow();
+          if (act === "next") extendSourceWindow("next");
+          else if (act === "prev") { readerSourceState.startLine = 1; paintCurrentSourceWindow(); }
+          else if (act === "all") { readerSourceState.startLine = 1; readerSourceState.endLine = readerSourceState.totalLines; paintCurrentSourceWindow(); }
           syncRibbonWindow();
           return;
         }

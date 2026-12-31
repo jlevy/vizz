@@ -4450,6 +4450,46 @@ a.pr-title:hover {
   outline-offset: 1px;
 }
 
+.code-scroll-sentinel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.code-scroll-sentinel.is-top {
+  border-top: 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.code-scroll-link {
+  appearance: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.code-scroll-link:hover {
+  text-decoration: underline;
+}
+
+.code-scroll-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-chrome);
+}
+
 /* Chunked Markdown sections with native browser offscreen layout skipping */
 .md-section-cv {
   content-visibility: auto;
