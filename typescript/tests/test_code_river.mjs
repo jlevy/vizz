@@ -541,3 +541,299 @@ test("renderRiver suppresses colliding penultimate x-axis tick labels near the r
     }
   }
 });
+
+test("renderRiver pullRequests cap selection enforces maxVisible, prioritizes high-impact PRs, preserves active/pinned PRs, and orders by mergeT", () => {
+  const prs = Array.from({ length: 100 }, (_, i) => ({
+    id: `pr-${i + 1}`,
+    num: i + 1,
+    mergeT: i / 99,
+    filesCount: i === 5 ? 1 : (i % 17) + 2,
+    ins: (i + 1) * 3,
+    del: i,
+  }));
+  const prById = new Map(prs.map((p) => [p.id, p]));
+
+  // Unlimited when maxVisible is null
+  const allRes = CodeRiver.renderRiver(
+    createMockCtx(),
+    { x: 10, y: 10, w: 800, h: 280 },
+    { series: SAMPLE_SERIES, labels: SAMPLE_LABELS, overlays: { pullRequests: { prs, maxVisible: null } } }
+  );
+  assert.equal(allRes.visiblePrCount, 100);
+  for (let i = 1; i < allRes.visiblePrIds.length; i++) {
+    assert.ok(
+      prById.get(allRes.visiblePrIds[i]).mergeT >= prById.get(allRes.visiblePrIds[i - 1]).mergeT,
+      "must stay sorted ascending by mergeT"
+    );
+  }
+
+  // Cap to 12 while keeping tiny active PR pr-6 (filesCount=1) and pinned PR pr-2 (filesCount=3)
+  const capRes = CodeRiver.renderRiver(
+    createMockCtx(),
+    { x: 10, y: 10, w: 800, h: 280 },
+    {
+      series: SAMPLE_SERIES,
+      labels: SAMPLE_LABELS,
+      overlays: { pullRequests: { prs, maxVisible: 12, activePrId: "pr-6", pinnedPrId: "pr-2" } },
+    }
+  );
+  assert.equal(capRes.visiblePrCount, 12);
+  assert.ok(capRes.visiblePrIds.includes("pr-6"), "active PR must always be retained");
+  assert.ok(capRes.visiblePrIds.includes("pr-2"), "pinned PR must always be retained");
+  for (let i = 1; i < capRes.visiblePrIds.length; i++) {
+    assert.ok(
+      prById.get(capRes.visiblePrIds[i]).mergeT >= prById.get(capRes.visiblePrIds[i - 1]).mergeT,
+      "capped PRs must be ordered by mergeT ascending"
+    );
+  }
+  const nonKeptMinFiles = Math.min(
+    ...capRes.visiblePrIds.filter((id) => id !== "pr-6" && id !== "pr-2").map((id) => prById.get(id).filesCount)
+  );
+  assert.ok(nonKeptMinFiles >= 16, `expected top-impact PRs selected, got min filesCount=${nonKeptMinFiles}`);
+});
+
+test("CodeRiver overlays.pullRequests renders sparse PRs (self-contained files), active merge line, commit span, file dots, past-modification arcs, and hitTests accurately", () => {
+  const pal = {
+    isDark: false,
+    surface: "#ffffff",
+    bg: "#f8fafc",
+    border: "#cbd5e1",
+    borderSubtle: "#e2e8f0",
+    text: "#16161a",
+    textMeta: "#3b3b42",
+    textMuted: "#64748b",
+    accent: "#1474b8",
+    fontSans: "sans-serif",
+    fontSerif: "serif",
+    fontMono: "monospace",
+  };
+  const selfContainedPrs = [
+    {
+      id: "pr-101",
+      num: 101,
+      shortId: "aaa1111",
+      title: "Initial theorem scaffold",
+      mergeTs: 1700000000,
+      mergeT: 0.25,
+      commitT: [0.18, 0.22, 0.25],
+      commitCount: 3,
+      filesCount: 4,
+      ins: 140,
+      del: 12,
+      files: [
+        { path: "src/thm/basic.lean", seriesId: "thm", prevT: [0.05] },
+        { path: "docs/guide.md", seriesId: "doc", prevT: [0.1] },
+      ],
+    },
+    {
+      id: "pr-205",
+      num: 205,
+      shortId: "bbb2222",
+      title: "Refactor algebra lemmas and theorem pipeline",
+      mergeTs: 1720000000,
+      mergeT: 0.72,
+      commitT: [0.58, 0.64, 0.7, 0.72],
+      commitCount: 4,
+      filesCount: 6,
+      ins: 420,
+      del: 185,
+      files: [
+        { path: "src/thm/basic.lean", seriesId: "thm", prevT: [0.05, 0.25, 0.48] },
+        { path: "src/lem/ring.lean", seriesId: "lem", prevT: [0.2, 0.55] },
+        { path: "src/unmapped.bin", seriesId: "other", prevT: [0.3] },
+      ],
+    },
+  ];
+
+  // Resting pass (no active PR)
+  const restCtx = createMockCtx();
+  const restApi = CodeRiver.renderRiver(
+    restCtx,
+    { x: 20, y: 20, w: 900, h: 340 },
+    {
+      series: SAMPLE_SERIES,
+      labels: SAMPLE_LABELS,
+      mode: "silhouette",
+      pal,
+      overlays: { pullRequests: { prs: selfContainedPrs } },
+    }
+  );
+  assert.ok(restApi.prRailRect && restApi.prRailRect.h === 18, "expected 18px PR Marker Rail");
+  assert.equal(restApi.visiblePrCount, 2);
+
+  // Hit-test PR #205 on the PR Marker Rail
+  const pr205X = restApi.prRailRect.x + 0.72 * restApi.prRailRect.w;
+  const prRailMidY = restApi.prRailRect.y + restApi.prRailRect.h * 0.5;
+  const railHit = restApi.hitTest(pr205X, prRailMidY);
+  assert.ok(railHit && railHit.isPullRequest && !railHit.isPrFileDot, "expected PR rail hit");
+  assert.equal(railHit.prId, "pr-205");
+  assert.ok(railHit.tip && railHit.tip.title.includes("PR #205"));
+  assert.ok(railHit.structuredTip && railHit.structuredTip.pullRequest && railHit.structuredTip.pullRequest.num === 205);
+
+  // Active PR pass: renders constituent commit dots, header pill, modified-file dots & backward Bezier lineage arcs
+  const actCtx = createMockCtx();
+  const actApi = CodeRiver.renderRiver(
+    actCtx,
+    { x: 20, y: 20, w: 900, h: 340 },
+    {
+      series: SAMPLE_SERIES,
+      labels: SAMPLE_LABELS,
+      mode: "silhouette",
+      pal,
+      overlays: {
+        pullRequests: {
+          prs: selfContainedPrs,
+          activePrId: "pr-205",
+          activeFilePath: "src/thm/basic.lean",
+        },
+      },
+    }
+  );
+  const restArcs = restCtx.ops.filter((op) => op === "arc").length;
+  const actArcs = actCtx.ops.filter((op) => op === "arc").length;
+  const restBeziers = restCtx.ops.filter((op) => op === "bezier").length;
+  const actBeziers = actCtx.ops.filter((op) => op === "bezier").length;
+  assert.ok(actArcs > restArcs + 8, `expected commit + file + past-mod circle arcs (rest=${restArcs}, act=${actArcs})`);
+  assert.ok(actBeziers >= restBeziers + 6, `expected backward curved lineage Bezier arcs (rest=${restBeziers}, act=${actBeziers})`);
+  assert.ok(
+    actCtx.ops.some((op) => typeof op === "string" && op.startsWith("text:PR #205")),
+    "expected active PR header pill text"
+  );
+
+  // Probe vertically along PR #205's merge line to hit rendered modified-file dots
+  const foundFilePaths = new Set();
+  for (let py = actApi.prRailRect.y + actApi.prRailRect.h + 2; py < actApi.plotRect.y + actApi.plotRect.h; py += 2) {
+    const h = actApi.hitTest(pr205X, py);
+    if (h && h.isPrFileDot) {
+      assert.equal(h.isPullRequest, true);
+      assert.equal(h.prId, "pr-205");
+      assert.ok(h.filePath && h.tip && h.tip.title);
+      foundFilePaths.add(h.filePath);
+    }
+  }
+  assert.ok(foundFilePaths.has("src/thm/basic.lean"), "expected file-dot hit on src/thm/basic.lean");
+  assert.ok(foundFilePaths.has("src/lem/ring.lean"), "expected file-dot hit on src/lem/ring.lean");
+  assert.ok(foundFilePaths.has("src/unmapped.bin"), "expected file-dot hit on unmapped file");
+});
+
+test("CodeRiver overlays.pullRequests scales cleanly to 1,200 PRs with compact indexed format, cap selection, fast batched rendering, and strict XSS escaping", () => {
+  const pal = {
+    isDark: true,
+    surface: "#1f232d",
+    bg: "#161920",
+    border: "#373d48",
+    borderSubtle: "#282d38",
+    text: "#e7ebef",
+    textMeta: "#aeb7c3",
+    textMuted: "#7c8591",
+    accent: "#75b3ef",
+    fontSans: "sans-serif",
+    fontSerif: "serif",
+    fontMono: "monospace",
+  };
+
+  const paths = [
+    "src/thm/core.lean",
+    "src/lem/algebra.lean",
+    "src/def/ring.lean",
+    'docs/<svg onload=alert(2)>.md',
+  ];
+  const fileSeriesIds = ["thm", "lem", "def", "doc"];
+  const fileModT = [
+    [0.04, 0.14, 0.29, 0.44, 0.61, 0.78, 0.91],
+    [0.08, 0.25, 0.52, 0.73, 0.88],
+    [0.12, 0.37, 0.66, 0.85],
+    [0.06, 0.33, 0.59, 0.81],
+  ];
+  const prs1200 = Array.from({ length: 1200 }, (_, i) => ({
+    id: `pr-${i + 1}`,
+    num: i + 1,
+    shortId: `c${String(i).padStart(6, "0")}`,
+    title: i === 999 ? '<img src=x onerror=alert(1)> hostile PR' : `PR change #${i + 1}`,
+    mergeTs: 1650000000 + i * 3600,
+    mergeT: i / 1199,
+    commitT: [Math.max(0, (i - 4) / 1199), Math.max(0, (i - 2) / 1199), i / 1199],
+    commitCount: 3,
+    filesCount: i === 999 ? 2 : ((i * 7) % 45) + 1,
+    ins: 50 + (i % 200),
+    del: 10 + (i % 80),
+    fileIds: i === 999 ? [0, 1, 3] : [i % 4, (i + 1) % 4],
+  }));
+
+  // 1. Capped mode (250 of 1,200) still retains active low-impact hostile PR pr-1000
+  const capCtx = createMockCtx();
+  const capApi = CodeRiver.renderRiver(
+    capCtx,
+    { x: 10, y: 10, w: 960, h: 320 },
+    {
+      series: SAMPLE_SERIES,
+      labels: SAMPLE_LABELS,
+      mode: "silhouette",
+      pal,
+      overlays: {
+        pullRequests: {
+          prs: prs1200,
+          paths,
+          fileSeriesIds,
+          fileModT,
+          maxVisible: 250,
+          activePrId: "pr-1000",
+        },
+      },
+    }
+  );
+  assert.equal(capApi.visiblePrCount, 250);
+
+  // 2. Full uncapped 1,200-PR high-density barcode renders fast with batched strokes and zero non-finite coords
+  const fullCtx = createMockCtx();
+  const t0 = performance.now();
+  const fullApi = CodeRiver.renderRiver(
+    fullCtx,
+    { x: 10, y: 10, w: 960, h: 320 },
+    {
+      series: SAMPLE_SERIES,
+      labels: SAMPLE_LABELS,
+      mode: "stacked",
+      pal,
+      overlays: {
+        pullRequests: {
+          prs: prs1200,
+          paths,
+          fileSeriesIds,
+          fileModT,
+          maxVisible: null,
+          activePrId: "pr-1000",
+        },
+      },
+    }
+  );
+  const elapsedMs = performance.now() - t0;
+  assert.equal(fullApi.visiblePrCount, 1200);
+  assert.ok(elapsedMs < 300, `expected fast 1,200-PR render (<300ms), took ${elapsedMs.toFixed(1)}ms`);
+  const strokeCount = fullCtx.ops.filter((op) => op === "stroke").length;
+  assert.ok(strokeCount < 250, `expected batched high-density strokes (<250), got ${strokeCount}`);
+
+  // 3. Verify strict XSS escaping on hostile PR title and hostile file path in BOTH rail hit and file-dot hit
+  const hostileX = fullApi.prRailRect.x + (999 / 1199) * fullApi.prRailRect.w;
+  const railMidY = fullApi.prRailRect.y + fullApi.prRailRect.h * 0.5;
+  const hostilePrHit = fullApi.hitTest(hostileX, railMidY);
+  assert.ok(hostilePrHit && hostilePrHit.isPullRequest, "expected PR rail hit at hostile PR");
+  assert.ok(!String(hostilePrHit.tip.html).includes("<img src=x"), `unescaped PR title XSS: ${hostilePrHit.tip.html}`);
+  assert.ok(!String(hostilePrHit.tip.html).includes("<svg onload"), `unescaped file path XSS: ${hostilePrHit.tip.html}`);
+
+  let hostileDotHit = null;
+  for (let py = fullApi.prRailRect.y + fullApi.prRailRect.h + 2; py < fullApi.plotRect.y + fullApi.plotRect.h; py += 2) {
+    const h = fullApi.hitTest(hostileX, py);
+    if (h && h.isPrFileDot && h.filePath === 'docs/<svg onload=alert(2)>.md') {
+      hostileDotHit = h;
+      break;
+    }
+  }
+  assert.ok(hostileDotHit, "expected file-dot hit on hostile file path");
+  assert.ok(!String(hostileDotHit.tip.html).includes("<svg onload"), `unescaped file-dot path XSS: ${hostileDotHit.tip.html}`);
+  assert.ok(!String(hostileDotHit.tip.html).includes("<img src=x"), `unescaped file-dot PR title XSS: ${hostileDotHit.tip.html}`);
+
+  // 4. Away from the PR rail and away from active PR's merge line, dense PRs must NOT hijack normal ribbon hover
+  const calmHit = fullApi.hitTest(fullApi.plotRect.x + fullApi.plotRect.w * 0.35, fullApi.plotRect.y + fullApi.plotRect.h * 0.65);
+  assert.ok(calmHit && !calmHit.isPullRequest, "normal ribbon hover must remain calm in 1,200-PR mode");
+});

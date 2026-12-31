@@ -227,6 +227,103 @@
     return { S, N, y0, y1, totals, minY, maxY, mode: m };
   }
 
+  function fmtUtcDate(tsSec) {
+    const n = Number(tsSec);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    try {
+      const d = new Date(n * 1000);
+      if (Number.isNaN(d.getTime())) return "";
+      const y = d.getUTCFullYear();
+      const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+      const day = String(d.getUTCDate()).padStart(2, "0");
+      return `${y}-${m}-${day}`;
+    } catch (_err) {
+      return "";
+    }
+  }
+
+  function clamp01(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return 0;
+    return n < 0 ? 0 : n > 1 ? 1 : n;
+  }
+
+  function prImpactFiles(pr) {
+    if (!pr || typeof pr !== "object") return 0;
+    if (pr.filesCount != null) return safeNonNegNum(pr.filesCount);
+    if (Array.isArray(pr.fileIds)) return pr.fileIds.length;
+    if (Array.isArray(pr.files)) return pr.files.length;
+    return 0;
+  }
+
+  function prImpactChurn(pr) {
+    if (!pr || typeof pr !== "object") return 0;
+    return safeNonNegNum(pr.ins) + safeNonNegNum(pr.del);
+  }
+
+  // Deterministic PR cap selection: when maxVisible > 0 and prs.length > maxVisible,
+  // keep highest-impact PRs (prioritizing larger filesCount + always keeping active/pinned PRs),
+  // then return them sorted by mergeT ascending.
+  function selectVisiblePullRequests(prs, maxVisible, keepIds) {
+    if (!Array.isArray(prs) || prs.length === 0) return [];
+    const valid = [];
+    for (let i = 0; i < prs.length; i++) {
+      const pr = prs[i];
+      if (!pr || typeof pr !== "object") continue;
+      if (!Number.isFinite(Number(pr.mergeT))) continue;
+      valid.push(pr);
+    }
+    if (valid.length === 0) return [];
+
+    const byTime = (a, b) => {
+      const dt = clamp01(a.mergeT) - clamp01(b.mergeT);
+      if (Math.abs(dt) > 1e-9) return dt;
+      return String(a.id || "").localeCompare(String(b.id || ""));
+    };
+
+    const rawCap = maxVisible == null ? 0 : Number(maxVisible);
+    const cap = Number.isFinite(rawCap) && rawCap > 0 ? Math.max(1, Math.floor(rawCap)) : 0;
+    if (cap === 0 || valid.length <= cap) {
+      return valid.slice().sort(byTime);
+    }
+
+    const keepRank = new Map();
+    if (typeof keepIds === "string" && keepIds) {
+      keepRank.set(keepIds, 1);
+    } else if (keepIds instanceof Set) {
+      let r = 1;
+      for (const k of keepIds) {
+        if (k != null && String(k) !== "") keepRank.set(String(k), r++);
+      }
+    } else if (Array.isArray(keepIds)) {
+      let r = 1;
+      for (let i = 0; i < keepIds.length; i++) {
+        const k = keepIds[i];
+        if (k != null && String(k) !== "" && !keepRank.has(String(k))) {
+          keepRank.set(String(k), r++);
+        }
+      }
+    }
+
+    const ranked = valid.slice().sort((a, b) => {
+      const ka = keepRank.get(String(a.id || "")) || 0;
+      const kb = keepRank.get(String(b.id || "")) || 0;
+      if (ka !== kb) {
+        if (ka > 0 && kb > 0) return ka - kb;
+        return ka > 0 ? -1 : 1;
+      }
+      const df = prImpactFiles(b) - prImpactFiles(a);
+      if (df !== 0) return df;
+      const dc = prImpactChurn(b) - prImpactChurn(a);
+      if (dc !== 0) return dc;
+      const dt = clamp01(b.mergeT) - clamp01(a.mergeT);
+      if (Math.abs(dt) > 1e-9) return dt;
+      return String(a.id || "").localeCompare(String(b.id || ""));
+    });
+
+    return ranked.slice(0, cap).sort(byTime);
+  }
+
   // Smooth monotone cubic path helper between equally spaced X samples
   function traceSmoothCurve(ctx, xs, ys, reverse) {
     const n = xs.length;
@@ -305,6 +402,20 @@
 
     const hasPrBars = !!(ov.prBars && Array.isArray(ov.prBars.values) && ov.prBars.values.length === N);
     const hasMilestones = !!(ov.milestones && ov.milestones.length > 0);
+    const prOv = ov.pullRequests && typeof ov.pullRequests === "object" ? ov.pullRequests : null;
+    const rawPrs = prOv && Array.isArray(prOv.prs) ? prOv.prs : [];
+    const prActiveId = prOv && prOv.activePrId != null && String(prOv.activePrId) !== "" ? String(prOv.activePrId) : null;
+    const prPinnedId = prOv && prOv.pinnedPrId != null && String(prOv.pinnedPrId) !== "" ? String(prOv.pinnedPrId) : null;
+    const prActiveFilePath =
+      prOv && prOv.activeFilePath != null && String(prOv.activeFilePath) !== ""
+        ? String(prOv.activeFilePath)
+        : null;
+    const keepPrIds = [];
+    if (prActiveId) keepPrIds.push(prActiveId);
+    if (prPinnedId && prPinnedId !== prActiveId) keepPrIds.push(prPinnedId);
+    const visiblePrs = prOv ? selectVisiblePullRequests(rawPrs, prOv.maxVisible, keepPrIds) : [];
+    const hasPullRequests = visiblePrs.length > 0;
+
     const rectX = Number.isFinite(rect && rect.x) ? rect.x : 0;
     const rectY = Number.isFinite(rect && rect.y) ? rect.y : 0;
     const rectW = Number.isFinite(rect && rect.w) ? Math.max(0, rect.w) : 0;
@@ -323,14 +434,22 @@
     const prBandH = hasPrBars ? Math.min(rawPrBandH, Math.max(0, padB - 6)) : 0;
 
     const rx = rectX + padL;
-    const ry = rectY + padT;
     const rw = Math.max(1, rectW - padL - padR);
-    const rh = Math.max(1, rectH - padT - padB);
+    const availPlotH = Math.max(1, rectH - padT - padB);
+    const prRailH = hasPullRequests ? Math.min(18, Math.max(0, Math.floor(availPlotH * 0.25))) : 0;
+    const prRailTop = rectY + padT;
+    const prRailBot = prRailTop + prRailH;
+    const prRailMidY = prRailTop + prRailH * 0.5;
+    const ry = prRailBot;
+    const rh = Math.max(1, rectH - padT - prRailH - padB);
 
     if (S === 0 || N === 0 || rectW <= 2 || rectH <= 2) {
       return {
         layout,
-        plotRect: { x: rx, y: ry, w: rw, h: rh },
+        plotRect: { x: rx, y: prRailTop, w: rw, h: prRailH + rh },
+        prRailRect: hasPullRequests ? { x: rx, y: prRailTop, w: rw, h: prRailH } : null,
+        visiblePrCount: visiblePrs.length,
+        visiblePrIds: visiblePrs.map((p, i) => String(p.id != null ? p.id : `pr-${i}`)),
         hitTest: () => null,
       };
     }
@@ -368,7 +487,7 @@
     for (let t = 0; t < N; t += tickStride) {
       const tx = xs[t];
       ctx.beginPath();
-      ctx.moveTo(tx, ry);
+      ctx.moveTo(tx, prRailTop);
       ctx.lineTo(tx, ry + rh + (hasPrBars ? prBandH : 0));
       ctx.stroke();
       if (labels[t]) {
@@ -595,7 +714,7 @@
       ctx.font = `${wtMonoBold} 9px ${fontMono}`;
       const pw = ctx.measureText(pLbl).width + 12;
       const pbx = Math.max(rx, Math.min(rx + rw - pw, px - pw * 0.5));
-      playheadBox = { x: pbx, y: ry - 16, w: pw, h: 14, px, pLbl };
+      playheadBox = { x: pbx, y: prRailTop - 16, w: pw, h: 14, px, pLbl };
     }
 
     // 7. Composable Overlay D: Deconflicted Milestone Pins along top rim!
@@ -610,7 +729,7 @@
         ctx.lineWidth = 1;
         ctx.setLineDash([3, 3]);
         ctx.beginPath();
-        ctx.moveTo(mx, ry - 4);
+        ctx.moveTo(mx, prRailTop - 4);
         ctx.lineTo(mx, ry + rh);
         ctx.stroke();
         ctx.setLineDash([]);
@@ -618,11 +737,11 @@
         const lbl = fitText(ctx, ms.label, 195);
         const fw = ctx.measureText(lbl).width + 10;
         let fx = Math.max(rx, Math.min(rx + rw - fw, mx - fw * 0.5));
-        let fy = rect.y + 6;
+        let fy = rectY + 6;
         const collides = (cx, cy) =>
           placedFlags.some((p) => cx < p.x + p.w + 5 && cx + fw + 5 > p.x && Math.abs(cy - p.y) < 16);
         if (collides(fx, fy)) {
-          fy = rect.y + 21;
+          fy = rectY + 21;
         }
         if (collides(fx, fy) && playheadBox && fx + fw + 5 > playheadBox.x) {
           fx = Math.max(rx, playheadBox.x - fw - 6);
@@ -642,6 +761,483 @@
       }
     }
 
+    // 7.5 Composable Overlay E: Scalable Pull Request Merge-Line & File-Lineage Overlay!
+    const prHits = [];
+    const prFileHits = [];
+    let focusPrHit = null;
+    const prCol = safeCssColor(prOv && prOv.color, accentCol);
+    const prPathsArr = prOv && Array.isArray(prOv.paths) ? prOv.paths : [];
+    const prSeriesIdsArr = prOv && Array.isArray(prOv.fileSeriesIds) ? prOv.fileSeriesIds : [];
+    const prFileModTArr = prOv && Array.isArray(prOv.fileModT) ? prOv.fileModT : [];
+
+    function resolvePrFiles(pr) {
+      if (!pr || typeof pr !== "object") return [];
+      const out = [];
+      if (Array.isArray(pr.files) && pr.files.length > 0) {
+        const lim = Math.min(32, pr.files.length);
+        for (let i = 0; i < lim; i++) {
+          const item = pr.files[i];
+          if (!item || typeof item !== "object" || !item.path) continue;
+          const prevRaw = Array.isArray(item.prevT) ? item.prevT : [];
+          out.push({
+            path: String(item.path),
+            seriesId: item.seriesId != null ? String(item.seriesId) : null,
+            modT: prevRaw,
+          });
+        }
+        return out;
+      }
+      if (Array.isArray(pr.fileIds) && pr.fileIds.length > 0) {
+        const lim = Math.min(32, pr.fileIds.length);
+        for (let i = 0; i < lim; i++) {
+          const fid = Number(pr.fileIds[i]);
+          if (!Number.isInteger(fid) || fid < 0 || fid >= prPathsArr.length) continue;
+          const p = prPathsArr[fid];
+          if (!p) continue;
+          const sid = fid < prSeriesIdsArr.length && prSeriesIdsArr[fid] != null ? String(prSeriesIdsArr[fid]) : null;
+          const mods = fid < prFileModTArr.length && Array.isArray(prFileModTArr[fid]) ? prFileModTArr[fid] : [];
+          out.push({ path: String(p), seriesId: sid, modT: mods });
+        }
+      }
+      return out;
+    }
+
+    function interpRibbonSpan(sIdx, tNorm) {
+      const clampedT = clamp01(tNorm);
+      const fIdx = N > 1 ? clampedT * (N - 1) : 0;
+      const t0 = Math.min(N - 1, Math.max(0, Math.floor(fIdx)));
+      const t1 = Math.min(N - 1, t0 + 1);
+      const frac = fIdx - t0;
+      if (sIdx >= 0 && sIdx < S) {
+        const topY = screenY1[sIdx][t0] + (screenY1[sIdx][t1] - screenY1[sIdx][t0]) * frac;
+        const botY = screenY0[sIdx][t0] + (screenY0[sIdx][t1] - screenY0[sIdx][t0]) * frac;
+        return { topY: Math.min(topY, botY), botY: Math.max(topY, botY) };
+      }
+      let minTop = Infinity;
+      let maxBot = -Infinity;
+      for (let si = 0; si < S; si++) {
+        const tY = screenY1[si][t0] + (screenY1[si][t1] - screenY1[si][t0]) * frac;
+        const bY = screenY0[si][t0] + (screenY0[si][t1] - screenY0[si][t0]) * frac;
+        if (tY < minTop) minTop = tY;
+        if (bY > maxBot) maxBot = bY;
+      }
+      if (!Number.isFinite(minTop) || !Number.isFinite(maxBot) || maxBot <= minTop) {
+        return { topY: ry + 4, botY: ry + rh - 4 };
+      }
+      return { topY: minTop, botY: maxBot };
+    }
+
+    if (hasPullRequests && prRailH > 0) {
+      // PR Marker Rail background track and hairlines
+      ctx.fillStyle = isDark ? "rgba(148,163,184,0.06)" : "rgba(15,23,42,0.025)";
+      ctx.fillRect(rx, prRailTop, rw, prRailH);
+      ctx.strokeStyle = borderSub;
+      ctx.lineWidth = 0.7;
+      ctx.beginPath();
+      ctx.moveTo(rx, prRailTop);
+      ctx.lineTo(rx + rw, prRailTop);
+      ctx.moveTo(rx, prRailBot);
+      ctx.lineTo(rx + rw, prRailBot);
+      ctx.stroke();
+
+      const prCount = visiblePrs.length;
+      let activePr = null;
+      let pinnedPr = null;
+
+      for (let i = 0; i < prCount; i++) {
+        const pr = visiblePrs[i];
+        const prId = String(pr.id != null ? pr.id : `pr-${i}`);
+        const mt = clamp01(pr.mergeT);
+        const px = rx + mt * rw;
+        const fCnt = prImpactFiles(pr);
+        const phEntry = { x: px, pr, id: prId, mergeT: mt, filesCount: fCnt };
+        prHits.push(phEntry);
+        if (prActiveId && prId === prActiveId) activePr = pr;
+        if (prPinnedId && prId === prPinnedId) pinnedPr = pr;
+      }
+      const focusPr = activePr || pinnedPr;
+      const focusPrId = focusPr ? String(focusPr.id != null ? focusPr.id : "") : null;
+      if (focusPrId) {
+        for (let i = 0; i < prHits.length; i++) {
+          if (prHits[i].id === focusPrId) {
+            focusPrHit = prHits[i];
+            break;
+          }
+        }
+      }
+
+      // Always-visible resting PR merge hairlines + rail markers (3 density tiers)
+      if (prCount <= 40) {
+        let lastPrLblRight = rx - 20;
+        ctx.font = `${wtMonoBold} 8px ${fontMono}`;
+        for (let i = 0; i < prHits.length; i++) {
+          const ph = prHits[i];
+          const alpha = 0.22 + 0.1 * Math.min(1, Math.log1p(ph.filesCount) / 5.0);
+          ctx.strokeStyle = hexA(prCol, alpha);
+          ctx.lineWidth = 1.0;
+          ctx.beginPath();
+          ctx.moveTo(ph.x, prRailMidY + 3);
+          ctx.lineTo(ph.x, ry + rh);
+          ctx.stroke();
+
+          // Crisp diamond marker on PR rail
+          const r = 3.0;
+          ctx.fillStyle = hexA(prCol, 0.78);
+          ctx.beginPath();
+          ctx.moveTo(ph.x, prRailMidY - r);
+          ctx.lineTo(ph.x + r, prRailMidY);
+          ctx.lineTo(ph.x, prRailMidY + r);
+          ctx.lineTo(ph.x - r, prRailMidY);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = surfaceCol;
+          ctx.lineWidth = 0.8;
+          ctx.stroke();
+
+          // Deconflicted #NNN rail label when spaced cleanly
+          if (ph.pr.num != null && ph.id !== focusPrId) {
+            const tag = `#${ph.pr.num}`;
+            const tw = ctx.measureText(tag).width;
+            const lx = ph.x + 5;
+            if (lx > lastPrLblRight + 8 && lx + tw < rx + rw - 2) {
+              ctx.fillStyle = textMuted;
+              ctx.textAlign = "left";
+              ctx.textBaseline = "middle";
+              ctx.fillText(tag, lx, prRailMidY + 0.5);
+              lastPrLblRight = lx + tw;
+            }
+          }
+        }
+      } else if (prCount <= 200) {
+        for (let i = 0; i < prHits.length; i++) {
+          const ph = prHits[i];
+          const alpha = 0.12 + 0.1 * Math.min(1, Math.log1p(ph.filesCount) / 5.0);
+          ctx.strokeStyle = hexA(prCol, alpha);
+          ctx.lineWidth = 0.8;
+          ctx.beginPath();
+          ctx.moveTo(ph.x, prRailBot);
+          ctx.lineTo(ph.x, ry + rh);
+          ctx.stroke();
+
+          ctx.strokeStyle = hexA(prCol, Math.min(0.68, alpha * 2.6));
+          ctx.lineWidth = 1.0;
+          ctx.beginPath();
+          ctx.moveTo(ph.x, prRailTop + 4);
+          ctx.lineTo(ph.x, prRailBot - 3);
+          ctx.stroke();
+
+          ctx.fillStyle = hexA(prCol, Math.min(0.75, alpha * 2.8));
+          ctx.beginPath();
+          ctx.arc(ph.x, prRailTop + 4.5, 1.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        // High-density (>200 PRs, scaling to 1,000-2,000+): quantize into 5 alpha strata
+        // and batch each stratum into a single path stroke for zero canvas lag!
+        const STRATA = 5;
+        const strataAlphas = [0.055, 0.08, 0.11, 0.14, 0.17];
+        const strataXs = Array.from({ length: STRATA }, () => []);
+        for (let i = 0; i < prHits.length; i++) {
+          const ph = prHits[i];
+          const rawA = 0.05 + 0.12 * Math.min(1, Math.log1p(ph.filesCount) / 5.5);
+          const bIdx = Math.min(STRATA - 1, Math.max(0, Math.floor(((rawA - 0.05) / 0.1201) * STRATA)));
+          strataXs[bIdx].push(ph.x);
+        }
+        for (let bi = 0; bi < STRATA; bi++) {
+          const list = strataXs[bi];
+          if (list.length === 0) continue;
+          const a = strataAlphas[bi];
+          ctx.strokeStyle = hexA(prCol, a);
+          ctx.lineWidth = 0.65;
+          ctx.beginPath();
+          for (let j = 0; j < list.length; j++) {
+            const x = list[j];
+            ctx.moveTo(x, prRailBot);
+            ctx.lineTo(x, ry + rh);
+          }
+          ctx.stroke();
+
+          ctx.strokeStyle = hexA(prCol, Math.min(0.58, a * 2.8));
+          ctx.lineWidth = 0.75;
+          ctx.beginPath();
+          for (let j = 0; j < list.length; j++) {
+            const x = list[j];
+            ctx.moveTo(x, prRailTop + 4);
+            ctx.lineTo(x, prRailBot - 3);
+          }
+          ctx.stroke();
+        }
+      }
+
+      // Subtle anchor marker for pinned PR when hovering a different PR
+      if (pinnedPr && activePr && pinnedPr !== activePr) {
+        const pinX = rx + clamp01(pinnedPr.mergeT) * rw;
+        ctx.strokeStyle = hexA(prCol, 0.55);
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(pinX, prRailMidY);
+        ctx.lineTo(pinX, ry + rh);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = surfaceCol;
+        ctx.strokeStyle = prCol;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(pinX, prRailMidY - 4);
+        ctx.lineTo(pinX + 4, prRailMidY);
+        ctx.lineTo(pinX, prRailMidY + 4);
+        ctx.lineTo(pinX - 4, prRailMidY);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Active (hovered or pinned) PR detail: merge line, commit span, file dots & past lineage!
+      if (focusPr) {
+        const mergeT = clamp01(focusPr.mergeT);
+        const mergeX = rx + mergeT * rw;
+
+        // 1. Bold vertical merge line
+        ctx.strokeStyle = prCol;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(mergeX, prRailMidY);
+        ctx.lineTo(mergeX, ry + rh);
+        ctx.stroke();
+
+        // 2. Constituent commit timeline span along the PR Rail
+        const rawCommitT = Array.isArray(focusPr.commitT) ? focusPr.commitT : [];
+        const commitTs = [];
+        for (let ci = 0; ci < rawCommitT.length; ci++) {
+          const ct = Number(rawCommitT[ci]);
+          if (Number.isFinite(ct)) commitTs.push(clamp01(ct));
+        }
+        if (commitTs.length === 0) commitTs.push(mergeT);
+        commitTs.sort((a, b) => a - b);
+        const minCt = Math.min(mergeT, commitTs[0]);
+        const minCx = rx + minCt * rw;
+        if (mergeX - minCx > 1) {
+          ctx.strokeStyle = prCol;
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          ctx.moveTo(minCx, prRailMidY);
+          ctx.lineTo(mergeX, prRailMidY);
+          ctx.stroke();
+        }
+        for (let ci = 0; ci < commitTs.length; ci++) {
+          const cx = rx + commitTs[ci] * rw;
+          ctx.fillStyle = surfaceCol;
+          ctx.strokeStyle = prCol;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(cx, prRailMidY, 2.6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+
+        // Highlighted merge diamond on PR Rail
+        const dr = 4.6;
+        ctx.fillStyle = prCol;
+        ctx.strokeStyle = surfaceCol;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(mergeX, prRailMidY - dr);
+        ctx.lineTo(mergeX + dr, prRailMidY);
+        ctx.lineTo(mergeX, prRailMidY + dr);
+        ctx.lineTo(mergeX - dr, prRailMidY);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // 3. Resolve & place modified-file dots along the vertical merge line
+        const seriesIdxById = new Map();
+        for (let si = 0; si < S; si++) {
+          if (series[si] && series[si].id != null) seriesIdxById.set(String(series[si].id), si);
+        }
+        const resolvedFiles = resolvePrFiles(focusPr);
+        const bySeries = new Map();
+        for (let fi = 0; fi < resolvedFiles.length; fi++) {
+          const rf = resolvedFiles[fi];
+          const sIdx = rf.seriesId != null && seriesIdxById.has(rf.seriesId) ? seriesIdxById.get(rf.seriesId) : -1;
+          if (!bySeries.has(sIdx)) bySeries.set(sIdx, []);
+          bySeries.get(sIdx).push(rf);
+        }
+
+        const placedFileDots = [];
+        for (const [sIdx, group] of bySeries.entries()) {
+          const spanAtMerge = interpRibbonSpan(sIdx, mergeT);
+          const spanH = Math.max(0, spanAtMerge.botY - spanAtMerge.topY);
+          const k = group.length;
+          const sr = sIdx >= 0 && sIdx < S ? series[sIdx] : null;
+          const dotCol = safeCssColor(sr ? (isDark && sr.dark ? sr.dark : sr.color) : prCol, prCol);
+          const srLabel = sr ? String(sr.label || sr.id || "") : "Unmapped";
+          const midY = (spanAtMerge.topY + spanAtMerge.botY) * 0.5;
+          const minPlotY = ry + 4;
+          const maxPlotY = ry + rh - 4;
+
+          for (let j = 0; j < k; j++) {
+            const rf = group[j];
+            const u = k === 1 ? 0.5 : (j + 1) / (k + 1);
+            let dotY;
+            if (k === 1) {
+              dotY = Math.max(minPlotY, Math.min(maxPlotY, midY));
+            } else if (spanH >= k * 4.5) {
+              const padY = Math.min(4, spanH * 0.14);
+              const usable = Math.max(1, spanH - padY * 2);
+              dotY = spanAtMerge.topY + padY + (j / (k - 1)) * usable;
+            } else {
+              const step = Math.min(6, Math.max(3.2, spanH / Math.max(1, k)));
+              const rawY = midY + (j - (k - 1) * 0.5) * step;
+              dotY = Math.max(minPlotY, Math.min(maxPlotY, rawY));
+            }
+
+            // Collect up to 16 most recent previous modification timestamps (< mergeT - 1e-4)
+            const prevSet = [];
+            if (Array.isArray(rf.modT)) {
+              for (let mi = 0; mi < rf.modT.length; mi++) {
+                const pt = Number(rf.modT[mi]);
+                if (Number.isFinite(pt) && pt >= 0 && pt < mergeT - 1e-4) {
+                  prevSet.push(clamp01(pt));
+                }
+              }
+            }
+            prevSet.sort((a, b) => a - b);
+            const prevTs = prevSet.length > 16 ? prevSet.slice(prevSet.length - 16) : prevSet;
+
+            placedFileDots.push({
+              x: mergeX,
+              y: dotY,
+              u,
+              sIdx,
+              seriesId: sr ? String(sr.id) : rf.seriesId,
+              seriesLabel: srLabel,
+              color: dotCol,
+              path: rf.path,
+              prevTs,
+            });
+          }
+        }
+
+        // 4a. Draw backward curved lineage arcs + past modification dots first (under merge dots)
+        for (let di = 0; di < placedFileDots.length; di++) {
+          const item = placedFileDots[di];
+          const isFileHov = prActiveFilePath != null && item.path === prActiveFilePath;
+          const isFileDim = prActiveFilePath != null && !isFileHov;
+          const arcAlpha = isFileHov ? 0.85 : isFileDim ? 0.08 : 0.28;
+          const arcLw = isFileHov ? 1.8 : isFileDim ? 0.75 : 1.05;
+          const pastR = isFileHov ? 3.1 : 2.4;
+          const pastAlpha = isFileHov ? 0.96 : isFileDim ? 0.16 : 0.78;
+
+          for (let pi = 0; pi < item.prevTs.length; pi++) {
+            const pt = item.prevTs[pi];
+            const prevX = rx + pt * rw;
+            const prevSpan = interpRibbonSpan(item.sIdx, pt);
+            const prevH = Math.max(0, prevSpan.botY - prevSpan.topY);
+            const prevY = Math.max(
+              ry + 3,
+              Math.min(ry + rh - 3, prevSpan.topY + item.u * prevH)
+            );
+            const dx = mergeX - prevX;
+            const arch = Math.min(24, Math.max(5, dx * 0.1));
+            const cx1 = prevX + dx * 0.35;
+            const cy1 = Math.max(ry + 2, Math.min(ry + rh - 2, prevY + (item.y - prevY) * 0.25 - arch));
+            const cx2 = prevX + dx * 0.72;
+            const cy2 = Math.max(ry + 2, Math.min(ry + rh - 2, prevY + (item.y - prevY) * 0.75 - arch));
+
+            ctx.strokeStyle = hexA(item.color, arcAlpha);
+            ctx.lineWidth = arcLw;
+            ctx.beginPath();
+            ctx.moveTo(prevX, prevY);
+            ctx.bezierCurveTo(cx1, cy1, cx2, cy2, mergeX, item.y);
+            ctx.stroke();
+
+            ctx.fillStyle = hexA(item.color, pastAlpha);
+            ctx.strokeStyle = hexA(surfaceCol, isFileDim ? 0.3 : 0.92);
+            ctx.lineWidth = 1.0;
+            ctx.beginPath();
+            ctx.arc(prevX, prevY, pastR, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
+
+        // 4b. Draw modified-file dots along the merge line on top
+        for (let di = 0; di < placedFileDots.length; di++) {
+          const item = placedFileDots[di];
+          const isFileHov = prActiveFilePath != null && item.path === prActiveFilePath;
+          const isFileDim = prActiveFilePath != null && !isFileHov;
+          const dotR = isFileHov ? 4.8 : 3.6;
+
+          ctx.fillStyle = hexA(item.color, isFileDim ? 0.45 : 0.96);
+          ctx.strokeStyle = surfaceCol;
+          ctx.lineWidth = isFileHov ? 2.0 : 1.5;
+          ctx.beginPath();
+          ctx.arc(item.x, item.y, dotR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
+          if (isFileHov) {
+            ctx.strokeStyle = textCol;
+            ctx.lineWidth = 1.1;
+            ctx.beginPath();
+            ctx.arc(item.x, item.y, dotR + 1.6, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+
+          prFileHits.push({
+            x: item.x,
+            y: item.y,
+            r: dotR,
+            path: item.path,
+            sIdx: item.sIdx,
+            seriesId: item.seriesId,
+            seriesLabel: item.seriesLabel,
+            color: item.color,
+            prevCount: item.prevTs.length,
+            pr: focusPr,
+            prId: focusPrId,
+            mergeT,
+          });
+        }
+
+        // 5. Deconflicted active PR header pill
+        const fCnt = prImpactFiles(focusPr);
+        const cCnt = Math.max(1, Math.round(safeNonNegNum(focusPr.commitCount != null ? focusPr.commitCount : commitTs.length)));
+        const prTag = focusPr.num != null ? `PR #${focusPr.num}` : (focusPr.shortId ? `Merge ${focusPr.shortId}` : "PR");
+        const pillText = `${prTag} · ${fCnt}f · ${cCnt} ${cCnt === 1 ? "commit" : "commits"}`;
+        ctx.font = `${wtMonoBold} 8.5px ${fontMono}`;
+        const fittedPill = fitText(ctx, pillText, Math.min(240, rw - 8));
+        if (fittedPill) {
+          const pillW = ctx.measureText(fittedPill).width + 12;
+          const pillH = 14;
+          let pillX = Math.max(rx, Math.min(rx + rw - pillW, mergeX - pillW * 0.5));
+          const pillY = prRailTop >= rectY + 18 ? prRailTop - 16 : prRailBot + 3;
+          if (
+            playheadBox &&
+            Math.abs(pillY - playheadBox.y) < 15 &&
+            pillX < playheadBox.x + playheadBox.w + 5 &&
+            pillX + pillW + 5 > playheadBox.x
+          ) {
+            const leftCand = playheadBox.x - pillW - 6;
+            const rightCand = playheadBox.x + playheadBox.w + 6;
+            if (leftCand >= rx) pillX = leftCand;
+            else if (rightCand + pillW <= rx + rw) pillX = rightCand;
+          }
+          ctx.fillStyle = surfaceCol;
+          ctx.fillRect(pillX, pillY, pillW, pillH);
+          ctx.strokeStyle = prCol;
+          ctx.lineWidth = 1.2;
+          ctx.strokeRect(pillX, pillY, pillW, pillH);
+          ctx.fillStyle = textCol;
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          ctx.fillText(fittedPill, pillX + 6, pillY + 7.2);
+        }
+      }
+    }
+
     // 8. Active Hover Hairline & Interactive Time Playhead
     if (config.hoverBucket != null && config.hoverBucket >= 0 && config.hoverBucket < N) {
       const hx = xs[config.hoverBucket];
@@ -657,7 +1253,7 @@
       ctx.strokeStyle = accentCol;
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(playheadBox.px, ry - 4);
+      ctx.moveTo(playheadBox.px, prRailTop - 4);
       ctx.lineTo(playheadBox.px, ry + rh + prBandH);
       ctx.stroke();
 
@@ -672,17 +1268,227 @@
 
     ctx.restore();
 
-    const plotRect = { x: rx, y: ry, w: rw, h: rh + prBandH };
+    const plotRect = { x: rx, y: prRailTop, w: rw, h: prRailH + rh + prBandH };
+    const prRailRect = hasPullRequests ? { x: rx, y: prRailTop, w: rw, h: prRailH } : null;
     const encId = config.enclosingId || "code-river";
+
+    function buildPrHit(ph) {
+      const pr = ph.pr;
+      const approxT = N > 1 ? Math.min(N - 1, Math.max(0, Math.round(ph.mergeT * (N - 1)))) : 0;
+      const prTag = pr.num != null ? `PR #${pr.num}` : (pr.shortId ? `Merge ${pr.shortId}` : "Pull Request");
+      const prTitle = String(pr.title || pr.shortId || prTag);
+      const mergeDate = fmtUtcDate(pr.mergeTs) || String(labels[approxT] || "");
+      const cCnt = Math.max(
+        1,
+        Math.round(safeNonNegNum(pr.commitCount != null ? pr.commitCount : Array.isArray(pr.commitT) ? pr.commitT.length : 1))
+      );
+      const fCnt = ph.filesCount;
+      const ins = Math.round(safeNonNegNum(pr.ins));
+      const dels = Math.round(safeNonNegNum(pr.del));
+      const files = resolvePrFiles(pr);
+      const topFiles = files.slice(0, 5);
+      const tipTitle = `${prTag} · ${prTitle}`;
+      const tipPath = `${mergeDate ? `${mergeDate} · ` : ""}${cCnt} ${cCnt === 1 ? "commit" : "commits"} · ${fCnt.toLocaleString()} ${fCnt === 1 ? "file" : "files"} · +${ins.toLocaleString()} / -${dels.toLocaleString()}`;
+      const vc = getVizCanvas();
+      let tip;
+      if (vc && typeof vc.renderTooltipSpec === "function") {
+        const rendered = vc.renderTooltipSpec({
+          title: tipTitle,
+          path: tipPath,
+          badges: [
+            { label: prTag, tone: "accent", color: prCol },
+            ...(prPinnedId === ph.id ? [{ label: "Pinned", tone: "ok" }] : []),
+          ],
+          kpis: [
+            { label: "Commits", value: cCnt.toLocaleString() },
+            { label: "Files", value: fCnt.toLocaleString() },
+            { label: "Diff", value: `+${ins.toLocaleString()}/-${dels.toLocaleString()}` },
+          ],
+          rows: topFiles.map((tf) => ({
+            label: tf.seriesId || "file",
+            value: tf.path,
+            detail: Array.isArray(tf.modT)
+              ? `${tf.modT.filter((pt) => Number.isFinite(Number(pt)) && Number(pt) < ph.mergeT - 1e-4).length} prev`
+              : "",
+          })),
+          note: "Click marker to pin PR lineage · Hover dots along merge line for per-file history",
+        });
+        tip = { title: rendered.title, path: rendered.path, html: rendered.html };
+      } else {
+        const fileRows = topFiles
+          .map((tf) => {
+            const prevN = Array.isArray(tf.modT)
+              ? tf.modT.filter((pt) => Number.isFinite(Number(pt)) && Number(pt) < ph.mergeT - 1e-4).length
+              : 0;
+            return `<div style="display:flex;justify-content:space-between;gap:8px"><span>${escHtml(tf.path)}</span><span style="opacity:0.75">${prevN} prev</span></div>`;
+          })
+          .join("");
+        tip = {
+          title: tipTitle,
+          path: tipPath,
+          html: `<div><b>${escHtml(prTag)}</b> ${escHtml(prTitle)}</div>${fileRows}<div style="margin-top:4px;opacity:0.75">Click marker to pin PR lineage</div>`,
+        };
+      }
+      return {
+        id: `${encId}:pr:${ph.id}`,
+        isPullRequest: true,
+        isPrFileDot: false,
+        pr,
+        prId: ph.id,
+        bucketIdx: approxT,
+        seriesIdx: null,
+        seriesId: null,
+        scrubT: ph.mergeT,
+        anchor: { x: ph.x - 7, y: prRailTop, w: 14, h: prRailH },
+        structuredTip: {
+          bucketIdx: approxT,
+          label: mergeDate,
+          total: totals[approxT] || 0,
+          rows: [],
+          prValue: null,
+          shockwave: null,
+          pullRequest: {
+            id: ph.id,
+            num: pr.num != null ? Number(pr.num) : null,
+            shortId: String(pr.shortId || ""),
+            title: prTitle,
+            mergeDate,
+            commitCount: cCnt,
+            filesCount: fCnt,
+            ins,
+            del: dels,
+          },
+        },
+        tip,
+      };
+    }
+
+    function buildPrFileHit(fh) {
+      const pr = fh.pr;
+      const approxT = N > 1 ? Math.min(N - 1, Math.max(0, Math.round(fh.mergeT * (N - 1)))) : 0;
+      const prTag = pr.num != null ? `PR #${pr.num}` : (pr.shortId ? `Merge ${pr.shortId}` : "Pull Request");
+      const prTitle = String(pr.title || pr.shortId || prTag);
+      const mergeDate = fmtUtcDate(pr.mergeTs) || String(labels[approxT] || "");
+      const baseName = fh.path.split("/").pop() || fh.path;
+      const tipTitle = `${baseName} · ${prTag}`;
+      const tipPath = `${fh.path} · ${fh.prevCount} prior ${fh.prevCount === 1 ? "modification" : "modifications"}`;
+      const vc = getVizCanvas();
+      let tip;
+      if (vc && typeof vc.renderTooltipSpec === "function") {
+        const rendered = vc.renderTooltipSpec({
+          title: tipTitle,
+          path: tipPath,
+          badges: [
+            { label: prTag, tone: "accent", color: prCol },
+            { label: fh.seriesLabel || "file", tone: "neutral", color: fh.color },
+          ],
+          kpis: [
+            { label: "Prior Edits", value: String(fh.prevCount) },
+            { label: "Merged", value: mergeDate || "—" },
+          ],
+          note: `${prTitle} — Click dot to open file in Reader`,
+        });
+        tip = { title: rendered.title, path: rendered.path, html: rendered.html };
+      } else {
+        tip = {
+          title: tipTitle,
+          path: tipPath,
+          html: `<div><span style="color:${fh.color}">●</span> <b>${escHtml(fh.path)}</b></div><div>${escHtml(prTag)}: ${escHtml(prTitle)}</div><div style="margin-top:4px;opacity:0.75">${fh.prevCount} prior modification(s) · Click dot to open file</div>`,
+        };
+      }
+      return {
+        id: `${encId}:prfile:${fh.prId}:${fh.path}`,
+        isPullRequest: true,
+        isPrFileDot: true,
+        pr,
+        prId: fh.prId,
+        filePath: fh.path,
+        path: fh.path,
+        bucketIdx: approxT,
+        seriesIdx: fh.sIdx >= 0 ? fh.sIdx : null,
+        seriesId: fh.seriesId,
+        scrubT: fh.mergeT,
+        anchor: { x: fh.x - 7, y: fh.y - 7, w: 14, h: 14 },
+        structuredTip: {
+          bucketIdx: approxT,
+          label: mergeDate,
+          total: totals[approxT] || 0,
+          rows: [],
+          prValue: null,
+          shockwave: null,
+          pullRequest: {
+            id: fh.prId,
+            num: pr.num != null ? Number(pr.num) : null,
+            shortId: String(pr.shortId || ""),
+            title: prTitle,
+            mergeDate,
+            filePath: fh.path,
+            prevCount: fh.prevCount,
+          },
+        },
+        tip,
+      };
+    }
 
     return {
       layout,
       plotRect,
-      scrubRect: { x: rx, y: ry, w: rw, h: rh + prBandH },
+      prRailRect,
+      visiblePrCount: visiblePrs.length,
+      visiblePrIds: prHits.map((ph) => ph.id),
+      scrubRect: { x: rx, y: prRailTop, w: rw, h: prRailH + rh + prBandH },
       hitTest(mx, my) {
-        if (mx < rx - 6 || mx > rx + rw + 6 || my < ry - 6 || my > ry + rh + prBandH + 6) return null;
+        if (mx < rx - 6 || mx > rx + rw + 6 || my < prRailTop - 6 || my > ry + rh + prBandH + 6) return null;
 
-        // Check shockwave diamond beacons first!
+        // 1. Check active/pinned PR file dots along the merge line first!
+        if (prFileHits.length > 0) {
+          let bestFh = null;
+          let bestDist = 7.001;
+          for (let i = 0; i < prFileHits.length; i++) {
+            const fh = prFileHits[i];
+            const d = Math.hypot(mx - fh.x, my - fh.y);
+            if (d < bestDist) {
+              bestDist = d;
+              bestFh = fh;
+            }
+          }
+          if (bestFh) return buildPrFileHit(bestFh);
+        }
+
+        // 2. Check dedicated PR Marker Rail (snap within dx <= 10, tie-break to larger filesCount)
+        if (hasPullRequests && prRailH > 0 && my >= prRailTop - 4 && my <= prRailBot + 4) {
+          let bestPh = null;
+          let bestDx = 10.001;
+          for (let i = 0; i < prHits.length; i++) {
+            const ph = prHits[i];
+            const dx = Math.abs(mx - ph.x);
+            if (dx <= 10) {
+              if (
+                !bestPh ||
+                dx < bestDx - 1.5 ||
+                (Math.abs(dx - bestDx) <= 1.5 && ph.filesCount > bestPh.filesCount)
+              ) {
+                bestPh = ph;
+                bestDx = dx;
+              }
+            }
+          }
+          if (bestPh) return buildPrHit(bestPh);
+        }
+
+        // 2.5 Keep the currently active/pinned PR sticky along its own bold vertical merge line
+        // so moving the pointer smoothly down from the PR rail onto its modified-file dots
+        // never drops the PR even in 1,000+ PR high-density mode.
+        if (
+          focusPrHit &&
+          my > prRailBot + 4 &&
+          my <= ry + rh &&
+          Math.abs(mx - focusPrHit.x) <= 6
+        ) {
+          return buildPrHit(focusPrHit);
+        }
+
+        // 3. Check shockwave diamond beacons!
         for (const sh of shockHits) {
           if (Math.hypot(mx - sh.x, my - sh.y) <= 8) {
             const rawFiles = Number(sh.sw.files != null ? sh.sw.files : sh.sw.mag != null ? sh.sw.mag : 0);
@@ -751,6 +1557,21 @@
               tip: swTip,
             };
           }
+        }
+
+        // 4. Sparse-mode PR vertical line hit (only when <= 60 PRs so dense rivers never hijack ribbon hover)
+        if (hasPullRequests && visiblePrs.length <= 60 && my > prRailBot + 4 && my <= ry + rh) {
+          let bestLinePh = null;
+          let bestLineDx = 3.001;
+          for (let i = 0; i < prHits.length; i++) {
+            const ph = prHits[i];
+            const dx = Math.abs(mx - ph.x);
+            if (dx <= 3 && (!bestLinePh || dx < bestLineDx || (dx === bestLineDx && ph.filesCount > bestLinePh.filesCount))) {
+              bestLinePh = ph;
+              bestLineDx = dx;
+            }
+          }
+          if (bestLinePh) return buildPrHit(bestLinePh);
         }
 
         const frac = Math.max(0, Math.min(1, (mx - rx) / Math.max(1, rw)));

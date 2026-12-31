@@ -83,11 +83,46 @@ export interface RiverCurrent {
   label?: string;
 }
 
+export interface RiverPullRequestFile {
+  path: string;
+  seriesId?: string | null;
+  prevT?: readonly number[];
+}
+
+export interface RiverPullRequestItem {
+  id: string;
+  num?: number | null;
+  shortId?: string;
+  title?: string;
+  mergeTs?: number;
+  mergeT: number;
+  commitT?: readonly number[];
+  commitCount?: number;
+  filesCount?: number;
+  ins?: number;
+  del?: number;
+  fileIds?: readonly number[];
+  files?: readonly RiverPullRequestFile[];
+}
+
+export interface RiverPullRequestsOverlay {
+  prs: readonly RiverPullRequestItem[];
+  paths?: readonly string[];
+  fileSeriesIds?: readonly (string | null | undefined)[];
+  fileModT?: readonly (readonly number[] | null | undefined)[];
+  maxVisible?: number | null;
+  activePrId?: string | null;
+  pinnedPrId?: string | null;
+  activeFilePath?: string | null;
+  color?: string;
+}
+
 export interface RiverOverlayOptions {
   prBars?: RiverPrBarsOverlay | null;
   milestones?: readonly RiverMilestone[] | null;
   shockwaves?: readonly RiverShockwave[] | null;
   currents?: readonly RiverCurrent[] | null;
+  pullRequests?: RiverPullRequestsOverlay | null;
 }
 
 export interface RiverConfig {
@@ -133,6 +168,20 @@ export interface StructuredRiverShockwave {
   title: string;
 }
 
+export interface StructuredRiverPullRequest {
+  id: string;
+  num: number | null;
+  shortId: string;
+  title: string;
+  mergeDate: string;
+  commitCount?: number;
+  filesCount?: number;
+  ins?: number;
+  del?: number;
+  filePath?: string;
+  prevCount?: number;
+}
+
 export interface StructuredRiverTip {
   bucketIdx: number;
   label: string;
@@ -140,6 +189,7 @@ export interface StructuredRiverTip {
   rows: StructuredRiverTipRow[];
   prValue: number | null;
   shockwave: StructuredRiverShockwave | null;
+  pullRequest?: StructuredRiverPullRequest | null;
 }
 
 export interface RiverHit {
@@ -147,6 +197,12 @@ export interface RiverHit {
   bucketIdx: number;
   seriesIdx: number | null;
   seriesId?: string | null;
+  isPullRequest?: boolean;
+  isPrFileDot?: boolean;
+  pr?: RiverPullRequestItem;
+  prId?: string;
+  filePath?: string;
+  path?: string;
   scrubT: number;
   anchor: RiverRect;
   structuredTip: StructuredRiverTip;
@@ -156,6 +212,9 @@ export interface RiverHit {
 export interface RiverRenderResult {
   layout: RiverLayout;
   plotRect: RiverRect;
+  prRailRect?: RiverRect | null;
+  visiblePrCount?: number;
+  visiblePrIds?: string[];
   scrubRect?: RiverRect;
   hitTest(mx: number, my: number): RiverHit | null;
 }
