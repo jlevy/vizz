@@ -692,6 +692,13 @@ class TestCodeVizAtlas(unittest.TestCase):
             self.assertIn("vizdoc-ir/1", html)
             self.assertIn("<title>An Atlas of High-Density Repository Visualizations</title>", html)
             self.assertIn("<h1>An Atlas of High-Density Repository Visualizations</h1>", html)
+            self.assertIn('<option value="filetype">File Type</option>', html)
+            self.assertNotIn("File Type (OKLCH)", html)
+            self.assertIn('<span class="ctl-lbl">Preview Detail</span>', html)
+            self.assertNotIn("Text LOD", html)
+            self.assertIn('id="btn-vizdoc-lod" hidden', html)
+            self.assertIn('id="reader-lod-drawer-btn" hidden', html)
+            self.assertIn('id="vizdoc-drawer" hidden', html)
 
             match = re.search(
                 r'<script id="atlas-data" type="application/json">(.*?)</script>',

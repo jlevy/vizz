@@ -436,6 +436,9 @@ test("escHtml and safeCssColor accept valid CSS colors and reject every XSS/CSS 
     "hsl(210 80% 50% / 0.8)",
     "oklch(0.65 0.18 240)",
     "oklch(65% 0.18 240deg / 0.9)",
+    "var(--accent)",
+    "var(--mb-rust)",
+    "currentColor",
   ]) {
     assert.equal(VizCanvas.safeCssColor(good, "#000000"), good, `valid color rejected: ${good}`);
   }
@@ -451,6 +454,7 @@ test("escHtml and safeCssColor accept valid CSS colors and reject every XSS/CSS 
     'rgb(1,2,3)" onmouseover="alert(1)',
     "rgb(1,2,3){body{display:none}}",
     "var(--evil);color:red",
+    "var(--a, url(https://evil.example))",
     "#12345",
     "",
     null,

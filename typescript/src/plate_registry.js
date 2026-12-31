@@ -262,7 +262,7 @@
         maturity: "experimental",
         badge: "Stratigraphy",
         description:
-          "Dependency depth strata with stratified symbol bricks, vertical hub conduits, and Lean sorry fault lines.",
+          "Dependency depth strata with stratified symbol bricks, vertical hub conduits, and fault lines.",
         supportedProfiles: ["*"],
       },
       {

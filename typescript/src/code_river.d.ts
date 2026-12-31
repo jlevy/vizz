@@ -6,7 +6,7 @@ export type Canvas2DContext = CanvasRenderingContext2D | OffscreenCanvasRenderin
 
 export type RiverMode = "silhouette" | "wiggle" | "stacked" | "normalized";
 export type RiverLabelValueMode = "last" | "sum";
-export type RiverMilestoneKind = "port" | "peak" | "milestone" | (string & {});
+export type RiverMilestoneKind = "highlight" | "port" | "peak" | "milestone" | (string & {});
 
 export interface RiverRect {
   x: number;
@@ -53,6 +53,8 @@ export interface RiverPalette {
 export interface RiverPrBarsOverlay {
   values: readonly number[];
   label?: string;
+  unit?: string;
+  title?: string;
   color?: string;
 }
 
@@ -60,6 +62,7 @@ export interface RiverMilestone {
   idx: number;
   label: string;
   kind?: RiverMilestoneKind;
+  color?: string;
 }
 
 export interface RiverShockwave {
@@ -69,6 +72,8 @@ export interface RiverShockwave {
   title?: string;
   detail?: string;
   label?: string;
+  kindLabel?: string;
+  badge?: string;
   month?: string;
   color?: string;
   unit?: string;
@@ -121,6 +126,8 @@ export interface RiverOverlayOptions {
   prBars?: RiverPrBarsOverlay | null;
   milestones?: readonly RiverMilestone[] | null;
   shockwaves?: readonly RiverShockwave[] | null;
+  shockwaveTitle?: string;
+  shockwaveBadge?: string;
   currents?: readonly RiverCurrent[] | null;
   pullRequests?: RiverPullRequestsOverlay | null;
 }

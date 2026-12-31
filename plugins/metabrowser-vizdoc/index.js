@@ -101,7 +101,7 @@ export default function registerVizDocPlugin(mb) {
     zoomInput.min = "18";
     zoomInput.max = "80";
     zoomInput.value = "38";
-    zoomInput.setAttribute("aria-label", "VizDoc ribbon zoom");
+    zoomInput.setAttribute("aria-label", "Document preview zoom");
     bar.appendChild(zoomLabel);
     bar.appendChild(zoomInput);
 

@@ -2050,3 +2050,220 @@ test("Unified mountTileRibbon supports Fit <-> Zoom, constant-height clamped vie
     else globalThis.window = savedWin;
   }
 });
+
+test("Non-Lean files never trigger Lean sorry scanning or render '★ SORRY' alert badge", () => {
+  // 1. Non-Lean source containing 'sorry' / 'admit' tokens must NOT be classified as TINT.ALERT
+  const pySrc = [
+    "def apologize(msg):",
+    "    sorry = msg",
+    "    admit = True",
+    "    return sorry if admit else ''",
+  ].join("\n");
+  const dlPy = VizDoc.buildDisplayList(
+    { id: "apologize.py", name: "apologize.py", kind: "code", ft: "python" },
+    pySrc
+  );
+  assert.equal(dlPy.meta.stats.alerts, 0, "Python file with sorry/admit identifiers must have 0 alerts");
+  for (const blk of dlPy.blocks) {
+    assert.equal(blk.hasAlert, false);
+    for (const entry of blk.lines || []) {
+      assert.notEqual(entry[1], VizDoc.TINT.ALERT);
+    }
+  }
+
+  // 2. Non-Lean FitStrip with alert renders 'ALERT' (or custom alertLabel), NEVER '★ SORRY'
+  const texts = [];
+  const recCtx = {
+    font: "",
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    globalAlpha: 1,
+    textAlign: "left",
+    textBaseline: "alphabetic",
+    shadowColor: "",
+    shadowBlur: 0,
+    shadowOffsetY: 0,
+    save() {},
+    restore() {},
+    beginPath() {},
+    closePath() {},
+    rect() {},
+    clip() {},
+    moveTo() {},
+    lineTo() {},
+    arcTo() {},
+    fill() {},
+    stroke() {},
+    fillRect() {},
+    strokeRect() {},
+    clearRect() {},
+    setTransform() {},
+    scale() {},
+    measureText(s) { return { width: String(s || "").length * 6 }; },
+    fillText(txt) { texts.push(String(txt)); },
+  };
+  const fakeCanvas = { width: 160, height: 240, getContext: () => recCtx };
+  const lod = VizDoc.createLodPolicy("retina", 1);
+  const theme = {
+    isDark: false,
+    surface: "#ffffff",
+    bg: "#f8fafc",
+    border: "#cbd5e1",
+    borderStrong: "#94a3b8",
+    text: "#0f172a",
+    textMeta: "#334155",
+    textMuted: "#64748b",
+    accent: "#1474b8",
+    statusError: "#dc2626",
+    fontSans: "sans-serif",
+    fontSerif: "serif",
+    fontMono: "monospace",
+  };
+  const budget = VizDoc.createSurfaceBudget();
+
+  // Direct draw without cache surfaceFactory by calling renderFitStrip on a mocked canvas
+  const pyAlertDl = VizDoc.buildDisplayList(
+    { id: "warn.py", name: "warn.py", kind: "code", ft: "python" },
+    "def check():\n    return 1\n"
+  );
+  VizDoc.renderFitStrip(fakeCanvas, pyAlertDl, theme, lod, {
+    cssW: 160,
+    cssH: 240,
+    dpr: 1,
+    hasAlert: true,
+    budget,
+  });
+  assert.ok(!texts.includes("★ SORRY"), `Non-Lean alert badge must not render '★ SORRY', got: ${texts.join(", ")}`);
+  assert.ok(texts.includes("ALERT"), `Non-Lean alert badge must render 'ALERT', got: ${texts.join(", ")}`);
+
+  // Custom doc.meta.alertLabel overrides default badge
+  texts.length = 0;
+  const customAlertDl = VizDoc.buildDisplayList(
+    { id: "custom.ts", name: "custom.ts", kind: "code", ft: "typescript", alertLabel: "WARN" },
+    "export const ok = true;\n"
+  );
+  VizDoc.renderFitStrip(fakeCanvas, customAlertDl, theme, lod, {
+    cssW: 160,
+    cssH: 240,
+    dpr: 1,
+    hasAlert: true,
+    budget,
+  });
+  assert.ok(texts.includes("WARN"), `Expected custom alertLabel 'WARN', got: ${texts.join(", ")}`);
+  assert.ok(!texts.includes("★ SORRY"));
+
+  // Lean 4 file with sorry still renders '★ SORRY'
+  texts.length = 0;
+  const leanDl = VizDoc.buildDisplayList(
+    { id: "Main.lean", name: "Main.lean", kind: "code", ft: "lean" },
+    "theorem t : True := by\n  sorry\n"
+  );
+  assert.equal(leanDl.meta.stats.alerts, 1);
+  VizDoc.renderFitStrip(fakeCanvas, leanDl, theme, lod, {
+    cssW: 160,
+    cssH: 240,
+    dpr: 1,
+    budget,
+  });
+  assert.ok(texts.includes("★ SORRY"), `Lean sorry alert badge must render '★ SORRY', got: ${texts.join(", ")}`);
+});
+
+test("AtlasViews safety helpers: safeCssColor, 100k maxNum without stack overflow, hexA, empty ds.files, pal.isDark fileTip, and guarded buildAdjacency", () => {
+  const savedAV = globalThis.AtlasViews;
+  const savedDoc = globalThis.document;
+  try {
+    delete globalThis.AtlasViews;
+    delete require.cache[require.resolve("../src/atlas_views_a.js")];
+    require("../src/atlas_views_a.js");
+    const A = globalThis.AtlasViews;
+    const U = A._util;
+
+    // 1. safeCssColor allows valid colors and blocks CSS injection
+    assert.equal(U.safeCssColor("#2563eb"), "#2563eb");
+    assert.equal(U.safeCssColor("rgb(10, 20, 30)"), "rgb(10, 20, 30)");
+    assert.equal(U.safeCssColor("rgba(10, 20, 30, 0.5)"), "rgba(10, 20, 30, 0.5)");
+    assert.equal(U.safeCssColor("oklch(0.62 0.14 240)"), "oklch(0.62 0.14 240)");
+    assert.equal(U.safeCssColor("var(--accent)"), "var(--accent)");
+    assert.equal(
+      U.safeCssColor("#2563eb; background: url(https://evil.example)", "currentColor"),
+      "currentColor"
+    );
+
+    // 2. maxNum handles 100,000 items cleanly without RangeError: Maximum call stack size exceeded
+    const big = new Array(100000);
+    for (let i = 0; i < big.length; i++) big[i] = { v: i === 77777 ? 987654 : i % 1000 };
+    assert.equal(U.maxNum(big, (x) => x.v, 1), 987654);
+
+    // 3. hexA handles 3/4/6/8-digit hex, rgb(...), and invalid inputs safely
+    assert.equal(U.hexA("#0f0", 0.5), "rgba(0,255,0,0.5)");
+    assert.equal(U.hexA("#2563eb", 0.5), "rgba(37,99,235,0.5)");
+    assert.equal(U.hexA("#2563eb80", 1).startsWith("rgba(37,99,235,0.5"), true);
+    assert.equal(U.hexA("rgb(12, 34, 56)", 0.5), "rgba(12,34,56,0.5)");
+    assert.equal(U.hexA("not-a-color", 0.4), "rgba(100,116,139,0.4)");
+
+    // 4. buildAdjacency guards missing/empty edges and out-of-range file indices
+    const badAdj = U.buildAdjacency({
+      files: [{ i: 0 }],
+      edges: [null, { f: 0, t: 99 }, { f: -1, t: 0 }, { f: 0, t: 0, w: 1 }],
+    });
+    assert.equal(badAdj.outE[0].length, 1);
+    assert.equal(badAdj.inE[0].length, 1);
+    assert.deepEqual(U.buildAdjacency({ files: [] }), { inE: [], outE: [] });
+
+    // 5. fileTip honors pal.isDark (not document.documentElement) and blocks CSS color injection
+    globalThis.document = {
+      documentElement: { getAttribute: () => "light" },
+    };
+    const ds = {
+      isDag: false,
+      groups: { core: { label: "Core", color: "#2563eb" } },
+      ftPalette: {
+        py: {
+          label: "Python",
+          light: "#111111",
+          dark: "#eeeeee; background: url(https://evil.example)",
+        },
+      },
+      kindLabels: ["Fn"],
+      kindColors: ["#123456; background: url(https://evil.example)"],
+      kindColorsDark: ["#abcdef"],
+      files: [
+        {
+          i: 0, n: "app.py", p: "src/app.py", g: "core", cat: "code", fam: "py", ft: "python",
+          loc: 50, sc: 2, in: 1, out: 1, wsi: 0, wsl: 0, l: 0, sh: "nucleus", kc: [2],
+        },
+      ],
+      edges: [],
+    };
+    const darkTip = U.fileTip(ds.files[0], ds, { isDark: true });
+    assert.ok(!darkTip.html.includes("background: url"), `CSS injection leaked into fileTip: ${darkTip.html}`);
+    assert.ok(darkTip.html.includes("color:#abcdef"), "fileTip must use pal.isDark=true kindColorsDark over document");
+    const lightTip = U.fileTip(ds.files[0], ds, { isDark: false });
+    assert.ok(!lightTip.html.includes("background: url"), `CSS injection leaked into light fileTip: ${lightTip.html}`);
+    assert.ok(lightTip.html.includes("color:#111111"));
+
+    // 6. All 4 renderers in atlas_views_a.js handle empty ds.files without throwing
+    const noopCtx = {
+      font: "", fillStyle: "", strokeStyle: "", lineWidth: 1, globalAlpha: 1,
+      textAlign: "left", textBaseline: "alphabetic",
+      save() {}, restore() {}, beginPath() {}, closePath() {}, rect() {}, clip() {},
+      moveTo() {}, lineTo() {}, quadraticCurveTo() {}, bezierCurveTo() {}, arc() {}, arcTo() {},
+      fill() {}, stroke() {}, fillRect() {}, strokeRect() {}, fillText() {}, setLineDash() {},
+      createRadialGradient() { return { addColorStop() {} }; },
+      createLinearGradient() { return { addColorStop() {} }; },
+      measureText(s) { return { width: String(s || "").length * 6 }; },
+    };
+    const emptyDs = { files: [], edges: [], groups: {}, kindLabels: [], kindColors: [], stats: {} };
+    const pal = { isDark: false, surface: "#fff", text: "#111", textMuted: "#666", fontSans: "sans-serif", fontMono: "monospace" };
+    for (const viewName of ["genome", "bowtie", "tectonics", "pcb"]) {
+      const res = A[viewName](noopCtx, 600, 320, emptyDs, {}, pal);
+      assert.equal(res.hitTest(50, 50), null, `${viewName} must return clean null hitTest on empty ds.files`);
+    }
+  } finally {
+    if (savedAV === undefined) delete globalThis.AtlasViews;
+    else globalThis.AtlasViews = savedAV;
+    if (savedDoc === undefined) delete globalThis.document;
+    else globalThis.document = savedDoc;
+  }
+});

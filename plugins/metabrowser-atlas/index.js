@@ -1194,7 +1194,7 @@ export function renderDirectoryMap(container, viewModel, theme, opts = {}) {
     const riverHead = doc.createElement("div");
     riverHead.className = "mb-vizz-atlas-river-head";
     riverHead.textContent = vm.isLean
-      ? "Proof Dependency River (Layer Depth)"
+      ? "Dependency River (Layer Depth)"
       : "Subsystem Strata River (Dependency Depth)";
     riverCanvas = doc.createElement("canvas");
     riverCanvas.className = "mb-vizz-atlas-river-canvas";
@@ -1206,7 +1206,7 @@ export function renderDirectoryMap(container, viewModel, theme, opts = {}) {
     riverCssH = 120;
     riverCanvas.width = Math.round(riverCssW * riverDpr);
     riverCanvas.height = Math.round(riverCssH * riverDpr);
-    riverCanvas.setAttribute("aria-label", "CodeRiver structural layer streamgraph");
+    riverCanvas.setAttribute("aria-label", "Repository visualization");
     riverWrap.appendChild(riverHead);
     riverWrap.appendChild(riverCanvas);
     root.appendChild(riverWrap);
@@ -1663,7 +1663,7 @@ export default function registerVizzAtlasPlugin(mb) {
 
     const previewPane = doc.createElement("aside");
     previewPane.className = "mb-vizz-atlas-preview";
-    previewPane.setAttribute("aria-label", "VizDoc file preview");
+    previewPane.setAttribute("aria-label", "Document preview");
     const previewHeader = doc.createElement("div");
     previewHeader.className = "mb-vizz-atlas-preview-head";
     const previewTitle = doc.createElement("span");
@@ -2076,7 +2076,7 @@ export default function registerVizzAtlasPlugin(mb) {
       const fontMo = new MutationObserver(onHostFontsetChange);
       fontMo.observe(doc.documentElement, {
         attributes: true,
-        attributeFilter: ["data-app-font"],
+        attributeFilter: ["data-app-font", "data-theme"],
       });
       cleanups.push(() => fontMo.disconnect());
     }

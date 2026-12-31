@@ -1100,7 +1100,8 @@ test("CodeRiver + CanvasMotion renders layer river, switches to Lean 4 dataset, 
       assert.equal(handle.getState().activeDatasetId, "lean_full");
       assert.equal(handle.getState().fileCount, 2);
       const riverHead = collectNodes(handle.root, (n) => n.className === "mb-vizz-atlas-river-head")[0];
-      assert.ok(riverHead.textContent.includes("Proof Dependency River"));
+      assert.ok(riverHead.textContent.includes("Dependency River"));
+      assert.ok(!riverHead.textContent.includes("Proof Dependency River"));
 
       const leanCanvas = collectNodes(
         handle.root,
@@ -1795,4 +1796,65 @@ test("readHostTheme inherits --kpress-host-font-serif when --font-serif is absen
   assert.equal(pal.fontMono, '"Google Sans Code (mb cache)", monospace');
   assert.equal(pal.weightMedium, 550);
   assert.equal(pal.weightMonoBold, 580);
+});
+
+test("metabrowser-atlas MutationObserver watches both data-app-font and data-theme and plugins avoid internal product names in aria-labels", async () => {
+  const observed = [];
+  const savedMO = globalThis.MutationObserver;
+  class SpyMutationObserver {
+    constructor(cb) {
+      this._cb = cb;
+      this.disconnected = false;
+    }
+    observe(target, opts) {
+      observed.push({ target, opts, instance: this });
+    }
+    disconnect() {
+      this.disconnected = true;
+    }
+  }
+  globalThis.MutationObserver = SpyMutationObserver;
+  try {
+    await withMockBrowserEnv(
+      { withGlobals: { CodeRiver, CanvasMotion, VizCanvas, AtlasShell } },
+      async () => {
+        const views = new Map();
+        registerVizzAtlasPlugin({ registerView: (k, id, def) => views.set(`${k}:${id}`, def) });
+        const view = views.get("directory:vizz-atlas");
+        const container = makeEl("div");
+        const handle = view.render(container, {
+          path: "demo-repo",
+          loadDataset: async () => samplePayload(),
+        });
+        await handle.ready;
+
+        assert.ok(observed.length >= 1, "expected MutationObserver on document.documentElement");
+        const filter = observed[0].opts && observed[0].opts.attributeFilter;
+        assert.ok(
+          Array.isArray(filter) && filter.includes("data-app-font") && filter.includes("data-theme"),
+          `MutationObserver must observe both data-app-font and data-theme, got: ${JSON.stringify(filter)}`
+        );
+
+        // Verify aria-labels contain no internal product names ("VizDoc" / "CodeRiver")
+        const ariaNodes = collectNodes(handle.root, (n) => Boolean(n.getAttribute("aria-label")));
+        for (const node of ariaNodes) {
+          const lbl = String(node.getAttribute("aria-label") || "");
+          assert.ok(!/VizDoc|CodeRiver/i.test(lbl), `internal product name leaked into aria-label: "${lbl}"`);
+        }
+
+        handle.dispose();
+        assert.equal(observed[0].instance.disconnected, true, "dispose() must disconnect MutationObserver");
+      }
+    );
+  } finally {
+    if (savedMO === undefined) delete globalThis.MutationObserver;
+    else globalThis.MutationObserver = savedMO;
+  }
+
+  // Also verify metabrowser-vizdoc plugin source avoids internal product names in aria-label
+  const vizdocPluginSrc = fs.readFileSync(
+    new URL("../../plugins/metabrowser-vizdoc/index.js", import.meta.url),
+    "utf8"
+  );
+  assert.ok(!/aria-label.*VizDoc/i.test(vizdocPluginSrc), "metabrowser-vizdoc must not put VizDoc in aria-label");
 });
