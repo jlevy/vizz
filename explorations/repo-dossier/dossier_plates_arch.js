@@ -1175,6 +1175,22 @@
     };
   }
 
+  function isCycleAnnotation(ann) {
+    if (!ann || typeof ann !== "object") return false;
+    const id = String(ann.id || "");
+    if (id === "code-cycles" || id === "h-code-cycles") return true;
+    if (/doc[-_\s]?loop|doc[-_\s]?link/i.test(id)) return false;
+    const text = `${id} ${String(ann.title || "")}`;
+    if (/\b0\s+(?:code\s+)?cycles?\b/i.test(text)) return false;
+    return /cycle|scc/i.test(text);
+  }
+
+  function pointInBox(px, py, box, pad) {
+    if (!box) return false;
+    const p = pad || 0;
+    return px >= box.x - p && px <= box.x + box.w + p && py >= box.y - p && py <= box.y + box.h + p;
+  }
+
   // ── Plate 2: Band 3 — Complexity Contour Terrain & Spatial Review Lens ───
 
   function makeComplexityTerrainPlate(VC) {
@@ -1268,6 +1284,7 @@
         ctx.save(); ctx.font = `${pal.weightMedium || 550} 9.5px ${pal.fontSans}`;
         const txt = VC.truncateLabel(ctx, item.labelText, item.labelW);
         const tw = Math.ceil(ctx.measureText(txt).width) + 8, rx = item.labelLeft ? lx - tw : lx;
+        item.labelBox = { x: rx, y: item.badgeY - 8, w: tw, h: 16 };
         VC.drawCrispRect(ctx, rx, item.badgeY - 8, tw, 16, {
           fillStyle: VC.hexWithAlpha(pal.surfaceRaised, 0.90),
           strokeStyle: VC.hexWithAlpha(col, 0.34), lineWidth: 0.75,
@@ -1392,6 +1409,7 @@
       computeLayout(dossier, state, dims) {
         const d = dossier || {}, s = state || {}, allFiles = Array.isArray(d.files) ? d.files : [];
         const rawAnns = Array.isArray(d.annotations) ? d.annotations : [];
+        const terrainIdx = getTerrainIdx(d);
         const pkgById = new Map((d.packages || []).map((p) => [p.id, p])), includeAll = !!s.includeAllRoles, showReviewLens = s.showReviewLens !== false;
         const terrainYAxis = s.terrainYAxis === "churn" || s.terrainYAxis === "depth" ? s.terrainYAxis : "coupling";
         const colorAxis = s.colorAxis || "filetype";
@@ -1519,7 +1537,9 @@
             cx: anchor.x, cy: anchor.y, haloR: anchor.r + 5,
             poly, capA, capB, capR, area, constellationArcs,
             labelText, labelW, isFocal: false, showLabel: false,
-            badgeX: anchor.x, badgeY: anchor.y, labelLeft: false, leaderFrom: null, leaderTo: null, plotW,
+            isCycleAnnotation: isCycleAnnotation(ann),
+            badgeX: anchor.x, badgeY: anchor.y, badgeBox: null, labelBox: null,
+            labelLeft: false, leaderFrom: null, leaderTo: null, plotW,
           });
         }
 
@@ -1601,6 +1621,10 @@
           }
           placed.push(best.box);
           it.badgeX = best.bx; it.badgeY = best.by; it.labelLeft = best.left; it.showLabel = best.showLabel;
+          it.badgeBox = { x: best.bx - 10, y: best.by - 10, w: 20, h: 20 };
+          it.labelBox = best.showLabel
+            ? { x: best.left ? best.bx - 10 - it.labelW : best.bx + 10, y: best.by - 8, w: it.labelW, h: 16 }
+            : null;
           const dist = Math.hypot(best.bx - ax, best.by - ay);
           if (dist > it.anchor.r + 9) {
             const ux = (best.bx - ax) / dist, uy = (best.by - ay) / dist;
@@ -1670,7 +1694,7 @@
           xTicks: xTicks.map((v, i) => ({ v, x: toX(Math.log2(1 + v)), label: v === 30 && i === xTicks.length - 1 ? "30+" : String(v) })),
           yTicks,
           yAxisLabel, yShortLabel, quadLabels,
-          terrainYAxis, colorAxis, timeCutoffTs, dossier: d,
+          terrainYAxis, colorAxis, timeCutoffTs, dossier: d, idx: terrainIdx,
           pts, ptByIdx, kde, annItems: rawItems, showReviewLens, denseTerrain, veryDenseTerrain,
           selectedPackageId: s.selectedPackageId || null,
           edgesCode: (d.edges && d.edges.code) || [],
@@ -1844,17 +1868,70 @@
       },
       hitTest(layout, x, y) {
         if (!layout || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+        const idx = layout.idx || getTerrainIdx(layout.dossier);
+        const codeCycleIdx = (idx && idx.codeCycleIdx) || new Set();
+
+        const testAnnBadgeOrLabel = (it) => {
+          const onBadge = Math.hypot(x - it.badgeX, y - it.badgeY) <= 12;
+          const onLabel = !!(it.showLabel && it.labelBox && pointInBox(x, y, it.labelBox, 1.5));
+          if (!onBadge && !onLabel) return null;
+          return {
+            type: "annotation",
+            annotation: it.annotation,
+            annIndex: it.annIndex,
+            x: it.badgeX,
+            y: it.badgeY,
+            file: it.primaryFile,
+            isCycleAnnotation: Boolean(it.isCycleAnnotation || isCycleAnnotation(it.annotation)),
+            hitPart: onBadge ? "badge" : "label",
+          };
+        };
+
+        if (layout.showReviewLens) {
+          // Priority 1: Cycle annotation badges & focal callout pills (never shadowed by nearby file glyphs)
+          for (let i = layout.annItems.length - 1; i >= 0; i--) {
+            const it = layout.annItems[i];
+            if (!it.isCycleAnnotation) continue;
+            const hit = testAnnBadgeOrLabel(it);
+            if (hit) return hit;
+          }
+          // Priority 2: Other focal callout pills (painted on top) and numbered badges
+          for (let i = layout.annItems.length - 1; i >= 0; i--) {
+            const it = layout.annItems[i];
+            if (it.isCycleAnnotation || !it.showLabel) continue;
+            const hit = testAnnBadgeOrLabel(it);
+            if (hit) return hit;
+          }
+          for (let i = layout.annItems.length - 1; i >= 0; i--) {
+            const it = layout.annItems[i];
+            if (it.isCycleAnnotation || it.showLabel) continue;
+            const hit = testAnnBadgeOrLabel(it);
+            if (hit) return hit;
+          }
+        }
+
+        // Priority 3: File glyphs
         let bestPt = null, bestD = Infinity;
         for (let i = 0; i < layout.pts.length; i++) {
           const pt = layout.pts[i], d = Math.hypot(x - pt.x, y - pt.y);
           if (d <= pt.r + 5 && d < bestD) { bestD = d; bestPt = pt; }
         }
-        if (bestPt) return { type: "file", file: bestPt.f, x: bestPt.x, y: bestPt.y, rect: { x: bestPt.x - bestPt.r, y: bestPt.y - bestPt.r, w: bestPt.r * 2, h: bestPt.r * 2 }, annotation: bestPt.primaryAnn, annIndex: bestPt.primaryAnnIndex };
+        if (bestPt) {
+          const isCycleFile = Boolean(Number(bestPt.f.cycCode) === 1 || codeCycleIdx.has(bestPt.f.i));
+          return {
+            type: "file",
+            file: bestPt.f,
+            x: bestPt.x,
+            y: bestPt.y,
+            rect: { x: bestPt.x - bestPt.r, y: bestPt.y - bestPt.r, w: bestPt.r * 2, h: bestPt.r * 2 },
+            annotation: bestPt.primaryAnn,
+            annIndex: bestPt.primaryAnnIndex,
+            isCycleFile,
+          };
+        }
+
+        // Priority 4: Tight local cluster hulls/capsules (drawn behind glyphs)
         if (layout.showReviewLens) {
-          for (let i = layout.annItems.length - 1; i >= 0; i--) {
-            const it = layout.annItems[i];
-            if (Math.hypot(x - it.badgeX, y - it.badgeY) <= 12) return { type: "annotation", annotation: it.annotation, annIndex: it.annIndex, x: it.badgeX, y: it.badgeY, file: it.primaryFile };
-          }
           let bestCluster = null, bestArea = Infinity;
           for (const it of layout.annItems) {
             if (it.kind !== "local_cluster") continue;
@@ -1863,7 +1940,18 @@
               : it.poly.length >= 3 && pointInPoly(x, y, it.poly);
             if (inside && it.area < bestArea) { bestArea = it.area; bestCluster = it; }
           }
-          if (bestCluster) return { type: "annotation", annotation: bestCluster.annotation, annIndex: bestCluster.annIndex, x: bestCluster.badgeX, y: bestCluster.badgeY, file: bestCluster.primaryFile };
+          if (bestCluster) {
+            return {
+              type: "annotation",
+              annotation: bestCluster.annotation,
+              annIndex: bestCluster.annIndex,
+              x: bestCluster.badgeX,
+              y: bestCluster.badgeY,
+              file: bestCluster.primaryFile,
+              isCycleAnnotation: Boolean(bestCluster.isCycleAnnotation || isCycleAnnotation(bestCluster.annotation)),
+              hitPart: "cluster",
+            };
+          }
         }
         return null;
       },

@@ -907,6 +907,299 @@
     return { codeCycles, docCycles, activeCycles, label, isClean };
   }
 
+  function isCycleAnnotation(ann) {
+    if (!ann || typeof ann !== "object") return false;
+    const id = String(ann.id || "");
+    if (id === "code-cycles" || id === "h-code-cycles") return true;
+    if (/doc[-_\s]?loop|doc[-_\s]?link/i.test(id)) return false;
+    const text = `${id} ${String(ann.title || "")}`;
+    if (/\b0\s+(?:code\s+)?cycles?\b/i.test(text)) return false;
+    return /cycle|scc/i.test(text);
+  }
+
+  function extractCodeCycleSccs(dossier) {
+    if (!dossier || typeof dossier !== "object") return [];
+    const rawFiles = Array.isArray(dossier.files) ? dossier.files : [];
+    const rawEdges = (dossier.edges && Array.isArray(dossier.edges.code)) ? dossier.edges.code : [];
+    if (!rawEdges.length) return [];
+
+    const fileByIdx = new Map();
+    rawFiles.forEach((f, idx) => {
+      if (!f) return;
+      const key = f.i != null ? f.i : idx;
+      fileByIdx.set(key, f);
+    });
+
+    const nodeSet = new Set();
+    const adjSets = new Map();
+    const selfLoops = new Set();
+    const validEdges = [];
+
+    for (let i = 0; i < rawEdges.length; i++) {
+      const e = rawEdges[i];
+      if (!e || e.f == null || e.t == null) continue;
+      const u = Number(e.f), v = Number(e.t);
+      if (!Number.isFinite(u) || !Number.isFinite(v)) continue;
+      nodeSet.add(u);
+      nodeSet.add(v);
+      if (u === v) selfLoops.add(u);
+      if (!adjSets.has(u)) adjSets.set(u, new Set());
+      adjSets.get(u).add(v);
+      validEdges.push({
+        f: u,
+        t: v,
+        k: e.k ? String(e.k) : "imports",
+        w: e.w != null ? Number(e.w) || 1 : 1,
+        cyc: e.cyc != null ? Number(e.cyc) : 0,
+        privatePiercing: !!e.privatePiercing,
+      });
+    }
+    if (!validEdges.length) return [];
+
+    const sortedNodes = Array.from(nodeSet).sort((a, b) => a - b);
+    const adj = new Map();
+    for (const u of sortedNodes) {
+      const ns = adjSets.get(u);
+      adj.set(u, ns ? Array.from(ns).sort((a, b) => a - b) : []);
+    }
+
+    // Iterative Tarjan SCC (zero recursion — safe on 4,000+ file repositories)
+    const indexMap = new Map();
+    const lowlinkMap = new Map();
+    const onStack = new Set();
+    const tarjanStack = [];
+    let nextIndex = 0;
+    const rawSccs = [];
+
+    for (let ni = 0; ni < sortedNodes.length; ni++) {
+      const startNode = sortedNodes[ni];
+      if (indexMap.has(startNode)) continue;
+
+      const callStack = [{ v: startNode, iter: 0 }];
+      indexMap.set(startNode, nextIndex);
+      lowlinkMap.set(startNode, nextIndex);
+      nextIndex += 1;
+      tarjanStack.push(startNode);
+      onStack.add(startNode);
+
+      while (callStack.length > 0) {
+        const frame = callStack[callStack.length - 1];
+        const v = frame.v;
+        const neighbors = adj.get(v) || [];
+        if (frame.iter < neighbors.length) {
+          const w = neighbors[frame.iter++];
+          if (!indexMap.has(w)) {
+            indexMap.set(w, nextIndex);
+            lowlinkMap.set(w, nextIndex);
+            nextIndex += 1;
+            tarjanStack.push(w);
+            onStack.add(w);
+            callStack.push({ v: w, iter: 0 });
+          } else if (onStack.has(w)) {
+            const wIdx = indexMap.get(w);
+            if (wIdx < lowlinkMap.get(v)) lowlinkMap.set(v, wIdx);
+          }
+        } else {
+          if (lowlinkMap.get(v) === indexMap.get(v)) {
+            const comp = [];
+            while (tarjanStack.length > 0) {
+              const w = tarjanStack.pop();
+              onStack.delete(w);
+              comp.push(w);
+              if (w === v) break;
+            }
+            if (comp.length >= 2 || (comp.length === 1 && selfLoops.has(comp[0]))) {
+              rawSccs.push(comp);
+            }
+          }
+          callStack.pop();
+          if (callStack.length > 0) {
+            const parent = callStack[callStack.length - 1].v;
+            const vLow = lowlinkMap.get(v);
+            if (vLow < lowlinkMap.get(parent)) lowlinkMap.set(parent, vLow);
+          }
+        }
+      }
+    }
+
+    const resolveFile = (idx) =>
+      fileByIdx.get(idx) || { i: idx, path: `#${idx}`, name: `#${idx}`, packageId: "", group: "", loc: 0 };
+
+    const built = rawSccs.map((comp) => {
+      const fileIdxSet = new Set(comp);
+      const inDegByIdx = new Map();
+      const outDegByIdx = new Map();
+      for (const fi of comp) {
+        inDegByIdx.set(fi, 0);
+        outDegByIdx.set(fi, 0);
+      }
+      const edges = [];
+      for (let ei = 0; ei < validEdges.length; ei++) {
+        const e = validEdges[ei];
+        if (!fileIdxSet.has(e.f) || !fileIdxSet.has(e.t)) continue;
+        outDegByIdx.set(e.f, (outDegByIdx.get(e.f) || 0) + 1);
+        inDegByIdx.set(e.t, (inDegByIdx.get(e.t) || 0) + 1);
+        edges.push({
+          f: e.f,
+          t: e.t,
+          k: e.k,
+          w: e.w,
+          cyc: 1,
+          privatePiercing: e.privatePiercing,
+          fromFile: resolveFile(e.f),
+          toFile: resolveFile(e.t),
+        });
+      }
+      edges.sort((a, b) =>
+        String(a.fromFile.path || "").localeCompare(String(b.fromFile.path || "")) ||
+        String(a.toFile.path || "").localeCompare(String(b.toFile.path || "")) ||
+        String(a.k || "").localeCompare(String(b.k || ""))
+      );
+
+      const filesList = comp.map((fi) => resolveFile(fi)).sort((a, b) => {
+        const degA = (inDegByIdx.get(a.i) || 0) + (outDegByIdx.get(a.i) || 0);
+        const degB = (inDegByIdx.get(b.i) || 0) + (outDegByIdx.get(b.i) || 0);
+        return (
+          degB - degA ||
+          (Number(b.loc) || 0) - (Number(a.loc) || 0) ||
+          String(a.path || "").localeCompare(String(b.path || ""))
+        );
+      });
+      const fileIdxs = filesList.map((f) => f.i);
+      const pkgSet = new Set();
+      let firstPath = "";
+      for (const f of filesList) {
+        const pkg = f.packageId || f.group || "";
+        if (pkg) pkgSet.add(String(pkg));
+        const p = String(f.path || "");
+        if (!firstPath || p < firstPath) firstPath = p;
+      }
+      const packages = Array.from(pkgSet).sort((a, b) => a.localeCompare(b));
+      return {
+        id: "",
+        rank: 0,
+        fileIdxs,
+        fileIdxSet,
+        files: filesList,
+        inDegByIdx,
+        outDegByIdx,
+        edges,
+        packages,
+        size: filesList.length,
+        edgeCount: edges.length,
+        _firstPath: firstPath,
+      };
+    });
+
+    built.sort((a, b) =>
+      b.size - a.size ||
+      b.edgeCount - a.edgeCount ||
+      a._firstPath.localeCompare(b._firstPath)
+    );
+
+    return built.map((scc, idx) => ({
+      id: `code-scc-${idx + 1}`,
+      rank: idx + 1,
+      fileIdxs: scc.fileIdxs,
+      fileIdxSet: scc.fileIdxSet,
+      files: scc.files,
+      inDegByIdx: scc.inDegByIdx,
+      outDegByIdx: scc.outDegByIdx,
+      edges: scc.edges,
+      packages: scc.packages,
+      size: scc.size,
+      edgeCount: scc.edgeCount,
+    }));
+  }
+
+  const CYCLE_LOOP_MAX_STEPS = 12;
+
+  function findRepresentativeCycleLoop(scc, focusFileIdx) {
+    if (!scc || !Array.isArray(scc.files) || !scc.files.length || !Array.isArray(scc.edges) || !scc.edges.length) {
+      return [];
+    }
+    const fileByIdx = new Map();
+    for (const f of scc.files) if (f) fileByIdx.set(f.i, f);
+    const hasFocus = focusFileIdx != null && fileByIdx.has(focusFileIdx);
+    const startIdx = hasFocus ? focusFileIdx : scc.files[0].i;
+
+    const adjMap = new Map();
+    for (const e of scc.edges) {
+      if (!e || e.f == null || e.t == null) continue;
+      if (!adjMap.has(e.f)) adjMap.set(e.f, new Set());
+      adjMap.get(e.f).add(e.t);
+    }
+    const degreeOf = (fi) =>
+      ((scc.inDegByIdx && scc.inDegByIdx.get(fi)) || 0) + ((scc.outDegByIdx && scc.outDegByIdx.get(fi)) || 0);
+    const sortedAdj = new Map();
+    for (const [u, ns] of adjMap.entries()) {
+      sortedAdj.set(
+        u,
+        Array.from(ns).sort((a, b) => {
+          const fa = fileByIdx.get(a), fb = fileByIdx.get(b);
+          return degreeOf(b) - degreeOf(a) || String((fa && fa.path) || "").localeCompare(String((fb && fb.path) || ""));
+        })
+      );
+    }
+
+    const startNeighbors = sortedAdj.get(startIdx) || [];
+    if (startNeighbors.includes(startIdx)) {
+      const sf = fileByIdx.get(startIdx);
+      return sf ? [sf, sf] : [];
+    }
+
+    // BFS shortest directed closed cycle startIdx -> ... -> startIdx
+    const parent = new Map();
+    const visited = new Set();
+    const queue = [];
+    for (const nb of startNeighbors) {
+      if (!visited.has(nb)) {
+        visited.add(nb);
+        parent.set(nb, startIdx);
+        queue.push(nb);
+      }
+    }
+
+    let foundPrev = null;
+    for (let qi = 0; qi < queue.length && foundPrev == null; qi++) {
+      const u = queue[qi];
+      const nexts = sortedAdj.get(u) || [];
+      for (let ni = 0; ni < nexts.length; ni++) {
+        const w = nexts[ni];
+        if (w === startIdx) {
+          foundPrev = u;
+          break;
+        }
+        if (!visited.has(w)) {
+          visited.add(w);
+          parent.set(w, u);
+          queue.push(w);
+        }
+      }
+    }
+
+    if (foundPrev == null) {
+      const sf = fileByIdx.get(startIdx);
+      return sf ? [sf] : [];
+    }
+
+    const chainIdxs = [startIdx];
+    let cur = foundPrev;
+    const guard = scc.files.length + 2;
+    for (let step = 0; cur != null && cur !== startIdx && step < guard; step++) {
+      chainIdxs.push(cur);
+      cur = parent.get(cur);
+    }
+    chainIdxs.push(startIdx);
+    chainIdxs.reverse();
+
+    const fullRecords = chainIdxs.map((fi) => fileByIdx.get(fi)).filter(Boolean);
+    if (fullRecords.length <= CYCLE_LOOP_MAX_STEPS + 1) return fullRecords;
+    const capped = fullRecords.slice(0, CYCLE_LOOP_MAX_STEPS).concat(fullRecords[fullRecords.length - 1]);
+    capped.omittedSteps = fullRecords.length - (CYCLE_LOOP_MAX_STEPS + 1);
+    return capped;
+  }
+
   // ── Interactive Dossier Shell (`mount`) ───────────────────────────────────
 
   function mount(dossier, opts) {
@@ -942,6 +1235,11 @@
     });
 
     const searchIndex = buildSearchIndex(dossier);
+    const codeCycleSccs = extractCodeCycleSccs(dossier);
+    const codeCycleSccByFileIdx = new Map();
+    codeCycleSccs.forEach((scc, si) => {
+      for (const fi of scc.fileIdxs) codeCycleSccByFileIdx.set(fi, si);
+    });
     let contentWarmEpoch = 0;
     const hasPopulation = !!(dossier.population && dossier.population.metrics && dossier.population.breakdown);
 
@@ -1031,7 +1329,7 @@
 
     const hasInitCategories = !!(ghInit.river && Array.isArray(ghInit.river.categorySeries) && ghInit.river.categorySeries.length > 0);
     const state = {
-      showReviewLens: true, selectedPackageId: null, hoveredPackageId: null, hoveredAnnotationId: null, hoveredNoteY: null,
+      showReviewLens: true, selectedPackageId: null, hoveredPackageId: null, hoveredAnnotationId: null, selectedAnnotationId: null, hoveredNoteY: null,
       measure: hasPopulation ? "bytes" : "loc", showIgnored: true, band1Lens: "summary", treemapPath: "",
       detailsOpen: false, expandedFamilies: new Set(), expandedMore: new Set(), hoveredFamilyId: null,
       locScope: "code", locSortCol: "code", locSortDir: "desc", locExpandedKeys: new Set(), locShowAll: false,
@@ -1196,7 +1494,7 @@
     const workbenchShellEl = $("workbench-shell"), sidebarEl = $("atlas-sidebar"), sidebarBackdropEl = $("atlas-sidebar-backdrop");
     const hoverPanel = $("hover-panel"), htThumbCol = $("ht-thumb-col"), htThumbCanvas = $("ht-thumb-canvas"), htThumbCap = $("ht-thumb-cap");
     const htTitle = $("ht-title"), htPath = $("ht-path"), htMeta = $("ht-meta"), htActions = $("ht-actions"), htZoomBtn = $("ht-zoom-btn"), htPinBtn = $("ht-pin-btn"), htUnpinBtn = $("ht-unpin-btn");
-    let hoverFilePath = null, hoverFileLine = 1, lastThumbKey = null, readerOpen = false, modalOpen = false, snapTimer = null;
+    let hoverFilePath = null, hoverFileLine = 1, lastThumbKey = null, readerOpen = false, modalOpen = false, cycleInspectorOpen = false, snapTimer = null;
     let popSectionEl = null;
 
     function syncFamilyHoverDom() {
@@ -1543,7 +1841,7 @@
     }
 
     function showHover(hit, stageEl, plateId, pointer, force, preferredSide) {
-      if (!dockCtrl || readerOpen || ((dockCtrl.isPinned() || dockCtrl.isPanelHovered()) && !force)) return;
+      if (!dockCtrl || readerOpen || cycleInspectorOpen || ((dockCtrl.isPinned() || dockCtrl.isPanelHovered()) && !force)) return;
       if (!hit || !stageEl) return dockCtrl.scheduleHide(220);
       const rendered = buildTooltipPayload(hit), f = resolveHitFile(hit), line = Math.max(1, Number(hit.line || (hit.annotation && hit.annotation.lineRange ? hit.annotation.lineRange[0] : 1)) || 1);
       const slot = dockCtrl.show({
@@ -2256,11 +2554,12 @@
       const tag = ev.target && ev.target.tagName;
       const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (ev.target && ev.target.isContentEditable);
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") { ev.preventDefault(); cmdkOpen ? closeCmdk() : openCmdk(); }
-      else if (!typing && ev.key === "/" && !cmdkOpen && !readerOpen && !modalOpen) { ev.preventDefault(); openCmdk(); }
-      else if (!typing && ev.key === "\\" && !ev.metaKey && !ev.ctrlKey && !ev.altKey && !cmdkOpen && !readerOpen && !modalOpen) { ev.preventDefault(); toggleSidebar(); }
+      else if (!typing && ev.key === "/" && !cmdkOpen && !readerOpen && !cycleInspectorOpen && !modalOpen) { ev.preventDefault(); openCmdk(); }
+      else if (!typing && ev.key === "\\" && !ev.metaKey && !ev.ctrlKey && !ev.altKey && !cmdkOpen && !readerOpen && !cycleInspectorOpen && !modalOpen) { ev.preventDefault(); toggleSidebar(); }
       else if (ev.key === "Escape") {
         if (cmdkOpen) closeCmdk();
         else if (readerOpen) closeReader();
+        else if (cycleInspectorOpen) closeCycleInspector();
         else if (modalOpen) closePlateModal();
         else if (state.sidebarMobileOpen) { state.sidebarMobileOpen = false; syncSidebarUi(); }
         else if (dockCtrl && dockCtrl.isVisible()) dockCtrl.hide();
@@ -3028,6 +3327,266 @@
     const getMiniRiversState = () => ({ riverMetric: state.miniRiverMetric, timePlayheadT: state.timePlayheadT, timeCutoffTs: state.timeCutoffTs, colorAxis: state.colorAxis, riverSoloId: state.riverSoloId });
     const getChronicleState = () => ({ timePlayheadT: state.timePlayheadT, timeCutoffTs: state.timeCutoffTs, selectedPackageId: state.selectedPackageId || "", colorAxis: state.colorAxis, riverSoloId: state.riverSoloId });
 
+    // ── Interactive Code Cycle Inspector Popover (#cycle-inspector-popover) ─
+    const CYCLE_EDGE_INITIAL_CAP = 40;
+    let cyclePopoverEl = $("cycle-inspector-popover");
+    let cyclePopoverOwned = false;
+    let cyclePopoverBound = false;
+    let lastCycleTriggerEl = null;
+    const cycleState = { sccIdx: 0, focusFileIdx: null, filterToFocus: false, showAllEdges: false };
+
+    function ensureCyclePopoverEl() {
+      if (!cyclePopoverEl) cyclePopoverEl = $("cycle-inspector-popover");
+      if (!cyclePopoverEl && typeof document !== "undefined" && typeof document.createElement === "function") {
+        const el = document.createElement("div");
+        el.id = "cycle-inspector-popover";
+        el.className = "cycle-inspector-bg";
+        el.setAttribute("role", "dialog");
+        el.setAttribute("aria-modal", "true");
+        el.setAttribute("aria-labelledby", "cycle-inspector-title");
+        el.setAttribute("aria-hidden", "true");
+        const parent =
+          document.body ||
+          (plateModalEl && plateModalEl.parentNode) ||
+          (readerBg && readerBg.parentNode) ||
+          document.documentElement;
+        if (parent && typeof parent.appendChild === "function") parent.appendChild(el);
+        cyclePopoverEl = el;
+        cyclePopoverOwned = true;
+      }
+      if (cyclePopoverEl && !cyclePopoverBound) {
+        cyclePopoverBound = true;
+        addListener(cyclePopoverEl, "click", (ev) => {
+          if (ev.target === cyclePopoverEl) { closeCycleInspector(); return; }
+          if (!ev.target || typeof ev.target.closest !== "function") return;
+          if (ev.target.closest("[data-cycle-close]")) { closeCycleInspector(); return; }
+          const openBtn = ev.target.closest("[data-cycle-open-file]");
+          if (openBtn) {
+            const p = openBtn.getAttribute("data-cycle-open-file");
+            if (p) openReader(p, 1);
+            return;
+          }
+          const tabBtn = ev.target.closest("[data-cycle-scc-idx]");
+          if (tabBtn) {
+            const idx = Number(tabBtn.getAttribute("data-cycle-scc-idx"));
+            if (Number.isInteger(idx) && idx >= 0 && idx < codeCycleSccs.length) {
+              cycleState.sccIdx = idx;
+              cycleState.focusFileIdx = null;
+              cycleState.filterToFocus = false;
+              cycleState.showAllEdges = false;
+              renderCycleInspector();
+            }
+            return;
+          }
+          const filtBtn = ev.target.closest("[data-cycle-edge-filter]");
+          if (filtBtn) {
+            const mode = filtBtn.getAttribute("data-cycle-edge-filter");
+            cycleState.filterToFocus = mode === "focused" && cycleState.focusFileIdx != null;
+            cycleState.showAllEdges = false;
+            renderCycleInspector();
+            return;
+          }
+          if (ev.target.closest("[data-cycle-show-all-edges]")) {
+            cycleState.showAllEdges = true;
+            renderCycleInspector();
+            return;
+          }
+          const focusBtn = ev.target.closest("[data-cycle-focus-file]");
+          if (focusBtn) {
+            const fi = Number(focusBtn.getAttribute("data-cycle-focus-file"));
+            if (Number.isFinite(fi)) {
+              cycleState.focusFileIdx = cycleState.focusFileIdx === fi ? null : fi;
+              if (cycleState.focusFileIdx == null) cycleState.filterToFocus = false;
+              cycleState.showAllEdges = false;
+              renderCycleInspector();
+            }
+          }
+        });
+      }
+      return cyclePopoverEl;
+    }
+
+    function renderCycleInspector() {
+      const el = ensureCyclePopoverEl();
+      if (!el || !codeCycleSccs.length) return;
+      const activeIdx = clamp(cycleState.sccIdx, 0, codeCycleSccs.length - 1);
+      cycleState.sccIdx = activeIdx;
+      const scc = codeCycleSccs[activeIdx];
+      const focusIdx = cycleState.focusFileIdx != null && scc.fileIdxSet.has(cycleState.focusFileIdx) ? cycleState.focusFileIdx : null;
+      const focusedFile = focusIdx != null ? scc.files.find((f) => f && f.i === focusIdx) || null : null;
+      if (!focusedFile) cycleState.filterToFocus = false;
+
+      // Disambiguate duplicate basenames within this SCC for crisp edge labels
+      const nameCounts = new Map();
+      for (const mf of scc.files) {
+        const nm = (mf && (mf.name || mf.path)) || "";
+        nameCounts.set(nm, (nameCounts.get(nm) || 0) + 1);
+      }
+      const dispName = (mf) => {
+        if (!mf) return "";
+        const nm = mf.name || mf.path || "";
+        if ((nameCounts.get(nm) || 0) <= 1 || !mf.path || mf.path === nm) return nm;
+        const segs = String(mf.path).split("/");
+        return segs.length > 2 ? segs.slice(-2).join("/") : String(mf.path);
+      };
+
+      const loop = findRepresentativeCycleLoop(scc, focusIdx);
+      const omittedSteps = Number(loop && loop.omittedSteps) || 0;
+      const hopCount = Math.max(0, loop.length - 1) + omittedSteps;
+      const loopHtml = loop.length >= 2
+        ? loop.map((lf, li) => {
+            const isFoc = focusIdx != null && lf.i === focusIdx;
+            const chip = `<button type="button" class="cycle-loop-chip${isFoc ? " is-focused" : ""}" data-cycle-open-file="${esc(lf.path)}" title="Open ${esc(lf.path)} in Reader">${esc(dispName(lf))}</button>`;
+            if (li === loop.length - 1) return chip;
+            const isEllipsisBeforeClose = omittedSteps > 0 && li === loop.length - 2;
+            const arrow = `<span class="cycle-loop-arrow" aria-hidden="true">&rarr;</span>`;
+            return isEllipsisBeforeClose
+              ? `${chip}${arrow}<span class="cycle-loop-ellipsis">&hellip; +${fmtNum(omittedSteps)} more</span>${arrow}`
+              : `${chip}${arrow}`;
+          }).join("")
+        : `<span class="cycle-empty-note">No closed cycle loop extracted.</span>`;
+
+      const touchingEdges = focusedFile ? scc.edges.filter((e) => e.f === focusedFile.i || e.t === focusedFile.i) : [];
+      const orderedAllEdges = focusedFile
+        ? scc.edges.slice().sort((a, b) => {
+            const aOut = a.f === focusedFile.i ? 0 : a.t === focusedFile.i ? 1 : 2;
+            const bOut = b.f === focusedFile.i ? 0 : b.t === focusedFile.i ? 1 : 2;
+            return aOut - bOut;
+          })
+        : scc.edges;
+      const activeEdges = cycleState.filterToFocus && focusedFile ? touchingEdges : orderedAllEdges;
+      const visibleEdges = cycleState.showAllEdges ? activeEdges : activeEdges.slice(0, CYCLE_EDGE_INITIAL_CAP);
+      const hiddenEdgeCount = Math.max(0, activeEdges.length - visibleEdges.length);
+
+      const edgesHtml = visibleEdges.map((e) => {
+        const fromF = e.fromFile || { path: `#${e.f}`, name: `#${e.f}` };
+        const toF = e.toFile || { path: `#${e.t}`, name: `#${e.t}` };
+        const touchesFocus = !!(focusedFile && (e.f === focusedFile.i || e.t === focusedFile.i));
+        const kindLbl = e.privatePiercing ? "private-piercing" : (e.k || "imports");
+        const kindTone = e.privatePiercing ? "tone-danger" : (e.k === "build-seam" ? "tone-warn" : "tone-accent");
+        return `<div class="cycle-edge-row${touchesFocus ? " is-focused" : ""}"><button type="button" class="cycle-file-btn" data-cycle-open-file="${esc(fromF.path)}" title="${esc(fromF.path)}">${esc(dispName(fromF))}</button><span class="cycle-edge-arrow" aria-hidden="true">&rarr;</span><button type="button" class="cycle-file-btn" data-cycle-open-file="${esc(toF.path)}" title="${esc(toF.path)}">${esc(dispName(toF))}</button><span class="sem-chip ${kindTone} cycle-edge-kind">${esc(kindLbl)}</span></div>`;
+      }).join("");
+
+      const edgeFilterHtml = focusedFile
+        ? `<div class="seg-group" role="group" aria-label="Filter cycle links"><button type="button" class="seg-btn${!cycleState.filterToFocus ? " is-active" : ""}" data-cycle-edge-filter="all" aria-pressed="${!cycleState.filterToFocus}">All links (${fmtNum(scc.edgeCount)})</button><button type="button" class="seg-btn${cycleState.filterToFocus ? " is-active" : ""}" data-cycle-edge-filter="focused" aria-pressed="${cycleState.filterToFocus}">Touching ${esc(focusedFile.name)} (${fmtNum(touchingEdges.length)})</button></div>`
+        : "";
+
+      const tabsHtml = codeCycleSccs.length > 1
+        ? `<div class="cycle-inspector-tabs"><span class="cycle-section-kicker">Cycles (${fmtNum(codeCycleSccs.length)})</span><div class="seg-group" role="tablist" aria-label="Circular code dependency components">${codeCycleSccs.map((s, si) => `<button type="button" class="seg-btn${si === activeIdx ? " is-active" : ""}" role="tab" aria-selected="${si === activeIdx}" data-cycle-scc-idx="${si}">#${s.rank} (${fmtNum(s.size)}f)</button>`).join("")}</div></div>`
+        : "";
+
+      const filesHtml = scc.files.map((mf) => {
+        const inD = (scc.inDegByIdx && scc.inDegByIdx.get(mf.i)) || 0;
+        const outD = (scc.outDegByIdx && scc.outDegByIdx.get(mf.i)) || 0;
+        const isFoc = focusIdx != null && mf.i === focusIdx;
+        const pkgLabel = mf.packageId || mf.group || "";
+        return `<div class="cycle-file-row${isFoc ? " is-focused" : ""}"><div class="cycle-file-main"><div class="cycle-file-top"><span class="cycle-file-name">${esc(mf.name || mf.path)}</span>${pkgLabel ? `<span class="sem-chip tone-muted">${esc(pkgLabel)}</span>` : ""}</div><div class="cycle-file-path">${esc(mf.path)}</div></div><div class="cycle-file-metrics"><span class="cycle-metric-pill" title="Lines of code">${fmtNum(mf.loc || 0)} LOC</span><span class="cycle-metric-pill" title="Intra-cycle incoming / outgoing links">&darr;${fmtNum(inD)} / &uarr;${fmtNum(outD)}</span></div><div class="cycle-file-actions"><button type="button" class="cycle-focus-btn${isFoc ? " is-active" : ""}" data-cycle-focus-file="${mf.i}" aria-pressed="${isFoc}" title="Focus loop and links on ${esc(mf.name || mf.path)}">${isFoc ? "Focused" : "Focus"}</button><button type="button" class="cycle-open-btn" data-cycle-open-file="${esc(mf.path)}" title="Open ${esc(mf.path)} in Reader">Open</button></div></div>`;
+      }).join("");
+
+      const openFocusBtnHtml = focusedFile
+        ? `<button type="button" class="cycle-open-primary-btn" data-cycle-open-file="${esc(focusedFile.path)}" title="Open ${esc(focusedFile.path)} in Reader">Open ${esc(focusedFile.name)}</button>`
+        : "";
+
+      el.innerHTML = `<div class="cycle-inspector-backdrop" data-cycle-close="1"></div><div class="cycle-inspector-card"><div class="cycle-inspector-head"><div class="cycle-inspector-head-left"><h3 class="cycle-inspector-title" id="cycle-inspector-title">Circular Code Dependency &middot; Cycle #${scc.rank}</h3><div class="cycle-inspector-meta"><span class="sem-chip tone-danger">${fmtNum(scc.size)} file${pl(scc.size)}</span><span class="sem-chip tone-warn">${fmtNum(scc.edgeCount)} cycle link${pl(scc.edgeCount)}</span><span class="sem-chip tone-muted">${fmtNum(scc.packages.length)} package${pl(scc.packages.length)}</span></div></div><div class="cycle-inspector-head-actions">${openFocusBtnHtml}<button type="button" class="cycle-close-btn" id="cycle-inspector-close" data-cycle-close="1" aria-label="Close cycle inspector">&times; Close <span class="kbd-hint">ESC</span></button></div></div>${tabsHtml}<div class="cycle-inspector-body"><section class="cycle-section"><div class="cycle-section-head"><h4 class="cycle-section-kicker">Shortest Closed Cycle Loop (${fmtNum(hopCount)} step${pl(hopCount)})</h4><span class="cycle-section-hint">Click any file chip to open in Reader</span></div><div class="cycle-loop-chain">${loopHtml}</div></section><section class="cycle-section"><div class="cycle-section-head"><h4 class="cycle-section-kicker">Directed Cycle Links (${fmtNum(activeEdges.length)}${cycleState.filterToFocus ? ` of ${fmtNum(scc.edgeCount)}` : ""})</h4>${edgeFilterHtml}</div><div class="cycle-edge-list">${edgesHtml || `<div class="cycle-empty-note">No directed cycle links match this filter.</div>`}</div>${hiddenEdgeCount > 0 ? `<button type="button" class="cycle-show-all-btn" data-cycle-show-all-edges="1">Show all ${fmtNum(activeEdges.length)} links (+${fmtNum(hiddenEdgeCount)} more)</button>` : ""}</section><section class="cycle-section"><div class="cycle-section-head"><h4 class="cycle-section-kicker">Cycle Files (${fmtNum(scc.size)})</h4><span class="cycle-section-hint">Sorted by intra-cycle degree</span></div><div class="cycle-files-list">${filesHtml}</div></section></div></div>`;
+    }
+
+    function openCycleInspector(optsOpen) {
+      if (!codeCycleSccs.length) return false;
+      const co = optsOpen || {};
+      const focusFile = co.focusFile || null;
+      let nextSccIdx = 0;
+      if (focusFile && codeCycleSccByFileIdx.has(focusFile.i)) {
+        nextSccIdx = codeCycleSccByFileIdx.get(focusFile.i);
+      } else if (Number.isInteger(co.sccIdx) && co.sccIdx >= 0 && co.sccIdx < codeCycleSccs.length) {
+        nextSccIdx = co.sccIdx;
+      }
+      const scc = codeCycleSccs[nextSccIdx];
+      const nextFocusIdx = focusFile && scc.fileIdxSet.has(focusFile.i) ? focusFile.i : null;
+
+      if (!cycleInspectorOpen) {
+        const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+        lastCycleTriggerEl = co.triggerEl || (activeEl && activeEl !== document.body && activeEl !== document.documentElement ? activeEl : null);
+      }
+      if (dockCtrl) dockCtrl.hide();
+      cycleState.sccIdx = nextSccIdx;
+      cycleState.focusFileIdx = nextFocusIdx;
+      cycleState.filterToFocus = false;
+      cycleState.showAllEdges = false;
+      cycleInspectorOpen = true;
+      const el = ensureCyclePopoverEl();
+      if (!el) { cycleInspectorOpen = false; return false; }
+      renderCycleInspector();
+      el.classList.add("is-open");
+      el.setAttribute("aria-hidden", "false");
+      const closeBtn = $("cycle-inspector-close");
+      if (closeBtn && typeof closeBtn.focus === "function") {
+        try { closeBtn.focus(); } catch (_err) { /* ignore */ }
+      }
+      return true;
+    }
+
+    function closeCycleInspector() {
+      cycleInspectorOpen = false;
+      if (cyclePopoverEl) {
+        cyclePopoverEl.classList.remove("is-open");
+        cyclePopoverEl.setAttribute("aria-hidden", "true");
+      }
+      const prevTrig = lastCycleTriggerEl;
+      lastCycleTriggerEl = null;
+      if (prevTrig && typeof prevTrig.focus === "function") {
+        try { prevTrig.focus(); } catch (_err) { /* ignore detached focus */ }
+      }
+    }
+    cleanups.push(() => {
+      closeCycleInspector();
+      if (cyclePopoverOwned && cyclePopoverEl && cyclePopoverEl.parentNode && typeof cyclePopoverEl.parentNode.removeChild === "function") {
+        try { cyclePopoverEl.parentNode.removeChild(cyclePopoverEl); } catch (_err) { /* ignore */ }
+      }
+    });
+
+    let focusMarginNote = () => {};
+    function handleComplexityTerrainClick(hit, optsClick) {
+      if (!hit) return;
+      const co = optsClick || {};
+      const inModal = !!co.inModal;
+      const triggerEl = co.triggerEl || null;
+      if (hit.type === "package") {
+        const pid = resolveHitPkgId(hit);
+        if (pid) {
+          setSelectedPackage(pid);
+          if (inModal) paintModal("layout");
+        }
+        return;
+      }
+      if (hit.type === "annotation") {
+        const ann = hit.annotation;
+        const isCycAnn = Boolean(hit.isCycleAnnotation || isCycleAnnotation(ann));
+        if (inModal && isCycAnn && codeCycleSccs.length > 0) {
+          const f = resolveHitFile(hit);
+          const sccIdx = f && codeCycleSccByFileIdx.has(f.i) ? codeCycleSccByFileIdx.get(f.i) : 0;
+          openCycleInspector({ sccIdx, triggerEl });
+          return;
+        }
+        // Clicking any numbered Review Lens badge or focal callout pill NEVER opens hit.file;
+        // scroll smoothly to and highlight the corresponding Review Lens sidenote instead.
+        if (ann && ann.id) focusMarginNote(ann.id);
+        return;
+      }
+      if (hit.type === "file") {
+        const f = resolveHitFile(hit);
+        if (!f) return;
+        const isCycFile = Boolean(hit.isCycleFile || Number(f.cycCode) === 1 || codeCycleSccByFileIdx.has(f.i));
+        if (isCycFile && codeCycleSccByFileIdx.has(f.i) && codeCycleSccs.length > 0) {
+          openCycleInspector({ focusFile: f, triggerEl });
+          return;
+        }
+        openReader(f.path, hit.line || (hit.annotation && hit.annotation.lineRange ? hit.annotation.lineRange[0] : 1));
+        return;
+      }
+      const f = resolveHitFile(hit);
+      if (f) openReader(f.path, hit.line || (hit.annotation && hit.annotation.lineRange ? hit.annotation.lineRange[0] : 1));
+    }
+
     const LEGACY_BAND_TO_VIEW = Object.freeze({
       band1: "treemap_full",
       band2: "arch_blueprint",
@@ -3201,6 +3760,10 @@
             fallbackHeight: 680,
             onClick: (hit) => {
               if (!hit) return;
+              if (cfg.plateId === "complexity_terrain") {
+                handleComplexityTerrainClick(hit, { inModal: true, triggerEl: modalCanvas });
+                return;
+              }
               if (hit.type === "river-subsystem") {
                 state.riverSoloId = state.riverSoloId === hit.id ? null : hit.id;
                 paintModal("layout");
@@ -4690,15 +5253,57 @@
     const complexityEl = $("band-complexity");
     let visibleNoteCount = annotations.length;
     const renderMarginaliaCount = () => { if (marginaliaCount) marginaliaCount.textContent = `Review Sidenotes (${visibleNoteCount}/${annotations.length})${state.showReviewLens ? "" : " · Lens Off"}`; };
+    function queryMarginNotes() {
+      const root = marginaliaList || marginaliaCol;
+      if (!root || typeof root.querySelectorAll !== "function") return [];
+      const res = root.querySelectorAll(".margin-note");
+      if (res && res.length) return res;
+      if (marginaliaCol && marginaliaCol !== root && typeof marginaliaCol.querySelectorAll === "function") {
+        return marginaliaCol.querySelectorAll(".margin-note");
+      }
+      return [];
+    }
     function highlightMarginNote(annId, shouldScroll) {
-      if (!marginaliaCol) return;
+      if (!marginaliaCol && !marginaliaList) return;
       let linked = null;
-      marginaliaCol.querySelectorAll(".margin-note").forEach((el) => { const m = !!annId && el.getAttribute("data-ann-id") === annId; el.classList.toggle("is-linked", m); if (m) linked = el; });
-      if (shouldScroll && linked && typeof linked.offsetTop === "number") {
+      queryMarginNotes().forEach((el) => { const m = !!annId && el.getAttribute("data-ann-id") === annId; el.classList.toggle("is-linked", m); if (m) linked = el; });
+      if (shouldScroll && linked && marginaliaCol && typeof linked.offsetTop === "number") {
         const top = linked.offsetTop - ((marginaliaHead && marginaliaHead.offsetHeight) || 56) - 6, bot = linked.offsetTop + (linked.offsetHeight || 96), cur = marginaliaCol.scrollTop || 0, vh = marginaliaCol.clientHeight || 500;
         if (top < cur) marginaliaCol.scrollTop = Math.max(0, top); else if (bot > cur + vh) marginaliaCol.scrollTop = Math.max(0, bot - vh + 8);
       }
     }
+    focusMarginNote = (annId) => {
+      if (!annId) return;
+      state.selectedAnnotationId = annId;
+      const entry = annById.get(annId);
+      if (entry && entry.ann && state.postureFilter !== "all" && entry.ann.posture !== state.postureFilter) {
+        state.postureFilter = "all";
+        renderMarginalia();
+      }
+      if (dockCtrl) dockCtrl.hide();
+      let matched = null;
+      queryMarginNotes().forEach((el) => {
+        const m = el.getAttribute("data-ann-id") === annId;
+        el.classList.toggle("is-selected", m);
+        el.classList.toggle("is-active", m);
+        if (m) matched = el;
+      });
+      if (matched) {
+        if (typeof matched.scrollIntoView === "function") {
+          matched.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+        if (marginaliaCol && typeof matched.offsetTop === "number") {
+          const top = matched.offsetTop - ((marginaliaHead && marginaliaHead.offsetHeight) || 56) - 6;
+          const bot = matched.offsetTop + (matched.offsetHeight || 96);
+          const cur = marginaliaCol.scrollTop || 0, vh = marginaliaCol.clientHeight || 500;
+          if (top < cur) marginaliaCol.scrollTop = Math.max(0, top);
+          else if (bot > cur + vh) marginaliaCol.scrollTop = Math.max(0, bot - vh + 8);
+        }
+        if (typeof matched.focus === "function") {
+          try { matched.focus({ preventScroll: true }); } catch (_err) { /* ignore */ }
+        }
+      }
+    };
     function renderMarginalia() {
       if (!marginaliaList || !postureRow) return;
       const present = [], counts = new Map();
@@ -4716,14 +5321,20 @@
           const targetLine = idx === 0 ? lineStart : 1;
           return `<button type="button" class="file-link" data-preview-path="${esc(tp)}" data-open-path="${esc(tp)}" data-preview-line="${targetLine}" data-open-line="${targetLine}" data-ann-id="${esc(ann.id)}">${esc(tp)}${targetLine > 1 ? `:${targetLine}` : ""}</button>`;
         }).join("") + (tgts.length > 4 ? `<span style="font-size:11px;color:var(--text-muted);align-self:center">+${tgts.length - 4} more</span>` : "");
-        return `<article class="margin-note${state.hoveredAnnotationId === ann.id ? " is-linked" : ""}" data-ann-id="${esc(ann.id)}" data-ann-num="${num}" data-primary-path="${esc(primary)}" data-primary-line="${lineStart}"><div class="margin-note-top"><span class="note-num">${num}</span><span class="note-title">${fmtInline(ann.title)}</span><span class="note-posture tone-${pm.tone}">${esc(pm.label)}</span><span class="prov-tag is-${esc(ann.provenance || "heuristic")}"><span class="prov-dot"></span>${esc(ann.provenance || "heuristic")}</span></div>${ann.observation ? `<p class="margin-note-body">${fmtInline(ann.observation)}</p>` : ""}${ann.whyItMatters ? `<p class="margin-note-why">${fmtInline(ann.whyItMatters)}</p>` : ""}${filesHtml ? `<div class="margin-note-files">${filesHtml}</div>` : ""}</article>`;
+        const isCycAnn = isCycleAnnotation(ann) && codeCycleSccs.length > 0;
+        const cycleActionHtml = isCycAnn
+          ? `<div class="margin-note-actions"><button type="button" class="cycle-inspect-trigger" data-open-cycle-inspector="1" data-ann-id="${esc(ann.id)}">Inspect Cycle Links &rarr;</button></div>`
+          : "";
+        const isSel = state.selectedAnnotationId === ann.id;
+        return `<article class="margin-note${state.hoveredAnnotationId === ann.id ? " is-linked" : ""}${isSel ? " is-selected is-active" : ""}" tabindex="-1" data-ann-id="${esc(ann.id)}" data-ann-num="${num}" data-primary-path="${esc(primary)}" data-primary-line="${lineStart}"><div class="margin-note-top"><span class="note-num">${num}</span><span class="note-title">${fmtInline(ann.title)}</span><span class="note-posture tone-${pm.tone}">${esc(pm.label)}</span><span class="prov-tag is-${esc(ann.provenance || "heuristic")}"><span class="prov-dot"></span>${esc(ann.provenance || "heuristic")}</span></div>${ann.observation ? `<p class="margin-note-body">${fmtInline(ann.observation)}</p>` : ""}${ann.whyItMatters ? `<p class="margin-note-why">${fmtInline(ann.whyItMatters)}</p>` : ""}${cycleActionHtml}${filesHtml ? `<div class="margin-note-files">${filesHtml}</div>` : ""}</article>`;
       }).join("");
     }
     if (complexityEl) {
       const yAxisHtml = `<div class="seg-group" id="terrain-yaxis-group" role="group" aria-label="Terrain Y axis">${TERRAIN_Y_AXES.map((ya) => `<button type="button" class="seg-btn${state.terrainYAxis === ya.id ? " is-active" : ""}" data-terrain-yaxis="${ya.id}" aria-pressed="${state.terrainYAxis === ya.id}">${esc(ya.label)}</button>`).join("")}</div>`;
+      const terrainLegendHtml = `<div class="dossier-legend-bar terrain-legend-bar" id="terrain-legend-bar" aria-label="Complexity Contour Terrain legend"><div class="terrain-legend-row"><span class="terrain-leg-group"><span class="terrain-leg-kicker">Glyphs</span><span class="terrain-leg-item"><span class="terrain-swatch is-circle" aria-hidden="true"></span>Exported</span><span class="terrain-leg-item"><span class="terrain-swatch is-square" aria-hidden="true"></span>Unexported</span><span class="terrain-leg-item"><span class="terrain-swatch is-diamond" aria-hidden="true"></span>Wrapper</span><span class="terrain-leg-item"><span class="terrain-swatch is-triangle" aria-hidden="true"></span>Plugin</span><span class="terrain-leg-item"><span class="terrain-swatch is-page" aria-hidden="true"></span>Doc</span></span><span class="terrain-leg-group"><span class="terrain-leg-kicker">Shading</span><span class="terrain-leg-item" title="2D Gaussian KDE elevation contours: light to dark shows increasing concentration of files"><span class="terrain-density-ramp" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Light &rarr; Dark = File density (KDE)</span></span></div><div class="terrain-legend-row"><span class="terrain-leg-group"><span class="terrain-leg-kicker">Boxes &amp; Outlines</span><span class="terrain-leg-item" title="Solid bordered focal label pill or solid ring around a single annotated file"><span class="terrain-swatch is-box-solid" aria-hidden="true"></span>Solid box/halo = Single-file Review Lens callout</span><span class="terrain-leg-item" title="Dashed perimeter hull or capsule enclosing a tight multi-file Review Lens cluster"><span class="terrain-swatch is-box-dashed" aria-hidden="true"></span>Dashed box = Multi-file cluster</span><span class="terrain-leg-item" title="Dashed vertical and horizontal quadrant median dividers"><span class="terrain-swatch is-crosshair" aria-hidden="true"></span>Dashed lines = Quadrant dividers</span><span class="terrain-leg-item" title="Dotted hollow outline for files born after the current Time Playhead position"><span class="terrain-swatch is-ghost" aria-hidden="true"></span>Dotted hollow = Post-cutoff</span></span><span class="terrain-leg-group terrain-leg-actions"><span class="terrain-leg-item"><span class="note-num terrain-leg-pin" aria-hidden="true">1</span>Click ①&ndash;${Math.max(1, annotations.length)} to scroll to Review Lens note</span><span class="terrain-leg-item"><span class="terrain-swatch is-cycle-node" aria-hidden="true"></span>Click cyclic file to inspect cycle links</span></span></div></div>`;
       const terrainPanelHtml = renderViewPanelHtml(
         "complexity_terrain",
-        `<div class="terrain-split"><div><div class="plate-toolbar"><div class="plate-toolbar-group">${yAxisHtml}</div><div class="plate-toolbar-group"><button type="button" class="dossier-pill${state.includeAllRoles ? "" : " is-active"}" data-terrain-roles="authored">Authored Only</button><button type="button" class="dossier-pill${state.includeAllRoles ? " is-active" : ""}" data-terrain-roles="all">All Roles</button><button type="button" class="dossier-pill${state.showReviewLens ? " is-active" : ""}" id="terrain-lens-pill">Review Lens: ${state.showReviewLens ? "On" : "Off"}</button></div></div><div class="dossier-stage stage-terrain" id="stage-complexity_terrain"><canvas id="canvas-complexity_terrain"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>● Exported</span><span>□ Unexported</span><span>◇ Wrapper</span><span>△ Plugin</span><span>Contours = Density</span><span>①–${Math.max(1, annotations.length)} = Review Lens</span></div><span>Hover any glyph or halo</span></div></div><aside class="marginalia-col" id="marginalia-col"><div class="marginalia-head" id="marginalia-head"><div class="marginalia-head-row"><span class="marginalia-count" id="marginalia-count"></span><span class="prov-tag ${overlay ? "is-curated" : "is-heuristic"}"><span class="prov-dot"></span>${overlay ? "Curated + Heuristic" : "Heuristic"}</span></div><div class="posture-filter-row" id="posture-filter-row"></div></div><div id="marginalia-list"></div></aside></div>`,
+        `<div class="terrain-split"><div><div class="plate-toolbar"><div class="plate-toolbar-group">${yAxisHtml}</div><div class="plate-toolbar-group"><button type="button" class="dossier-pill${state.includeAllRoles ? "" : " is-active"}" data-terrain-roles="authored">Authored Only</button><button type="button" class="dossier-pill${state.includeAllRoles ? " is-active" : ""}" data-terrain-roles="all">All Roles</button><button type="button" class="dossier-pill${state.showReviewLens ? " is-active" : ""}" id="terrain-lens-pill">Review Lens: ${state.showReviewLens ? "On" : "Off"}</button></div></div><div class="dossier-stage stage-terrain" id="stage-complexity_terrain"><canvas id="canvas-complexity_terrain"></canvas></div>${terrainLegendHtml}</div><aside class="marginalia-col" id="marginalia-col"><div class="marginalia-head" id="marginalia-head"><div class="marginalia-head-row"><span class="marginalia-count" id="marginalia-count"></span><span class="prov-tag ${overlay ? "is-curated" : "is-heuristic"}"><span class="prov-dot"></span>${overlay ? "Curated + Heuristic" : "Heuristic"}</span></div><div class="posture-filter-row" id="posture-filter-row"></div></div><div id="marginalia-list"></div></aside></div>`,
         { actionsHtml: `${renderViewZoomHtml("complexity_terrain")}${renderViewExpandHtml("complexity_terrain")}` }
       );
       const tectonicsPanelHtml = renderViewPanelHtml(
@@ -4744,6 +5355,10 @@
         isVisible: () => isViewOpen(vid),
         onHoverChange: (hit) => { const aid = hit && hit.annotation && state.showReviewLens ? hit.annotation.id : null; highlightMarginNote(aid, !!aid); },
         onClick: (hit) => {
+          if (vid === "complexity_terrain") {
+            handleComplexityTerrainClick(hit, { inModal: false, triggerEl: $(`canvas-${vid}`) });
+            return;
+          }
           if (hit.type === "package") { const pid = resolveHitPkgId(hit); if (pid) return setSelectedPackage(pid); }
           const f = resolveHitFile(hit); if (f) openReader(f.path, hit.annotation && hit.annotation.lineRange ? hit.annotation.lineRange[0] : 1);
         },
@@ -4763,6 +5378,18 @@
       addListener(complexityEl, "click", (ev) => {
         if (!ev.target || typeof ev.target.closest !== "function") return;
         if (handlePanelChromeClick(ev)) return;
+        const cycTrig = ev.target.closest("[data-open-cycle-inspector]");
+        if (cycTrig) {
+          if (typeof ev.stopPropagation === "function") ev.stopPropagation();
+          const aid = cycTrig.getAttribute("data-ann-id");
+          const ae = aid ? annById.get(aid) : null;
+          const matchedFile = ae && ae.ann && Array.isArray(ae.ann.targets)
+            ? ae.ann.targets.map((p) => filesByPath.get(p)).find((f) => f && codeCycleSccByFileIdx.has(f.i)) || null
+            : null;
+          const sccIdx = matchedFile && codeCycleSccByFileIdx.has(matchedFile.i) ? codeCycleSccByFileIdx.get(matchedFile.i) : 0;
+          openCycleInspector({ sccIdx, triggerEl: cycTrig });
+          return;
+        }
         if (ev.target.closest("#terrain-lens-pill")) return setReviewLens(!state.showReviewLens);
         const yBtn = ev.target.closest("[data-terrain-yaxis]"); if (yBtn) return setTerrainYAxis(yBtn.getAttribute("data-terrain-yaxis"));
         const rBtn = ev.target.closest("[data-terrain-roles]"); if (rBtn) { state.includeAllRoles = rBtn.getAttribute("data-terrain-roles") === "all"; complexityEl.querySelectorAll("[data-terrain-roles]").forEach((b) => b.classList.toggle("is-active", b === rBtn)); return paintBandViews("band-complexity", "layout"); }
@@ -5628,7 +6255,7 @@
       setColorAxis, setTimePlayhead, setBandLens, setTerrainYAxis,
       setRiverMetric, setRiverMode,
       setViewOpen, applyViewPreset, toggleSidebar, jumpToView,
-      openPlateModal, closePlateModal, setReaderRailMode, setLodDrawerOpen, setLodPreset,
+      openPlateModal, closePlateModal, openCycleInspector, closeCycleInspector, setReaderRailMode, setLodDrawerOpen, setLodPreset,
       getPlateStats, dispose,
     };
   }
@@ -5636,7 +6263,8 @@
   const VizzDossierApp = {
     ATLAS_BANDS, ATLAS_VIEWS,
     esc, safeColor, safeHref, fmtBytes, fmtRelativeAge,
-    buildSearchIndex, searchDossier, renderMarkdownHtml, renderSourceHtml, computeLiveSccSummary, mount,
+    buildSearchIndex, searchDossier, renderMarkdownHtml, renderSourceHtml, computeLiveSccSummary,
+    extractCodeCycleSccs, findRepresentativeCycleLoop, mount,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = VizzDossierApp;
   if (typeof window !== "undefined") window.VizzDossierApp = VizzDossierApp;
