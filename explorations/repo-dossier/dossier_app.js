@@ -45,12 +45,89 @@
     { id: "browser-global", label: "Browser Globals", defaultOn: true }, { id: "build-seam", label: "Build Seams", defaultOn: true },
     { id: "doc-link", label: "Doc Links", defaultOn: false },
   ];
-  const WALL_AXES = [{ id: "family", label: "File Type" }, { id: "role", label: "Role" }, { id: "coupling", label: "Coupling" }, { id: "recency", label: "Recency" }];
-  const RIVER_MODES = ["silhouette", "wiggle", "stacked", "normalized"];
+  const GLOBAL_COLOR_AXES = [
+    { id: "filetype", label: "File Type (OKLCH)" },
+    { id: "role", label: "Role" },
+    { id: "subsystem", label: "Subsystem" },
+    { id: "coupling", label: "Coupling Heat" },
+    { id: "age", label: "File Age (6-tier)" },
+    { id: "status", label: "Status / Posture" },
+  ];
+  const WALL_AXES = [
+    { id: "filetype", label: "File Type" },
+    { id: "role", label: "Role" },
+    { id: "subsystem", label: "Subsystem" },
+    { id: "coupling", label: "Coupling" },
+    { id: "age", label: "File Age" },
+    { id: "status", label: "Status" },
+  ];
+  const BAND2_LENSES = [
+    { id: "arch_blueprint", label: "Blueprint" },
+    { id: "coupling_matrix", label: "Coupling Matrix" },
+    { id: "pcb_backplane", label: "PCB Backplane" },
+  ];
+  const BAND3_LENSES = [
+    { id: "complexity_terrain", label: "Contour Terrain" },
+    { id: "geological_tectonics", label: "Tectonics" },
+    { id: "subsystem_xray_multiples", label: "X-Ray Multiples" },
+  ];
+  const TERRAIN_Y_AXES = [
+    { id: "coupling", label: "Coupling" },
+    { id: "churn", label: "Churn" },
+    { id: "depth", label: "Depth" },
+  ];
+  const BAND4_LENSES = [
+    { id: "mnemonic_wall", label: "Contact Sheet" },
+    { id: "karyotype_genome", label: "Karyotype Genome" },
+    { id: "itol_radial_tree", label: "iTOL Mandala" },
+  ];
+  const BAND5_LENSES = [
+    { id: "bowtie_loom", label: "Bow-Tie Loom" },
+    { id: "watershed_basin", label: "Watershed Basin" },
+    { id: "radial_hive_plot", label: "Radial Hive" },
+  ];
+  const BAND6_LENSES = [
+    { id: "code_river", label: "CodeRiver" },
+    { id: "subsystem_mini_rivers", label: "Mini-River Multiples" },
+  ];
+  const RIVER_MODES = [
+    { id: "silhouette", label: "Silhouette" },
+    { id: "wiggle", label: "Wiggle" },
+    { id: "stacked", label: "Stacked" },
+    { id: "normalized", label: "100% Share" },
+  ];
   const RIVER_METRICS = [
     { id: "cumulative", label: "Cumulative LOC" },
-    { id: "churn", label: "Commit Churn (Δ LOC)" },
+    { id: "delta", label: "Commit Churn Δ" },
+    { id: "prkinds", label: "PR Kinds" },
+    { id: "depth", label: "Depth Strata" },
   ];
+  const LOD_ELEMENT_SPECS = [
+    { key: "title", label: "Title" },
+    { key: "frontmatter", label: "Frontmatter" },
+    { key: "heading", label: "Heading" },
+    { key: "codeLandmark", label: "Landmark" },
+    { key: "table", label: "Table" },
+    { key: "diagram", label: "Diagram" },
+    { key: "prose", label: "Prose" },
+    { key: "code", label: "Code" },
+  ];
+  const LOD_PRESET_IDS = [
+    { id: "retina", label: "Retina" },
+    { id: "ultra", label: "Ultra" },
+    { id: "sketch", label: "Sketch" },
+  ];
+  const COMMITS_INITIAL_CAP = 12;
+  const CODE_PAGE_LINES = 500;
+  const LARGE_SOURCE_BYTES = 262144;
+  const VALID_READINESS_TONES = new Set(["success", "attention", "severe", "danger", "muted"]);
+  const normalizeColorAxis = (raw) => {
+    const k = String(raw || "filetype").toLowerCase();
+    if (k === "family" || k === "filetype") return "filetype";
+    if (k === "recency" || k === "age") return "age";
+    if (k === "role" || k === "subsystem" || k === "coupling" || k === "status") return k;
+    return "filetype";
+  };
   const DOC_THUMB_INITIAL_CAP = 32;
   const LANG_LEGEND_MAX = 7;
   const DELIVERY_MODE_LABELS = Object.freeze({
@@ -231,6 +308,55 @@
         items.push({ type: "heading", name: hName, kind: hKind, level: hLv, path, line: Math.max(1, Number(h.line) || 1), fileIdx, nameLo: hName.toLowerCase(), pathLo: path.toLowerCase(), kindLo: hKind });
       }
     }
+    for (const c of Array.isArray(dossier.recentCommits) ? dossier.recentCommits : []) {
+      if (!c) continue;
+      const shortId = String(c.shortId || String(c.id || "").slice(0, 7)).trim();
+      const subj = String(c.subject || "").trim();
+      if (!shortId && !subj) continue;
+      const author = String(c.author || "").trim();
+      const refs = (Array.isArray(c.refs) ? c.refs : []).map((r) => String((r && r.name) || "").trim()).filter(Boolean);
+      const subPath = [shortId, author, ...refs].filter(Boolean).join(" · ");
+      items.push({
+        type: "commit",
+        name: subj || shortId,
+        kind: "commit",
+        shortId,
+        commitId: String(c.id || shortId),
+        author,
+        refs,
+        filesChanged: Number(c.filesChanged || 0),
+        path: subPath,
+        line: 1,
+        nameLo: (subj || shortId).toLowerCase(),
+        pathLo: `${shortId} ${author} ${refs.join(" ")}`.toLowerCase(),
+        kindLo: "commit",
+      });
+    }
+    const ghPulls = dossier.githubPulls && Array.isArray(dossier.githubPulls.pulls) ? dossier.githubPulls.pulls : [];
+    for (const pr of ghPulls) {
+      if (!pr || pr.number == null) continue;
+      const num = Number(pr.number);
+      const numTag = `#${num}`;
+      const title = String(pr.title || "").trim();
+      const author = String(pr.author || "").trim();
+      const head = String(pr.headRefName || "").trim();
+      const base = String(pr.baseRefName || "").trim();
+      const branch = head && base ? `${head} → ${base}` : (head || base);
+      items.push({
+        type: "pull",
+        name: `${numTag} ${title}`.trim(),
+        kind: "pull",
+        number: num,
+        author,
+        branch,
+        label: String(pr.label || pr.state || "OPEN"),
+        path: [numTag, author, branch].filter(Boolean).join(" · "),
+        line: 1,
+        nameLo: `${numTag} ${title}`.toLowerCase(),
+        pathLo: `${numTag} ${num} ${author} ${head} ${base}`.toLowerCase(),
+        kindLo: "pull pr",
+      });
+    }
     return items;
   }
 
@@ -239,14 +365,17 @@
     if (!Array.isArray(index) || !index.length) return [];
     const q = String(query == null ? "" : query).trim().toLowerCase();
     if (!q) return index.filter((it) => it.type === "file").sort((a, b) => (b.inCode || 0) - (a.inCode || 0) || (b.loc || 0) - (a.loc || 0) || a.path.localeCompare(b.path)).slice(0, cap);
-    const tokens = q.split(/\s+/).filter(Boolean), typeBonus = { file: 22, symbol: 16, heading: 8 }, scored = [];
+    const tokens = q.split(/\s+/).filter(Boolean), typeBonus = { file: 22, symbol: 16, pull: 15, commit: 14, heading: 8 }, scored = [];
     for (let i = 0; i < index.length; i++) {
       const it = index[i], hay = `${it.nameLo} ${it.pathLo} ${it.kindLo}`;
       if (!tokens.every((tk) => hay.includes(tk))) continue;
       let score = typeBonus[it.type] || 0;
       if (it.nameLo === q) score += 1000;
+      else if (it.type === "commit" && it.shortId && it.shortId.toLowerCase() === q) score += 980;
+      else if (it.type === "pull" && (`#${it.number}` === q || String(it.number) === q)) score += 980;
       else if (it.pathLo === q) score += 950;
       else if (it.nameLo.startsWith(q)) score += 620;
+      else if (it.type === "commit" && it.shortId && it.shortId.toLowerCase().startsWith(q)) score += 610;
       else if (it.pathLo.endsWith("/" + q)) score += 560;
       else if (it.nameLo.includes(q)) { const pos = it.nameLo.indexOf(q); score += pos > 0 && /[_.\-/\s]/.test(it.nameLo[pos - 1]) ? 340 : 210; }
       else score += it.pathLo.includes(q) ? 140 : 90;
@@ -369,7 +498,24 @@
       while (i < lines.length && lines[i].trim() && !/^(?:```|~~~|#{1,6}\s|>\s?|(?:[-*+]|\d+\.)\s|(?:-{3,}|\*{3,}|_{3,})$)/.test(lines[i].trim())) { if (lines[i].includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) break; plLines.push(lines[i++].trim()); }
       out.push(`<p data-line="${ln}">${formatInlineMd(plLines.join(" "))}</p>`);
     }
-    return ro.unwrap ? out.join("\n") : `<div class="md-reader">${out.join("\n")}</div>`;
+    let bodyHtml;
+    if (lines.length > 200 && !ro.disableSectionCv) {
+      const secs = [];
+      let cur = [];
+      for (const blk of out) {
+        if (/^<h[12]\b/.test(blk) && cur.length) {
+          secs.push(`<div class="md-section-cv">${cur.join("\n")}</div>`);
+          cur = [blk];
+        } else {
+          cur.push(blk);
+        }
+      }
+      if (cur.length) secs.push(`<div class="md-section-cv">${cur.join("\n")}</div>`);
+      bodyHtml = secs.join("\n");
+    } else {
+      bodyHtml = out.join("\n");
+    }
+    return ro.unwrap ? bodyHtml : `<div class="md-reader">${bodyHtml}</div>`;
   }
 
   function highlightCodeLine(line, family) {
@@ -389,9 +535,49 @@
     return (last < line.length ? res + esc(line.slice(last)) : res) || " ";
   }
 
-  function renderSourceHtml(text, targetLine, family) {
-    const raw = String(text == null ? "" : text).replace(/\r\n?/g, "\n"), lines = raw.split("\n"), target = Number(targetLine) > 0 ? Math.round(Number(targetLine)) : 0, doHi = raw.length <= 262144 && lines.length <= 5000;
-    return `<div class="src-table-wrap"><table class="src-table"><tbody>${lines.map((line, i) => `<tr data-line="${i + 1}"${i + 1 === target ? ' class="src-row-target"' : ""}><td class="src-ln">${i + 1}</td><td class="src-code">${doHi ? highlightCodeLine(line, family) : (esc(line) || " ")}</td></tr>`).join("")}</tbody></table></div>`;
+  function renderSourceHtml(text, targetLine, family, opts) {
+    const o = opts && typeof opts === "object" ? opts : {};
+    const raw = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
+    const target = Number(targetLine) > 0 ? Math.round(Number(targetLine)) : 0;
+    if (raw.length > LARGE_SOURCE_BYTES) {
+      const VZ = o.vizDoc || (global && global.VizDoc) || (typeof window !== "undefined" && window.VizDoc) || null;
+      const chunks = VZ && typeof VZ.splitTextChunks === "function"
+        ? VZ.splitTextChunks(raw, 65536)
+        : (() => {
+            const arr = [];
+            for (let pos = 0; pos < raw.length; pos += 65536) arr.push(raw.slice(pos, pos + 65536));
+            return arr;
+          })();
+      return `<div class="src-table-wrap"><pre class="src-large-pre" data-line="1">${chunks.map((ch) => `<span class="src-chunk">${esc(ch)}</span>`).join("")}</pre></div>`;
+    }
+    const lines = raw.split("\n"), total = lines.length;
+    const pageSize = Number(o.pageSize) > 0 ? Math.round(Number(o.pageSize)) : CODE_PAGE_LINES;
+    let winStart = Number(o.startLine) > 0 ? clamp(Math.round(Number(o.startLine)), 1, total) : 1;
+    let winEnd = Number(o.endLine) > 0 ? clamp(Math.round(Number(o.endLine)), winStart, total) : total;
+    if (o.endLine == null && total > pageSize) {
+      if (target > pageSize - 50) {
+        winStart = Math.max(1, target - Math.floor(pageSize * 0.3));
+        winEnd = Math.min(total, winStart + pageSize - 1);
+      } else {
+        winStart = 1;
+        winEnd = Math.min(total, pageSize);
+      }
+    }
+    const doHi = total <= 5000;
+    const rows = [];
+    for (let idx = winStart - 1; idx < winEnd; idx++) {
+      const ln = idx + 1;
+      rows.push(`<tr data-line="${ln}"${ln === target ? ' class="src-row-target"' : ""}><td class="src-ln">${ln}</td><td class="src-code">${doHi ? highlightCodeLine(lines[idx], family) : (esc(lines[idx]) || " ")}</td></tr>`);
+    }
+    const prevBtn = winStart > 1
+      ? `<button type="button" class="code-load-more-btn" data-code-pager="prev">Show earlier lines (1&ndash;${fmtNum(winStart - 1)})</button>`
+      : "";
+    const remAfter = total - winEnd;
+    const nextCount = Math.min(pageSize, remAfter);
+    const nextBar = remAfter > 0
+      ? `<div class="code-pager-bar" style="display:flex;gap:8px"><button type="button" class="code-load-more-btn" data-code-pager="next">Show next ${fmtNum(nextCount)} lines (${fmtNum(winEnd + 1)}&ndash;${fmtNum(winEnd + nextCount)})</button><button type="button" class="code-load-more-btn" data-code-pager="all">Show all ${fmtNum(total)} lines</button></div>`
+      : "";
+    return `<div class="src-table-wrap">${prevBtn}<table class="src-table"><tbody>${rows.join("")}</tbody></table>${nextBar}</div>`;
   }
 
   function computeLiveSccSummary(dossier, includeDocLinks) {
@@ -418,6 +604,7 @@
     const canMotion = !!(CM && typeof CM.createStageCompositor === "function" && typeof requestAnimationFrame === "function" && typeof cancelAnimationFrame === "function");
 
     const cleanups = [];
+    let disposed = false;
     const addListener = (target, ev, fn, opt) => {
       if (!target || typeof target.addEventListener !== "function") return;
       target.addEventListener(ev, fn, opt);
@@ -443,17 +630,65 @@
     const searchIndex = buildSearchIndex(dossier);
     let contentWarmEpoch = 0;
     const hasPopulation = !!(dossier.population && dossier.population.metrics && dossier.population.breakdown);
+
+    const ghInit = dossier.gitHistory || {};
+    let timeMinTs = Number.isFinite(Number(ghInit.firstCommitTs)) && Number(ghInit.firstCommitTs) > 0 ? Number(ghInit.firstCommitTs) : Infinity;
+    let timeMaxTs = Number.isFinite(Number(ghInit.lastCommitTs)) && Number(ghInit.lastCommitTs) > 0 ? Number(ghInit.lastCommitTs) : -Infinity;
+    for (const f of files) {
+      if (!f) continue;
+      for (const ts of [f.bornTs, f.modTs]) {
+        if (Number.isFinite(ts) && ts > 0) {
+          if (ts < timeMinTs) timeMinTs = ts;
+          if (ts > timeMaxTs) timeMaxTs = ts;
+        }
+      }
+    }
+    if (!Number.isFinite(timeMinTs) || !Number.isFinite(timeMaxTs) || timeMaxTs <= timeMinTs) {
+      timeMinTs = 0;
+      timeMaxTs = 0;
+    }
+
+    const cloneLodRules = (presetKey) => {
+      const presets = VZ && VZ.LOD_PRESETS ? VZ.LOD_PRESETS : null;
+      const src = (presets && (presets[presetKey] || presets.retina) && (presets[presetKey] || presets.retina).rules) || {
+        title: { sketchPhysPx: 1.5, textPhysPx: 3.6 },
+        frontmatter: { sketchPhysPx: 1.8, textPhysPx: 4.0 },
+        heading: { sketchPhysPx: 1.6, textPhysPx: 4.0 },
+        codeLandmark: { sketchPhysPx: 1.6, textPhysPx: 3.8 },
+        table: { sketchPhysPx: 2.0, textPhysPx: 4.2 },
+        diagram: { sketchPhysPx: 4.0, textPhysPx: 4.6 },
+        prose: { sketchPhysPx: 1.6, textPhysPx: 4.4 },
+        code: { sketchPhysPx: 1.6, textPhysPx: 4.4 },
+      };
+      const out = {};
+      for (const spec of LOD_ELEMENT_SPECS) {
+        const r = src[spec.key] || { sketchPhysPx: 1.6, textPhysPx: 4.0 };
+        out[spec.key] = { sketchPhysPx: Number(r.sketchPhysPx) || 1.6, textPhysPx: Number(r.textPhysPx) || 4.0 };
+      }
+      return out;
+    };
+
     const state = {
       showReviewLens: true, selectedPackageId: null, hoveredPackageId: null, hoveredAnnotationId: null, hoveredNoteY: null,
       measure: hasPopulation ? "bytes" : "loc", showIgnored: true, band1Lens: "summary", treemapPath: "",
       detailsOpen: false, expandedFamilies: new Set(), expandedMore: new Set(), hoveredFamilyId: null,
       readmeExpanded: true,
-      includeAllRoles: false, postureFilter: "all", colorAxis: "family", lodMode: "retina",
+      band2Lens: "arch_blueprint",
+      band3Lens: "complexity_terrain",
+      terrainYAxis: "coupling",
+      band4Lens: "mnemonic_wall",
+      band5Lens: "bowtie_loom",
+      band6Lens: "code_river",
+      includeAllRoles: false, postureFilter: "all", colorAxis: "filetype", lodMode: "retina",
+      timePlayheadT: 1, timeCutoffTs: null, timePlaying: false,
       viewZoom: 1, panX: 0, panY: 0, focusedBayId: null, focusedBayLabel: "", focusedBayCount: 0,
       includeHarness: false, includeFixtures: false,
       edgeLayers: Object.fromEntries(EDGE_LAYERS.map((l) => [l.id, l.defaultOn])),
       focusedFileIdx: null, riverMode: "silhouette", riverMetric: "cumulative", riverSoloId: null,
       riverHoverBucket: null, riverHoverSeries: null,
+      commitsShowAll: false, expandedCommitIds: new Set(),
+      readerRailMode: "ribbon", lodDrawerOpen: false, lodPreset: "retina", lodRules: cloneLodRules("retina"),
+      modalBand: null,
     };
 
     const contentLoader = Shell && Shell.createContentLoader ? Shell.createContentLoader({ embeddedGzBase64: () => dossier.fileContentsGzB64 || "" }) : null;
@@ -462,7 +697,7 @@
       get size() { return contentWarmEpoch; },
     };
     const vizRegistry = VZ && VZ.createRegistry ? VZ.createRegistry() : null;
-    const activeLodPolicy = VZ && VZ.createLodPolicy ? VZ.createLodPolicy("retina") : null;
+    let activeLodPolicy = VZ && VZ.createLodPolicy ? VZ.createLodPolicy("retina") : null;
     const themeCtrl = Shell && Shell.createThemeController ? Shell.createThemeController({ doc: document, storageKey: "vizz-dossier-theme", defaultTheme: "light", onChange: () => repaintAllCanvases("layout") }) : null;
     if (themeCtrl && typeof themeCtrl.dispose === "function") cleanups.push(() => themeCtrl.dispose());
     if (vizRegistry && typeof vizRegistry.dispose === "function") cleanups.push(() => vizRegistry.dispose());
@@ -496,8 +731,8 @@
     // ── Level 2: Calm 2-Slot Anchored Hover Preview Card ────────────────────
     const deckEl = $("dossier-deck");
     const hoverPanel = $("hover-panel"), htThumbCol = $("ht-thumb-col"), htThumbCanvas = $("ht-thumb-canvas"), htThumbCap = $("ht-thumb-cap");
-    const htTitle = $("ht-title"), htPath = $("ht-path"), htMeta = $("ht-meta"), htActions = $("ht-actions"), htZoomBtn = $("ht-zoom-btn"), htUnpinBtn = $("ht-unpin-btn");
-    let hoverFilePath = null, hoverFileLine = 1, lastThumbKey = null, readerOpen = false, snapTimer = null;
+    const htTitle = $("ht-title"), htPath = $("ht-path"), htMeta = $("ht-meta"), htActions = $("ht-actions"), htZoomBtn = $("ht-zoom-btn"), htPinBtn = $("ht-pin-btn"), htUnpinBtn = $("ht-unpin-btn");
+    let hoverFilePath = null, hoverFileLine = 1, lastThumbKey = null, readerOpen = false, modalOpen = false, snapTimer = null;
     let popSectionEl = null;
 
     function syncFamilyHoverDom() {
@@ -529,8 +764,8 @@
       state.hoveredAnnotationId = null;
       state.hoveredNoteY = null;
       state.hoveredFamilyId = null;
-      if (hadPkg) { syncPkgChipStates(); paintPlate("arch_blueprint", "hover"); }
-      if (hadAnn) { highlightMarginNote(null, false); paintPlate("complexity_terrain", "hover"); if (!hadPkg) paintPlate("arch_blueprint", "hover"); }
+      if (hadPkg) { syncPkgChipStates(); paintBand("band2", "hover"); }
+      if (hadAnn) { highlightMarginNote(null, false); paintBand("band3", "hover"); if (!hadPkg) paintBand("band2", "hover"); }
       if (hadFam) {
         syncFamilyHoverDom();
         if (state.band1Lens === "summary") paintPlate("treemap_compact", "hover");
@@ -541,9 +776,11 @@
     const dockCtrl = Shell && Shell.createDockController && hoverPanel
       ? Shell.createDockController({
           tooltipDock: TD, panelEl: hoverPanel, handleEscape: false, dwellMs: 55, hideDelayMs: 240, leaveHideDelayMs: 160,
+          onPinChange: (pinned) => { if (htPinBtn) htPinBtn.hidden = !!pinned; },
           onVisibilityChange: (v) => {
             if (!v) {
               hoverFilePath = null; hoverFileLine = 1; lastThumbKey = null;
+              if (htPinBtn) htPinBtn.hidden = false;
               clearExternalHoverHighlights();
             }
           },
@@ -586,6 +823,9 @@
       !h ? null
         : h.id != null ? String(h.id)
         : h.type === "treemap-cell" ? `tm:${h.cellIndex != null ? h.cellIndex : h.path}:${h.isRest ? "r" : (h.isDir ? "d" : "f")}`
+        : h.type === "matrix-cell" ? `mcell:${h.fromPkg ? h.fromPkg.id : ""}:${h.toPkg ? h.toPkg.id : ""}`
+        : h.type === "symbol" ? `sym:${h.file ? h.file.i : ""}:${h.symbol ? h.symbol.n : ""}:${h.line || 1}`
+        : h.type === "river-subsystem" ? `rsub:${h.id || ""}:${h.sliceIdx != null ? h.sliceIdx : ""}`
         : h.type === "bay" ? `bay:${h.bayId}`
         : h.type === "annotation" && h.annotation ? `ann:${h.annotation.id}`
         : h.type === "package" && h.pkg ? `pkg:${h.pkg.id}`
@@ -595,10 +835,17 @@
     );
     const resolveHitPkgId = (h) => { const id = (h && h.pkg && h.pkg.id) || (h && (h.pkgId || h.packageId)); return id && pkgById.has(id) ? id : null; };
     const resolveHitFile = (h) => {
-      if (!h || h.type === "bay") return null;
+      if (!h || h.type === "bay" || h.type === "river-subsystem") return null;
       if (h.type === "treemap-cell") {
         if (h.isDir || h.isRest) return null;
         return h.file && h.file.path ? h.file : null;
+      }
+      if (h.type === "matrix-cell" && Array.isArray(h.topFiles)) {
+        for (const tf of h.topFiles) {
+          const p = tf && (tf.path || tf.from);
+          if (p && filesByPath.has(p)) return filesByPath.get(p);
+        }
+        return null;
       }
       if (h.file && h.file.path) return h.file;
       if (h.type === "annotation" && h.annotation && Array.isArray(h.annotation.targets)) { for (const p of h.annotation.targets) if (filesByPath.has(p)) return filesByPath.get(p); }
@@ -670,6 +917,63 @@
             { label: "LOC", value: fmtNum(hit.loc) },
           ],
           note: hit.gitignored ? "Excluded by .gitignore; counted in disk footprint without embedding file contents." : "",
+        });
+      }
+      if (hit.type === "matrix-cell") {
+        const fromNm = (hit.fromPkg && (hit.fromPkg.name || hit.fromPkg.id)) || "Source";
+        const toNm = (hit.toPkg && (hit.toPkg.name || hit.toPkg.id)) || "Target";
+        const cnt = Number(hit.count) || 0, priv = Number(hit.privateCount) || 0;
+        const badges = [{ label: hit.isSelf ? "Internal Cohesion" : "Directed Coupling", tone: hit.isSelf ? "ok" : "accent" }];
+        if (priv > 0) badges.push({ label: `${fmtNum(priv)} Private Piercing`, tone: "danger" });
+        return renderSpecWithFormattedNote({
+          title: hit.isSelf ? `${fromNm} (Internal)` : `${fromNm} → ${toNm}`,
+          path: `${fmtNum(cnt)} directed code edge${pl(cnt)}${priv > 0 ? ` · ${fmtNum(priv)} private-piercing` : ""}`,
+          badges,
+          kpis: [
+            { label: "Edges", value: fmtNum(cnt) },
+            { label: "Private", value: fmtNum(priv) },
+          ],
+          rows: (Array.isArray(hit.topFiles) ? hit.topFiles : []).slice(0, 5).map((tf) => ({
+            label: tf.privatePiercing ? "Private" : (tf.kind || "Import"),
+            value: tf.name || `${tf.from || ""} → ${tf.to || ""}`,
+          })),
+          note: priv > 0
+            ? "Warning: private internal symbols imported across package boundary."
+            : (cnt > 0 ? "Click to open the top coupled file in the Level-3 Reader." : "No direct code edges recorded in this direction."),
+        });
+      }
+      if (hit.type === "symbol" && hit.symbol && hit.file) {
+        const sym = hit.symbol, sf = hit.file, line = Math.max(1, Number(hit.line || sym.l) || 1);
+        const span = typeof sym.e === "number" && sym.e >= line ? `${sym.e - line + 1}L` : null;
+        const kpisSym = [{ label: "Line", value: `L${line}` }];
+        if (span) kpisSym.push({ label: "Span", value: span });
+        kpisSym.push({ label: "File LOC", value: fmtNum(displayLines(sf)) });
+        return renderSpecWithFormattedNote({
+          title: sym.n || "Symbol",
+          path: `${sf.path}:${line}`,
+          badges: [
+            { label: sym.k || "symbol", tone: "accent" },
+            { label: sf.family || sf.role || "code", tone: "neutral", color: fileAccent(sf) },
+          ],
+          kpis: kpisSym,
+          note: `Click to jump directly to ${sym.n || "symbol"} at line ${line} in the Level-3 VizDoc Reader.`,
+        });
+      }
+      if (hit.type === "river-subsystem") {
+        const isDelta = state.riverMetric === "delta" || state.riverMetric === "churn";
+        const unitLbl = isDelta ? "Δ LOC" : "LOC";
+        return renderSpecWithFormattedNote({
+          title: hit.label || hit.id || "Subsystem",
+          path: `${hit.sliceLabel ? `Slice ${hit.sliceLabel} · ` : ""}${isDelta ? "Commit Churn (Δ LOC)" : "Cumulative Net LOC"}`,
+          badges: [
+            { label: "Mini-River", tone: "accent" },
+            ...(state.riverSoloId === hit.id ? [{ label: "Soloed", tone: "ok" }] : []),
+          ],
+          kpis: [
+            { label: unitLbl, value: fmtNum(hit.value) },
+            ...(hit.sliceLabel ? [{ label: "Slice", value: String(hit.sliceLabel) }] : []),
+          ],
+          note: "Click card to solo or unsolo this subsystem across mini-rivers.",
         });
       }
       if (hit.type === "bay") {
@@ -795,12 +1099,16 @@
       addListener(htThumbCol, "keydown", (ev) => { if ((ev.key === "Enter" || ev.key === " ") && hoverFilePath) { ev.preventDefault(); openReader(hoverFilePath, hoverFileLine); } });
     }
     if (htZoomBtn) addListener(htZoomBtn, "click", () => hoverFilePath && openReader(hoverFilePath, hoverFileLine));
-    if (htUnpinBtn) addListener(htUnpinBtn, "click", () => dockCtrl && dockCtrl.hide());
+    if (htPinBtn) addListener(htPinBtn, "click", () => { if (dockCtrl) dockCtrl.setPinned(true); });
+    if (htUnpinBtn) addListener(htUnpinBtn, "click", () => { if (dockCtrl) { dockCtrl.setPinned(false); dockCtrl.hide(); } });
 
-    // ── Level 3: Continuous Full-Height VizDoc Reader ───────────────────────
-    const readerBg = $("reader-bg"), readerHead = $("reader-head"), readerRibbonMeta = $("reader-ribbon-meta");
-    const readerRibbonHost = $("reader-ribbon-host"), readerMain = $("reader-main"), readerSide = $("reader-side");
-    let tileRibbon = null, readerFile = null, readerTotalLines = 1, readerZoom = 0.34, readerZoomPctEl = null;
+    // ── Level 3: Continuous Full-Height VizDoc Reader (TileRibbon ↔ FitStrip + LOD/VRAM Drawer) ─
+    const readerBg = $("reader-bg"), readerCard = $("reader-card"), readerHead = $("reader-head"), readerBody = $("reader-body");
+    const readerRibbonMeta = $("reader-ribbon-meta"), readerRibbonHost = $("reader-ribbon-host"), readerMain = $("reader-main"), readerSide = $("reader-side");
+    let tileRibbon = null, readerFile = null, readerTotalLines = 1, readerZoom = 0.34, readerZoomPctEl = null, readerZoomGrpEl = null;
+    let readerDisplayList = null, readerBannerHtml = "", readerSourceState = null;
+    let lodDrawerEl = $("lod-drawer"), readerRailToggleEl = $("reader-rail-toggle");
+    let readerFitHostEl = $("reader-fitstrip-host"), readerFitCanvasEl = $("reader-fitstrip-canvas"), readerFitVpEl = $("reader-fitstrip-vp");
 
     function syncReaderZoomUi() {
       if (readerZoomPctEl) readerZoomPctEl.textContent = `${Math.round(readerZoom * 100)}%`;
@@ -810,25 +1118,197 @@
       readerZoom = clamp(Math.round(nextZ * 100) / 100, 0.18, 0.80);
       if (tileRibbon && typeof tileRibbon.setZoom === "function") tileRibbon.setZoom(readerZoom);
       syncReaderZoomUi();
+      refreshLodTelemetry();
     }
 
-    function ensureReaderZoomControls() {
-      if (readerZoomPctEl || !readerBg) return;
-      const bar = (typeof readerBg.querySelector === "function" && readerBg.querySelector(".reader-minimap-bar")) || (readerRibbonMeta && readerRibbonMeta.parentNode) || null;
-      if (!bar || typeof document.createElement !== "function" || typeof bar.appendChild !== "function") return;
-      const grp = document.createElement("div");
-      grp.className = "rail-zoom-group";
-      grp.innerHTML = `<button type="button" id="reader-zoom-out" aria-label="Zoom out minimap">&minus;</button><span id="reader-zoom-pct">${Math.round(readerZoom * 100)}%</span><button type="button" id="reader-zoom-in" aria-label="Zoom in minimap">+</button>`;
-      bar.appendChild(grp);
-      readerZoomPctEl = $("reader-zoom-pct") || (typeof grp.querySelector === "function" && grp.querySelector("#reader-zoom-pct")) || null;
-      const btnOut = $("reader-zoom-out") || (typeof grp.querySelector === "function" && grp.querySelector("#reader-zoom-out"));
-      const btnIn = $("reader-zoom-in") || (typeof grp.querySelector === "function" && grp.querySelector("#reader-zoom-in"));
-      if (btnOut) addListener(btnOut, "click", () => applyReaderZoom(readerZoom - 0.08));
-      if (btnIn) addListener(btnIn, "click", () => applyReaderZoom(readerZoom + 0.08));
+    function rebuildActiveLodPolicy() {
+      if (!VZ || typeof VZ.createLodPolicy !== "function") return;
+      activeLodPolicy = VZ.createLodPolicy({ preset: state.lodPreset, rules: state.lodRules });
+      if (tileRibbon && typeof tileRibbon.setLodPolicy === "function") tileRibbon.setLodPolicy(activeLodPolicy);
+      if (readerOpen && state.readerRailMode === "fit") paintReaderFitStrip();
+      refreshLodTelemetry();
+    }
+
+    function refreshLodTelemetry() {
+      if (!lodDrawerEl) return;
+      const grid = $("lod-telemetry-grid") || (typeof lodDrawerEl.querySelector === "function" && lodDrawerEl.querySelector(".lod-telemetry-grid"));
+      if (!grid) return;
+      const localTelem = vizRegistry && typeof vizRegistry.getTelemetry === "function" ? vizRegistry.getTelemetry() : null;
+      const codePlates = (DP && typeof DP.getVizDocTelemetry === "function" ? DP : null) ||
+        (global.VizzDossierPlatesCode && typeof global.VizzDossierPlatesCode.getVizDocTelemetry === "function" ? global.VizzDossierPlatesCode : null);
+      const atlasTelem = codePlates ? codePlates.getVizDocTelemetry() : null;
+      const ribTelem = tileRibbon && typeof tileRibbon.getTelemetry === "function" ? tileRibbon.getTelemetry() : null;
+
+      const localBud = (localTelem && localTelem.budget) || {};
+      const atlasBud = (atlasTelem && atlasTelem.budget) || {};
+      const usedBytes = Math.max(0, Number(localBud.totalBytes) || 0) + Math.max(0, Number(atlasBud.atlasBytes) || 0);
+      const caps = localBud.caps || atlasBud.caps || { atlas: 64 * 1024 * 1024, tile: 24 * 1024 * 1024, fit: 8 * 1024 * 1024 };
+      const capBytes = (Number(caps.atlas) || 0) + (Number(caps.tile) || 0) + (Number(caps.fit) || 0) || (96 * 1024 * 1024);
+      const atlasPages = Number((atlasTelem && atlasTelem.atlas && atlasTelem.atlas.pages) || 0);
+      const atlasHits = Number((atlasTelem && atlasTelem.atlasHits) || 0);
+      const cachedTiles = Number((ribTelem && ribTelem.cachedTiles) || 0);
+      const tileHits = Number((localTelem && localTelem.tileHits) || 0);
+      const dlCount = Number((localTelem && localTelem.displayListCount) || 0);
+      const dlHits = Number((localTelem && localTelem.displayListHits) || 0);
+
+      grid.innerHTML = `<div class="lod-telemetry-cell"><strong>${esc(fmtBytes(usedBytes))} / ${esc(fmtBytes(capBytes))}</strong><span>VRAM Used / Budget</span></div><div class="lod-telemetry-cell"><strong>${fmtNum(atlasPages)} pg · ${fmtNum(atlasHits)} hits</strong><span>L1 CardAtlas</span></div><div class="lod-telemetry-cell"><strong>${fmtNum(cachedTiles)} tiles · ${fmtNum(tileHits)} hits</strong><span>L3 TileRibbon</span></div><div class="lod-telemetry-cell"><strong>${fmtNum(dlCount)} cached · ${fmtNum(dlHits)} hits</strong><span>DisplayLists</span></div>`;
+    }
+
+    function renderLodDrawer() {
+      if (!lodDrawerEl) return;
+      const presetBtns = LOD_PRESET_IDS.map((p) => `<button type="button" class="seg-btn${state.lodPreset === p.id ? " is-active" : ""}" data-lod-preset="${p.id}" aria-pressed="${state.lodPreset === p.id}">${esc(p.label)}</button>`).join("");
+      const slidersHtml = LOD_ELEMENT_SPECS.map((sp) => {
+        const rule = state.lodRules[sp.key] || { textPhysPx: 4.0 };
+        const val = clamp(Number(rule.textPhysPx) || 4.0, 1.5, 14);
+        return `<div class="lod-slider-row"><label for="lod-sl-${sp.key}">${esc(sp.label)}</label><input type="range" id="lod-sl-${sp.key}" data-lod-key="${sp.key}" min="1.5" max="14" step="0.2" value="${val.toFixed(1)}"><output class="lod-slider-val" id="lod-val-${sp.key}">${val.toFixed(1)}px</output></div>`;
+      }).join("");
+      lodDrawerEl.innerHTML = `<div class="lod-drawer-head"><span class="lod-drawer-title">Physical-Pixel LOD Thresholds &amp; SurfaceBudget Telemetry</span><div class="seg-group" role="group" aria-label="LOD preset">${presetBtns}</div></div><div class="lod-sliders-grid">${slidersHtml}</div><div class="lod-telemetry-grid" id="lod-telemetry-grid"></div>`;
+      refreshLodTelemetry();
+    }
+
+    function setLodDrawerOpen(nextOpen) {
+      state.lodDrawerOpen = !!nextOpen;
+      if (lodDrawerEl) {
+        lodDrawerEl.hidden = !state.lodDrawerOpen;
+        if (state.lodDrawerOpen) renderLodDrawer();
+      }
+      const btn = $("lod-drawer-toggle");
+      if (btn) {
+        btn.classList.toggle("is-open", state.lodDrawerOpen);
+        btn.setAttribute("aria-expanded", String(state.lodDrawerOpen));
+      }
+    }
+
+    function setLodPreset(nextPreset) {
+      const p = nextPreset === "ultra" || nextPreset === "sketch" ? nextPreset : "retina";
+      state.lodPreset = p;
+      state.lodRules = cloneLodRules(p);
+      rebuildActiveLodPolicy();
+      if (state.lodDrawerOpen) renderLodDrawer();
+    }
+
+    function paintReaderFitStrip() {
+      if (!readerFitCanvasEl || !readerDisplayList || !readerFile || !VZ || !VZ.renderFitStrip) return;
+      const cw = Math.max(120, Math.round((readerFitHostEl && readerFitHostEl.clientWidth) || 164));
+      const ch = Math.max(240, Math.round((readerFitHostEl && readerFitHostEl.clientHeight) || 480));
+      VZ.renderFitStrip(readerFitCanvasEl, readerDisplayList, getPal(), activeLodPolicy, {
+        width: cw, height: ch, accentColor: fileAccent(readerFile), registry: vizRegistry,
+        ftTag: shortFamilyTag(readerFile.family || readerFile.role || "code"),
+        symCount: readerFile.symbolCount || 0,
+      });
+      syncFitStripViewport();
+    }
+
+    function syncFitStripViewport() {
+      if (!readerFitVpEl || !readerMain || !readerFitHostEl || state.readerRailMode !== "fit") return;
+      const hostH = Math.max(160, readerFitHostEl.clientHeight || 480);
+      const scrollH = Math.max(1, readerMain.scrollHeight || 1);
+      const clientH = Math.max(1, readerMain.clientHeight || 1);
+      const topFrac = clamp((readerMain.scrollTop || 0) / scrollH, 0, 1);
+      const spanFrac = clamp(clientH / scrollH, 0.04, 1);
+      readerFitVpEl.style.top = `${Math.round(topFrac * hostH)}px`;
+      readerFitVpEl.style.height = `${Math.max(14, Math.round(spanFrac * hostH))}px`;
+    }
+
+    function setReaderRailMode(nextMode) {
+      const m = nextMode === "fit" ? "fit" : "ribbon";
+      state.readerRailMode = m;
+      if (readerBody) readerBody.classList.toggle("is-ribbon", m === "ribbon");
+      if (readerRibbonHost) readerRibbonHost.hidden = m !== "ribbon";
+      if (readerFitHostEl) readerFitHostEl.hidden = m !== "fit";
+      if (readerZoomGrpEl) readerZoomGrpEl.hidden = m !== "ribbon";
+      const toggleHost = readerRailToggleEl || $("reader-rail-toggle");
+      if (toggleHost && typeof toggleHost.querySelectorAll === "function") {
+        toggleHost.querySelectorAll("[data-reader-rail]").forEach((b) => {
+          const on = b.getAttribute("data-reader-rail") === m;
+          b.classList.toggle("is-active", on);
+          b.setAttribute("aria-pressed", String(on));
+        });
+      }
+      if (m === "fit") {
+        paintReaderFitStrip();
+      } else if (tileRibbon) {
+        tileRibbon.resize();
+        syncRibbonWindow();
+      }
+      refreshLodTelemetry();
+    }
+
+    function ensureReaderUpgradedControls() {
+      if (!lodDrawerEl && readerCard && typeof document.createElement === "function") {
+        lodDrawerEl = document.createElement("div");
+        lodDrawerEl.id = "lod-drawer";
+        lodDrawerEl.className = "lod-drawer";
+        lodDrawerEl.hidden = !state.lodDrawerOpen;
+        if (typeof readerCard.appendChild === "function") readerCard.appendChild(lodDrawerEl);
+      }
+      if (lodDrawerEl && !lodDrawerEl._boundLod) {
+        lodDrawerEl._boundLod = true;
+        addListener(lodDrawerEl, "click", (ev) => {
+          const pBtn = ev.target && ev.target.closest && ev.target.closest("[data-lod-preset]");
+          if (pBtn) setLodPreset(pBtn.getAttribute("data-lod-preset"));
+        });
+        addListener(lodDrawerEl, "input", (ev) => {
+          const sl = ev.target && ev.target.getAttribute && ev.target.getAttribute("data-lod-key");
+          if (!sl) return;
+          const v = clamp(Number(ev.target.value) || 4.0, 1.5, 14);
+          if (!state.lodRules[sl]) state.lodRules[sl] = { sketchPhysPx: 1.6, textPhysPx: v };
+          else state.lodRules[sl].textPhysPx = v;
+          const outEl = $(`lod-val-${sl}`);
+          if (outEl) outEl.textContent = `${v.toFixed(1)}px`;
+          rebuildActiveLodPolicy();
+        });
+      }
+      const bar = $("reader-minimap-bar") || (readerBg && typeof readerBg.querySelector === "function" && readerBg.querySelector(".reader-minimap-bar")) || (readerRibbonMeta && readerRibbonMeta.parentNode) || null;
+      if (bar && !readerRailToggleEl && typeof document.createElement === "function") {
+        readerRailToggleEl = document.createElement("div");
+        readerRailToggleEl.id = "reader-rail-toggle";
+        readerRailToggleEl.className = "reader-rail-toggle";
+        readerRailToggleEl.innerHTML = `<button type="button" class="seg-btn is-active" data-reader-rail="ribbon" aria-pressed="true">TileRibbon</button><button type="button" class="seg-btn" data-reader-rail="fit" aria-pressed="false">FitStrip</button>`;
+        if (typeof bar.appendChild === "function") bar.appendChild(readerRailToggleEl);
+      }
+      if (readerRailToggleEl && !readerRailToggleEl._boundRail) {
+        readerRailToggleEl._boundRail = true;
+        addListener(readerRailToggleEl, "click", (ev) => {
+          const rb = ev.target && ev.target.closest && ev.target.closest("[data-reader-rail]");
+          if (rb) setReaderRailMode(rb.getAttribute("data-reader-rail"));
+        });
+      }
+      if (!readerZoomPctEl && bar && typeof document.createElement === "function" && typeof bar.appendChild === "function") {
+        const grp = document.createElement("div");
+        grp.className = "rail-zoom-group";
+        grp.innerHTML = `<button type="button" id="reader-zoom-out" aria-label="Zoom out minimap">&minus;</button><span id="reader-zoom-pct">${Math.round(readerZoom * 100)}%</span><button type="button" id="reader-zoom-in" aria-label="Zoom in minimap">+</button>`;
+        bar.appendChild(grp);
+        readerZoomGrpEl = grp;
+        readerZoomPctEl = $("reader-zoom-pct") || (typeof grp.querySelector === "function" && grp.querySelector("#reader-zoom-pct")) || null;
+        const btnOut = $("reader-zoom-out") || (typeof grp.querySelector === "function" && grp.querySelector("#reader-zoom-out"));
+        const btnIn = $("reader-zoom-in") || (typeof grp.querySelector === "function" && grp.querySelector("#reader-zoom-in"));
+        if (btnOut) addListener(btnOut, "click", () => applyReaderZoom(readerZoom - 0.08));
+        if (btnIn) addListener(btnIn, "click", () => applyReaderZoom(readerZoom + 0.08));
+      }
+      if (readerFitCanvasEl && !readerFitCanvasEl._boundFit) {
+        readerFitCanvasEl._boundFit = true;
+        addListener(readerFitCanvasEl, "click", (ev) => {
+          if (!readerTotalLines || !readerFitCanvasEl) return;
+          const r = readerFitCanvasEl.getBoundingClientRect();
+          const frac = clamp((ev.clientY - r.top) / Math.max(1, r.height), 0, 1);
+          scrollReaderToLine(Math.max(1, Math.round(1 + frac * (readerTotalLines - 1))));
+        });
+      }
+    }
+
+    function paintCurrentSourceWindow() {
+      if (!readerMain || !readerSourceState) return;
+      const ss = readerSourceState;
+      readerMain.innerHTML = `${readerBannerHtml}${renderSourceHtml(ss.text, ss.targetLine, ss.family, {
+        startLine: ss.startLine, endLine: ss.endLine, pageSize: CODE_PAGE_LINES, vizDoc: VZ,
+      })}`;
     }
 
     function syncRibbonWindow() {
-      if (!tileRibbon || !readerMain || !readerTotalLines) return;
+      if (!readerMain || !readerTotalLines) return;
+      if (state.readerRailMode === "fit") { syncFitStripViewport(); return; }
+      if (!tileRibbon) return;
       const maxS = Math.max(1, readerMain.scrollHeight - readerMain.clientHeight);
       const topLine = Math.max(1, Math.round(1 + clamp(readerMain.scrollTop / maxS, 0, 1) * (readerTotalLines - 1)));
       const span = clamp(readerMain.clientHeight / Math.max(1, readerMain.scrollHeight), 0.05, 1);
@@ -838,6 +1318,12 @@
     function scrollReaderToLine(line) {
       if (!readerMain || !line) return;
       const target = Math.max(1, Math.round(Number(line) || 1));
+      if (readerSourceState && readerSourceState.totalLines > CODE_PAGE_LINES && (target < readerSourceState.startLine || target > readerSourceState.endLine)) {
+        readerSourceState.targetLine = target;
+        readerSourceState.startLine = Math.max(1, target - 150);
+        readerSourceState.endLine = Math.min(readerSourceState.totalLines, readerSourceState.startLine + CODE_PAGE_LINES - 1);
+        paintCurrentSourceWindow();
+      }
       let el = readerMain.querySelector(`[data-line="${target}"]`);
       if (!el) for (const n of readerMain.querySelectorAll("[data-line]")) { if (Number(n.getAttribute("data-line")) <= target) el = n; else break; }
       if (!el) return;
@@ -906,18 +1392,17 @@
       const f = filesByPath.get(path) || { i: -1, path, name: path.split("/").pop() || path, family: /\.md$/i.test(path) ? "markdown" : "text", role: "file", loc: 0, physicalLoc: 0, symbolCount: 0, symbols: [], inCode: 0, outCode: 0 };
       const doc = docsByPath.get(f.path), isMd = f.family === "markdown" || /\.md$/i.test(f.path);
       const edgesPair = getFileEdges(f);
-      readerFile = f; readerOpen = true;
+      readerFile = f; readerOpen = true; readerSourceState = null;
       if (dockCtrl) dockCtrl.hide();
       readerBg.classList.add("is-open");
-      ensureReaderZoomControls();
+      ensureReaderUpgradedControls();
       const accent = fileAccent(f);
       const linesCount = displayLines(doc || f);
       const midKpiVal = isMd ? fmtNum(doc && doc.headings ? doc.headings.length : 0) : fmtNum(f.symbolCount || 0);
       const midKpiLbl = isMd ? "Headings" : "Syms";
       const inOutVal = isMd ? `${edgesPair.callers.length}/${edgesPair.deps.length}` : `${f.inCode || 0}/${f.outCode || 0}`;
       if (readerHead) {
-        readerHead.innerHTML = `<div><div class="reader-title-row"><span class="reader-fam-pill"><span class="dot" style="background:${accent}"></span>${esc(f.family || f.role || "file")}</span><span class="reader-title">${esc(f.name)}</span><span class="sem-chip tone-muted">${esc(f.role || "file")}</span></div><div class="reader-path">${esc(f.path)}</div></div><div class="reader-stats"><span class="reader-kpi"><strong>${fmtNum(linesCount)}</strong><span>Lines</span></span><span class="reader-kpi"><strong>${midKpiVal}</strong><span>${midKpiLbl}</span></span><span class="reader-kpi"><strong>${inOutVal}</strong><span>In/Out</span></span><button type="button" class="btn reader-close" id="reader-close-btn">Close (ESC)</button></div>`;
-        if ($("reader-close-btn")) $("reader-close-btn").addEventListener("click", closeReader);
+        readerHead.innerHTML = `<div><div class="reader-title-row"><span class="reader-fam-pill"><span class="dot" style="background:${accent}"></span>${esc(f.family || f.role || "file")}</span><span class="reader-title">${esc(f.name)}</span><span class="sem-chip tone-muted">${esc(f.role || "file")}</span></div><div class="reader-path">${esc(f.path)}</div></div><div class="reader-stats"><span class="reader-kpi"><strong>${fmtNum(linesCount)}</strong><span>Lines</span></span><span class="reader-kpi"><strong>${midKpiVal}</strong><span>${midKpiLbl}</span></span><span class="reader-kpi"><strong>${inOutVal}</strong><span>In/Out</span></span><button type="button" class="lod-drawer-toggle${state.lodDrawerOpen ? " is-open" : ""}" id="lod-drawer-toggle" aria-expanded="${state.lodDrawerOpen}">LOD &amp; VRAM</button><button type="button" class="btn reader-close" id="reader-close-btn">Close (ESC)</button></div>`;
       }
       renderReaderSidebar(f, edgesPair);
       readerMain.innerHTML = `<div style="padding:18px;font-size:12.5px;color:var(--text-muted)">Loading ${esc(f.path)}…</div>`;
@@ -925,25 +1410,47 @@
       if (readerFile !== f) return;
       const text = rawText != null ? rawText : `// Content not embedded for ${f.path}\n`;
       const normText = trimTrailingNl(text);
-      readerTotalLines = Math.max(1, normText.split("\n").length);
-      const bannerHtml = renderReaderReviewBanner(f);
-      readerMain.innerHTML = `${bannerHtml}${isMd ? renderMarkdownHtml(text) : renderSourceHtml(text, targetLine, f.family)}`;
-      if (VZ && VZ.mountTileRibbon && readerRibbonHost) {
+      const textLines = normText.split("\n");
+      readerTotalLines = Math.max(1, textLines.length);
+      readerBannerHtml = renderReaderReviewBanner(f);
+      const lineNum = Number(targetLine) || 1;
+      if (isMd) {
+        readerMain.innerHTML = `${readerBannerHtml}${renderMarkdownHtml(text)}`;
+      } else {
+        const total = textLines.length;
+        let startLine = 1, endLine = total;
+        if (text.length <= LARGE_SOURCE_BYTES && total > CODE_PAGE_LINES) {
+          if (lineNum > CODE_PAGE_LINES - 50) {
+            startLine = Math.max(1, lineNum - Math.floor(CODE_PAGE_LINES * 0.3));
+            endLine = Math.min(total, startLine + CODE_PAGE_LINES - 1);
+          } else {
+            startLine = 1;
+            endLine = Math.min(total, CODE_PAGE_LINES);
+          }
+        }
+        readerSourceState = { text, family: f.family, targetLine: lineNum, startLine, endLine, totalLines: total };
+        paintCurrentSourceWindow();
+      }
+      if (VZ && (VZ.mountTileRibbon || VZ.renderFitStrip)) {
         const dl = vizRegistry ? vizRegistry.getDisplayList(makeDocDesc(f), normText) : VZ.buildDisplayList(makeDocDesc(f), normText);
+        readerDisplayList = dl;
         readerTotalLines = Math.max(1, dl.totalLines || readerTotalLines);
         if (readerRibbonMeta) readerRibbonMeta.textContent = `${fmtNum(readerTotalLines)}L`;
-        if (!tileRibbon) {
-          tileRibbon = VZ.mountTileRibbon(readerRibbonHost, { registry: vizRegistry, theme: getPal(), lodPolicy: activeLodPolicy, accentColor: accent, initialZoom: readerZoom, onJumpLine: (ln) => scrollReaderToLine(ln) });
-          if (tileRibbon && typeof tileRibbon.dispose === "function") cleanups.push(() => { if (tileRibbon) { tileRibbon.dispose(); tileRibbon = null; } });
+        if (VZ.mountTileRibbon && readerRibbonHost) {
+          if (!tileRibbon) {
+            tileRibbon = VZ.mountTileRibbon(readerRibbonHost, { registry: vizRegistry, theme: getPal(), lodPolicy: activeLodPolicy, accentColor: accent, initialZoom: readerZoom, onJumpLine: (ln) => scrollReaderToLine(ln) });
+            if (tileRibbon && typeof tileRibbon.dispose === "function") cleanups.push(() => { if (tileRibbon) { tileRibbon.dispose(); tileRibbon = null; } });
+          }
+          if (tileRibbon) {
+            tileRibbon.setDoc(dl, { theme: getPal(), lodPolicy: activeLodPolicy, accentColor: accent });
+            tileRibbon.resize();
+            if (typeof tileRibbon.getZoom === "function") readerZoom = tileRibbon.getZoom();
+            syncReaderZoomUi();
+          }
         }
-        if (tileRibbon) {
-          tileRibbon.setDoc(dl, { theme: getPal(), lodPolicy: activeLodPolicy, accentColor: accent });
-          tileRibbon.resize();
-          if (typeof tileRibbon.getZoom === "function") readerZoom = tileRibbon.getZoom();
-          syncReaderZoomUi();
-        }
+        setReaderRailMode(state.readerRailMode);
       }
-      const lineNum = Number(targetLine) || 1;
+      if (state.lodDrawerOpen) renderLodDrawer();
       if (lineNum > 1) scrollReaderToLine(lineNum);
       else { readerMain.scrollTop = 0; syncRibbonWindow(); }
     }
@@ -961,9 +1468,26 @@
       return null;
     }
 
+    if (readerHead) {
+      addListener(readerHead, "click", (ev) => {
+        if (!ev.target || typeof ev.target.closest !== "function") return;
+        if (ev.target.closest("#reader-close-btn")) return closeReader();
+        if (ev.target.closest("#lod-drawer-toggle")) return setLodDrawerOpen(!state.lodDrawerOpen);
+      });
+    }
     if (readerMain) {
       addListener(readerMain, "scroll", syncRibbonWindow, { passive: true });
       addListener(readerMain, "click", (ev) => {
+        const pager = ev.target && ev.target.closest && ev.target.closest("[data-code-pager]");
+        if (pager && readerSourceState) {
+          const act = pager.getAttribute("data-code-pager");
+          if (act === "next") readerSourceState.endLine = Math.min(readerSourceState.totalLines, readerSourceState.endLine + CODE_PAGE_LINES);
+          else if (act === "prev") readerSourceState.startLine = 1;
+          else if (act === "all") { readerSourceState.startLine = 1; readerSourceState.endLine = readerSourceState.totalLines; }
+          paintCurrentSourceWindow();
+          syncRibbonWindow();
+          return;
+        }
         const link = ev.target && ev.target.closest && ev.target.closest("a[data-md-link]");
         if (!link) return;
         ev.preventDefault();
@@ -977,17 +1501,33 @@
       const op = ev.target && ev.target.closest && ev.target.closest("[data-open-path]"); if (op) openReader(op.getAttribute("data-open-path"), 1);
     });
 
-    // ── Instant ⌘K / / Command Palette ──────────────────────────────────────
+    // ── Instant ⌘K / / Command Palette (Files, Symbols, Headings, Commits, PRs) ─
     const cmdkBg = $("cmdk-bg"), cmdkInput = $("cmdk-input"), cmdkStats = $("cmdk-stats"), cmdkResults = $("cmdk-results");
     let cmdkOpen = false, cmdkItems = [], cmdkSel = 0;
+    let jumpToCommit = () => {}, jumpToPull = () => {};
+    function executeCmdkItem(c) {
+      if (!c) return;
+      closeCmdk();
+      if (c.type === "commit") return jumpToCommit(c.shortId || c.commitId);
+      if (c.type === "pull") return jumpToPull(c.number);
+      openReader(c.path, c.line || 1);
+    }
     function renderCmdk() {
       if (!cmdkResults || !cmdkInput) return;
       cmdkItems = searchDossier(searchIndex, cmdkInput.value, 45);
       cmdkSel = Math.min(cmdkSel, Math.max(0, cmdkItems.length - 1));
-      if (cmdkStats) cmdkStats.innerHTML = `<span>${cmdkItems.length} match${cmdkItems.length === 1 ? "" : "es"} · ${fmtNum(files.length)} file${pl(files.length)} · ${fmtNum(kpis.totalSymbols || 0)} symbol${pl(kpis.totalSymbols || 0)}</span><span>↑↓ navigate · ↵ open</span>`;
+      const cCnt = Array.isArray(dossier.recentCommits) ? dossier.recentCommits.length : 0;
+      const pCnt = dossier.githubPulls && Array.isArray(dossier.githubPulls.pulls) ? dossier.githubPulls.pulls.length : 0;
+      const extraMeta = `${cCnt ? ` · ${fmtNum(cCnt)} commit${pl(cCnt)}` : ""}${pCnt ? ` · ${fmtNum(pCnt)} PR${pl(pCnt)}` : ""}`;
+      if (cmdkStats) cmdkStats.innerHTML = `<span>${cmdkItems.length} match${cmdkItems.length === 1 ? "" : "es"} · ${fmtNum(files.length)} file${pl(files.length)} · ${fmtNum(kpis.totalSymbols || 0)} symbol${pl(kpis.totalSymbols || 0)}${extraMeta}</span><span>↑↓ navigate · ↵ open</span>`;
       cmdkResults.innerHTML = cmdkItems.length
-        ? cmdkItems.map((it, idx) => `<button type="button" class="cmdk-item${idx === cmdkSel ? " is-selected" : ""}" data-cmdk-idx="${idx}" role="option" aria-selected="${idx === cmdkSel}"><span class="cmdk-item-left"><span class="cmdk-kind-pill">${esc(it.type === "file" ? it.kind : `${it.type}:${it.kind}`)}</span><span class="cmdk-item-main"><span class="cmdk-item-title">${esc(it.name)}</span><span class="cmdk-item-sub">${esc(it.path)}</span></span></span><span class="cmdk-item-right">${it.type === "file" ? `${fmtNum(it.loc)} LOC` : `L${it.line}`}</span></button>`).join("")
-        : `<div class="cmdk-empty">No matching files, symbols, or doc headings.</div>`;
+        ? cmdkItems.map((it, idx) => {
+            const kindCls = `search-kind is-${esc(it.type || "file")}`;
+            const kindLbl = it.type === "file" ? it.kind : it.type === "commit" ? `commit · ${it.shortId}` : it.type === "pull" ? `PR #${it.number}` : `${it.type}:${it.kind}`;
+            const rightLbl = it.type === "file" ? `${fmtNum(it.loc)} LOC` : it.type === "commit" ? `${fmtNum(it.filesChanged || 0)}f` : it.type === "pull" ? esc(it.label || "OPEN") : `L${it.line}`;
+            return `<button type="button" class="cmdk-item${idx === cmdkSel ? " is-selected" : ""}" data-cmdk-idx="${idx}" role="option" aria-selected="${idx === cmdkSel}"><span class="cmdk-item-left"><span class="cmdk-kind-pill ${kindCls}">${esc(kindLbl)}</span><span class="cmdk-item-main"><span class="cmdk-item-title">${esc(it.name)}</span><span class="cmdk-item-sub">${esc(it.path)}</span></span></span><span class="cmdk-item-right">${rightLbl}</span></button>`;
+          }).join("")
+        : `<div class="cmdk-empty">No matching files, symbols, doc headings, commits, or PRs.</div>`;
     }
     const openCmdk = () => { if (!cmdkBg || !cmdkInput) return; cmdkOpen = true; cmdkSel = 0; cmdkBg.classList.add("is-open"); renderCmdk(); cmdkInput.focus(); cmdkInput.select(); };
     const closeCmdk = () => { cmdkOpen = false; if (cmdkBg) cmdkBg.classList.remove("is-open"); };
@@ -996,20 +1536,125 @@
       addListener(cmdkInput, "keydown", (ev) => {
         if (ev.key === "ArrowDown") { ev.preventDefault(); cmdkSel = Math.min(cmdkItems.length - 1, cmdkSel + 1); renderCmdk(); }
         else if (ev.key === "ArrowUp") { ev.preventDefault(); cmdkSel = Math.max(0, cmdkSel - 1); renderCmdk(); }
-        else if (ev.key === "Enter" && cmdkItems[cmdkSel]) { ev.preventDefault(); const c = cmdkItems[cmdkSel]; closeCmdk(); openReader(c.path, c.line || 1); }
+        else if (ev.key === "Enter" && cmdkItems[cmdkSel]) { ev.preventDefault(); executeCmdkItem(cmdkItems[cmdkSel]); }
       });
     }
-    if (cmdkResults) addListener(cmdkResults, "click", (ev) => { const b = ev.target && ev.target.closest && ev.target.closest("[data-cmdk-idx]"), c = b && cmdkItems[Number(b.getAttribute("data-cmdk-idx"))]; if (c) { closeCmdk(); openReader(c.path, c.line || 1); } });
+    if (cmdkResults) addListener(cmdkResults, "click", (ev) => { const b = ev.target && ev.target.closest && ev.target.closest("[data-cmdk-idx]"), c = b && cmdkItems[Number(b.getAttribute("data-cmdk-idx"))]; if (c) executeCmdkItem(c); });
     if (cmdkBg) addListener(cmdkBg, "click", (ev) => { if (ev.target === cmdkBg) closeCmdk(); });
     addListener(document, "keydown", (ev) => {
       const tag = ev.target && ev.target.tagName, typing = tag === "INPUT" || tag === "TEXTAREA" || (ev.target && ev.target.isContentEditable);
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") { ev.preventDefault(); cmdkOpen ? closeCmdk() : openCmdk(); }
       else if (!typing && ev.key === "/" && !cmdkOpen && !readerOpen) { ev.preventDefault(); openCmdk(); }
-      else if (ev.key === "Escape") { if (cmdkOpen) closeCmdk(); else if (readerOpen) closeReader(); else if (dockCtrl && dockCtrl.isVisible()) dockCtrl.hide(); }
+      else if (ev.key === "Escape") { if (cmdkOpen) closeCmdk(); else if (readerOpen) closeReader(); else if (modalOpen) closePlateModal(); else if (dockCtrl && dockCtrl.isVisible()) dockCtrl.hide(); }
     });
 
-    // ── Sticky Top Rail (#dossier-deck) + Scrollspy ─────────────────────────
+    // ── Sticky Top Rail (#dossier-deck) + Global Control Deck + Scrollspy ───
     let lensToggleBtn = null, terrainLensPill = null, marginaliaCol = null, marginaliaHead = null, marginaliaList = null, marginaliaCount = null, postureRow = null;
+    let globalColorAxisEl = null, playheadToggleBtn = null, playheadSliderEl = null, playheadReadoutEl = null, playheadResetBtn = null;
+    let playbackCtrl = null, fallbackRafId = null, fallbackLastTs = 0;
+
+    function formatPlayheadLabel(t) {
+      if (t >= 0.995) return "HEAD";
+      const rivLabels = (dossier.gitHistory && dossier.gitHistory.river && Array.isArray(dossier.gitHistory.river.labels)) ? dossier.gitHistory.river.labels : [];
+      if (rivLabels.length >= 2) {
+        const idx = clamp(Math.round(t * (rivLabels.length - 1)), 0, rivLabels.length - 1);
+        if (rivLabels[idx]) return String(rivLabels[idx]);
+      }
+      if (state.timeCutoffTs) {
+        try { return new Date(state.timeCutoffTs * 1000).toISOString().slice(0, 10); } catch (_err) { /* ignore */ }
+      }
+      return `${Math.round(t * 100)}%`;
+    }
+
+    function syncPlaybackUi(isPlaying) {
+      state.timePlaying = !!isPlaying;
+      if (playheadToggleBtn) {
+        playheadToggleBtn.classList.toggle("is-active", state.timePlaying);
+        playheadToggleBtn.setAttribute("aria-pressed", String(state.timePlaying));
+        playheadToggleBtn.textContent = state.timePlaying ? "⏸ Pause" : "▶ Play";
+      }
+    }
+
+    function setTimePlayhead(nextT, playOpts) {
+      const po = playOpts || {};
+      const raw = Number(nextT);
+      let t = Number.isFinite(raw) ? clamp(raw, 0.06, 1) : 1;
+      if (t >= 0.995) t = 1;
+      state.timePlayheadT = t;
+      state.timeCutoffTs = t >= 0.999 ? null : (timeMaxTs > timeMinTs ? Math.round(timeMinTs + t * (timeMaxTs - timeMinTs)) : null);
+      if (playheadSliderEl) playheadSliderEl.value = String(Math.round(t * 100));
+      if (playheadReadoutEl) {
+        playheadReadoutEl.textContent = formatPlayheadLabel(t);
+        playheadReadoutEl.classList.toggle("is-active", t < 0.999);
+      }
+      if (playheadResetBtn) playheadResetBtn.hidden = t >= 0.999;
+      const tr = po.fromPlayback ? "none" : "layout";
+      paintBands2To6(tr);
+      if (modalOpen) paintModal("none");
+    }
+
+    function stopPlayheadPlayback() {
+      if (playbackCtrl && typeof playbackCtrl.pause === "function") playbackCtrl.pause();
+      if (fallbackRafId != null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(fallbackRafId);
+        fallbackRafId = null;
+      }
+      syncPlaybackUi(false);
+    }
+
+    function togglePlayheadPlayback() {
+      if (playbackCtrl && typeof playbackCtrl.toggle === "function") {
+        playbackCtrl.toggle();
+        return;
+      }
+      if (state.timePlaying) {
+        stopPlayheadPlayback();
+        return;
+      }
+      if (state.timePlayheadT >= 0.995) setTimePlayhead(0.06, { fromPlayback: true });
+      syncPlaybackUi(true);
+      fallbackLastTs = typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+      const step = (now) => {
+        fallbackRafId = null;
+        if (!state.timePlaying || disposed) return;
+        const ts = typeof now === "number" && Number.isFinite(now) ? now : Date.now();
+        const dt = Math.min(80, Math.max(0, ts - fallbackLastTs));
+        fallbackLastTs = ts;
+        let nextT = state.timePlayheadT + (dt / 7000) * (1.0 - 0.06);
+        if (nextT > 1.0) nextT = 0.06 + ((nextT - 0.06) % (1.0 - 0.06));
+        setTimePlayhead(nextT, { fromPlayback: true });
+        if (state.timePlaying && !disposed && typeof requestAnimationFrame === "function") {
+          fallbackRafId = requestAnimationFrame(step);
+        }
+      };
+      if (typeof requestAnimationFrame === "function") fallbackRafId = requestAnimationFrame(step);
+    }
+
+    if (Shell && typeof Shell.createPlaybackController === "function") {
+      playbackCtrl = Shell.createPlaybackController({
+        minT: 0.06, maxT: 1.0, initialT: 1.0, restartT: 0.06, durationMs: 7000, loop: true,
+        onFrame: (t) => setTimePlayhead(t, { fromPlayback: true }),
+        onStateChange: (st) => syncPlaybackUi(!!(st && st.playing)),
+      });
+      cleanups.push(() => { if (playbackCtrl && typeof playbackCtrl.dispose === "function") playbackCtrl.dispose(); });
+    } else {
+      cleanups.push(() => stopPlayheadPlayback());
+    }
+
+    function setColorAxis(nextAxis) {
+      const norm = normalizeColorAxis(nextAxis);
+      state.colorAxis = norm;
+      if (globalColorAxisEl) globalColorAxisEl.value = norm;
+      const anatomySection = $("band-anatomy");
+      if (anatomySection && typeof anatomySection.querySelectorAll === "function") {
+        anatomySection.querySelectorAll("[data-wall-axis]").forEach((b) => {
+          b.classList.toggle("is-active", normalizeColorAxis(b.getAttribute("data-wall-axis")) === norm);
+        });
+      }
+      paintBands2To6("layout");
+      if (modalOpen) paintModal("layout");
+    }
+
     function setReviewLens(nextOn) {
       state.showReviewLens = !!nextOn;
       if (lensToggleBtn) { lensToggleBtn.classList.toggle("is-on", state.showReviewLens); lensToggleBtn.textContent = `Review Lens: ${state.showReviewLens ? "On" : "Off"}`; lensToggleBtn.setAttribute("aria-pressed", String(state.showReviewLens)); }
@@ -1027,13 +1672,39 @@
     }
     if (deckEl) {
       const mark = String(repo.name || "D").trim().charAt(0).toUpperCase() || "D";
-      deckEl.innerHTML = `<div class="dossier-deck-inner"><div class="dossier-identity"><span class="dossier-mark" aria-hidden="true">${esc(mark)}</span><span class="dossier-repo-name">${esc(repo.fullName || repo.name || "Repository")}</span>${repo.headSha ? `<span class="dossier-sha-tag">${esc(repo.headSha)}</span>` : ""}</div><nav class="dossier-nav" aria-label="Dossier sections"><a class="dossier-nav-link is-active" href="#band-overview">Overview</a><a class="dossier-nav-link" href="#band-architecture">Boundaries</a><a class="dossier-nav-link" href="#band-complexity">Complexity</a><a class="dossier-nav-link" href="#band-anatomy">Contact Sheet</a><a class="dossier-nav-link" href="#band-dependencies">Gravity Well</a><a class="dossier-nav-link" href="#band-evolution">Evolution</a><a class="dossier-nav-link" href="#band-docs">Docs &amp; README</a></nav><div class="dossier-deck-actions"><button type="button" class="lens-toggle is-on" id="lens-toggle-btn" aria-pressed="true">Review Lens: On</button><button type="button" class="cmdk-trigger" id="cmdk-open-btn">Search <span class="kbd-hint">⌘K</span></button><button type="button" class="btn" id="theme-toggle-btn">☾ Dark</button></div></div>`;
+      const axisOptsHtml = GLOBAL_COLOR_AXES.map((a) => `<option value="${a.id}"${state.colorAxis === a.id ? " selected" : ""}>${esc(a.label)}</option>`).join("");
+      deckEl.innerHTML = `<div class="dossier-deck-inner"><div class="dossier-identity"><span class="dossier-mark" aria-hidden="true">${esc(mark)}</span><span class="dossier-repo-name">${esc(repo.fullName || repo.name || "Repository")}</span>${repo.headSha ? `<span class="dossier-sha-tag">${esc(repo.headSha)}</span>` : ""}</div><nav class="dossier-nav" aria-label="Dossier sections"><a class="dossier-nav-link is-active" href="#band-overview">Overview</a><a class="dossier-nav-link" href="#band-architecture">Boundaries</a><a class="dossier-nav-link" href="#band-complexity">Complexity</a><a class="dossier-nav-link" href="#band-anatomy">Contact Sheet</a><a class="dossier-nav-link" href="#band-dependencies">Gravity Well</a><a class="dossier-nav-link" href="#band-evolution">Evolution</a><a class="dossier-nav-link" href="#band-docs">Docs &amp; README</a></nav><div class="dossier-deck-actions"><button type="button" class="lens-toggle is-on" id="lens-toggle-btn" aria-pressed="true">Review Lens: On</button><button type="button" class="cmdk-trigger" id="cmdk-open-btn">Search <span class="kbd-hint">⌘K</span></button><button type="button" class="btn" id="theme-toggle-btn">☾ Dark</button></div></div><div class="global-deck-bar" id="global-deck-bar"><div class="global-deck-inner"><label class="deck-control" for="global-color-axis"><span class="deck-control-label">Color Axis</span><select class="deck-select" id="global-color-axis" aria-label="Global color axis">${axisOptsHtml}</select></label><span class="deck-divider" aria-hidden="true"></span><div class="deck-control playhead-wrap" id="playhead-wrap"><span class="deck-control-label">Timeline</span><button type="button" class="playhead-btn" id="playhead-toggle-btn" aria-pressed="false" aria-label="Play repository timeline">▶ Play</button><input type="range" class="playhead-slider" id="playhead-slider" min="6" max="100" value="100" aria-label="Repository timeline playhead"><span class="playhead-readout" id="playhead-readout">HEAD</span><button type="button" class="playhead-btn" id="playhead-reset-btn" hidden>Reset</button></div><span class="deck-kbd-hint"><span class="kbd-hint">⌘K</span> Search · <span class="kbd-hint">Shift+Click</span> Pin preview</span></div></div>`;
       lensToggleBtn = $("lens-toggle-btn");
+      globalColorAxisEl = $("global-color-axis");
+      playheadToggleBtn = $("playhead-toggle-btn");
+      playheadSliderEl = $("playhead-slider");
+      playheadReadoutEl = $("playhead-readout");
+      playheadResetBtn = $("playhead-reset-btn");
       if (lensToggleBtn) addListener(lensToggleBtn, "click", () => setReviewLens(!state.showReviewLens));
       if ($("cmdk-open-btn")) addListener($("cmdk-open-btn"), "click", openCmdk);
       if ($("theme-toggle-btn") && themeCtrl) {
         const unbindTheme = themeCtrl.bindToggleButton($("theme-toggle-btn"), { lightLabel: "☀ Light", darkLabel: "☾ Dark" });
         if (typeof unbindTheme === "function") cleanups.push(unbindTheme);
+      }
+      if (globalColorAxisEl) {
+        globalColorAxisEl.value = state.colorAxis;
+        addListener(globalColorAxisEl, "change", () => setColorAxis(globalColorAxisEl.value));
+      }
+      if (playheadToggleBtn) addListener(playheadToggleBtn, "click", togglePlayheadPlayback);
+      if (playheadSliderEl) {
+        addListener(playheadSliderEl, "input", () => {
+          stopPlayheadPlayback();
+          const t = clamp(Number(playheadSliderEl.value) / 100, 0.06, 1);
+          if (playbackCtrl && typeof playbackCtrl.seek === "function") playbackCtrl.seek(t, { pause: true });
+          else setTimePlayhead(t);
+        });
+      }
+      if (playheadResetBtn) {
+        addListener(playheadResetBtn, "click", () => {
+          stopPlayheadPlayback();
+          if (playbackCtrl && typeof playbackCtrl.seek === "function") playbackCtrl.seek(1, { pause: true });
+          else setTimePlayhead(1);
+        });
       }
       addListener(deckEl, "click", (ev) => {
         const navLink = ev.target && ev.target.closest && ev.target.closest(".dossier-nav-link");
@@ -1044,20 +1715,98 @@
       });
     }
 
-    // ── Shared PlateRegistry + CanvasMotion Stage Host (Stage-2 Hover Split) ─
+    // ── Shared PlateRegistry + Lazy Lens Stage Host (1×–4× Vector Zoom/Pan) ─
     const plateReg = PR && PR.createPlateRegistry ? PR.createPlateRegistry() : null;
     if (plateReg && DP && typeof DP.registerDossierPlates === "function") DP.registerDossierPlates(plateReg, { VizCanvas: VC, VizDoc: VZ });
     const mountedPlates = new Map();
-    function bindPlateCanvas(plateId, canvasEl, getData, getState, handlers) {
+    const bandHosts = new Map();
+    const modalRenderers = new Map();
+
+    // Single shared window drag-pan tracker across all zoomable stages + modal (zero extra global listeners!)
+    let activePanHost = null;
+    addListener(window, "mousemove", (ev) => {
+      if (activePanHost && typeof activePanHost._onDragMove === "function") activePanHost._onDragMove(ev);
+    });
+    addListener(window, "mouseup", () => {
+      if (activePanHost && typeof activePanHost._onDragEnd === "function") activePanHost._onDragEnd();
+      activePanHost = null;
+    });
+
+    function createLensStageHost(cfg) {
+      const { bandId, stageEl, canvasEl, zoomPctEl, initialPlateId, getData, getState, handlers, rendererPool } = cfg;
       if (!canvasEl || !plateReg || !PR || !PR.createPlateRenderer) return null;
-      const def = plateReg.get(plateId);
-      if (!def) return null;
-      const renderer = PR.createPlateRenderer(def), renderStage = createStagePainter(canvasEl), h = handlers || {};
-      let hoverHit = null, lastPtr = { x: 0, y: 0 };
-      const resolveDefaultCursor = () => (typeof h.defaultCursor === "function" ? h.defaultCursor() : (h.defaultCursor || "default"));
+      const h = handlers || {};
+      const renderStage = createStagePainter(canvasEl);
+      const localRenderers = rendererPool || new Map();
+      const cam = { zoom: 1, panX: 0, panY: 0 };
+      let activePlateId = initialPlateId, hoverHit = null, lastPtr = { x: 0, y: 0 };
+      let dragging = false, dragMoved = false, dragX = 0, dragY = 0, startPanX = 0, startPanY = 0, dragResetTimer = null;
+      let lastCw = 800, lastCh = Number(h.fallbackHeight) || 420;
+      const localCleanups = [];
+      const bindLocal = (target, ev, fn, opt) => {
+        if (!target || typeof target.addEventListener !== "function") return;
+        target.addEventListener(ev, fn, opt);
+        localCleanups.push(() => { if (typeof target.removeEventListener === "function") target.removeEventListener(ev, fn, opt); });
+      };
+
+      const ensureRenderer = (pid) => {
+        if (!pid) return null;
+        if (localRenderers.has(pid)) return localRenderers.get(pid);
+        const def = plateReg.get(pid);
+        if (!def) return null;
+        const r = PR.createPlateRenderer(def);
+        localRenderers.set(pid, r);
+        if (!rendererPool) {
+          mountedPlates.set(pid, { plateId: pid, paint: (tr) => { if (activePlateId === pid) paint(tr); }, renderer: r });
+          if (typeof r.dispose === "function") cleanups.push(() => r.dispose());
+        }
+        return r;
+      };
+
+      const usesNativeZoom = (pid) => pid === "mnemonic_wall";
+      const resolveDefaultCursor = () => (cam.zoom > 1.01 ? "grab" : (typeof h.defaultCursor === "function" ? h.defaultCursor() : (h.defaultCursor || "default")));
+
+      const syncZoomUi = () => {
+        if (zoomPctEl) zoomPctEl.textContent = `${Math.round(cam.zoom * 100)}%`;
+        if (stageEl) stageEl.classList.toggle("is-zoomed", cam.zoom > 1.01);
+        if (bandId === "band4") {
+          state.viewZoom = Math.min(3.5, cam.zoom);
+          state.panX = cam.panX;
+          state.panY = cam.panY;
+        }
+      };
+
+      const clampPan = () => {
+        if (cam.zoom <= 1.01) { cam.panX = 0; cam.panY = 0; return; }
+        const w = (stageEl && stageEl.clientWidth) || lastCw || 800;
+        const hPx = (stageEl && stageEl.clientHeight) || lastCh || 480;
+        cam.panX = clamp(cam.panX, -w * (cam.zoom - 1) * 0.55, w * (cam.zoom - 1) * 0.55);
+        cam.panY = clamp(cam.panY, -hPx * (cam.zoom - 1) * 0.55, hPx * (cam.zoom - 1) * 0.55);
+      };
+
+      const setZoom = (nextZoom, transition) => {
+        cam.zoom = clamp(Math.round(nextZoom * 100) / 100, 1, 4);
+        clampPan();
+        syncZoomUi();
+        paint(transition || "layout");
+      };
+
+      const buildPlateState = (pid) => {
+        const base = typeof getState === "function" ? getState(pid, cam) : {};
+        if (usesNativeZoom(pid)) {
+          return Object.assign({}, base, { viewZoom: Math.min(3.5, cam.zoom), panX: cam.panX, panY: cam.panY });
+        }
+        return base;
+      };
+
       const paint = (transition) => {
         if (typeof h.isVisible === "function" && !h.isVisible()) return;
+        const r = ensureRenderer(activePlateId);
+        if (!r) return;
         const rect = canvasEl.getBoundingClientRect();
+        const fallbackH = Number(h.fallbackHeight) || 420;
+        lastCw = Math.max(240, Math.round(rect.width || canvasEl.clientWidth || 800));
+        lastCh = Math.max(180, Math.round(rect.height || canvasEl.clientHeight || fallbackH));
         const hasExtHover = state.hoveredPackageId != null || state.hoveredAnnotationId != null || state.hoveredNoteY != null || state.hoveredFamilyId != null;
         const stageHover = (hoverHit || hasExtHover)
           ? Object.assign({}, hoverHit || {}, {
@@ -1067,46 +1816,378 @@
               hoveredFamilyId: state.hoveredFamilyId,
             })
           : null;
-        const fallbackH = Number(h.fallbackHeight) || 420;
-        renderStage(
-          Math.max(240, Math.round(rect.width || canvasEl.clientWidth || 800)),
-          Math.max(180, Math.round(rect.height || canvasEl.clientHeight || fallbackH)),
-          transition || "none",
-          (ctx, cw, ch, dpr) => renderer.render(ctx, getData(), getState(), { w: cw, h: ch, dpr }, getPal(), stageHover)
-        );
+        const plateData = typeof getData === "function" ? getData(activePlateId) : dossier;
+        const plateState = buildPlateState(activePlateId);
+        const nativeZ = usesNativeZoom(activePlateId);
+        const extraScale = nativeZ ? (cam.zoom > 3.5 ? cam.zoom / 3.5 : 1) : cam.zoom;
+        renderStage(lastCw, lastCh, transition || "none", (ctx, cw, ch, dpr) => {
+          if (extraScale > 1.001) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(0, 0, cw, ch);
+            ctx.clip();
+            const px = nativeZ ? 0 : cam.panX;
+            const py = nativeZ ? 0 : cam.panY;
+            ctx.translate(cw * 0.5 + px, ch * 0.5 + py);
+            ctx.scale(extraScale, extraScale);
+            ctx.translate(-cw * 0.5, -ch * 0.5);
+            const res = r.render(ctx, plateData, plateState, { w: cw, h: ch, dpr }, getPal(), stageHover);
+            ctx.restore();
+            return res;
+          }
+          return r.render(ctx, plateData, plateState, { w: cw, h: ch, dpr }, getPal(), stageHover);
+        });
       };
+
+      const hitTestAt = (clientX, clientY) => {
+        const r = ensureRenderer(activePlateId);
+        if (!r) return null;
+        const rect = canvasEl.getBoundingClientRect();
+        const cw = Math.max(1, rect.width || canvasEl.clientWidth || lastCw || 800);
+        const ch = Math.max(1, rect.height || canvasEl.clientHeight || lastCh || 420);
+        const lx = clientX - rect.left, ly = clientY - rect.top;
+        const plateState = buildPlateState(activePlateId);
+        const nativeZ = usesNativeZoom(activePlateId);
+        const extraScale = nativeZ ? (cam.zoom > 3.5 ? cam.zoom / 3.5 : 1) : cam.zoom;
+        if (extraScale > 1.001) {
+          const px = nativeZ ? 0 : cam.panX;
+          const py = nativeZ ? 0 : cam.panY;
+          const wx = (lx - cw * 0.5 - px) / extraScale + cw * 0.5;
+          const wy = (ly - ch * 0.5 - py) / extraScale + ch * 0.5;
+          return r.hitTest(wx, wy, plateState);
+        }
+        return r.hitTest(lx, ly, plateState);
+      };
+
       const applyPointer = (clientX, clientY) => {
-        const rect = canvasEl.getBoundingClientRect(), ptr = { x: clientX, y: clientY };
-        const hit = renderer.hitTest(clientX - rect.left, clientY - rect.top, getState()), changed = hitKey(hoverHit) !== hitKey(hit);
+        const ptr = { x: clientX, y: clientY };
+        const hit = hitTestAt(clientX, clientY);
+        const changed = hitKey(hoverHit) !== hitKey(hit);
         hoverHit = hit;
         canvasEl.style.cursor = hit ? "pointer" : resolveDefaultCursor();
-        if (changed) { if (h.onHoverChange) h.onHoverChange(hit); paint("hover"); }
-        if (hit) showHover(hit, canvasEl, plateId, ptr, false); else if (dockCtrl) dockCtrl.scheduleHide(220);
+        if (changed) { if (h.onHoverChange) h.onHoverChange(hit, activePlateId); paint("hover"); }
+        if (hit) showHover(hit, canvasEl, activePlateId, ptr, false); else if (dockCtrl) dockCtrl.scheduleHide(220);
       };
-      addListener(canvasEl, "mousemove", (ev) => {
-        if (h.isDragging && h.isDragging()) return;
+
+      bindLocal(canvasEl, "mousemove", (ev) => {
+        if (dragging) return;
         lastPtr = { x: ev.clientX, y: ev.clientY };
         if (dockCtrl && dockCtrl.shouldFreeze(lastPtr, () => applyPointer(lastPtr.x, lastPtr.y))) return;
         applyPointer(ev.clientX, ev.clientY);
       });
-      addListener(canvasEl, "mouseleave", () => {
+      bindLocal(canvasEl, "mouseleave", () => {
         canvasEl.style.cursor = resolveDefaultCursor();
-        if (hoverHit) { hoverHit = null; if (h.onHoverChange) h.onHoverChange(null); paint("hover"); }
+        if (hoverHit) { hoverHit = null; if (h.onHoverChange) h.onHoverChange(null, activePlateId); paint("hover"); }
         if (dockCtrl) dockCtrl.scheduleHide(160);
       });
-      addListener(canvasEl, "click", (ev) => {
-        if (h.suppressClick && h.suppressClick()) return;
-        const rect = canvasEl.getBoundingClientRect(), hit = renderer.hitTest(ev.clientX - rect.left, ev.clientY - rect.top, getState());
+      bindLocal(canvasEl, "click", (ev) => {
+        if (dragMoved) return;
+        const hit = hitTestAt(ev.clientX, ev.clientY);
         if (!hit) return;
-        renderer.onClick(hit, getState());
-        if (h.onClick) h.onClick(hit, { x: ev.clientX, y: ev.clientY });
+        if (ev.shiftKey && dockCtrl) {
+          showHover(hit, canvasEl, activePlateId, { x: ev.clientX, y: ev.clientY }, true);
+          dockCtrl.setPinned(true);
+          return;
+        }
+        const r = ensureRenderer(activePlateId);
+        if (r) r.onClick(hit, buildPlateState(activePlateId));
+        if (h.onClick) h.onClick(hit, { x: ev.clientX, y: ev.clientY }, activePlateId);
       });
-      const entry = { plateId, paint, renderer };
-      mountedPlates.set(plateId, entry);
-      if (typeof renderer.dispose === "function") cleanups.push(() => renderer.dispose());
-      return entry;
+      if (h.enableZoom !== false) {
+        bindLocal(canvasEl, "wheel", (ev) => {
+          if (!ev.ctrlKey && !ev.metaKey) return;
+          ev.preventDefault();
+          setZoom(cam.zoom * (ev.deltaY < 0 ? 1.16 : 0.86), "none");
+        }, { passive: false });
+        bindLocal(canvasEl, "mousedown", (ev) => {
+          if (ev.button !== 0 || cam.zoom <= 1.01) return;
+          dragging = true; dragMoved = false; dragX = ev.clientX; dragY = ev.clientY;
+          startPanX = cam.panX; startPanY = cam.panY;
+          if (stageEl) stageEl.classList.add("is-panning");
+          activePanHost = host;
+        });
+      }
+
+      const host = {
+        bandId,
+        getActivePlateId: () => activePlateId,
+        getZoom: () => cam.zoom,
+        setZoom,
+        resetZoom: (tr) => { cam.zoom = 1; cam.panX = 0; cam.panY = 0; syncZoomUi(); paint(tr || "layout"); },
+        setActivePlate: (nextPid, tr) => {
+          if (!nextPid || !plateReg.get(nextPid)) return;
+          activePlateId = nextPid;
+          hoverHit = null;
+          cam.zoom = 1; cam.panX = 0; cam.panY = 0;
+          syncZoomUi();
+          paint(tr || "layout");
+        },
+        paint,
+        _onDragMove: (ev) => {
+          if (!dragging) return;
+          const dx = ev.clientX - dragX, dy = ev.clientY - dragY;
+          if (Math.hypot(dx, dy) > 4) dragMoved = true;
+          cam.panX = startPanX + dx; cam.panY = startPanY + dy;
+          clampPan();
+          syncZoomUi();
+          paint("none");
+        },
+        _onDragEnd: () => {
+          if (!dragging) return;
+          dragging = false;
+          if (stageEl) stageEl.classList.remove("is-panning");
+          if (dragMoved) { dragResetTimer = setTimeout(() => { dragMoved = false; dragResetTimer = null; }, 0); }
+        },
+        teardownListeners: () => {
+          if (activePanHost === host) activePanHost = null;
+          if (dragResetTimer != null) { clearTimeout(dragResetTimer); dragResetTimer = null; }
+          for (let i = localCleanups.length - 1; i >= 0; i--) localCleanups[i]();
+          localCleanups.length = 0;
+        },
+      };
+      if (!rendererPool) {
+        cleanups.push(() => host.teardownListeners());
+        if (bandId) bandHosts.set(bandId, host);
+        else mountedPlates.set(initialPlateId, { plateId: initialPlateId, paint, get renderer() { return localRenderers.get(initialPlateId) || null; } });
+      }
+      return host;
     }
+
+    function bindPlateCanvas(plateId, canvasEl, getData, getState, handlers) {
+      return createLensStageHost({
+        bandId: null,
+        stageEl: null,
+        canvasEl,
+        zoomPctEl: null,
+        initialPlateId: plateId,
+        getData: () => getData(),
+        getState: () => getState(),
+        handlers: Object.assign({ enableZoom: false }, handlers || {}),
+      });
+    }
+
     const paintPlate = (id, tr) => { const p = mountedPlates.get(id); if (p) p.paint(tr || "none"); };
+    const paintBand = (bandId, tr) => { const host = bandHosts.get(bandId); if (host) host.paint(tr || "none"); };
+    function paintBands2To6(tr) {
+      paintBand("band2", tr);
+      paintBand("band3", tr);
+      paintBand("band4", tr);
+      paintBand("band5", tr);
+      paintBand6(tr);
+    }
+
+    const BAND_TITLES = {
+      band1: "Full Repository Treemap",
+      band2: "Band 2 · Boundaries & Coupling",
+      band3: "Band 3 · Structural Complexity & Tectonics",
+      band4: "Band 4 · Codebase Anatomy & Genome",
+      band5: "Band 5 · Dependency Topology & Blast Radius",
+      band6: "Band 6 · Temporal Evolution & Subsystems",
+    };
+    const plateModalEl = $("plate-modal");
+    let modalHost = null, modalRiverPainter = null, modalRiverCanvas = null, modalCleanups = [];
+
+    function teardownModal() {
+      if (modalHost) { modalHost.teardownListeners(); modalHost = null; }
+      for (let i = modalCleanups.length - 1; i >= 0; i--) modalCleanups[i]();
+      modalCleanups = [];
+      modalRiverPainter = null;
+      modalRiverCanvas = null;
+    }
+
+    function closePlateModal() {
+      teardownModal();
+      modalOpen = false;
+      state.modalBand = null;
+      if (plateModalEl) {
+        plateModalEl.classList.remove("is-open");
+        plateModalEl.setAttribute("aria-hidden", "true");
+      }
+    }
+
+    function paintModal(transition) {
+      if (!modalOpen) return;
+      if (modalHost) { modalHost.paint(transition || "none"); return; }
+      if (state.modalBand === "band6" && state.band6Lens === "code_river" && modalRiverCanvas && modalRiverPainter) {
+        paintRiverInto(modalRiverCanvas, modalRiverPainter, transition || "none");
+      }
+    }
+
+    function resolveBandConfig(bandId) {
+      if (bandId === "band1") return { plateId: "treemap_full", isRiver: false, getData: () => dossier, getState: () => ({ measure: state.measure, showIgnored: state.showIgnored, treemapPath: state.treemapPath, selectedPackageId: state.selectedPackageId }) };
+      if (bandId === "band2") return { plateId: state.band2Lens, isRiver: false, getData: () => dossier, getState: () => ({ selectedPackageId: state.selectedPackageId, showReviewLens: state.showReviewLens, colorAxis: state.colorAxis, timeCutoffTs: state.timeCutoffTs }) };
+      if (bandId === "band3") return { plateId: state.band3Lens, isRiver: false, getData: () => dossier, getState: () => ({ showReviewLens: state.showReviewLens, includeAllRoles: state.includeAllRoles, selectedPackageId: state.selectedPackageId, terrainYAxis: state.terrainYAxis, colorAxis: state.colorAxis, timeCutoffTs: state.timeCutoffTs }) };
+      if (bandId === "band4") return { plateId: state.band4Lens, isRiver: false, getData: () => ({ dossier, contentCache: contentCacheView, vizDocBudget: vizRegistry ? vizRegistry.budget : null }), getState: () => ({ colorAxis: state.colorAxis, lodMode: state.lodMode, focusedBayId: state.focusedBayId || "", includeHarness: state.includeHarness, includeFixtures: state.includeFixtures, packageFilter: state.selectedPackageId || "", selectedPackageId: state.selectedPackageId || "", showReviewLens: state.showReviewLens, timeCutoffTs: state.timeCutoffTs }) };
+      if (bandId === "band5") return { plateId: state.band5Lens, isRiver: false, getData: () => dossier, getState: () => ({ layers: { ...state.edgeLayers }, packageFilter: state.selectedPackageId || "", selectedPackageId: state.selectedPackageId || "", focusedFileIdx: state.focusedFileIdx, showReviewLens: state.showReviewLens, colorAxis: state.colorAxis, timeCutoffTs: state.timeCutoffTs }) };
+      if (bandId === "band6") {
+        if (state.band6Lens === "subsystem_mini_rivers") {
+          return { plateId: "subsystem_mini_rivers", isRiver: false, getData: () => dossier, getState: () => ({ riverMetric: state.riverMetric, timePlayheadT: state.timePlayheadT, timeCutoffTs: state.timeCutoffTs, colorAxis: state.colorAxis, riverSoloId: state.riverSoloId }) };
+        }
+        return { plateId: "code_river", isRiver: true };
+      }
+      return null;
+    }
+
+    function openPlateModal(bandId) {
+      if (!plateModalEl) return;
+      const cfg = resolveBandConfig(bandId);
+      if (!cfg) return;
+      teardownModal();
+      modalOpen = true;
+      state.modalBand = bandId;
+      const plateDef = !cfg.isRiver && plateReg ? plateReg.get(cfg.plateId) : null;
+      const titleTxt = (plateDef && plateDef.title) || BAND_TITLES[bandId] || "Plate Focus";
+      plateModalEl.innerHTML = `<div class="plate-modal-backdrop" id="plate-modal-backdrop"></div><div class="plate-modal-card"><div class="plate-modal-head"><h3 class="plate-modal-title" id="plate-modal-title">${esc(titleTxt)}</h3><div class="plate-modal-actions">${cfg.isRiver ? "" : `<div class="band-zoom-group" id="modal-zoom-group"><button type="button" id="modal-zoom-out" aria-label="Zoom out">&minus;</button><span id="modal-zoom-pct">100%</span><button type="button" id="modal-zoom-in" aria-label="Zoom in">+</button><button type="button" id="modal-zoom-reset">Reset</button></div>`}<button type="button" class="icon-btn" id="plate-modal-close" aria-label="Close full-screen focus">&times;</button></div></div><div class="plate-modal-stage" id="plate-modal-stage"><canvas id="canvas-plate-modal"></canvas></div><div class="plate-modal-foot"><span>Hover marks for live VizDoc preview · Shift+Click to pin · ⌘/Ctrl+Scroll zoom · Drag to pan</span><span>Press <span class="kbd-hint">ESC</span> to close</span></div></div>`;
+      plateModalEl.classList.add("is-open");
+      plateModalEl.setAttribute("aria-hidden", "false");
+
+      const bindModal = (el, ev, fn, opt) => {
+        if (!el || typeof el.addEventListener !== "function") return;
+        el.addEventListener(ev, fn, opt);
+        modalCleanups.push(() => { if (typeof el.removeEventListener === "function") el.removeEventListener(ev, fn, opt); });
+      };
+      bindModal($("plate-modal-backdrop"), "click", closePlateModal);
+      bindModal($("plate-modal-close"), "click", closePlateModal);
+
+      const modalCanvas = $("canvas-plate-modal"), modalStage = $("plate-modal-stage"), modalZoomPct = $("modal-zoom-pct");
+      if (cfg.isRiver) {
+        modalRiverCanvas = modalCanvas;
+        modalRiverPainter = modalCanvas ? createStagePainter(modalCanvas) : null;
+        let lastModalRiverRes = paintRiverInto(modalRiverCanvas, modalRiverPainter, "none");
+        if (modalCanvas) {
+          bindModal(modalCanvas, "mousemove", (ev) => {
+            if (!lastModalRiverRes) return;
+            const rect = modalCanvas.getBoundingClientRect();
+            const hit = lastModalRiverRes.hitTest(ev.clientX - rect.left, ev.clientY - rect.top);
+            const nb = hit ? hit.bucketIdx : null, ns = hit ? hit.seriesIdx : null;
+            if (nb !== state.riverHoverBucket || ns !== state.riverHoverSeries) {
+              state.riverHoverBucket = nb; state.riverHoverSeries = ns;
+              lastModalRiverRes = paintRiverInto(modalRiverCanvas, modalRiverPainter, "hover");
+            }
+            if (hit) showHover(hit, modalCanvas, "code_river_modal", { x: ev.clientX, y: ev.clientY }, false);
+            else if (dockCtrl) dockCtrl.scheduleHide(180);
+          });
+          bindModal(modalCanvas, "click", (ev) => {
+            if (!lastModalRiverRes) return;
+            const rect = modalCanvas.getBoundingClientRect();
+            const hit = lastModalRiverRes.hitTest(ev.clientX - rect.left, ev.clientY - rect.top);
+            if (hit && hit.seriesIdx != null && lastRiverSeries[hit.seriesIdx]) {
+              const sid = lastRiverSeries[hit.seriesIdx].id;
+              state.riverSoloId = state.riverSoloId === sid ? null : sid;
+              lastModalRiverRes = paintRiverInto(modalRiverCanvas, modalRiverPainter, "layout");
+              paintBand6("layout");
+            }
+          });
+          bindModal(modalCanvas, "mouseleave", () => {
+            state.riverHoverBucket = null; state.riverHoverSeries = null;
+            lastModalRiverRes = paintRiverInto(modalRiverCanvas, modalRiverPainter, "hover");
+            if (dockCtrl) dockCtrl.scheduleHide(160);
+          });
+        }
+      } else {
+        modalHost = createLensStageHost({
+          bandId: "modal",
+          stageEl: modalStage,
+          canvasEl: modalCanvas,
+          zoomPctEl: modalZoomPct,
+          initialPlateId: cfg.plateId,
+          rendererPool: modalRenderers,
+          getData: cfg.getData,
+          getState: cfg.getState,
+          handlers: {
+            fallbackHeight: 680,
+            onClick: (hit) => {
+              if (!hit) return;
+              if (hit.type === "river-subsystem") {
+                state.riverSoloId = state.riverSoloId === hit.id ? null : hit.id;
+                paintModal("layout");
+                paintBand6("layout");
+                return;
+              }
+              if (hit.type === "treemap-cell" && hit.isDir) {
+                setTreemapPath(hit.path || "");
+                paintModal("layout");
+                return;
+              }
+              if (hit.type === "bay") { setFocusedBay(hit.bayId, hit.bayLabel, hit.fileCount); paintModal("layout"); return; }
+              if (hit.type === "symbol" && hit.file) return openReader(hit.file.path, hit.line || 1);
+              if (hit.type === "package") { const pid = resolveHitPkgId(hit); if (pid) { setSelectedPackage(pid); paintModal("layout"); return; } }
+              const f = resolveHitFile(hit);
+              if (f) openReader(f.path, hit.line || (hit.annotation && hit.annotation.lineRange ? hit.annotation.lineRange[0] : 1));
+            },
+          },
+        });
+        bindModal($("modal-zoom-in"), "click", () => modalHost && modalHost.setZoom(modalHost.getZoom() + 0.35, "layout"));
+        bindModal($("modal-zoom-out"), "click", () => modalHost && modalHost.setZoom(modalHost.getZoom() - 0.35, "layout"));
+        bindModal($("modal-zoom-reset"), "click", () => modalHost && modalHost.resetZoom("layout"));
+        paintModal("none");
+      }
+    }
+    cleanups.push(() => {
+      teardownModal();
+      modalRenderers.forEach((r) => { if (r && typeof r.dispose === "function") r.dispose(); });
+      modalRenderers.clear();
+    });
+
+    function setBandLens(bandId, nextLens) {
+      if (bandId === "band2") {
+        if (!BAND2_LENSES.some((l) => l.id === nextLens)) return;
+        state.band2Lens = nextLens;
+        const sec = $("band-architecture");
+        if (sec && typeof sec.querySelectorAll === "function") sec.querySelectorAll("[data-band2-lens]").forEach((b) => { const on = b.getAttribute("data-band2-lens") === nextLens; b.classList.toggle("is-active", on); b.setAttribute("aria-pressed", String(on)); });
+        const host = bandHosts.get("band2"); if (host) host.setActivePlate(nextLens, "layout");
+      } else if (bandId === "band3") {
+        if (!BAND3_LENSES.some((l) => l.id === nextLens)) return;
+        state.band3Lens = nextLens;
+        const sec = $("band-complexity");
+        if (sec && typeof sec.querySelectorAll === "function") sec.querySelectorAll("[data-band3-lens]").forEach((b) => { const on = b.getAttribute("data-band3-lens") === nextLens; b.classList.toggle("is-active", on); b.setAttribute("aria-pressed", String(on)); });
+        const yGrp = $("terrain-yaxis-group");
+        if (yGrp) yGrp.hidden = nextLens !== "complexity_terrain";
+        const host = bandHosts.get("band3"); if (host) host.setActivePlate(nextLens, "layout");
+      } else if (bandId === "band4") {
+        if (!BAND4_LENSES.some((l) => l.id === nextLens)) return;
+        state.band4Lens = nextLens;
+        const sec = $("band-anatomy");
+        if (sec && typeof sec.querySelectorAll === "function") sec.querySelectorAll("[data-band4-lens]").forEach((b) => { const on = b.getAttribute("data-band4-lens") === nextLens; b.classList.toggle("is-active", on); b.setAttribute("aria-pressed", String(on)); });
+        const lodSelEl = $("wall-lod-sel");
+        if (lodSelEl) lodSelEl.hidden = nextLens !== "mnemonic_wall";
+        const host = bandHosts.get("band4"); if (host) host.setActivePlate(nextLens, "layout");
+      } else if (bandId === "band5") {
+        if (!BAND5_LENSES.some((l) => l.id === nextLens)) return;
+        state.band5Lens = nextLens;
+        const sec = $("band-dependencies");
+        if (sec && typeof sec.querySelectorAll === "function") sec.querySelectorAll("[data-band5-lens]").forEach((b) => { const on = b.getAttribute("data-band5-lens") === nextLens; b.classList.toggle("is-active", on); b.setAttribute("aria-pressed", String(on)); });
+        const host = bandHosts.get("band5"); if (host) host.setActivePlate(nextLens, "layout");
+      } else if (bandId === "band6") {
+        if (!BAND6_LENSES.some((l) => l.id === nextLens)) return;
+        state.band6Lens = nextLens;
+        syncBand6LensUi();
+        paintBand6("layout");
+      }
+      if (modalOpen && state.modalBand === bandId) openPlateModal(bandId);
+    }
+
+    function setTerrainYAxis(nextAxis) {
+      const y = nextAxis === "churn" || nextAxis === "depth" ? nextAxis : "coupling";
+      state.terrainYAxis = y;
+      const sec = $("band-complexity");
+      if (sec && typeof sec.querySelectorAll === "function") {
+        sec.querySelectorAll("[data-terrain-yaxis]").forEach((b) => {
+          const on = b.getAttribute("data-terrain-yaxis") === y;
+          b.classList.toggle("is-active", on);
+          b.setAttribute("aria-pressed", String(on));
+        });
+      }
+      paintBand("band3", "layout");
+      if (modalOpen && state.modalBand === "band3") paintModal("layout");
+    }
+
+    const renderLensGroupHtml = (attrName, lenses, activeId, ariaLbl) =>
+      `<div class="seg-group" role="group" aria-label="${esc(ariaLbl)}">${lenses.map((l) => `<button type="button" class="seg-btn${activeId === l.id ? " is-active" : ""}" ${attrName}="${l.id}" aria-pressed="${activeId === l.id}">${esc(l.label)}</button>`).join("")}</div>`;
+    const renderBandZoomHtml = (prefix) =>
+      `<div class="band-zoom-group"><button type="button" id="${prefix}-zoom-out" aria-label="Zoom out">&minus;</button><span id="${prefix}-zoom-pct">100%</span><button type="button" id="${prefix}-zoom-in" aria-label="Zoom in">+</button><button type="button" id="${prefix}-zoom-reset">Reset</button></div>`;
+    const renderExpandBtnHtml = (bandId) =>
+      `<button type="button" class="band-expand-btn" data-expand-band="${bandId}" title="Full-screen plate focus" aria-label="Full-screen plate focus">⤢</button>`;
 
     // ── Band 1: Editorial Masthead, MetaBrowser File Overview & Reading Rail ─
     const overviewEl = $("band-overview");
@@ -1192,7 +2273,7 @@
             const ignToggleHtml = ignFiles > 0
               ? `<label class="pop-ignored-toggle" id="pop-ignored-label"><input type="checkbox" id="pop-ignored-check"${state.showIgnored ? " checked" : ""}><span>Show ignored</span><span class="pop-ignored-badge">+${fmtCompactCount(ignFiles)}${truncMark} ignored &middot; ${fmtBytes(ignBytes)}</span></label>`
               : "";
-            return `<section class="pop-section" id="pop-section" aria-label="Repository File Overview and Disk Footprint"><div class="pop-toolbar"><div class="pop-toolbar-left"><div class="seg-group" role="group" aria-label="Population measure">${POP_MEASURES.map((m) => `<button type="button" class="seg-btn${state.measure === m.id ? " is-active" : ""}" data-pop-measure="${m.id}" aria-pressed="${state.measure === m.id}">${esc(m.label)}</button>`).join("")}</div>${ignToggleHtml}</div><div class="pop-toolbar-right"><div class="seg-group" role="tablist" aria-label="Overview lens">${BAND1_LENSES.map((l) => `<button type="button" class="seg-btn${state.band1Lens === l.id ? " is-active" : ""}" role="tab" data-band1-lens="${l.id}" aria-selected="${state.band1Lens === l.id}">${esc(l.label)}</button>`).join("")}</div></div></div><div class="pop-lens-pane" id="pop-pane-summary"><div class="pop-grid"><div class="pop-main"><div id="pop-totals-host"></div><div class="ft-details" id="pop-details-host"></div><div class="treemap-wrap"><div class="treemap-stage-compact" id="treemap-stage-compact"><canvas id="canvas-treemap-compact"></canvas></div></div></div><aside class="pop-legend-rail" id="pop-legend-rail" aria-label="File type legend"></aside></div></div><div class="pop-lens-pane" id="pop-pane-treemap" hidden><div class="treemap-wrap"><div class="treemap-crumb-bar" id="treemap-crumb-bar"></div><div class="treemap-stage-full" id="treemap-stage-full"><canvas id="canvas-treemap-full"></canvas></div></div><div id="treemap-full-legend" style="margin-top:10px"></div></div><div class="pop-lens-pane" id="pop-pane-age" hidden><div class="age-panel" id="pop-age-panel"></div></div></section>`;
+            return `<section class="pop-section" id="pop-section" aria-label="Repository File Overview and Disk Footprint"><div class="pop-toolbar"><div class="pop-toolbar-left"><div class="seg-group" role="group" aria-label="Population measure">${POP_MEASURES.map((m) => `<button type="button" class="seg-btn${state.measure === m.id ? " is-active" : ""}" data-pop-measure="${m.id}" aria-pressed="${state.measure === m.id}">${esc(m.label)}</button>`).join("")}</div>${ignToggleHtml}</div><div class="pop-toolbar-right"><div class="seg-group" role="tablist" aria-label="Overview lens">${BAND1_LENSES.map((l) => `<button type="button" class="seg-btn${state.band1Lens === l.id ? " is-active" : ""}" role="tab" data-band1-lens="${l.id}" aria-selected="${state.band1Lens === l.id}">${esc(l.label)}</button>`).join("")}</div><button type="button" class="band-expand-btn" id="band1-expand-btn" data-expand-band="band1" title="Full-screen plate focus" aria-label="Expand Full Treemap"${state.band1Lens === "treemap" ? "" : " hidden"}>⤢</button></div></div><div class="pop-lens-pane" id="pop-pane-summary"><div class="pop-grid"><div class="pop-main"><div id="pop-totals-host"></div><div class="ft-details" id="pop-details-host"></div><div class="treemap-wrap"><div class="treemap-stage-compact" id="treemap-stage-compact"><canvas id="canvas-treemap-compact"></canvas></div></div></div><aside class="pop-legend-rail" id="pop-legend-rail" aria-label="File type legend"></aside></div></div><div class="pop-lens-pane" id="pop-pane-treemap" hidden><div class="treemap-wrap"><div class="treemap-crumb-bar" id="treemap-crumb-bar"></div><div class="treemap-stage-full" id="treemap-stage-full"><canvas id="canvas-treemap-full"></canvas></div></div><div id="treemap-full-legend" style="margin-top:10px"></div></div><div class="pop-lens-pane" id="pop-pane-age" hidden><div class="age-panel" id="pop-age-panel"></div></div></section>`;
           })()
         : "";
       overviewEl.innerHTML = `<div class="masthead-top"><div class="masthead-main"><div class="band-head" style="align-items:center"><span class="band-kicker" id="h-overview">01 · Executive Orientation</span>${overlay ? `<span class="prov-tag is-curated"><span class="prov-dot"></span>Curated Overlay @ ${esc(overlay.commit || "HEAD")}${overlay.commitsBehind > 0 ? ` (${overlay.commitsBehind} behind)` : ""}</span>` : `<span class="prov-tag is-measured"><span class="prov-dot"></span>Measured + Heuristic Telemetry</span>`}</div><h1 class="masthead-title">${esc(repo.fullName || repo.name || "Repository Dossier")}</h1><p class="masthead-mission">${esc((overlay && overlay.purpose && overlay.purpose.summary) || repo.description || "Repository orientation telemetry extracted via fdu.")}</p>${quickStartHtml}<div class="masthead-meta-rule">${metaParts.join('<span class="meta-sep" aria-hidden="true">·</span>')}</div></div><aside class="masthead-aside-strip"><div class="aside-kicker">Delivery Modes</div>${deliveryHtml}<div class="aside-kicker" style="margin-top:4px">Signal Provenance</div><div><span class="prov-tag is-measured"><span class="prov-dot"></span>Measured</span> Deterministic fdu, Git &amp; CI</div><div><span class="prov-tag is-heuristic"><span class="prov-dot"></span>Heuristic</span> Automated seam &amp; debt audits</div><div><span class="prov-tag is-curated"><span class="prov-dot"></span>Curated</span> Commit-stamped review lens</div></aside></div><div class="telemetry-ribbon">${telemItems.map((t) => `<div class="telem-datum${t.cls ? ` ${t.cls}` : ""}" data-preview-summary="${esc(t.key)}"><span class="telem-lbl">${esc(t.lbl)}</span><span class="telem-val">${t.val}</span><span class="telem-sub">${esc(t.sub)}</span></div>`).join("")}</div>${popShellHtml}<div class="stratigraphy-strip"><div class="strat-track"><div class="strat-head"><span>File Roles (100% of Repo)</span><span>${fmtNum(kpis.totalLoc)} LOC</span></div><div class="strat-bar">${roleTrack.bar}</div><div class="strat-legend">${roleTrack.leg}</div></div><div class="strat-track"><div class="strat-head"><span>Authored Languages (Harness &amp; Fixtures Excluded)</span><span>${fmtNum(kpis.authoredSourceLoc)} LOC</span></div><div class="strat-bar">${langTrack.bar}</div><div class="strat-legend">${langTrack.leg}</div></div></div>${readingHtml}`;
@@ -1523,6 +2604,8 @@
           if (paneSummary) paneSummary.hidden = state.band1Lens !== "summary";
           if (paneTreemap) paneTreemap.hidden = state.band1Lens !== "treemap";
           if (paneAge) paneAge.hidden = state.band1Lens !== "age";
+          const b1Exp = $("band1-expand-btn");
+          if (b1Exp) b1Exp.hidden = state.band1Lens !== "treemap";
         };
 
         const refreshPopViews = (transition) => {
@@ -1580,6 +2663,7 @@
             if (mBtn) return setMeasure(mBtn.getAttribute("data-pop-measure"));
             const lBtn = ev.target.closest("[data-band1-lens]");
             if (lBtn) return setBand1Lens(lBtn.getAttribute("data-band1-lens"));
+            if (ev.target.closest("#band1-expand-btn")) return openPlateModal("band1");
             if (ev.target.closest("#ft-details-toggle")) return setDetailsOpen(!state.detailsOpen);
             const fBtn = ev.target.closest("[data-ft-family-toggle]") || ev.target.closest(".ft-family-row");
             if (fBtn) {
@@ -1682,7 +2766,7 @@
       }
     }
 
-    // ── Band 2: System-Boundary Blueprint + Flush Package Hover-Strip ───────
+    // ── Band 2: System-Boundary Blueprint / Coupling Matrix / PCB Backplane ─
     const archEl = $("band-architecture");
     let archFilterSlot = null, pkgStripEl = null, wallFilterSlot = null, bayBreadcrumbEl = null;
     const syncPkgChipStates = () => { if (!pkgStripEl) return; pkgStripEl.querySelectorAll(".pkg-chip").forEach((c) => { const pid = c.getAttribute("data-pkg-id"); c.classList.toggle("is-selected", pid === state.selectedPackageId); c.classList.toggle("is-hovered", pid === state.hoveredPackageId); }); };
@@ -1697,11 +2781,10 @@
       state.focusedBayId = nextId;
       state.focusedBayLabel = nextId ? String(bayLabel || nextId) : "";
       state.focusedBayCount = nextId ? (Number(fileCount) || 0) : 0;
-      state.viewZoom = 1; state.panX = 0; state.panY = 0;
-      if (wallZoomPct) wallZoomPct.textContent = "100%";
-      if (wallStage) wallStage.classList.remove("is-zoomed");
+      const b4 = bandHosts.get("band4");
+      if (b4) b4.resetZoom("layout");
+      else { state.viewZoom = 1; state.panX = 0; state.panY = 0; paintBand("band4", "layout"); }
       syncBayBreadcrumb();
-      paintPlate("mnemonic_wall", "layout");
     }
     function setSelectedPackage(pkgId) {
       state.selectedPackageId = state.selectedPackageId === pkgId ? null : pkgId;
@@ -1741,25 +2824,46 @@
         const chipLoc = isDocChip && docLoc > 0 ? docLoc : srcLoc;
         return `<button type="button" class="pkg-chip" data-pkg-id="${esc(p.id)}" title="${esc(p.name || p.id)}"><span class="dot" data-col-l="${ml}" data-col-d="${md}" style="background:${isDark() ? md : ml}"></span><span>${esc(shortPkgChipName(p))}</span><span class="pkg-chip-loc">${fmtCompactLoc(chipLoc)} LOC</span></button>`;
       }).join("");
-      archEl.innerHTML = `<div class="band-head"><div><div class="band-kicker">02 · Runtime &amp; Packaging Topology</div><h2 class="band-title" id="h-architecture">System-Boundary &amp; Interface-Port Blueprint</h2><p class="band-sub">Proportional package boundaries, interface ports, internal export strata, and cross-boundary piercings. Hover any package or seam; click to cross-filter Bands 2–5.</p></div><div class="band-controls"><span id="arch-filter-slot"></span><span class="prov-tag is-measured"><span class="prov-dot"></span>${packages.length} package${pl(packages.length)} · ${seams.length} seam${pl(seams.length)}</span></div></div><div class="dossier-plate"><div class="dossier-stage stage-arch"><canvas id="canvas-arch"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span class="legend-item"><span class="legend-line" style="color:var(--accent)"></span>Declared Seam</span><span class="legend-item"><span class="legend-line is-dashed" style="color:var(--ok)"></span>Clean Piercing</span><span class="legend-item"><span class="legend-line is-dashed" style="color:var(--danger)"></span>Private Piercing</span><span class="legend-item"><span class="legend-line" style="color:var(--text-muted)"></span>External Engine</span><span class="legend-item"><span class="note-num" style="width:15px;height:15px;font-size:9px">1</span>Review Pins</span></div><span>Hover packages, seams, or chips · Click package to filter</span></div><div class="pkg-hover-strip" id="pkg-hover-strip">${pkgChipsHtml}</div></div>`;
+      archEl.innerHTML = `<div class="band-head"><div><div class="band-kicker">02 · Runtime &amp; Packaging Topology</div><h2 class="band-title" id="h-architecture">System-Boundary &amp; Interface-Port Blueprint</h2><p class="band-sub">Proportional package boundaries, directed coupling matrix, and PCB signal backplane. Hover any package, cell, or seam; click to cross-filter Bands 2–5.</p></div><div class="band-controls"><span id="arch-filter-slot"></span><span class="prov-tag is-measured"><span class="prov-dot"></span>${packages.length} package${pl(packages.length)} · ${seams.length} seam${pl(seams.length)}</span></div></div><div class="dossier-plate"><div class="plate-toolbar"><div class="band-lens-bar" style="margin-left:0">${renderLensGroupHtml("data-band2-lens", BAND2_LENSES, state.band2Lens, "Band 2 topology lens")}</div><div class="plate-toolbar-group">${renderBandZoomHtml("band2")}${renderExpandBtnHtml("band2")}</div></div><div class="dossier-stage stage-arch" id="stage-arch"><canvas id="canvas-arch"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span class="legend-item"><span class="legend-line" style="color:var(--accent)"></span>Declared Seam</span><span class="legend-item"><span class="legend-line is-dashed" style="color:var(--ok)"></span>Clean Piercing</span><span class="legend-item"><span class="legend-line is-dashed" style="color:var(--danger)"></span>Private Piercing</span><span class="legend-item"><span class="legend-line" style="color:var(--text-muted)"></span>External Engine</span><span class="legend-item"><span class="note-num" style="width:15px;height:15px;font-size:9px">1</span>Review Pins</span></div><span>Hover packages, seams, or chips · Click package to filter</span></div><div class="pkg-hover-strip" id="pkg-hover-strip">${pkgChipsHtml}</div></div>`;
       archFilterSlot = $("arch-filter-slot"); pkgStripEl = $("pkg-hover-strip");
-      addListener(archEl, "click", (ev) => {
-        if (ev.target && ev.target.closest && ev.target.closest("[data-clear-pkg]")) return setSelectedPackage(null);
-        const chip = ev.target && ev.target.closest && ev.target.closest(".pkg-chip");
-        if (chip) setSelectedPackage(chip.getAttribute("data-pkg-id"));
-      });
-      bindPlateCanvas("arch_blueprint", $("canvas-arch"), () => dossier, () => ({ selectedPackageId: state.selectedPackageId, showReviewLens: state.showReviewLens }), {
-        onHoverChange: (hit) => {
-          const pid = hit && hit.type === "package" && hit.pkg ? hit.pkg.id : null;
-          if (state.hoveredPackageId !== pid) { state.hoveredPackageId = pid; syncPkgChipStates(); }
-          if (hit && hit.type === "annotation" && hit.annotation) highlightMarginNote(hit.annotation.id, false);
-          else if (!state.hoveredAnnotationId) highlightMarginNote(null, false);
+      const band2Host = createLensStageHost({
+        bandId: "band2", stageEl: $("stage-arch"), canvasEl: $("canvas-arch"), zoomPctEl: $("band2-zoom-pct"), initialPlateId: state.band2Lens,
+        getData: () => dossier,
+        getState: () => ({ selectedPackageId: state.selectedPackageId, showReviewLens: state.showReviewLens, colorAxis: state.colorAxis, timeCutoffTs: state.timeCutoffTs }),
+        handlers: {
+          fallbackHeight: 460,
+          onHoverChange: (hit) => {
+            const pid = hit && hit.type === "package" && hit.pkg ? hit.pkg.id : null;
+            if (state.hoveredPackageId !== pid) { state.hoveredPackageId = pid; syncPkgChipStates(); }
+            if (hit && hit.type === "annotation" && hit.annotation) highlightMarginNote(hit.annotation.id, false);
+            else if (!state.hoveredAnnotationId) highlightMarginNote(null, false);
+          },
+          onClick: (hit) => {
+            if (hit.type === "matrix-cell") {
+              const mf = resolveHitFile(hit);
+              if (mf) return openReader(mf.path, 1);
+              if (hit.fromPkg && hit.fromPkg.id) return setSelectedPackage(hit.fromPkg.id);
+              return;
+            }
+            const pid = resolveHitPkgId(hit); if (pid) return setSelectedPackage(pid);
+            const f = resolveHitFile(hit); if (f) openReader(f.path, hit.annotation && hit.annotation.lineRange ? hit.annotation.lineRange[0] : 1);
+          },
         },
-        onClick: (hit) => { const pid = resolveHitPkgId(hit); if (pid) return setSelectedPackage(pid); const f = resolveHitFile(hit); if (f) openReader(f.path, hit.annotation && hit.annotation.lineRange ? hit.annotation.lineRange[0] : 1); },
+      });
+      addListener(archEl, "click", (ev) => {
+        if (!ev.target || typeof ev.target.closest !== "function") return;
+        if (ev.target.closest("[data-clear-pkg]")) return setSelectedPackage(null);
+        const lBtn = ev.target.closest("[data-band2-lens]"); if (lBtn) return setBandLens("band2", lBtn.getAttribute("data-band2-lens"));
+        if (ev.target.closest("#band2-zoom-in")) return band2Host && band2Host.setZoom(band2Host.getZoom() + 0.35, "layout");
+        if (ev.target.closest("#band2-zoom-out")) return band2Host && band2Host.setZoom(band2Host.getZoom() - 0.35, "layout");
+        if (ev.target.closest("#band2-zoom-reset")) return band2Host && band2Host.resetZoom("layout");
+        if (ev.target.closest('[data-expand-band="band2"]')) return openPlateModal("band2");
+        const chip = ev.target.closest(".pkg-chip");
+        if (chip) setSelectedPackage(chip.getAttribute("data-pkg-id"));
       });
     }
 
-    // ── Band 3: Complexity Contour Terrain + Tufte Right-Margin Sidenotes ───
+    // ── Band 3: Complexity Contour Terrain / Tectonics / X-Ray Multiples ────
     const complexityEl = $("band-complexity");
     let visibleNoteCount = annotations.length;
     const renderMarginaliaCount = () => { if (marginaliaCount) marginaliaCount.textContent = `Review Sidenotes (${visibleNoteCount}/${annotations.length})${state.showReviewLens ? "" : " · Lens Off"}`; };
@@ -1794,78 +2898,72 @@
       }).join("");
     }
     if (complexityEl) {
-      complexityEl.innerHTML = `<div class="band-head"><div><div class="band-kicker">03 · Structural Complexity &amp; Spatial Review Lens</div><h2 class="band-title" id="h-complexity">Complexity Contour Terrain &amp; Sidenotes</h2><p class="band-sub">Pure structural reality (coupling vs. mass over a 2D KDE contour field) paired with unevenly distributed review notes only where contours warrant attention.</p></div><div class="band-controls"><button type="button" class="dossier-pill is-active" data-terrain-roles="authored">Authored Only</button><button type="button" class="dossier-pill" data-terrain-roles="all">All Roles</button><button type="button" class="dossier-pill is-active" id="terrain-lens-pill">Review Lens: On</button></div></div><div class="terrain-split"><div><div class="dossier-stage stage-terrain"><canvas id="canvas-terrain"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>● Exported</span><span>□ Unexported</span><span>◇ Wrapper</span><span>△ Plugin</span><span>Color = File Family</span><span>Contours = Density</span><span>①–${Math.max(1, annotations.length)} = Review Lens</span></div><span>Hover any glyph or halo</span></div></div><aside class="marginalia-col" id="marginalia-col"><div class="marginalia-head" id="marginalia-head"><div class="marginalia-head-row"><span class="marginalia-count" id="marginalia-count"></span><span class="prov-tag ${overlay ? "is-curated" : "is-heuristic"}"><span class="prov-dot"></span>${overlay ? "Curated + Heuristic" : "Heuristic"}</span></div><div class="posture-filter-row" id="posture-filter-row"></div></div><div id="marginalia-list"></div></aside></div>`;
+      const yAxisHtml = `<div class="seg-group" id="terrain-yaxis-group" role="group" aria-label="Terrain Y axis"${state.band3Lens === "complexity_terrain" ? "" : " hidden"}>${TERRAIN_Y_AXES.map((ya) => `<button type="button" class="seg-btn${state.terrainYAxis === ya.id ? " is-active" : ""}" data-terrain-yaxis="${ya.id}" aria-pressed="${state.terrainYAxis === ya.id}">${esc(ya.label)}</button>`).join("")}</div>`;
+      complexityEl.innerHTML = `<div class="band-head"><div><div class="band-kicker">03 · Structural Complexity &amp; Spatial Review Lens</div><h2 class="band-title" id="h-complexity">Complexity Contour Terrain &amp; Sidenotes</h2><p class="band-sub">Pure structural reality (coupling vs. mass, churn, or depth over a 2D KDE field), stratigraphic tectonics, and subsystem X-Ray multiples paired with review notes.</p></div><div class="band-controls"><button type="button" class="dossier-pill is-active" data-terrain-roles="authored">Authored Only</button><button type="button" class="dossier-pill" data-terrain-roles="all">All Roles</button><button type="button" class="dossier-pill is-active" id="terrain-lens-pill">Review Lens: On</button></div></div><div class="terrain-split"><div><div class="plate-toolbar"><div class="band-lens-bar" style="margin-left:0">${renderLensGroupHtml("data-band3-lens", BAND3_LENSES, state.band3Lens, "Band 3 complexity lens")}${yAxisHtml}</div><div class="plate-toolbar-group">${renderBandZoomHtml("band3")}${renderExpandBtnHtml("band3")}</div></div><div class="dossier-stage stage-terrain" id="stage-terrain"><canvas id="canvas-terrain"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>● Exported</span><span>□ Unexported</span><span>◇ Wrapper</span><span>△ Plugin</span><span>Color = Active Axis</span><span>Contours = Density</span><span>①–${Math.max(1, annotations.length)} = Review Lens</span></div><span>Hover any glyph or halo</span></div></div><aside class="marginalia-col" id="marginalia-col"><div class="marginalia-head" id="marginalia-head"><div class="marginalia-head-row"><span class="marginalia-count" id="marginalia-count"></span><span class="prov-tag ${overlay ? "is-curated" : "is-heuristic"}"><span class="prov-dot"></span>${overlay ? "Curated + Heuristic" : "Heuristic"}</span></div><div class="posture-filter-row" id="posture-filter-row"></div></div><div id="marginalia-list"></div></aside></div>`;
       marginaliaCol = $("marginalia-col"); marginaliaHead = $("marginalia-head"); marginaliaList = $("marginalia-list"); marginaliaCount = $("marginalia-count"); postureRow = $("posture-filter-row"); terrainLensPill = $("terrain-lens-pill");
       renderMarginalia();
-      addListener(complexityEl, "click", (ev) => {
-        if (ev.target && ev.target.closest && ev.target.closest("#terrain-lens-pill")) return setReviewLens(!state.showReviewLens);
-        const rBtn = ev.target && ev.target.closest && ev.target.closest("[data-terrain-roles]"); if (rBtn) { state.includeAllRoles = rBtn.getAttribute("data-terrain-roles") === "all"; complexityEl.querySelectorAll("[data-terrain-roles]").forEach((b) => b.classList.toggle("is-active", b === rBtn)); return paintPlate("complexity_terrain", "layout"); }
-        const pBtn = ev.target && ev.target.closest && ev.target.closest("[data-posture]"); if (pBtn) { state.postureFilter = pBtn.getAttribute("data-posture"); renderMarginalia(); }
-      });
-      bindPlateCanvas("complexity_terrain", $("canvas-terrain"), () => dossier, () => ({ showReviewLens: state.showReviewLens, includeAllRoles: state.includeAllRoles, selectedPackageId: state.selectedPackageId }), {
-        onHoverChange: (hit) => { const aid = hit && hit.annotation && state.showReviewLens ? hit.annotation.id : null; highlightMarginNote(aid, !!aid); },
-        onClick: (hit) => { const f = resolveHitFile(hit); if (f) openReader(f.path, hit.annotation && hit.annotation.lineRange ? hit.annotation.lineRange[0] : 1); },
-      });
-    }
-
-    // ── Band 4: Whole-Repo Object-Mnemonic Contact Sheet & Symbol-DNA Wall ──
-    const anatomyEl = $("band-anatomy");
-    let wallZoomPct = null, wallStage = null, wallDragging = false, wallDragMoved = false, wallDragResetTimer = null;
-    function applyWallZoom(nextZoom, transition) {
-      state.viewZoom = clamp(Math.round(nextZoom * 100) / 100, 1, 3.5);
-      const isZoomed = state.viewZoom > 1.01;
-      if (!isZoomed) { state.panX = 0; state.panY = 0; }
-      else if (wallStage) { const w = wallStage.clientWidth || 800, h = wallStage.clientHeight || 560; state.panX = clamp(state.panX, -w * (state.viewZoom - 1) * 0.52, w * (state.viewZoom - 1) * 0.52); state.panY = clamp(state.panY, -h * (state.viewZoom - 1) * 0.52, h * (state.viewZoom - 1) * 0.52); }
-      if (wallStage) wallStage.classList.toggle("is-zoomed", isZoomed);
-      if (wallZoomPct) wallZoomPct.textContent = `${Math.round(state.viewZoom * 100)}%`;
-      paintPlate("mnemonic_wall", transition || "layout");
-    }
-    if (anatomyEl) {
-      anatomyEl.innerHTML = `<div class="band-head"><div><div class="band-kicker">04 · Whole-Repo Contact Sheet &amp; Symbol-DNA Wall</div><h2 class="band-title" id="h-anatomy">Object-Mnemonic Contact Sheet</h2><p class="band-sub">Every file grouped by subsystem bay as live VizDoc specimens (folded paper for docs, schema cards for configs, symbol-DNA bars for code) plus 100% micro-tile strips. Click any bay header to zoom in.</p></div><div class="band-controls"><span id="wall-filter-slot"></span></div></div><div class="dossier-plate"><div class="plate-toolbar"><div class="plate-toolbar-group"><div class="axis-pills">${WALL_AXES.map((a) => `<button type="button" class="dossier-pill${state.colorAxis === a.id ? " is-active" : ""}" data-wall-axis="${a.id}">${esc(a.label)}</button>`).join("")}</div><select class="lod-select" id="wall-lod-sel" aria-label="VizDoc detail level"><option value="retina" selected>Retina</option><option value="ultra">Ultra</option><option value="sketch">Sketch</option></select><div class="bay-breadcrumb" id="bay-breadcrumb"></div></div><div class="plate-toolbar-group"><div class="zoom-ctl-group"><button type="button" id="wall-zoom-out" aria-label="Zoom out">&minus;</button><span id="wall-zoom-pct">100%</span><button type="button" id="wall-zoom-in" aria-label="Zoom in">+</button><button type="button" id="wall-zoom-reset">Reset</button></div><button type="button" class="dossier-pill${state.includeHarness ? " is-warn-active" : " is-off"}" data-wall-toggle="includeHarness">Harness (${fmtNum(kpis.harnessFiles)})</button><button type="button" class="dossier-pill${state.includeFixtures ? " is-warn-active" : " is-off"}" data-wall-toggle="includeFixtures">Fixtures (${fmtNum(kpis.fixtureFiles)})</button></div></div><div class="dossier-stage stage-wall" id="stage-wall"><canvas id="canvas-wall"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Folded page = Doc</span><span>Dashed header = Config/Schema</span><span>DNA bar = Code symbols</span><span>Click bay header to focus · ⌘/Ctrl+Scroll zoom</span></div><span>${fmtNum(files.length)} indexed file${pl(files.length)}</span></div></div>`;
-      wallFilterSlot = $("wall-filter-slot"); wallZoomPct = $("wall-zoom-pct"); wallStage = $("stage-wall"); bayBreadcrumbEl = $("bay-breadcrumb");
-      const wallCanvas = $("canvas-wall"), lodSel = $("wall-lod-sel");
-      if (lodSel) addListener(lodSel, "change", () => { state.lodMode = lodSel.value; paintPlate("mnemonic_wall", "layout"); });
-      addListener(anatomyEl, "click", (ev) => {
-        if (ev.target && ev.target.closest && ev.target.closest("[data-clear-pkg]")) return setSelectedPackage(null);
-        if (ev.target && ev.target.closest && ev.target.closest("#bay-back-btn")) return setFocusedBay(null);
-        const aBtn = ev.target && ev.target.closest && ev.target.closest("[data-wall-axis]"); if (aBtn) { state.colorAxis = aBtn.getAttribute("data-wall-axis"); anatomyEl.querySelectorAll("[data-wall-axis]").forEach((b) => b.classList.toggle("is-active", b === aBtn)); return paintPlate("mnemonic_wall", "layout"); }
-        const tBtn = ev.target && ev.target.closest && ev.target.closest("[data-wall-toggle]"); if (tBtn) { const k = tBtn.getAttribute("data-wall-toggle"); state[k] = !state[k]; tBtn.classList.toggle("is-warn-active", state[k]); tBtn.classList.toggle("is-off", !state[k]); return paintPlate("mnemonic_wall", "layout"); }
-        if (ev.target && ev.target.closest && ev.target.closest("#wall-zoom-in")) return applyWallZoom(state.viewZoom + 0.35, "layout");
-        if (ev.target && ev.target.closest && ev.target.closest("#wall-zoom-out")) return applyWallZoom(state.viewZoom - 0.35, "layout");
-        if (ev.target && ev.target.closest && ev.target.closest("#wall-zoom-reset")) return applyWallZoom(1, "layout");
-      });
-      if (wallCanvas) {
-        addListener(wallCanvas, "wheel", (ev) => { if (!ev.ctrlKey && !ev.metaKey) return; ev.preventDefault(); applyWallZoom(state.viewZoom * (ev.deltaY < 0 ? 1.16 : 0.86), "none"); }, { passive: false });
-        let dragX = 0, dragY = 0, startPanX = 0, startPanY = 0;
-        addListener(wallCanvas, "mousedown", (ev) => { if (ev.button !== 0 || state.viewZoom <= 1.01) return; wallDragging = true; wallDragMoved = false; dragX = ev.clientX; dragY = ev.clientY; startPanX = state.panX; startPanY = state.panY; if (wallStage) wallStage.classList.add("is-panning"); });
-        addListener(window, "mousemove", (ev) => {
-          if (!wallDragging) return;
-          const dx = ev.clientX - dragX, dy = ev.clientY - dragY, w = (wallStage && wallStage.clientWidth) || 800, h = (wallStage && wallStage.clientHeight) || 560;
-          if (Math.hypot(dx, dy) > 4) wallDragMoved = true;
-          state.panX = clamp(startPanX + dx, -w * (state.viewZoom - 1) * 0.52, w * (state.viewZoom - 1) * 0.52);
-          state.panY = clamp(startPanY + dy, -h * (state.viewZoom - 1) * 0.52, h * (state.viewZoom - 1) * 0.52);
-          paintPlate("mnemonic_wall", "none");
-        });
-        addListener(window, "mouseup", () => {
-          if (!wallDragging) return;
-          wallDragging = false;
-          if (wallStage) wallStage.classList.remove("is-panning");
-          if (wallDragMoved) { wallDragResetTimer = setTimeout(() => { wallDragMoved = false; wallDragResetTimer = null; }, 0); }
-        });
-        cleanups.push(() => { if (wallDragResetTimer != null) { clearTimeout(wallDragResetTimer); wallDragResetTimer = null; } });
-      }
-      bindPlateCanvas("mnemonic_wall", wallCanvas, () => ({ dossier, contentCache: contentCacheView, vizDocBudget: vizRegistry ? vizRegistry.budget : null }), () => ({ colorAxis: state.colorAxis, lodMode: state.lodMode, viewZoom: state.viewZoom, panX: state.panX, panY: state.panY, focusedBayId: state.focusedBayId || "", includeHarness: state.includeHarness, includeFixtures: state.includeFixtures, packageFilter: state.selectedPackageId || "", showReviewLens: state.showReviewLens }), {
-        defaultCursor: () => (state.viewZoom > 1.01 ? "grab" : "default"),
-        isDragging: () => wallDragging,
-        suppressClick: () => wallDragMoved,
-        onClick: (hit) => {
-          if (hit.type === "bay") return setFocusedBay(hit.bayId, hit.bayLabel, hit.fileCount);
-          const f = resolveHitFile(hit); if (f) openReader(f.path, 1);
+      const band3Host = createLensStageHost({
+        bandId: "band3", stageEl: $("stage-terrain"), canvasEl: $("canvas-terrain"), zoomPctEl: $("band3-zoom-pct"), initialPlateId: state.band3Lens,
+        getData: () => dossier,
+        getState: () => ({ showReviewLens: state.showReviewLens, includeAllRoles: state.includeAllRoles, selectedPackageId: state.selectedPackageId, terrainYAxis: state.terrainYAxis, colorAxis: state.colorAxis, timeCutoffTs: state.timeCutoffTs }),
+        handlers: {
+          fallbackHeight: 540,
+          onHoverChange: (hit) => { const aid = hit && hit.annotation && state.showReviewLens ? hit.annotation.id : null; highlightMarginNote(aid, !!aid); },
+          onClick: (hit) => {
+            if (hit.type === "package") { const pid = resolveHitPkgId(hit); if (pid) return setSelectedPackage(pid); }
+            const f = resolveHitFile(hit); if (f) openReader(f.path, hit.annotation && hit.annotation.lineRange ? hit.annotation.lineRange[0] : 1);
+          },
         },
       });
+      addListener(complexityEl, "click", (ev) => {
+        if (!ev.target || typeof ev.target.closest !== "function") return;
+        if (ev.target.closest("#terrain-lens-pill")) return setReviewLens(!state.showReviewLens);
+        const lBtn = ev.target.closest("[data-band3-lens]"); if (lBtn) return setBandLens("band3", lBtn.getAttribute("data-band3-lens"));
+        const yBtn = ev.target.closest("[data-terrain-yaxis]"); if (yBtn) return setTerrainYAxis(yBtn.getAttribute("data-terrain-yaxis"));
+        if (ev.target.closest("#band3-zoom-in")) return band3Host && band3Host.setZoom(band3Host.getZoom() + 0.35, "layout");
+        if (ev.target.closest("#band3-zoom-out")) return band3Host && band3Host.setZoom(band3Host.getZoom() - 0.35, "layout");
+        if (ev.target.closest("#band3-zoom-reset")) return band3Host && band3Host.resetZoom("layout");
+        if (ev.target.closest('[data-expand-band="band3"]')) return openPlateModal("band3");
+        const rBtn = ev.target.closest("[data-terrain-roles]"); if (rBtn) { state.includeAllRoles = rBtn.getAttribute("data-terrain-roles") === "all"; complexityEl.querySelectorAll("[data-terrain-roles]").forEach((b) => b.classList.toggle("is-active", b === rBtn)); return paintBand("band3", "layout"); }
+        const pBtn = ev.target.closest("[data-posture]"); if (pBtn) { state.postureFilter = pBtn.getAttribute("data-posture"); renderMarginalia(); }
+      });
     }
 
-    // ── Band 5: Bow-Tie Core-Periphery Gravity Well & Blast-Radius Loom ─────
+    // ── Band 4: Contact Sheet / Karyotype Genome / iTOL Radial Tree ─────────
+    const anatomyEl = $("band-anatomy");
+    if (anatomyEl) {
+      anatomyEl.innerHTML = `<div class="band-head"><div><div class="band-kicker">04 · Whole-Repo Contact Sheet, Karyotype Genome &amp; iTOL Mandala</div><h2 class="band-title" id="h-anatomy">Object-Mnemonic Contact Sheet</h2><p class="band-sub">Live VizDoc specimens by subsystem bay, codebase karyotype chromosomes with micro-locus sequence strip, or iTOL radial tree-of-code with 5 concentric trait rings.</p></div><div class="band-controls"><span id="wall-filter-slot"></span></div></div><div class="dossier-plate"><div class="plate-toolbar"><div class="plate-toolbar-group"><div class="band-lens-bar" style="margin-left:0">${renderLensGroupHtml("data-band4-lens", BAND4_LENSES, state.band4Lens, "Band 4 anatomy lens")}</div><div class="axis-pills">${WALL_AXES.map((a) => `<button type="button" class="dossier-pill${state.colorAxis === a.id ? " is-active" : ""}" data-wall-axis="${a.id}">${esc(a.label)}</button>`).join("")}</div><select class="lod-select" id="wall-lod-sel" aria-label="VizDoc detail level"><option value="retina" selected>Retina</option><option value="ultra">Ultra</option><option value="sketch">Sketch</option></select><div class="bay-breadcrumb" id="bay-breadcrumb"></div></div><div class="plate-toolbar-group">${renderBandZoomHtml("wall")}<button type="button" class="dossier-pill${state.includeHarness ? " is-warn-active" : " is-off"}" data-wall-toggle="includeHarness">Harness (${fmtNum(kpis.harnessFiles)})</button><button type="button" class="dossier-pill${state.includeFixtures ? " is-warn-active" : " is-off"}" data-wall-toggle="includeFixtures">Fixtures (${fmtNum(kpis.fixtureFiles)})</button>${renderExpandBtnHtml("band4")}</div></div><div class="dossier-stage stage-wall" id="stage-wall"><canvas id="canvas-wall"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Folded page = Doc</span><span>Dashed header = Config/Schema</span><span>DNA bar = Code symbols</span><span>Click bay header or symbol · ⌘/Ctrl+Scroll zoom</span></div><span>${fmtNum(files.length)} indexed file${pl(files.length)}</span></div></div>`;
+      wallFilterSlot = $("wall-filter-slot"); bayBreadcrumbEl = $("bay-breadcrumb");
+      const lodSel = $("wall-lod-sel");
+      if (lodSel) addListener(lodSel, "change", () => { state.lodMode = lodSel.value; paintBand("band4", "layout"); });
+      const band4Host = createLensStageHost({
+        bandId: "band4", stageEl: $("stage-wall"), canvasEl: $("canvas-wall"), zoomPctEl: $("wall-zoom-pct"), initialPlateId: state.band4Lens,
+        getData: () => ({ dossier, contentCache: contentCacheView, vizDocBudget: vizRegistry ? vizRegistry.budget : null }),
+        getState: () => ({ colorAxis: state.colorAxis, lodMode: state.lodMode, focusedBayId: state.focusedBayId || "", includeHarness: state.includeHarness, includeFixtures: state.includeFixtures, packageFilter: state.selectedPackageId || "", selectedPackageId: state.selectedPackageId || "", showReviewLens: state.showReviewLens, timeCutoffTs: state.timeCutoffTs }),
+        handlers: {
+          fallbackHeight: 560,
+          onClick: (hit) => {
+            if (hit.type === "bay") return setFocusedBay(hit.bayId, hit.bayLabel, hit.fileCount);
+            if (hit.type === "symbol" && hit.file) return openReader(hit.file.path, hit.line || 1);
+            const f = resolveHitFile(hit); if (f) openReader(f.path, 1);
+          },
+        },
+      });
+      addListener(anatomyEl, "click", (ev) => {
+        if (!ev.target || typeof ev.target.closest !== "function") return;
+        if (ev.target.closest("[data-clear-pkg]")) return setSelectedPackage(null);
+        if (ev.target.closest("#bay-back-btn")) return setFocusedBay(null);
+        const lBtn = ev.target.closest("[data-band4-lens]"); if (lBtn) return setBandLens("band4", lBtn.getAttribute("data-band4-lens"));
+        const aBtn = ev.target.closest("[data-wall-axis]"); if (aBtn) return setColorAxis(aBtn.getAttribute("data-wall-axis"));
+        const tBtn = ev.target.closest("[data-wall-toggle]"); if (tBtn) { const k = tBtn.getAttribute("data-wall-toggle"); state[k] = !state[k]; tBtn.classList.toggle("is-warn-active", state[k]); tBtn.classList.toggle("is-off", !state[k]); return paintBand("band4", "layout"); }
+        if (ev.target.closest("#wall-zoom-in")) return band4Host && band4Host.setZoom(band4Host.getZoom() + 0.35, "layout");
+        if (ev.target.closest("#wall-zoom-out")) return band4Host && band4Host.setZoom(band4Host.getZoom() - 0.35, "layout");
+        if (ev.target.closest("#wall-zoom-reset")) return band4Host && band4Host.resetZoom("layout");
+        if (ev.target.closest('[data-expand-band="band4"]')) return openPlateModal("band4");
+      });
+    }
+
+    // ── Band 5: Bow-Tie Loom / Watershed Basin / Radial Hive Plot ───────────
     const depsEl = $("band-dependencies");
     let sccPillEl = null, watershedEl = null;
     const updateSccPill = () => {
@@ -1878,44 +2976,75 @@
     const updateWatershedReadout = (hit) => {
       if (!watershedEl) return;
       if (hit && hit.file) {
-        const upCnt = Number(hit.upstreamCount) || 0, dnCnt = Number(hit.downstreamCount) || 0;
-        watershedEl.innerHTML = `<span><strong>${esc(hit.file.name)}</strong> <span style="color:var(--text-muted)">${esc(hit.file.path)}</span></span><span class="readout-metrics"><span>Blast Radius (Transitive Callers): <strong>${fmtNum(upCnt)}</strong> file${pl(upCnt)} (<strong>${fmtNum(hit.upstreamLoc || 0)}</strong> LOC)</span><span>Transitive Dependencies: <strong>${fmtNum(dnCnt)}</strong> file${pl(dnCnt)} (<strong>${fmtNum(hit.downstreamLoc || 0)}</strong> LOC)</span></span>`;
+        const upCnt = Number(hit.upstreamCount != null ? hit.upstreamCount : hit.file.inCode) || 0;
+        const dnCnt = Number(hit.downstreamCount != null ? hit.downstreamCount : hit.file.outCode) || 0;
+        const hasTrans = hit.upstreamCount != null || hit.downstreamCount != null;
+        watershedEl.innerHTML = hasTrans
+          ? `<span><strong>${esc(hit.file.name)}</strong> <span style="color:var(--text-muted)">${esc(hit.file.path)}</span></span><span class="readout-metrics"><span>Blast Radius (Transitive Callers): <strong>${fmtNum(upCnt)}</strong> file${pl(upCnt)} (<strong>${fmtNum(hit.upstreamLoc || 0)}</strong> LOC)</span><span>Transitive Dependencies: <strong>${fmtNum(dnCnt)}</strong> file${pl(dnCnt)} (<strong>${fmtNum(hit.downstreamLoc || 0)}</strong> LOC)</span></span>`
+          : `<span><strong>${esc(hit.file.name)}</strong> <span style="color:var(--text-muted)">${esc(hit.file.path)}</span></span><span class="readout-metrics"><span>Direct Callers: <strong>${fmtNum(upCnt)}</strong></span><span>Direct Deps: <strong>${fmtNum(dnCnt)}</strong></span><span><strong>${fmtNum(displayLines(hit.file))}</strong> LOC</span></span>`;
       } else {
         const docEdgeCnt = (dossier.edges && dossier.edges.doc ? dossier.edges.doc.length : 0);
         watershedEl.innerHTML = `<span class="readout-hint">Hover any node to trace live blast radius &amp; transitive dependencies · Click to open in VizDoc Reader</span><span class="readout-metrics"><span><strong>${fmtNum(kpis.codeEdges)}</strong> code edge${pl(kpis.codeEdges)}</span><span><strong>${fmtNum(docEdgeCnt)}</strong> doc link${pl(docEdgeCnt)}</span></span>`;
       }
     };
     if (depsEl) {
-      depsEl.innerHTML = `<div class="band-head"><div><div class="band-kicker">05 · Core-Periphery Gravity Well &amp; Blast-Radius Loom</div><h2 class="band-title" id="h-dependencies">Bow-Tie Dependency Topology</h2><p class="band-sub">West consumers feed the central spine and East bedrock leaves; South holds isolated satellites. Toggle Doc Links on to see Markdown loops bloom in the nucleus.</p></div><div class="band-controls"><span class="scc-pill" id="scc-status-pill"></span></div></div><div class="dossier-plate"><div class="plate-toolbar"><div class="layer-pill-row">${EDGE_LAYERS.map((l) => `<button type="button" class="dossier-pill${state.edgeLayers[l.id] ? (l.id === "doc-link" ? " is-warn-active" : " is-active") : " is-off"}" data-edge-layer="${l.id}">${esc(l.label)}</button>`).join("")}</div><span style="font-size:11.5px;color:var(--text-muted)">Hover for live transitive watershed · Click to inspect</span></div><div class="dossier-stage stage-bowtie"><canvas id="canvas-bowtie"></canvas></div><div class="watershed-readout" id="watershed-readout"></div></div>`;
+      depsEl.innerHTML = `<div class="band-head"><div><div class="band-kicker">05 · Core-Periphery Gravity Well &amp; Blast-Radius Loom</div><h2 class="band-title" id="h-dependencies">Bow-Tie Dependency Topology</h2><p class="band-sub">Switch cleanly between the Bow-Tie gravity well, hydrological Watershed basin, and 4-axis Radial Hive plot. Toggle Doc Links on to inspect Markdown loops.</p></div><div class="band-controls"><span class="scc-pill" id="scc-status-pill"></span></div></div><div class="dossier-plate"><div class="plate-toolbar"><div class="plate-toolbar-group"><div class="band-lens-bar" style="margin-left:0">${renderLensGroupHtml("data-band5-lens", BAND5_LENSES, state.band5Lens, "Band 5 dependency lens")}</div><div class="layer-pill-row">${EDGE_LAYERS.map((l) => `<button type="button" class="dossier-pill${state.edgeLayers[l.id] ? (l.id === "doc-link" ? " is-warn-active" : " is-active") : " is-off"}" data-edge-layer="${l.id}">${esc(l.label)}</button>`).join("")}</div></div><div class="plate-toolbar-group">${renderBandZoomHtml("band5")}${renderExpandBtnHtml("band5")}</div></div><div class="dossier-stage stage-bowtie" id="stage-bowtie"><canvas id="canvas-bowtie"></canvas></div><div class="watershed-readout" id="watershed-readout"></div></div>`;
       sccPillEl = $("scc-status-pill"); watershedEl = $("watershed-readout");
       updateSccPill(); updateWatershedReadout(null);
+      const band5Host = createLensStageHost({
+        bandId: "band5", stageEl: $("stage-bowtie"), canvasEl: $("canvas-bowtie"), zoomPctEl: $("band5-zoom-pct"), initialPlateId: state.band5Lens,
+        getData: () => dossier,
+        getState: () => ({ layers: { ...state.edgeLayers }, packageFilter: state.selectedPackageId || "", selectedPackageId: state.selectedPackageId || "", focusedFileIdx: state.focusedFileIdx, showReviewLens: state.showReviewLens, colorAxis: state.colorAxis, timeCutoffTs: state.timeCutoffTs }),
+        handlers: {
+          fallbackHeight: 510,
+          onHoverChange: (hit) => updateWatershedReadout(hit),
+          onClick: (hit) => { const f = resolveHitFile(hit); if (f) openReader(f.path, 1); },
+        },
+      });
       addListener(depsEl, "click", (ev) => {
-        const lBtn = ev.target && ev.target.closest && ev.target.closest("[data-edge-layer]"); if (!lBtn) return;
+        if (!ev.target || typeof ev.target.closest !== "function") return;
+        const lBtn5 = ev.target.closest("[data-band5-lens]"); if (lBtn5) return setBandLens("band5", lBtn5.getAttribute("data-band5-lens"));
+        if (ev.target.closest("#band5-zoom-in")) return band5Host && band5Host.setZoom(band5Host.getZoom() + 0.35, "layout");
+        if (ev.target.closest("#band5-zoom-out")) return band5Host && band5Host.setZoom(band5Host.getZoom() - 0.35, "layout");
+        if (ev.target.closest("#band5-zoom-reset")) return band5Host && band5Host.resetZoom("layout");
+        if (ev.target.closest('[data-expand-band="band5"]')) return openPlateModal("band5");
+        const lBtn = ev.target.closest("[data-edge-layer]"); if (!lBtn) return;
         const id = lBtn.getAttribute("data-edge-layer"); state.edgeLayers[id] = !state.edgeLayers[id];
         lBtn.classList.toggle(id === "doc-link" ? "is-warn-active" : "is-active", state.edgeLayers[id]); lBtn.classList.toggle("is-off", !state.edgeLayers[id]);
-        updateSccPill(); paintPlate("bowtie_loom", "layout");
-      });
-      bindPlateCanvas("bowtie_loom", $("canvas-bowtie"), () => dossier, () => ({ layers: { ...state.edgeLayers }, packageFilter: state.selectedPackageId || "", focusedFileIdx: state.focusedFileIdx, showReviewLens: state.showReviewLens }), {
-        onHoverChange: (hit) => updateWatershedReadout(hit), onClick: (hit) => { const f = resolveHitFile(hit); if (f) openReader(f.path, 1); },
+        updateSccPill(); paintBand("band5", "layout");
+        if (modalOpen && state.modalBand === "band5") paintModal("layout");
       });
     }
 
-    // ── Band 6: Evolution CodeRiver ─────────────────────────────────────────
+    // ── Band 6: Evolution CodeRiver / Mini-Rivers + Recent Commits & Open PRs ─
     const evolutionEl = $("band-evolution");
     let riverCanvas = null, riverPainter = null, riverReadout = null, lastRiverRes = null, lastRiverSeries = [];
-    let lastRiverPtr = { x: 0, y: 0 };
+    let lastRiverPtr = { x: 0, y: 0 }, riverScrubbing = false, riverScrubMoved = false, riverScrubStartX = 0;
+    let commitsListEl = null, commitsHeadMetaEl = null, miniRiversHost = null;
+    let syncBand6LensUi = () => {};
 
     function activeRiverConfig() {
       const gh = dossier.gitHistory || {}, riv = gh.river || {};
+      const dp = dossier.depthProfile || {};
       const hasDelta = Array.isArray(riv.deltaSeries) && riv.deltaSeries.length > 0;
-      const isChurn = state.riverMetric === "churn" && hasDelta;
-      const rawSeries = isChurn ? riv.deltaSeries : (Array.isArray(riv.series) ? riv.series : []);
+      const hasPrKinds = Array.isArray(riv.prKindSeries) && riv.prKindSeries.length > 0;
+      const hasDepth = Array.isArray(dp.series) && dp.series.length > 0 && Array.isArray(dp.labels) && dp.labels.length > 0;
+      const m = state.riverMetric === "churn" ? "delta" : state.riverMetric;
+      const effectiveMetric = (m === "depth" && hasDepth) ? "depth"
+        : (m === "prkinds" && hasPrKinds) ? "prkinds"
+        : (m === "delta" && hasDelta) ? "delta"
+        : "cumulative";
+      const isDepth = effectiveMetric === "depth";
+      const isPrKinds = effectiveMetric === "prkinds";
+      const isChurn = effectiveMetric === "delta";
+      const rawSeries = isDepth ? dp.series : isPrKinds ? riv.prKindSeries : isChurn ? riv.deltaSeries : (Array.isArray(riv.series) ? riv.series : []);
+      const labels = isDepth ? dp.labels : (Array.isArray(riv.labels) ? riv.labels : []);
       return {
-        gh, riv, isChurn,
-        labels: Array.isArray(riv.labels) ? riv.labels : [],
-        bucketCommits: Array.isArray(riv.bucketCommits) ? riv.bucketCommits : [],
-        unit: isChurn ? "Δ LOC" : "LOC",
-        labelValueMode: isChurn ? "sum" : "last",
+        gh, riv, dp, effectiveMetric, isDepth, isPrKinds, isChurn,
+        labels,
+        bucketCommits: isDepth ? [] : (Array.isArray(riv.bucketCommits) ? riv.bucketCommits : []),
+        unit: isPrKinds ? "commits" : isChurn ? "Δ LOC" : "LOC",
+        labelValueMode: (isChurn || isPrKinds || isDepth) ? "sum" : "last",
         series: rawSeries.map((s) => ({
           id: s.id,
           label: s.name || s.label || s.id,
@@ -1930,25 +3059,32 @@
       if (!riverReadout) return;
       const cfg = activeRiverConfig(), gh = cfg.gh, authors = Array.isArray(gh.authors) ? gh.authors : [], ms = Array.isArray(gh.milestones) ? gh.milestones : [];
       const soloNote = state.riverSoloId ? ` · Solo: <strong>${esc(state.riverSoloId)}</strong> (click to unsolo)` : "";
+      if (hit && hit.type === "river-subsystem") {
+        riverReadout.innerHTML = `<span><strong>${esc(hit.label || hit.id)}</strong>${hit.sliceLabel ? ` · ${esc(hit.sliceLabel)}` : ""} · ${fmtNum(hit.value)} ${esc(cfg.isChurn ? "Δ LOC" : "LOC")}${soloNote}</span><span class="readout-hint">Click subsystem card to solo</span>`;
+        return;
+      }
       if (hit && hit.structuredTip) {
         const bIdx = hit.bucketIdx != null ? hit.bucketIdx : hit.structuredTip.bucketIdx;
         const bCommits = bIdx != null && cfg.bucketCommits[bIdx] != null ? Number(cfg.bucketCommits[bIdx]) : null;
-        const metricTxt = cfg.isChurn ? `${fmtNum(hit.structuredTip.total)} Δ LOC churn` : `${fmtNum(hit.structuredTip.total)} net LOC`;
+        const metricTxt = cfg.isPrKinds ? `${fmtNum(hit.structuredTip.total)} commits`
+          : cfg.isDepth ? `${fmtNum(hit.structuredTip.total)} LOC at ${esc(hit.structuredTip.label)}`
+          : cfg.isChurn ? `${fmtNum(hit.structuredTip.total)} Δ LOC churn`
+          : `${fmtNum(hit.structuredTip.total)} net LOC`;
         const commitsTxt = bCommits != null ? ` · ${fmtNum(bCommits)} commit${pl(bCommits)}` : "";
         riverReadout.innerHTML = `<span><strong>${esc(hit.structuredTip.label)}</strong> · ${metricTxt}${commitsTxt}${soloNote}</span><span class="readout-metrics">${(hit.structuredTip.rows || []).slice(0, 4).map((r) => `<span><strong>${esc(r.label)}</strong> ${fmtNum(r.value)} (${r.pct}%)</span>`).join("") || '<span class="readout-hint">No activity in slice</span>'}</span>`;
       } else {
-        riverReadout.innerHTML = `<span>Authors: ${formatAuthorsSummary(authors)}${soloNote}</span><span class="readout-hint">${ms.length} milestone${pl(ms.length)} · Hover streamgraph for slice breakdown · Click stream to solo</span>`;
+        riverReadout.innerHTML = `<span>Authors: ${formatAuthorsSummary(authors)}${soloNote}</span><span class="readout-hint">${ms.length} milestone${pl(ms.length)} · Drag plot to scrub timeline · Click stream to solo</span>`;
       }
     }
 
-    function paintRiver(transition) {
+    function paintRiverInto(targetCanvas, targetPainter, transition) {
       const renderFn = CR && (CR.renderCodeRiver || CR.renderRiver);
-      if (!riverCanvas || !riverPainter || typeof renderFn !== "function") return;
-      const cfg = activeRiverConfig(), { gh, labels, series } = cfg;
+      if (!targetCanvas || !targetPainter || typeof renderFn !== "function") return null;
+      const cfg = activeRiverConfig(), { gh, labels, series, isDepth } = cfg;
       lastRiverSeries = series;
-      const rect = riverCanvas.getBoundingClientRect(), w = Math.max(260, Math.round(rect.width || riverCanvas.clientWidth || 720)), h = Math.max(200, Math.round(rect.height || riverCanvas.clientHeight || 280));
+      const rect = targetCanvas.getBoundingClientRect(), w = Math.max(260, Math.round(rect.width || targetCanvas.clientWidth || 720)), h = Math.max(200, Math.round(rect.height || targetCanvas.clientHeight || 280));
       const firstTs = Number(gh.firstCommitTs || 0), span = Math.max(1, Number(gh.lastCommitTs || firstTs + 1) - firstTs), maxIdx = Math.max(0, labels.length - 1);
-      const rawMs = Array.isArray(gh.milestones) ? gh.milestones : [];
+      const rawMs = !isDepth && Array.isArray(gh.milestones) ? gh.milestones : [];
       const keptMs = rawMs.length > 12 ? [rawMs[0], ...rawMs.slice(1).slice(-11)] : rawMs;
       const milestones = keptMs.map((m) => {
         const idx = m && m.bucketIdx != null && Number.isFinite(Number(m.bucketIdx))
@@ -1956,62 +3092,288 @@
           : clamp(Math.round(((Number((m && m.ts) || firstTs) - firstTs) / span) * maxIdx), 0, maxIdx);
         return { idx, label: shortMilestone((m && (m.title || m.sha)) || ""), kind: m && m.kind === "pr-merge" ? "milestone" : "peak" };
       });
-      lastRiverRes = riverPainter(w, h, transition || "none", (ctx, cw, ch) => renderFn(ctx, { x: 0, y: 0, w: cw, h: ch }, {
+      const shockwaves = !isDepth && Array.isArray(dossier.shockwaves)
+        ? dossier.shockwaves.filter((sw) => sw && sw.idx != null && sw.idx >= 0 && sw.idx <= maxIdx).map((sw) => {
+            const idx = clamp(Math.round(Number(sw.idx)), 0, maxIdx);
+            return { idx, files: Number(sw.files) || 0, title: String(sw.subject || sw.title || sw.shortId || "Shockwave commit"), month: labels[idx] || "" };
+          })
+        : [];
+      const overlays = (!isDepth && (milestones.length || shockwaves.length)) ? { milestones, shockwaves } : null;
+      return targetPainter(w, h, transition || "none", (ctx, cw, ch) => renderFn(ctx, { x: 0, y: 0, w: cw, h: ch }, {
         labels, series, mode: state.riverMode, unit: cfg.unit, pal: getPal(),
         soloId: state.riverSoloId,
+        playheadT: isDepth ? null : state.timePlayheadT,
         padL: 56, padR: 24, padT: milestones.length ? 38 : 34, padB: 32, padding: { left: 56, right: 24, top: 34, bottom: 32 },
         hoverBucket: state.riverHoverBucket, hoverSeries: state.riverHoverSeries, labelValueMode: cfg.labelValueMode,
-        overlays: milestones.length ? { milestones } : null,
+        overlays,
       }));
     }
 
+    function paintRiver(transition) {
+      lastRiverRes = paintRiverInto(riverCanvas, riverPainter, transition);
+    }
+
+    function paintBand6(transition) {
+      if (state.band6Lens === "subsystem_mini_rivers") {
+        if (miniRiversHost) miniRiversHost.paint(transition || "none");
+      } else {
+        paintRiver(transition || "none");
+      }
+    }
+
+    function formatCommitSubjectHtml(subject, prefix) {
+      const s = String(subject || "");
+      const m = /^([a-zA-Z0-9_-]+(?:\([^)]*\))?!?:\s*)(.*)$/.exec(s);
+      if (m) return `<span style="color:var(--text-muted);font-weight:500">${esc(m[1])}</span>${esc(m[2])}`;
+      if (prefix && s.toLowerCase().startsWith(String(prefix).toLowerCase() + ":")) {
+        const cut = String(prefix).length + 1;
+        return `<span style="color:var(--text-muted);font-weight:500">${esc(s.slice(0, cut))}</span>${esc(s.slice(cut))}`;
+      }
+      return esc(s);
+    }
+
+    function renderCommitsPanelHtml() {
+      const commits = Array.isArray(dossier.recentCommits) ? dossier.recentCommits : [];
+      if (!commits.length) return `<div class="activity-empty">No recent commits recorded in snapshot.</div>`;
+      const nowRef = (dossier.recency && Number(dossier.recency.nowTs)) || (dossier.gitHistory && Number(dossier.gitHistory.lastCommitTs)) || Math.floor(Date.now() / 1000);
+      const visible = state.commitsShowAll ? commits : commits.slice(0, COMMITS_INITIAL_CAP);
+      const rowsHtml = visible.map((c) => {
+        const cid = String(c.shortId || String(c.id || "").slice(0, 7) || "");
+        const isOpen = state.expandedCommitIds.has(cid);
+        const refs = Array.isArray(c.refs) ? c.refs : [];
+        const refsHtml = refs.length
+          ? `<span class="commit-refs">${refs.map((r) => {
+              const rk = String((r && r.kind) || "branch").toLowerCase();
+              const cls = rk === "head" ? "is-head" : rk === "remote" ? "is-remote" : rk === "tag" ? "is-tag" : "is-branch";
+              return `<span class="ref-chip ${cls}">${esc(r.name)}</span>`;
+            }).join("")}</span>`
+          : "";
+        const ageSec = Number.isFinite(Number(c.ts)) && Number(c.ts) > 0 ? Math.max(0, nowRef - Number(c.ts)) : null;
+        const fc = Number(c.filesChanged) || 0;
+        const topFiles = Array.isArray(c.topFiles) ? c.topFiles : [];
+        const filesHtml = topFiles.length
+          ? topFiles.map((tf) => {
+              const st = String((tf && tf.status) || "M").toUpperCase().slice(0, 1);
+              const stCls = st === "A" ? "is-added" : st === "D" ? "is-deleted" : st === "R" ? "is-renamed" : "is-modified";
+              const fp = String((tf && tf.path) || "");
+              return `<div class="commit-diff-file"><span class="commit-diff-status ${stCls}">${esc(st)}</span><button type="button" class="commit-diff-path" data-preview-path="${esc(fp)}" data-open-path="${esc(fp)}" title="${esc(fp)}">${esc(fp)}</button><span class="commit-diff-stat"><span class="diff-add">+${fmtNum(tf.add || 0)}</span><span class="diff-del">&minus;${fmtNum(tf.del || 0)}</span></span></div>`;
+            }).join("")
+          : `<div class="activity-empty" style="padding:4px 0">No file-level diff stats captured.</div>`;
+        return `<div class="commit-row" data-commit-id="${esc(cid)}"><div class="commit-row-main"><span class="commit-sha">${esc(cid)}</span><div class="commit-body"><div class="commit-subject-line">${refsHtml}<span class="commit-subject" title="${esc(c.subject || "")}">${formatCommitSubjectHtml(c.subject, c.prefix)}</span></div><div class="commit-meta"><span class="commit-author">${esc(c.author || "Unknown")}</span><span>&middot;</span><span class="commit-age">${esc(fmtRelativeAge(ageSec))}</span></div></div><button type="button" class="commit-diff-toggle" data-commit-toggle="${esc(cid)}" aria-expanded="${isOpen}"><span class="diff-add">+${fmtNum(c.insertions || 0)}</span><span class="diff-del">&minus;${fmtNum(c.deletions || 0)}</span><span>${fmtNum(fc)} file${pl(fc)} ${isOpen ? "▾" : "▸"}</span></button></div><div class="commit-diff-files"${isOpen ? "" : " hidden"}>${filesHtml}</div></div>`;
+      }).join("");
+      const moreHtml = commits.length > COMMITS_INITIAL_CAP
+        ? `<div style="padding:8px 14px;border-top:1px solid var(--border-subtle)"><button type="button" class="docs-show-all-btn" id="commits-show-all-btn">${state.commitsShowAll ? `Show latest ${COMMITS_INITIAL_CAP}` : `Show all ${fmtNum(commits.length)} commits`}</button></div>`
+        : "";
+      return rowsHtml + moreHtml;
+    }
+
+    function renderPrRowHtml(pr) {
+      const tone = VALID_READINESS_TONES.has(String(pr.tone || "").toLowerCase()) ? String(pr.tone).toLowerCase() : "muted";
+      const href = safeHref(pr.url);
+      const titleHtml = href
+        ? `<a class="pr-title" href="${esc(href)}" target="_blank" rel="noopener noreferrer" title="${esc(pr.title || "")}">${esc(pr.title || "")}</a>`
+        : `<span class="pr-title" title="${esc(pr.title || "")}">${esc(pr.title || "")}</span>`;
+      const branchTxt = pr.headRefName && pr.baseRefName ? `${pr.headRefName} → ${pr.baseRefName}` : (pr.headRefName || pr.baseRefName || "");
+      const stateTxt = pr.isDraft ? "Draft" : (pr.state || "OPEN");
+      return `<div class="pr-row" data-pr-num="${esc(pr.number)}"><span class="pr-num">#${esc(pr.number)}</span><div class="pr-main">${titleHtml}<div class="pr-meta"><span>${esc(stateTxt)}</span><span>&middot;</span><span>${esc(pr.author || "unknown")}</span>${branchTxt ? `<span>&middot;</span><span>${esc(branchTxt)}</span>` : ""}<span>&middot;</span><span class="diff-add">+${fmtNum(pr.additions || 0)}</span><span class="diff-del">&minus;${fmtNum(pr.deletions || 0)}</span></div></div><div class="pr-right"><span class="readiness-chip tone-${tone}">${esc(pr.label || pr.verdict || stateTxt)}</span></div></div>`;
+    }
+
+    function renderPullsPanelHtml() {
+      const gp = dossier.githubPulls;
+      if (!gp || !gp.available) {
+        return `<div class="pulls-offline-note">Run with <code>--github</code> to include open PRs &amp; stack readiness.</div>`;
+      }
+      const pulls = Array.isArray(gp.pulls) ? gp.pulls : [];
+      if (!pulls.length) return `<div class="activity-empty">No open pull requests on GitHub.</div>`;
+      const byNum = new Map(pulls.map((p) => [Number(p.number), p]));
+      const stacks = Array.isArray(gp.stacks) ? gp.stacks : [];
+      const inStack = new Set();
+      const blocks = [];
+      for (const st of stacks) {
+        const nums = Array.isArray(st.pulls) ? st.pulls : [];
+        const members = nums.map((n) => byNum.get(Number(n))).filter(Boolean);
+        if (!members.length) continue;
+        members.forEach((m) => inStack.add(Number(m.number)));
+        const cnt = members.length;
+        blocks.push(`<div class="stack-group"><div class="stack-group-head"><span class="stack-group-title">Stack &middot; ${fmtNum(cnt)} pull${pl(cnt)}</span><span class="stack-group-meta">${st.baseRef ? `base <code>${esc(st.baseRef)}</code>` : ""}</span></div>${members.map(renderPrRowHtml).join("")}</div>`);
+      }
+      for (const pr of pulls) {
+        if (!inStack.has(Number(pr.number))) blocks.push(renderPrRowHtml(pr));
+      }
+      return blocks.join("");
+    }
+
     if (evolutionEl) {
-      const gh = dossier.gitHistory || {};
-      const hasDelta = !!(gh.river && Array.isArray(gh.river.deltaSeries) && gh.river.deltaSeries.length > 0);
-      const metricRowHtml = `<div class="river-metric-row">${RIVER_METRICS.map((mt) => `<button type="button" class="dossier-pill${state.riverMetric === mt.id ? " is-active" : ""}${mt.id === "churn" && !hasDelta ? " is-off" : ""}" data-river-metric="${mt.id}"${mt.id === "churn" && !hasDelta ? " disabled" : ""}>${esc(mt.label)}</button>`).join("")}</div>`;
+      const gh = dossier.gitHistory || {}, riv = gh.river || {}, dp = dossier.depthProfile || {};
+      const hasDelta = !!(Array.isArray(riv.deltaSeries) && riv.deltaSeries.length > 0);
+      const hasPrKinds = !!(Array.isArray(riv.prKindSeries) && riv.prKindSeries.length > 0);
+      const hasDepth = !!(Array.isArray(dp.series) && dp.series.length > 0 && Array.isArray(dp.labels) && dp.labels.length > 0);
+      const metricDisabled = (id) => (id === "delta" && !hasDelta) || (id === "prkinds" && !hasPrKinds) || (id === "depth" && !hasDepth);
+      const metricRowHtml = `<div class="seg-group river-metric-row" id="river-metric-row" role="group" aria-label="CodeRiver axis">${RIVER_METRICS.map((mt) => { const dis = metricDisabled(mt.id); return `<button type="button" class="seg-btn${state.riverMetric === mt.id ? " is-active" : ""}${dis ? " is-off" : ""}" data-river-metric="${mt.id}" aria-pressed="${state.riverMetric === mt.id}"${dis ? " disabled" : ""}>${esc(mt.label)}</button>`; }).join("")}</div>`;
+      const modeRowHtml = `<div class="seg-group river-mode-row" id="river-mode-row" role="group" aria-label="CodeRiver layout">${RIVER_MODES.map((m) => `<button type="button" class="seg-btn${state.riverMode === m.id ? " is-active" : ""}" data-river-mode="${m.id}" aria-pressed="${state.riverMode === m.id}">${esc(m.label)}</button>`).join("")}</div>`;
       const commitsTotal = Number(gh.totalCommits) || 0;
       const authorsTotal = Array.isArray(gh.authors) ? gh.authors.length : (Number(kpis.authors) || 0);
-      evolutionEl.innerHTML = `<div class="band-head"><div><div class="band-kicker">06 · Temporal Evolution &amp; Commit Cadence</div><h2 class="band-title" id="h-evolution">Commit Cadence &amp; Subsystem Evolution</h2><p class="band-sub">Subsystem activity streamgraph across git history, comparing cumulative net LOC against per-bucket commit churn with milestone markers.</p></div><div class="band-controls"><span class="prov-tag is-measured"><span class="prov-dot"></span>${fmtNum(commitsTotal)} commit${pl(commitsTotal)} · ${fmtNum(authorsTotal)} author${pl(authorsTotal)}</span></div></div><div class="dossier-plate"><div class="plate-toolbar"><div class="plate-toolbar-group"><div class="river-mode-row">${RIVER_MODES.map((m) => `<button type="button" class="dossier-pill${state.riverMode === m ? " is-active" : ""}" data-river-mode="${m}">${esc(m[0].toUpperCase() + m.slice(1))}</button>`).join("")}</div>${metricRowHtml}</div><span style="font-size:11.5px;color:var(--text-muted)">${fmtNum(commitsTotal)} commit${pl(commitsTotal)} · ${esc(gh.bucketUnit || "bucket")} buckets</span></div><div class="dossier-stage stage-river"><canvas id="canvas-river"></canvas></div><div class="river-hover-readout" id="river-hover-readout"></div></div>`;
+      const recentList = Array.isArray(dossier.recentCommits) ? dossier.recentCommits : [];
+      const gp = dossier.githubPulls;
+      const pullsCount = gp && gp.available && Array.isArray(gp.pulls) ? gp.pulls.length : 0;
+      const stacksCount = gp && gp.available && Array.isArray(gp.stacks) ? gp.stacks.length : 0;
+
+      evolutionEl.innerHTML = `<div class="band-head"><div><div class="band-kicker">06 · Temporal Evolution, Recent Commits &amp; Open PRs</div><h2 class="band-title" id="h-evolution">Commit Cadence &amp; Subsystem Evolution</h2><p class="band-sub">Subsystem CodeRiver streamgraph with milestone &amp; shockwave overlays, Tufte mini-river multiples, recent commit swimlane, and open PR stack readiness.</p></div><div class="band-controls"><span class="prov-tag is-measured"><span class="prov-dot"></span>${fmtNum(commitsTotal)} commit${pl(commitsTotal)} · ${fmtNum(authorsTotal)} author${pl(authorsTotal)}</span></div></div><div class="dossier-plate"><div class="plate-toolbar"><div class="plate-toolbar-group"><div class="band-lens-bar" style="margin-left:0">${renderLensGroupHtml("data-band6-lens", BAND6_LENSES, state.band6Lens, "Band 6 evolution lens")}</div>${metricRowHtml}${modeRowHtml}</div><div class="plate-toolbar-group"><span style="font-size:11.5px;color:var(--text-muted)">${fmtNum(commitsTotal)} commit${pl(commitsTotal)} · ${esc(gh.bucketUnit || "bucket")} buckets</span>${renderExpandBtnHtml("band6")}</div></div><div class="dossier-stage stage-river" id="stage-river"><canvas id="canvas-river"></canvas></div><div class="dossier-stage stage-river" id="stage-mini-rivers" hidden><canvas id="canvas-mini-rivers"></canvas></div><div class="river-hover-readout" id="river-hover-readout"></div></div><div class="activity-grid" id="band6-activity-grid"><div class="commits-panel" id="commits-panel"><div class="commits-panel-head"><h3 class="activity-panel-title">Recent Commits</h3><span id="commits-head-meta">${fmtNum(recentList.length)} latest commit${pl(recentList.length)}</span></div><div id="commits-list"></div></div><div class="pulls-panel" id="pulls-panel"><div class="pulls-panel-head"><h3 class="activity-panel-title">Open PRs &amp; Stacks</h3><span>${gp && gp.available ? `${fmtNum(pullsCount)} open${stacksCount ? ` · ${fmtNum(stacksCount)} stack${pl(stacksCount)}` : ""}` : "Offline"}</span></div><div id="pulls-list"></div></div></div>`;
+
       riverCanvas = $("canvas-river"); riverReadout = $("river-hover-readout");
+      commitsListEl = $("commits-list"); commitsHeadMetaEl = $("commits-head-meta");
+      const pullsListEl = $("pulls-list");
+      if (commitsListEl) commitsListEl.innerHTML = renderCommitsPanelHtml();
+      if (pullsListEl) pullsListEl.innerHTML = renderPullsPanelHtml();
       riverPainter = riverCanvas ? createStagePainter(riverCanvas) : null;
+      const stageRiverEl = $("stage-river"), stageMiniEl = $("stage-mini-rivers"), modeRowEl = $("river-mode-row");
+
+      syncBand6LensUi = () => {
+        const isMini = state.band6Lens === "subsystem_mini_rivers";
+        if (stageRiverEl) stageRiverEl.hidden = isMini;
+        if (stageMiniEl) stageMiniEl.hidden = !isMini;
+        if (modeRowEl) modeRowEl.hidden = isMini;
+        if (evolutionEl && typeof evolutionEl.querySelectorAll === "function") {
+          evolutionEl.querySelectorAll("[data-band6-lens]").forEach((b) => {
+            const on = b.getAttribute("data-band6-lens") === state.band6Lens;
+            b.classList.toggle("is-active", on);
+            b.setAttribute("aria-pressed", String(on));
+          });
+          evolutionEl.querySelectorAll("[data-river-metric]").forEach((b) => {
+            const mid = b.getAttribute("data-river-metric");
+            if (isMini && (mid === "prkinds" || mid === "depth")) b.hidden = true;
+            else b.hidden = false;
+          });
+        }
+      };
+      syncBand6LensUi();
+
+      miniRiversHost = createLensStageHost({
+        bandId: "band6", stageEl: stageMiniEl, canvasEl: $("canvas-mini-rivers"), zoomPctEl: null, initialPlateId: "subsystem_mini_rivers",
+        getData: () => dossier,
+        getState: () => ({ riverMetric: state.riverMetric, timePlayheadT: state.timePlayheadT, timeCutoffTs: state.timeCutoffTs, colorAxis: state.colorAxis, riverSoloId: state.riverSoloId }),
+        handlers: {
+          fallbackHeight: 290, enableZoom: false,
+          isVisible: () => state.band6Lens === "subsystem_mini_rivers",
+          onHoverChange: (hit) => updateRiverReadout(hit),
+          onClick: (hit) => {
+            if (hit && hit.type === "river-subsystem" && hit.id) {
+              state.riverSoloId = state.riverSoloId === hit.id ? null : hit.id;
+              updateRiverReadout(hit);
+              paintBand6("layout");
+            }
+          },
+        },
+      });
+
+      const refreshCommitsList = () => {
+        if (commitsListEl) commitsListEl.innerHTML = renderCommitsPanelHtml();
+        if (commitsHeadMetaEl) commitsHeadMetaEl.textContent = `${fmtNum(recentList.length)} latest commit${pl(recentList.length)}`;
+      };
+
+      jumpToCommit = (sha) => {
+        if (!sha) return;
+        const targetIdx = recentList.findIndex((c) => c && (c.shortId === sha || c.id === sha));
+        if (targetIdx >= COMMITS_INITIAL_CAP) state.commitsShowAll = true;
+        state.expandedCommitIds.add(String(sha));
+        refreshCommitsList();
+        const row = (commitsListEl && typeof commitsListEl.querySelector === "function" && commitsListEl.querySelector(`[data-commit-id="${sha}"]`)) || evolutionEl;
+        if (row && typeof row.scrollIntoView === "function") row.scrollIntoView({ behavior: "smooth", block: "center" });
+      };
+      jumpToPull = (prNum) => {
+        const panel = $("pulls-panel") || evolutionEl;
+        const row = (panel && typeof panel.querySelector === "function" && panel.querySelector(`[data-pr-num="${prNum}"]`)) || panel;
+        if (row && typeof row.scrollIntoView === "function") row.scrollIntoView({ behavior: "smooth", block: "center" });
+      };
+
       updateRiverReadout(null);
       addListener(evolutionEl, "click", (ev) => {
-        const modeBtn = ev.target && ev.target.closest && ev.target.closest("[data-river-mode]");
+        if (!ev.target || typeof ev.target.closest !== "function") return;
+        const b6Btn = ev.target.closest("[data-band6-lens]");
+        if (b6Btn) return setBandLens("band6", b6Btn.getAttribute("data-band6-lens"));
+        if (ev.target.closest('[data-expand-band="band6"]')) return openPlateModal("band6");
+        const modeBtn = ev.target.closest("[data-river-mode]");
         if (modeBtn) {
           state.riverMode = modeBtn.getAttribute("data-river-mode");
-          evolutionEl.querySelectorAll("[data-river-mode]").forEach((x) => x.classList.toggle("is-active", x === modeBtn));
-          return paintRiver("layout");
+          evolutionEl.querySelectorAll("[data-river-mode]").forEach((x) => { const on = x === modeBtn; x.classList.toggle("is-active", on); x.setAttribute("aria-pressed", String(on)); });
+          paintRiver("layout");
+          if (modalOpen && state.modalBand === "band6") paintModal("layout");
+          return;
         }
-        const metricBtn = ev.target && ev.target.closest && ev.target.closest("[data-river-metric]");
+        const metricBtn = ev.target.closest("[data-river-metric]");
         if (metricBtn && !metricBtn.disabled) {
           state.riverMetric = metricBtn.getAttribute("data-river-metric");
-          evolutionEl.querySelectorAll("[data-river-metric]").forEach((x) => x.classList.toggle("is-active", x === metricBtn));
+          evolutionEl.querySelectorAll("[data-river-metric]").forEach((x) => { const on = x === metricBtn; x.classList.toggle("is-active", on); x.setAttribute("aria-pressed", String(on)); });
           updateRiverReadout(null);
-          return paintRiver("layout");
+          paintBand6("layout");
+          if (modalOpen && state.modalBand === "band6") paintModal("layout");
+          return;
+        }
+        const cToggle = ev.target.closest("[data-commit-toggle]");
+        if (cToggle) {
+          const cid = cToggle.getAttribute("data-commit-toggle");
+          if (cid) {
+            if (state.expandedCommitIds.has(cid)) state.expandedCommitIds.delete(cid);
+            else state.expandedCommitIds.add(cid);
+            refreshCommitsList();
+          }
+          return;
+        }
+        if (ev.target.closest("#commits-show-all-btn")) {
+          state.commitsShowAll = !state.commitsShowAll;
+          refreshCommitsList();
         }
       });
       if (riverCanvas) {
+        const scrubFromClientX = (clientX) => {
+          if (!lastRiverRes || !lastRiverRes.plotRect) return;
+          const cfg = activeRiverConfig();
+          if (cfg.isDepth) return;
+          const rect = riverCanvas.getBoundingClientRect();
+          const pr = lastRiverRes.plotRect;
+          const t = clamp(((clientX - rect.left) - pr.x) / Math.max(1, pr.w), 0.06, 1);
+          stopPlayheadPlayback();
+          if (playbackCtrl && typeof playbackCtrl.seek === "function") playbackCtrl.seek(t, { pause: true });
+          else setTimePlayhead(t, { fromPlayback: true });
+        };
         const applyRiverPointer = (clientX, clientY) => {
           if (!lastRiverRes) return;
           const rect = riverCanvas.getBoundingClientRect(), hit = lastRiverRes.hitTest(clientX - rect.left, clientY - rect.top), nb = hit ? hit.bucketIdx : null, ns = hit ? hit.seriesIdx : null;
-          riverCanvas.style.cursor = hit && hit.seriesIdx != null ? "pointer" : "default";
+          riverCanvas.style.cursor = hit && hit.seriesIdx != null ? "pointer" : "ew-resize";
           if (nb !== state.riverHoverBucket || ns !== state.riverHoverSeries) { state.riverHoverBucket = nb; state.riverHoverSeries = ns; updateRiverReadout(hit); paintRiver("hover"); }
           if (hit) showHover(hit, riverCanvas, "code_river", { x: clientX, y: clientY }, false); else if (dockCtrl) dockCtrl.scheduleHide(180);
         };
+        addListener(riverCanvas, "mousedown", (ev) => {
+          if (ev.button !== 0 || !lastRiverRes) return;
+          riverScrubbing = true; riverScrubMoved = false; riverScrubStartX = ev.clientX;
+        });
         addListener(riverCanvas, "mousemove", (ev) => {
           if (!lastRiverRes) return;
+          if (riverScrubbing) {
+            if (Math.abs(ev.clientX - riverScrubStartX) > 4) riverScrubMoved = true;
+            if (riverScrubMoved) { scrubFromClientX(ev.clientX); return; }
+          }
           lastRiverPtr = { x: ev.clientX, y: ev.clientY };
           if (dockCtrl && dockCtrl.shouldFreeze(lastRiverPtr, () => applyRiverPointer(lastRiverPtr.x, lastRiverPtr.y))) return;
           applyRiverPointer(ev.clientX, ev.clientY);
         });
+        addListener(window, "mouseup", () => { riverScrubbing = false; });
         addListener(riverCanvas, "click", (ev) => {
           if (!lastRiverRes) return;
+          if (riverScrubMoved) { riverScrubMoved = false; return; }
           const rect = riverCanvas.getBoundingClientRect(), hit = lastRiverRes.hitTest(ev.clientX - rect.left, ev.clientY - rect.top);
+          if (ev.shiftKey && hit && dockCtrl) {
+            showHover(hit, riverCanvas, "code_river", { x: ev.clientX, y: ev.clientY }, true);
+            dockCtrl.setPinned(true);
+            return;
+          }
           if (hit && hit.seriesIdx != null && lastRiverSeries[hit.seriesIdx]) {
             const sid = lastRiverSeries[hit.seriesIdx].id;
             state.riverSoloId = state.riverSoloId === sid ? null : sid;
             updateRiverReadout(hit);
             paintRiver("layout");
+          } else if (hit && hit.scrubT != null && !activeRiverConfig().isDepth) {
+            scrubFromClientX(ev.clientX);
           } else if (state.riverSoloId != null) {
             state.riverSoloId = null;
             updateRiverReadout(hit);
@@ -2019,6 +3381,7 @@
           }
         });
         addListener(riverCanvas, "mouseleave", () => {
+          riverScrubbing = false;
           riverCanvas.style.cursor = "default";
           state.riverHoverBucket = null; state.riverHoverSeries = null; updateRiverReadout(null); paintRiver("hover");
           if (dockCtrl) dockCtrl.scheduleHide(160);
@@ -2027,7 +3390,6 @@
     }
 
     // ── Band 7: Authoritative README, Folded-Paper Docs Strip & Collections ─
-    let disposed = false;
     const docsBandEl = $("band-docs");
     let docsStripEl = null, docsExpanded = false, docThumbObserver = null, readmeTocObserver = null, readmeRendered = false;
     let renderReadmeBodyIfReady = () => {};
@@ -2293,7 +3655,7 @@
             const nextNoteY = computeNoteYFor(trig);
             if (state.hoveredAnnotationId !== aid || state.hoveredNoteY !== nextNoteY) {
               state.hoveredAnnotationId = aid; state.hoveredNoteY = nextNoteY;
-              highlightMarginNote(aid, false); paintPlate("complexity_terrain", "hover"); paintPlate("arch_blueprint", "hover");
+              highlightMarginNote(aid, false); paintBand("band3", "hover"); paintBand("band2", "hover");
             }
           }
           if (f) { const ae = aid ? annById.get(aid) : null; showHover({ id: `dom:${pPath}`, type: "file", file: f, line: Math.max(1, Number(trig.getAttribute("data-preview-line")) || 1), note: trig.getAttribute("data-preview-note") || "", annotation: ae ? ae.ann : null, annIndex: ae ? ae.num : null }, stage, plateId, ptr, false, prefSide); }
@@ -2301,14 +3663,14 @@
         }
         if (trig.classList.contains("pkg-chip")) {
           const pid = trig.getAttribute("data-pkg-id"), pkg = pkgById.get(pid);
-          if (pkg) { state.hoveredPackageId = pid; syncPkgChipStates(); paintPlate("arch_blueprint", "hover"); const ep = (pkg.entrypoints || []).find((p) => filesByPath.has(p)); showHover({ id: `chip:${pid}`, type: "package", pkg, file: ep ? filesByPath.get(ep) : null }, stage, "band-architecture", ptr, false); }
+          if (pkg) { state.hoveredPackageId = pid; syncPkgChipStates(); paintBand("band2", "hover"); const ep = (pkg.entrypoints || []).find((p) => filesByPath.has(p)); showHover({ id: `chip:${pid}`, type: "package", pkg, file: ep ? filesByPath.get(ep) : null }, stage, "band-architecture", ptr, false); }
           return;
         }
         if (trig.classList.contains("margin-note")) {
           const aid = trig.getAttribute("data-ann-id"), ae = annById.get(aid);
           if (ae) {
             state.hoveredAnnotationId = aid; state.hoveredNoteY = computeNoteYFor(trig);
-            highlightMarginNote(aid, false); paintPlate("complexity_terrain", "hover"); paintPlate("arch_blueprint", "hover");
+            highlightMarginNote(aid, false); paintBand("band3", "hover"); paintBand("band2", "hover");
             showHover({ id: `note:${aid}`, type: "annotation", annotation: ae.ann, annIndex: ae.num, file: filesByPath.get(trig.getAttribute("data-primary-path") || "") || null, line: Math.max(1, Number(trig.getAttribute("data-primary-line")) || 1) }, stage, "band-complexity", ptr, false, "left");
           }
           return;
@@ -2338,9 +3700,9 @@
         const prev = activeDomTrigger; activeDomTrigger = null;
         // Retain linked highlights while pointer crosses into the docked hover card
         if (rel && hoverPanel && typeof hoverPanel.contains === "function" && hoverPanel.contains(rel)) return;
-        if (prev.classList.contains("pkg-chip") && !(rel && rel.closest && rel.closest(".pkg-chip"))) { state.hoveredPackageId = null; syncPkgChipStates(); paintPlate("arch_blueprint", "hover"); }
+        if (prev.classList.contains("pkg-chip") && !(rel && rel.closest && rel.closest(".pkg-chip"))) { state.hoveredPackageId = null; syncPkgChipStates(); paintBand("band2", "hover"); }
         const prevNote = prev.closest && prev.closest(".margin-note");
-        if (prevNote && !(rel && rel.closest && rel.closest(".margin-note") === prevNote)) { state.hoveredAnnotationId = null; state.hoveredNoteY = null; highlightMarginNote(null, false); paintPlate("complexity_terrain", "hover"); paintPlate("arch_blueprint", "hover"); }
+        if (prevNote && !(rel && rel.closest && rel.closest(".margin-note") === prevNote)) { state.hoveredAnnotationId = null; state.hoveredNoteY = null; highlightMarginNote(null, false); paintBand("band3", "hover"); paintBand("band2", "hover"); }
         if (dockCtrl) dockCtrl.scheduleHide(180);
       });
       addListener(pageEl, "click", (ev) => {
@@ -2399,10 +3761,17 @@
           if (val && el.style && typeof el.style.setProperty === "function") el.style.setProperty("--item-color", val);
         });
       }
-      mountedPlates.forEach((p) => p.paint(transition || "none"));
-      paintRiver(transition || "none");
+      if (hasPopulation) {
+        if (state.band1Lens === "summary") paintPlate("treemap_compact", transition || "none");
+        else if (state.band1Lens === "treemap") paintPlate("treemap_full", transition || "none");
+      }
+      paintBands2To6(transition || "none");
+      if (modalOpen) paintModal(transition || "none");
       if (!ro.skipDocThumbs) observeOrPaintDocThumbs(false);
-      if (readerOpen && tileRibbon && readerFile) tileRibbon.setTheme(getPal(), fileAccent(readerFile));
+      if (readerOpen && readerFile) {
+        if (tileRibbon) tileRibbon.setTheme(getPal(), fileAccent(readerFile));
+        if (state.readerRailMode === "fit") paintReaderFitStrip();
+      }
     }
 
     let resizeTimer = null;
@@ -2449,6 +3818,7 @@
         if (comp && typeof comp.destroy === "function") comp.destroy();
       }
       stageCompositors.length = 0;
+      bandHosts.clear();
       mountedPlates.clear();
     }
 
@@ -2464,6 +3834,8 @@
       state, openReader, closeReader, openCmdk, closeCmdk, repaintAllCanvases,
       setSelectedPackage, setFocusedBay, setReviewLens,
       setMeasure, setShowIgnored, setBand1Lens, setTreemapPath, setDetailsOpen, setHoveredFamily,
+      setColorAxis, setTimePlayhead, setBandLens, setTerrainYAxis,
+      openPlateModal, closePlateModal, setReaderRailMode, setLodDrawerOpen, setLodPreset,
       getPlateStats, dispose,
     };
   }

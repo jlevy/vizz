@@ -25,8 +25,25 @@
     light: Object.freeze({ "alpha-verified": "#0277bd", production: "#157a4c", beta: "#00898f", "contract-only": "#c46d12", prototype: "#7c54c7", sandbox: "#5e7180", drifting: "#c93b2b", unwired: "#a83a6d", unknown: "#77808a" }),
     dark: Object.freeze({ "alpha-verified": "#5caef3", production: "#4cd48d", beta: "#2ecad0", "contract-only": "#f3a74d", prototype: "#b493f5", sandbox: "#95a8b8", drifting: "#f27468", unwired: "#ec7db0", unknown: "#9ea8b3" }),
   });
+  const ROLE_COLORS = Object.freeze({
+    light: Object.freeze({ "authored-source": "#0285d5", test: "#9055ce", doc: "#0070b6", "config-ci": "#cc5121", fixture: "#00999c", "generated-harness": "#6d767e" }),
+    dark: Object.freeze({ "authored-source": "#5caef3", test: "#b386ec", doc: "#2c98eb", "config-ci": "#ed845f", fixture: "#00c6ca", "generated-harness": "#a4acb7" }),
+  });
+  const SUBSYSTEM_COLORS = Object.freeze({
+    light: Object.freeze(["#0079c3", "#098b47", "#b45700", "#7562c2", "#008686", "#ba4c42", "#6e7e00", "#a4509a", "#0081a0", "#996a00", "#00896d", "#506ec9"]),
+    dark: Object.freeze(["#5ab2fa", "#61c380", "#ed9055", "#aa9bfa", "#00c3c3", "#f4877a", "#a3b64a", "#dc89d1", "#0fbde7", "#d99f36", "#2ac6a1", "#87a7ff"]),
+  });
+  const COUPLING_RAMPS = Object.freeze({
+    light: Object.freeze(["#7b848e", "#008491", "#b87408", "#cc5121", "#c93b2b"]),
+    dark: Object.freeze(["#8f99a4", "#2ec9d6", "#f0b443", "#ed845f", "#f27468"]),
+  });
+  // Exact 6-tier MetaBrowser OKLCH file-age ramp (oklchToHex gamut-clamped)
+  const AGE_COLORS = Object.freeze({
+    light: Object.freeze({ live: "#da8f0b", hour: "#bea400", day: "#9a8f00", week: "#7d7800", month: "#676635", older: "#5e5e56", undated: "#6b7280" }),
+    dark: Object.freeze({ live: "#fab558", hour: "#f3db6a", day: "#ded573", week: "#c6c481", month: "#adae8f", older: "#9e9e9a", undated: "#a4acb7" }),
+  });
 
-  const _objIds = new WeakMap(), _kdeCache = new WeakMap();
+  const _objIds = new WeakMap(), _kdeCache = new WeakMap(), _terrainIdxCache = new WeakMap();
   let _nextObjId = 1;
   const objId = (o) => (!o || typeof o !== "object" ? 0 : _objIds.get(o) || (_objIds.set(o, _nextObjId++), _nextObjId - 1));
   const fin = (v, fb) => (Number.isFinite(v) ? v : fb);
@@ -35,6 +52,117 @@
   const familyHex = (f, d, fb) => (f && (d ? f.colorDark || f.colorLight : f.colorLight || f.colorDark)) || fb;
   const fmtLoc = (n) => { const v = Math.max(0, Number(n) || 0); return v >= 1000 ? `${(v / 1000).toFixed(v >= 10000 ? 0 : 1)}k` : String(Math.round(v)); };
   const rectsOverlap = (a, b, p) => a.x < b.x + b.w + (p || 0) && a.x + a.w + (p || 0) > b.x && a.y < b.y + b.h + (p || 0) && a.y + a.h + (p || 0) > b.y;
+
+  function normCutoff(ts) {
+    if (ts == null || ts === "") return null;
+    const n = Number(ts);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return n > 1e12 ? n / 1000 : n;
+  }
+
+  function isPostCutoff(file, cutoffTs) {
+    if (cutoffTs == null || !file) return false;
+    const born = Number.isFinite(file.bornTs) && file.bornTs > 0
+      ? file.bornTs
+      : (Number.isFinite(file.modTs) && file.modTs > 0 ? file.modTs : 0);
+    return born > 0 && born > cutoffTs;
+  }
+
+  function strHash(str) {
+    const s = String(str || "");
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+
+  function getTerrainIdx(dossier) {
+    if (!dossier || typeof dossier !== "object") {
+      return { pkgById: new Map(), pkgColorIdx: new Map(), roleById: new Map(), pathToAnn: new Map(), piercingIdx: new Set(), codeCycleIdx: new Set(), unwiredPaths: new Set(), nowTs: 0 };
+    }
+    let idx = _terrainIdxCache.get(dossier);
+    if (idx) return idx;
+    const pkgById = new Map(), pkgColorIdx = new Map(), roleById = new Map(), pathToAnn = new Map();
+    const pkgs = Array.isArray(dossier.packages) ? dossier.packages : [];
+    for (let i = 0; i < pkgs.length; i++) {
+      const p = pkgs[i];
+      if (p && p.id) { pkgById.set(p.id, p); pkgColorIdx.set(p.id, i); }
+    }
+    for (const r of Array.isArray(dossier.roles) ? dossier.roles : []) if (r && r.id) roleById.set(r.id, r);
+    for (const ann of Array.isArray(dossier.annotations) ? dossier.annotations : []) {
+      if (!ann || !Array.isArray(ann.targets)) continue;
+      for (const tp of ann.targets) if (tp && !pathToAnn.has(tp)) pathToAnn.set(tp, ann);
+    }
+    const piercingIdx = new Set(), codeCycleIdx = new Set();
+    for (const e of (dossier.edges && Array.isArray(dossier.edges.code)) ? dossier.edges.code : []) {
+      if (!e) continue;
+      if (e.privatePiercing) { piercingIdx.add(e.f); piercingIdx.add(e.t); }
+      if (Number(e.cyc) === 1) { codeCycleIdx.add(e.f); codeCycleIdx.add(e.t); }
+    }
+    const unwiredPaths = new Set();
+    for (const u of (dossier.complexityAudit && Array.isArray(dossier.complexityAudit.unwiredExports)) ? dossier.complexityAudit.unwiredExports : []) {
+      if (u && u.path) unwiredPaths.add(u.path);
+    }
+    let maxTs = 0;
+    for (const f of Array.isArray(dossier.files) ? dossier.files : []) {
+      if (f && Number.isFinite(f.modTs) && f.modTs > maxTs) maxTs = f.modTs;
+    }
+    const nowTs = dossier.recency && Number.isFinite(dossier.recency.nowTs) && dossier.recency.nowTs > 0 ? dossier.recency.nowTs : maxTs;
+    idx = { pkgById, pkgColorIdx, roleById, pathToAnn, piercingIdx, codeCycleIdx, unwiredPaths, nowTs };
+    _terrainIdxCache.set(dossier, idx);
+    return idx;
+  }
+
+  function resolveFileColor(file, axis, isDark, dossier) {
+    const mode = isDark ? "dark" : "light", fb = isDark ? "#9aa3ae" : "#6d767e";
+    const key = String(axis || "filetype").toLowerCase();
+    if (!file || key === "filetype" || key === "family") return familyHex(file, isDark, fb);
+    const idx = getTerrainIdx(dossier);
+    if (key === "role") {
+      const ri = idx.roleById.get(file.role);
+      return ri ? familyHex(ri, isDark, fb) : ROLE_COLORS[mode][file.role] || fb;
+    }
+    if (key === "subsystem") {
+      const sid = file.packageId || file.group || "root";
+      const palArr = SUBSYSTEM_COLORS[mode];
+      const ci = idx.pkgColorIdx.has(sid) ? idx.pkgColorIdx.get(sid) : strHash(sid);
+      return palArr[ci % palArr.length];
+    }
+    if (key === "coupling") {
+      const r = COUPLING_RAMPS[mode], t = Number(file.tangleIndex) || 0, deg = (Number(file.inCode) || 0) + (Number(file.outCode) || 0);
+      return t >= 16 ? r[4] : t >= 9 ? r[3] : t >= 3 || deg >= 8 ? r[2] : deg > 0 ? r[1] : r[0];
+    }
+    if (key === "age" || key === "recency") {
+      const tiers = AGE_COLORS[mode], ts = file.modTs;
+      if (!Number.isFinite(ts) || ts <= 0) return tiers.undated;
+      const ageSec = Math.max(0, (idx.nowTs || ts) - ts);
+      if (ageSec <= 90) return tiers.live;
+      if (ageSec < 3600) return tiers.hour;
+      if (ageSec < 86400) return tiers.day;
+      if (ageSec < 86400 * 7) return tiers.week;
+      if (ageSec < 86400 * 30) return tiers.month;
+      return tiers.older;
+    }
+    if (key === "status") {
+      if (idx.piercingIdx.has(file.i) || Number(file.cycCode) === 1 || idx.codeCycleIdx.has(file.i)) {
+        return POSTURE_COLORS[mode]["boundary-friction"];
+      }
+      const ann = file.path ? idx.pathToAnn.get(file.path) : null;
+      if (ann && ann.posture) return postureHex(ann.posture, isDark);
+      if (file.isMonolith) return POSTURE_COLORS[mode]["possible-accidental"];
+      if (file.maturity === "drifting") return POSTURE_COLORS[mode]["boundary-friction"];
+      if (file.maturity === "unwired" || (file.path && idx.unwiredPaths.has(file.path))) return POSTURE_COLORS[mode]["verification-gap"];
+      if (file.exported || file.maturity === "production" || file.maturity === "alpha-verified") return POSTURE_COLORS[mode]["essential-core"];
+      return POSTURE_COLORS[mode]["structural-note"];
+    }
+    if (key === "maturity") {
+      const pkg = file.packageId ? idx.pkgById.get(file.packageId) : null;
+      return MATURITY_COLORS[mode][file.maturity || (pkg && pkg.maturity) || "unknown"] || MATURITY_COLORS[mode].unknown;
+    }
+    return familyHex(file, isDark, fb);
+  }
 
   function hash01(seed) {
     let x = (seed | 0) ^ 0x9e3779b9;
@@ -1056,32 +1184,39 @@
     };
 
     function drawGlyph(ctx, pt, col, pal, opts) {
-      const o = opts || {}, r = o.radius || pt.r, x = pt.x, y = pt.y, shape = pt.shape;
+      const o = opts || {}, r = o.radius || pt.r, x = pt.x, y = pt.y, shape = pt.shape, ghost = !!o.outlineOnly;
       ctx.save();
       if (o.alpha != null) ctx.globalAlpha = o.alpha;
+      if (ghost && typeof ctx.setLineDash === "function") ctx.setLineDash([2, 2]);
       if (shape === "diamond") {
         ctx.beginPath(); ctx.moveTo(x, y - r * 1.18); ctx.lineTo(x + r * 0.84, y); ctx.lineTo(x, y + r * 1.18); ctx.lineTo(x - r * 0.84, y); ctx.closePath();
-        ctx.fillStyle = VC.hexWithAlpha(col, o.highlight ? 0.45 : pal.isDark ? 0.26 : 0.2); ctx.strokeStyle = col; ctx.lineWidth = o.highlight ? 1.8 : 1.3;
-        ctx.fill(); ctx.stroke();
+        ctx.strokeStyle = col; ctx.lineWidth = ghost ? 1.0 : (o.highlight ? 1.8 : 1.3);
+        if (!ghost) { ctx.fillStyle = VC.hexWithAlpha(col, o.highlight ? 0.45 : pal.isDark ? 0.26 : 0.2); ctx.fill(); }
+        ctx.stroke();
       } else if (shape === "page") {
         const w = r * 1.55, h = r * 1.88, f = Math.max(2.2, r * 0.55), x0 = x - w * 0.5, y0 = y - h * 0.5;
         ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x0 + w - f, y0); ctx.lineTo(x0 + w, y0 + f); ctx.lineTo(x0 + w, y0 + h); ctx.lineTo(x0, y0 + h); ctx.closePath();
-        ctx.fillStyle = VC.hexWithAlpha(col, o.highlight ? 0.4 : pal.isDark ? 0.22 : 0.16); ctx.strokeStyle = col; ctx.lineWidth = o.highlight ? 1.7 : 1.2;
-        ctx.fill(); ctx.stroke();
+        ctx.strokeStyle = col; ctx.lineWidth = ghost ? 0.95 : (o.highlight ? 1.7 : 1.2);
+        if (!ghost) { ctx.fillStyle = VC.hexWithAlpha(col, o.highlight ? 0.4 : pal.isDark ? 0.22 : 0.16); ctx.fill(); }
+        ctx.stroke();
         ctx.beginPath(); ctx.moveTo(x0 + w - f, y0); ctx.lineTo(x0 + w - f, y0 + f); ctx.lineTo(x0 + w, y0 + f); ctx.stroke();
       } else if (shape === "triangle") {
         ctx.beginPath(); ctx.moveTo(x, y - r * 1.15); ctx.lineTo(x + r * 1.05, y + r * 0.86); ctx.lineTo(x - r * 1.05, y + r * 0.86); ctx.closePath();
-        ctx.fillStyle = VC.hexWithAlpha(col, o.highlight ? 0.96 : 0.82); ctx.strokeStyle = o.highlight ? pal.text : pal.surface; ctx.lineWidth = o.highlight ? 1.4 : 0.85;
-        ctx.fill(); ctx.stroke();
+        if (!ghost) { ctx.fillStyle = VC.hexWithAlpha(col, o.highlight ? 0.96 : 0.82); ctx.fill(); }
+        ctx.strokeStyle = ghost ? col : (o.highlight ? pal.text : pal.surface); ctx.lineWidth = ghost ? 1.0 : (o.highlight ? 1.4 : 0.85);
+        ctx.stroke();
       } else if (shape === "square") {
         const s = r * 1.62;
-        ctx.fillStyle = VC.hexWithAlpha(col, o.highlight ? 0.42 : pal.isDark ? 0.24 : 0.18); ctx.strokeStyle = col; ctx.lineWidth = o.highlight ? 1.85 : 1.35;
-        ctx.fillRect(x - s * 0.5, y - s * 0.5, s, s); ctx.strokeRect(x - s * 0.5, y - s * 0.5, s, s);
+        ctx.strokeStyle = col; ctx.lineWidth = ghost ? 1.0 : (o.highlight ? 1.85 : 1.35);
+        if (!ghost) { ctx.fillStyle = VC.hexWithAlpha(col, o.highlight ? 0.42 : pal.isDark ? 0.24 : 0.18); ctx.fillRect(x - s * 0.5, y - s * 0.5, s, s); }
+        ctx.strokeRect(x - s * 0.5, y - s * 0.5, s, s);
       } else {
         ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
-        ctx.fillStyle = VC.hexWithAlpha(col, o.highlight ? 0.98 : 0.86); ctx.fill();
-        ctx.strokeStyle = o.highlight ? pal.text : pal.surface; ctx.lineWidth = o.highlight ? 1.4 : 0.85; ctx.stroke();
+        if (!ghost) { ctx.fillStyle = VC.hexWithAlpha(col, o.highlight ? 0.98 : 0.86); ctx.fill(); }
+        ctx.strokeStyle = ghost ? col : (o.highlight ? pal.text : pal.surface); ctx.lineWidth = ghost ? 1.0 : (o.highlight ? 1.4 : 0.85);
+        ctx.stroke();
       }
+      if (ghost && typeof ctx.setLineDash === "function") ctx.setLineDash([]);
       if (o.ring) {
         ctx.beginPath(); ctx.arc(x, y, r + 4.5, 0, Math.PI * 2);
         ctx.strokeStyle = o.ringColor || col; ctx.lineWidth = 1.6; ctx.stroke();
@@ -1173,7 +1308,8 @@
 
       // Crisp highlight rings around EVERY exact member glyph
       for (const pt of item.members) {
-        drawGlyph(ctx, pt, VC.hoverColor(familyHex(pt.f, pal.isDark, col), pal.isDark), pal, {
+        const baseCol = resolveFileColor(pt.f, layout.colorAxis, pal.isDark, layout.dossier);
+        drawGlyph(ctx, pt, VC.hoverColor(baseCol, pal.isDark), pal, {
           radius: pt.r + 1.2, highlight: true, ring: true, ringColor: col,
         });
       }
@@ -1245,12 +1381,18 @@
       category: "complexity", maturity: "core", badge: "Band 3", surface: "dossier", order: 2,
       layoutKey(d, s, dims) {
         const st = s || {};
-        return `terr|${objId(d)}|${((d && d.files) || []).length}|${((d && d.annotations) || []).length}|${st.showReviewLens === false ? 0 : 1}|${st.includeAllRoles ? 1 : 0}|${st.selectedPackageId || ""}|${dims.w}x${dims.h}`;
+        const yAxis = st.terrainYAxis === "churn" || st.terrainYAxis === "depth" ? st.terrainYAxis : "coupling";
+        const cAxis = st.colorAxis || "filetype";
+        const cutoff = normCutoff(st.timeCutoffTs);
+        return `terr|${objId(d)}|${((d && d.files) || []).length}|${((d && d.annotations) || []).length}|${st.showReviewLens === false ? 0 : 1}|${st.includeAllRoles ? 1 : 0}|${st.selectedPackageId || ""}|${yAxis}|${cAxis}|${cutoff ?? ""}|${dims.w}x${dims.h}`;
       },
       computeLayout(dossier, state, dims) {
         const d = dossier || {}, s = state || {}, allFiles = Array.isArray(d.files) ? d.files : [];
         const rawAnns = Array.isArray(d.annotations) ? d.annotations : [];
         const pkgById = new Map((d.packages || []).map((p) => [p.id, p])), includeAll = !!s.includeAllRoles, showReviewLens = s.showReviewLens !== false;
+        const terrainYAxis = s.terrainYAxis === "churn" || s.terrainYAxis === "depth" ? s.terrainYAxis : "coupling";
+        const colorAxis = s.colorAxis || "filetype";
+        const timeCutoffTs = normCutoff(s.timeCutoffTs);
         const padL = 54, padR = 20, padT = 22, padB = 40, plotW = Math.max(80, dims.w - padL - padR), plotH = Math.max(80, dims.h - padT - padB);
         const topGutter = 16, botGutter = 20;
 
@@ -1264,24 +1406,43 @@
         if (!visFiles.length && nonHarness.length) visFiles = nonHarness;
 
         const xVal = (f) => Math.log2(1 + Math.max(0, Number(f.inCode) || 0) + Math.max(0, Number(f.outCode) || 0) + 0.5 * Math.max(0, Number(f.tangleIndex) || 0));
-        const yVal = (f) => Math.log10(Math.max(5, Number(f.loc) || 5));
-        let maxXv = 3.2, maxYv = Math.log10(4000);
+        const yVal = terrainYAxis === "churn"
+          ? (f) => Math.log1p(Math.max(0, Number(f.commits) || 0))
+          : terrainYAxis === "depth"
+            ? (f) => Math.max(0, Number(f.layerCode) || 0)
+            : (f) => Math.log10(Math.max(5, Number(f.loc) || 5));
+
+        let maxXv = 3.2;
+        let maxYv = terrainYAxis === "churn" ? Math.log1p(10) : terrainYAxis === "depth" ? 2 : Math.log10(4000);
         for (const f of nonHarness) { const xv = xVal(f), yv = yVal(f); if (xv > maxXv) maxXv = xv; if (yv > maxYv) maxYv = yv; }
-        // Pad yMin downward by 0.32 log-units + 20px bottom inner gutter so bottom quadrant labels NEVER collide with low-LOC glyphs
-        const xMin = -0.18, xMax = Math.max(Math.log2(31) + 0.3, maxXv + 0.35), yMin = Math.log10(5) - 0.32, yMax = maxYv + 0.18;
+        const xMin = -0.18, xMax = Math.max(Math.log2(31) + 0.3, maxXv + 0.35);
+        // Pad yMin downward so bottom quadrant labels NEVER collide with low-end glyphs
+        let yMin, yMax;
+        if (terrainYAxis === "churn") {
+          yMin = -0.18;
+          yMax = maxYv + 0.18;
+        } else if (terrainYAxis === "depth") {
+          yMin = -0.35;
+          yMax = Math.ceil(maxYv) + 0.35;
+        } else {
+          yMin = Math.log10(5) - 0.32;
+          yMax = maxYv + 0.18;
+        }
         const innerH = Math.max(40, plotH - topGutter - botGutter);
         const toX = (xv) => padL + ((xv - xMin) / Math.max(0.1, xMax - xMin)) * plotW;
         const toY = (yv) => padT + topGutter + innerH - ((yv - yMin) / Math.max(0.1, yMax - yMin)) * innerH;
 
         const denseTerrain = visFiles.length > 220;
         const veryDenseTerrain = visFiles.length > 400;
+        const depthJyAmp = terrainYAxis === "depth" ? Math.min(7, Math.max(3, (innerH / Math.max(3, Math.ceil(maxYv) + 2)) * 0.22)) : 3;
         const pts = [], ptByIdx = new Map(), ptByPath = new Map();
         for (let idx = 0; idx < visFiles.length; idx++) {
           const f = visFiles[idx], xv = xVal(f), yv = yVal(f), seed = (Number(f.i) || idx) + 1;
           const isUncoupled = (Number(f.inCode) || 0) + (Number(f.outCode) || 0) === 0;
           const jx = isUncoupled ? (hash01(seed * 37 + 3) - 0.5) * (denseTerrain ? 14 : 9) : (hash01(seed * 19 + 5) - 0.5) * 3;
+          const jy = (hash01(seed * 29 + 7) - 0.5) * depthJyAmp;
           const x = clamp(fin(toX(xv) + jx, padL + 8), padL + 5, padL + plotW - 5);
-          const y = clamp(fin(toY(yv) + (hash01(seed * 29 + 7) - 0.5) * 3, padT + topGutter + innerH - 6), padT + topGutter + 4, padT + plotH - botGutter - 4);
+          const y = clamp(fin(toY(yv) + jy, padT + topGutter + innerH - 6), padT + topGutter + 4, padT + plotH - botGutter - 4);
           const baseR = clamp(3.0 + Math.sqrt(Math.max(0, Number(f.symbolCount) || 0)) * 0.42, 3.2, 8.5);
           const isAnnTarget = showReviewLens && f.path && annTargetPaths.has(f.path);
           const r = veryDenseTerrain && !isAnnTarget ? baseR * 0.85 : baseR;
@@ -1289,8 +1450,8 @@
           pts.push(pt); ptByIdx.set(f.i, pt); if (f.path) ptByPath.set(f.path, pt);
         }
 
-        // Cached 44×28 2D Gaussian KDE elevation grid
-        const kdeKey = `${includeAll ? 1 : 0}|${showReviewLens ? 1 : 0}|${pts.length}|${Math.round(plotW)}x${Math.round(plotH)}`;
+        // Cached 44×28 2D Gaussian KDE elevation grid (keyed by terrainYAxis too)
+        const kdeKey = `${terrainYAxis}|${includeAll ? 1 : 0}|${showReviewLens ? 1 : 0}|${pts.length}|${Math.round(plotW)}x${Math.round(plotH)}`;
         let kde = d && typeof d === "object" ? _kdeCache.get(d) : null;
         if (!kde || kde.key !== kdeKey) {
           const grid = new Float32Array(GX * GY), rad = 3, sigma2 = pts.length < 18 ? 3.4 : 2.6;
@@ -1450,13 +1611,63 @@
         }
 
         const xTicks = [0, 1, 3, 7, 15, 30, 63, 127].filter((v) => Math.log2(1 + v) <= xMax - 0.08);
-        const yTicks = [10, 50, 200, 1000, 4000, 10000].filter((v) => Math.log10(v) >= yMin + 0.14 && Math.log10(v) <= yMax);
+        let yTicks, qyVal, yAxisLabel, yShortLabel, quadLabels;
+        if (terrainYAxis === "churn") {
+          const rawChurn = [0, 1, 3, 7, 15, 30, 60, 120, 250, 500, 1000].filter((v) => Math.log1p(v) <= yMax - 0.04);
+          yTicks = [];
+          let lastTickY = Infinity;
+          for (const v of rawChurn) {
+            const ty = toY(Math.log1p(v));
+            if (Math.abs(lastTickY - ty) >= 18) {
+              yTicks.push({ v, y: ty, label: fmtLoc(v) });
+              lastTickY = ty;
+            }
+          }
+          qyVal = clamp(Math.log1p(5), yMin + (yMax - yMin) * 0.32, yMin + (yMax - yMin) * 0.66);
+          yAxisLabel = "GIT CHURN (LOG COMMITS)";
+          yShortLabel = "CHURN";
+          quadLabels = {
+            tl: "ISOLATED HOTSPOTS",
+            tr: "HIGH-CHURN HUBS & ORCHESTRATORS",
+            bl: "STABLE LEAVES & PRIMITIVES",
+            br: "STABLE HIGH-FANIN BRIDGES",
+          };
+        } else if (terrainYAxis === "depth") {
+          const maxD = Math.max(2, Math.ceil(maxYv));
+          const step = maxD > 8 ? Math.ceil(maxD / 6) : 1;
+          yTicks = [];
+          for (let lv = 0; lv <= maxD; lv += step) yTicks.push({ v: lv, y: toY(lv), label: `L${lv}` });
+          if (yTicks.length && yTicks[yTicks.length - 1].v !== maxD) yTicks.push({ v: maxD, y: toY(maxD), label: `L${maxD}` });
+          qyVal = maxD * 0.5;
+          yAxisLabel = "TOPOLOGICAL DEPTH (L0 → LMAX)";
+          yShortLabel = "DEPTH";
+          quadLabels = {
+            tl: "ISOLATED ENTRYPOINTS (HIGH DEPTH)",
+            tr: "COUPLED ORCHESTRATORS (HIGH DEPTH)",
+            bl: "BEDROCK LEAVES (L0)",
+            br: "HIGH-FANIN BEDROCK UTILITIES",
+          };
+        } else {
+          const rawLoc = [10, 50, 200, 1000, 4000, 10000].filter((v) => Math.log10(v) >= yMin + 0.14 && Math.log10(v) <= yMax);
+          yTicks = rawLoc.map((v) => ({ v, y: toY(Math.log10(v)), label: fmtLoc(v) }));
+          qyVal = clamp(Math.log10(250), yMin + (yMax - yMin) * 0.32, yMin + (yMax - yMin) * 0.66);
+          yAxisLabel = "Code Mass (LOC, log₁₀)";
+          yShortLabel = "LOC";
+          quadLabels = {
+            tl: "ISOLATED HEAVYWEIGHTS",
+            tr: "COUPLED HUBS & ORCHESTRATORS",
+            bl: "SMALL LEAVES & PRIMITIVES",
+            br: "HIGH-FANIN UTILITIES & BRIDGES",
+          };
+        }
         return {
           w: dims.w, h: dims.h, padL, padR, padT, padB, plotW, plotH, topGutter, botGutter,
           qx: toX(clamp(Math.log2(8), xMin + (xMax - xMin) * 0.34, xMin + (xMax - xMin) * 0.68)),
-          qy: toY(clamp(Math.log10(250), yMin + (yMax - yMin) * 0.32, yMin + (yMax - yMin) * 0.66)),
+          qy: toY(qyVal),
           xTicks: xTicks.map((v, i) => ({ v, x: toX(Math.log2(1 + v)), label: v === 30 && i === xTicks.length - 1 ? "30+" : String(v) })),
-          yTicks: yTicks.map((v) => ({ v, y: toY(Math.log10(v)), label: fmtLoc(v) })),
+          yTicks,
+          yAxisLabel, yShortLabel, quadLabels,
+          terrainYAxis, colorAxis, timeCutoffTs, dossier: d,
           pts, ptByIdx, kde, annItems: rawItems, showReviewLens, denseTerrain, veryDenseTerrain,
           selectedPackageId: s.selectedPackageId || null,
           edgesCode: (d.edges && d.edges.code) || [],
@@ -1512,22 +1723,36 @@
         ctx.setLineDash([]);
 
         const qInk = VC.hexWithAlpha(pal.textMuted, pal.isDark ? 0.62 : 0.66), qFont = `700 8.5px ${pal.fontSans}`;
-        drawTxt(VC, ctx, "ISOLATED HEAVYWEIGHTS", padL + 8, padT + 5, plotW * 0.45, qFont, qInk, "left", "top");
-        drawTxt(VC, ctx, "COUPLED HUBS & ORCHESTRATORS", padL + plotW - 8, padT + 5, plotW * 0.48, qFont, qInk, "right", "top");
-        drawTxt(VC, ctx, "SMALL LEAVES & PRIMITIVES", padL + 8, padT + plotH - 5, plotW * 0.45, qFont, qInk, "left", "bottom");
-        drawTxt(VC, ctx, "HIGH-FANIN UTILITIES & BRIDGES", padL + plotW - 8, padT + plotH - 5, plotW * 0.46, qFont, qInk, "right", "bottom");
+        const ql = layout.quadLabels || { tl: "ISOLATED HEAVYWEIGHTS", tr: "COUPLED HUBS & ORCHESTRATORS", bl: "SMALL LEAVES & PRIMITIVES", br: "HIGH-FANIN UTILITIES & BRIDGES" };
+        drawTxt(VC, ctx, ql.tl, padL + 8, padT + 5, plotW * 0.45, qFont, qInk, "left", "top");
+        drawTxt(VC, ctx, ql.tr, padL + plotW - 8, padT + 5, plotW * 0.48, qFont, qInk, "right", "top");
+        drawTxt(VC, ctx, ql.bl, padL + 8, padT + plotH - 5, plotW * 0.45, qFont, qInk, "left", "bottom");
+        drawTxt(VC, ctx, ql.br, padL + plotW - 8, padT + plotH - 5, plotW * 0.46, qFont, qInk, "right", "bottom");
 
-        const selPkg = layout.selectedPackageId;
+        const selPkg = layout.selectedPackageId, cutoff = layout.timeCutoffTs;
         for (let i = 0; i < layout.pts.length; i++) {
           const pt = layout.pts[i];
           const isAnn = !!(layout.showReviewLens && pt.primaryAnn);
-          const baseAlpha = layout.denseTerrain && !isAnn ? 0.72 : 1;
-          drawGlyph(ctx, pt, familyHex(pt.f, pal.isDark, pal.textMuted), pal, { alpha: selPkg && pt.f.packageId !== selPkg ? 0.18 : baseAlpha });
+          const col = resolveFileColor(pt.f, layout.colorAxis, pal.isDark, layout.dossier);
+          const postCut = isPostCutoff(pt.f, cutoff);
+          if (postCut) {
+            drawGlyph(ctx, pt, col, pal, { alpha: pal.isDark ? 0.22 : 0.20, outlineOnly: true });
+          } else {
+            const baseAlpha = layout.denseTerrain && !isAnn ? 0.72 : 1;
+            drawGlyph(ctx, pt, col, pal, { alpha: selPkg && pt.f.packageId !== selPkg ? 0.18 : baseAlpha });
+          }
         }
         if (layout.showReviewLens) {
           // Paint quiet pins first, then focal callout labels on top
-          for (const item of layout.annItems) if (!item.showLabel) drawRestingAnnotation(ctx, item, pal);
-          for (const item of layout.annItems) if (item.showLabel) drawRestingAnnotation(ctx, item, pal);
+          const drawItemWithCutoff = (item) => {
+            if (cutoff != null && isPostCutoff(item.primaryFile, cutoff)) {
+              ctx.save(); ctx.globalAlpha = 0.22; drawRestingAnnotation(ctx, item, pal); ctx.restore();
+            } else {
+              drawRestingAnnotation(ctx, item, pal);
+            }
+          };
+          for (const item of layout.annItems) if (!item.showLabel) drawItemWithCutoff(item);
+          for (const item of layout.annItems) if (item.showLabel) drawItemWithCutoff(item);
         }
         ctx.restore();
 
@@ -1537,10 +1762,10 @@
         drawTxt(VC, ctx, "Architectural Coupling  log₂(1 + in + out + 0.5·tangle)   ·   Leaves → Orchestrators", padL + plotW * 0.5, layout.h - 4, plotW, `600 9.5px ${pal.fontSans}`, pal.textMeta, "center", "bottom");
         if (typeof ctx.rotate === "function") {
           ctx.save(); ctx.translate(13, padT + plotH * 0.5); ctx.rotate(-Math.PI * 0.5);
-          drawTxt(VC, ctx, "Code Mass (LOC, log₁₀)", 0, 0, plotH, `600 9.5px ${pal.fontSans}`, pal.textMeta, "center", "middle");
+          drawTxt(VC, ctx, layout.yAxisLabel || "Code Mass (LOC, log₁₀)", 0, 0, plotH, `600 9.5px ${pal.fontSans}`, pal.textMeta, "center", "middle");
           ctx.restore();
         } else {
-          drawTxt(VC, ctx, "LOC", 6, padT - 12, 42, `600 9px ${pal.fontSans}`, pal.textMeta, "left", "top");
+          drawTxt(VC, ctx, layout.yShortLabel || "LOC", 6, padT - 12, 42, `600 9px ${pal.fontSans}`, pal.textMeta, "left", "top");
         }
       },
       paintOverlay(ctx, layout, hover, rawPal) {
@@ -1595,9 +1820,9 @@
             VC.drawGracefulArc(ctx, isOut ? hoverPt.x : peer.x, isOut ? hoverPt.y : peer.y, isOut ? peer.x : hoverPt.x, isOut ? peer.y : hoverPt.y, {
               curvature: isOut ? 0.16 : -0.16, maxOffset: 44, color: eCol, alpha: 0.78, lineWidth: e.privatePiercing ? 1.8 : 1.35, dash: e.privatePiercing ? [5, 3] : undefined, arrow: { size: 6, fill: true },
             });
-            drawGlyph(ctx, peer, VC.hoverColor(familyHex(peer.f, pal.isDark, eCol), pal.isDark), pal, { radius: peer.r + 0.8, highlight: true });
+            drawGlyph(ctx, peer, VC.hoverColor(resolveFileColor(peer.f, layout.colorAxis, pal.isDark, layout.dossier), pal.isDark), pal, { radius: peer.r + 0.8, highlight: true });
           }
-          const hCol = VC.hoverColor(familyHex(hoverPt.f, pal.isDark, pal.accent), pal.isDark);
+          const hCol = VC.hoverColor(resolveFileColor(hoverPt.f, layout.colorAxis, pal.isDark, layout.dossier), pal.isDark);
           drawGlyph(ctx, hoverPt, hCol, pal, { radius: hoverPt.r + 1.8, highlight: true, ring: true });
 
           const tag = `${hoverPt.f.name} · ${fmtLoc(hoverPt.f.loc)} LOC`;
@@ -1643,7 +1868,7 @@
   }
 
   const VizzDossierPlatesArch = Object.freeze({
-    POSTURE_COLORS, SEAM_COLORS, MATURITY_COLORS, makeArchBlueprintPlate, makeComplexityTerrainPlate,
+    POSTURE_COLORS, SEAM_COLORS, MATURITY_COLORS, resolveFileColor, makeArchBlueprintPlate, makeComplexityTerrainPlate,
   });
   if (typeof module !== "undefined" && module.exports) module.exports = VizzDossierPlatesArch;
   if (typeof window !== "undefined") window.VizzDossierPlatesArch = VizzDossierPlatesArch;

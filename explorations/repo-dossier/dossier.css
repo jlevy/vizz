@@ -79,6 +79,24 @@
   --mb-size-ink: oklch(54.2% 0.093 269.1);
   --mb-size-ink-bold: oklch(44.9% 0.108 268);
 
+  /* MetaBrowser Git Ref & Diff Status OKLCH Tokens (Light Theme) */
+  --git-status-added: oklch(48% 0.09 149.18);
+  --git-status-deleted: oklch(50% 0.12 27.2);
+  --git-status-modified: oklch(52.5% 0.107 84);
+  --git-status-renamed: oklch(50% 0.1 259.52);
+  --git-ref-remote: oklch(50% 0.1 259.52);
+  --git-ref-local: oklch(50% 0.085 205);
+  --git-ref-tag: oklch(50% 0.14 71.1);
+  --git-ref-bg: oklch(95% 0.005 240);
+  --git-ref-font-size: calc(12px * 0.90);
+
+  /* 5-Tone Semantic Readiness Tokens (Light Theme — distinct from age amber) */
+  --tone-success: var(--ok);
+  --tone-attention: oklch(54% 0.17 50);
+  --tone-severe: oklch(56% 0.195 36);
+  --tone-danger: var(--danger);
+  --tone-muted: var(--text-muted);
+
   /* Unified Right-Rail, Dimming & Distribution Geometry Tokens */
   --dimmed-opacity: 0.45;
   --dimmed-content-opacity: var(--dimmed-opacity);
@@ -125,6 +143,23 @@
   /* MetaBrowser Blue Size Family (Dark Theme) */
   --mb-size-ink: oklch(75% 0.059 269.1);
   --mb-size-ink-bold: oklch(82.3% 0.077 268);
+
+  /* MetaBrowser Git Ref & Diff Status OKLCH Tokens (Dark Theme) */
+  --git-status-added: oklch(78% 0.09 149.18);
+  --git-status-deleted: oklch(78% 0.12 27.2);
+  --git-status-modified: oklch(79% 0.16 84);
+  --git-status-renamed: oklch(74% 0.1 259.52);
+  --git-ref-remote: oklch(74% 0.1 259.52);
+  --git-ref-local: oklch(74% 0.1 205);
+  --git-ref-tag: oklch(76% 0.14 71.1);
+  --git-ref-bg: oklch(26% 0.008 240);
+
+  /* 5-Tone Semantic Readiness Tokens (Dark Theme) */
+  --tone-success: var(--ok);
+  --tone-attention: oklch(78% 0.15 50);
+  --tone-severe: oklch(75% 0.175 36);
+  --tone-danger: var(--danger);
+  --tone-muted: var(--text-muted);
 
   /* Dark Hover Lift & Restrained Shimmer Strength */
   --pop-seg-hover-filter: brightness(1.22) saturate(1.25);
@@ -1189,11 +1224,14 @@
   display: none;
 }
 
-/* Full-Screen Plate Focus Modal Prep (.plate-modal — 0px architectural frame) */
+/* Full-Screen Plate Focus Modal (.plate-modal — 0px architectural frame)
+ * z-index 190 keeps TooltipDock (#hover-panel at z-index 220) cleanly ABOVE
+ * the modal, while Reader (.reader-bg at 260) and ⌘K (.cmdk-bg at 300) layer on top.
+ */
 .plate-modal {
   position: fixed;
   inset: 0;
-  z-index: 240;
+  z-index: 190;
   background: color-mix(in srgb, var(--text) 30%, transparent);
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
@@ -1209,6 +1247,21 @@
     visibility 0s linear var(--viz-layout-duration);
 }
 
+.plate-modal:has(> .plate-modal-backdrop) {
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.plate-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: color-mix(in srgb, var(--text) 30%, transparent);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
 .plate-modal.is-open,
 .plate-modal[open] {
   opacity: 1;
@@ -1218,8 +1271,10 @@
 }
 
 .plate-modal-card {
-  width: min(1440px, 96vw);
-  height: min(920px, 94vh);
+  position: relative;
+  z-index: 1;
+  width: min(1480px, 94vw);
+  height: min(920px, 90vh);
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-chrome);
@@ -3165,8 +3220,11 @@
 /* Clean Document Print Output for Band 7 README Print Action */
 @media print {
   .dossier-deck,
+  .global-deck-bar,
   .pop-toolbar,
   .band-lens-bar,
+  .band-zoom-group,
+  .band-expand-btn,
   .readme-actions,
   .readme-toc-rail,
   .plate-modal {
@@ -3183,6 +3241,1215 @@
   }
 }
 
+/* ══════════════════════════════════════════════════════════════════════════
+ * Layer 3 (vz-x94w) — Global Control Deck, Band 6 Commits & PRs/Stacks,
+ * Universal Per-Band Zoom & Modal Chrome, Upgraded VizDoc Reader & ⌘K Kinds
+ * ══════════════════════════════════════════════════════════════════════════ */
+
+/* ── 1. Global Control Deck Sub-Rail (36px flush hairline bar) ────────────
+ * Sits cleanly under .dossier-topbar / inside .dossier-deck carrying Global
+ * Color Axis, Time Playhead playback/scrub, and quiet keyboard hints.
+ */
+.global-deck-bar {
+  border-top: 1px solid var(--border-subtle);
+  background: color-mix(in oklab, var(--surface) 78%, var(--surface-raised));
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  transition:
+    background-color var(--transition-theme),
+    border-color var(--transition-theme);
+}
+
+.global-deck-inner,
+.global-deck-bar:not(:has(> .global-deck-inner)) {
+  max-width: 1440px;
+  margin: 0 auto;
+  min-height: 36px;
+  padding: 4px clamp(18px, 3vw, 44px);
+  display: flex;
+  align-items: center;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+}
+
+.global-deck-bar:has(> .global-deck-inner) {
+  padding: 0;
+  max-width: none;
+}
+
+.deck-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text-sec);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.deck-control-label,
+.deck-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.deck-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+
+.deck-select {
+  appearance: auto;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chrome);
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+  transition:
+    border-color var(--transition-fast),
+    background-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.deck-select:hover {
+  border-color: var(--border-strong);
+  background: var(--hover-bg);
+}
+
+.deck-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.playhead-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1 1 240px;
+  max-width: 440px;
+  min-width: 180px;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.playhead-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chrome);
+  background: var(--surface);
+  color: var(--text-sec);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.playhead-btn:hover:not(:disabled) {
+  background: var(--hover-bg);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.playhead-btn.is-active,
+.playhead-btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.playhead-btn:disabled {
+  opacity: var(--dimmed-opacity);
+  cursor: default;
+}
+
+.playhead-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.playhead-slider {
+  flex: 1 1 100px;
+  min-width: 72px;
+  height: 4px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.playhead-slider:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.playhead-readout {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  min-width: 74px;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chrome);
+  background: var(--surface);
+  color: var(--text-sec);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.playhead-readout.is-active,
+.playhead-readout.is-scrubbing {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.deck-kbd-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* ── 2. Band 6: Recent Commits Swimlane & Open PRs / Native Stacks Strip ──
+ * Exact MetaBrowser visual grammar: 0px flat plates, 3px radius strictly on
+ * .ref-chip and .readiness-chip, OKLCH --git-ref-* / --git-status-* tokens,
+ * bold tabular +add −del, and inline collapsible .commit-diff-files (no nested
+ * scrollbars).
+ */
+.activity-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-grid:has(> :only-child),
+.activity-grid.is-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.commits-panel,
+.pulls-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chrome);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  transition:
+    background-color var(--transition-theme),
+    border-color var(--transition-theme);
+}
+
+.activity-panel-head,
+.commits-panel-head,
+.pulls-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  background: var(--surface-raised);
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.activity-panel-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text);
+  margin: 0;
+}
+
+.commit-row {
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--border-subtle);
+  background: transparent;
+  transition: background-color var(--viz-hover-duration) var(--viz-hover-ease);
+}
+
+.commit-row:last-child {
+  border-bottom: 0;
+}
+
+.commit-row:hover {
+  background: color-mix(in oklab, var(--hover-bg) 52%, transparent);
+}
+
+.commit-row-main {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 4px 10px;
+  align-items: baseline;
+  padding: 7px 14px;
+  min-width: 0;
+}
+
+.commit-sha {
+  font-family: var(--font-mono);
+  font-size: calc(12px * 0.90);
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text-sec);
+  padding: 0 5px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chrome);
+  white-space: nowrap;
+  flex-shrink: 0;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.commit-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.commit-subject-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.commit-subject {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.commit-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.commit-author {
+  font-weight: 600;
+  color: var(--text-sec);
+}
+
+.commit-age {
+  font-weight: 600;
+  color: var(--age-ink, var(--text-muted));
+  white-space: nowrap;
+}
+
+.commit-refs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  vertical-align: middle;
+}
+
+/* MetaBrowser Ref Chip: 3px radius strictly here, one fixed size everywhere */
+.ref-chip {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  max-width: 22em;
+  padding: 0 6px;
+  border-radius: var(--radius-tag);
+  line-height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--git-ref-bg);
+  --git-ref-ink: var(--git-ref-local);
+  color: var(--git-ref-ink);
+  font-family: var(--font-sans);
+  font-size: var(--git-ref-font-size);
+  font-weight: 700;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.ref-chip.is-branch {
+  --git-ref-ink: var(--git-ref-local);
+  color: var(--git-ref-ink);
+}
+
+.ref-chip.is-remote {
+  --git-ref-ink: var(--git-ref-remote);
+  color: var(--git-ref-ink);
+}
+
+.ref-chip.is-tag {
+  --git-ref-ink: var(--git-ref-tag);
+  color: var(--git-ref-ink);
+  padding-left: 9px;
+  clip-path: polygon(4px 0, 100% 0, 100% 100%, 4px 100%, 0 50%);
+}
+
+.ref-chip.is-head {
+  background: var(--git-ref-ink);
+  color: var(--git-ref-bg);
+  outline: 1px solid var(--git-ref-ink);
+  outline-offset: 1px;
+}
+
+/* Collapsible inline diff toggle & bold tabular +add −del metrics */
+.commit-diff-toggle {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chrome);
+  background: var(--surface-raised);
+  color: var(--text-sec);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  -webkit-user-select: none;
+  user-select: none;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.commit-diff-toggle:hover,
+.commit-diff-toggle[aria-expanded="true"] {
+  background: var(--hover-bg);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.commit-diff-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.diff-add,
+.stat-ins,
+.commit-ins {
+  color: var(--git-status-added);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.diff-del,
+.stat-del,
+.commit-del {
+  color: var(--git-status-deleted);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.diff-mod,
+.stat-mod {
+  color: var(--git-status-modified);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Collapsible inline diff file tree — zero nested scrollbars */
+.commit-diff-files {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 6px 14px 8px 34px;
+  background: var(--surface-raised);
+  border-top: 1px solid var(--border-subtle);
+  overflow: visible;
+  font-size: 11.5px;
+}
+
+.commit-diff-files[hidden],
+.commit-diff-files.is-collapsed {
+  display: none;
+}
+
+.commit-diff-file {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: baseline;
+  padding: 3px 4px;
+  margin: 0 -4px;
+  border-bottom: 1px solid var(--border-subtle);
+  transition: background-color var(--viz-hover-duration) var(--viz-hover-ease);
+}
+
+.commit-diff-file:last-child {
+  border-bottom: 0;
+}
+
+.commit-diff-file:hover {
+  background: var(--hover-bg);
+}
+
+.commit-diff-status {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  text-align: center;
+  color: var(--git-status-modified);
+}
+
+.commit-diff-status.is-added { color: var(--git-status-added); }
+.commit-diff-status.is-deleted { color: var(--git-status-deleted); }
+.commit-diff-status.is-modified { color: var(--git-status-modified); }
+.commit-diff-status.is-renamed { color: var(--git-status-renamed); }
+
+.commit-diff-path {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  min-width: 0;
+  -webkit-user-select: text;
+  user-select: text;
+  transition: color var(--viz-hover-duration) var(--viz-hover-ease);
+}
+
+.commit-diff-path:hover {
+  color: var(--accent);
+}
+
+.commit-diff-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* Open PRs & Native Stacks Panel */
+.stack-group {
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--border);
+  border-left: 2px solid var(--accent);
+  background: var(--surface);
+}
+
+.stack-group:last-child {
+  border-bottom: 0;
+}
+
+.stack-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding: 7px 12px;
+  background: color-mix(in oklab, var(--accent) 6%, var(--surface-raised));
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12px;
+}
+
+.stack-group-title {
+  font-weight: 700;
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.stack-group-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.pr-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 4px 10px;
+  align-items: baseline;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: transparent;
+  transition: background-color var(--viz-hover-duration) var(--viz-hover-ease);
+}
+
+.stack-group .pr-row {
+  padding-left: 16px;
+}
+
+.pr-row:last-child {
+  border-bottom: 0;
+}
+
+.pr-row:hover {
+  background: color-mix(in oklab, var(--hover-bg) 52%, transparent);
+}
+
+.pr-num {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  white-space: nowrap;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.pr-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.pr-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text);
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  -webkit-user-select: text;
+  user-select: text;
+  transition: color var(--transition-fast);
+}
+
+a.pr-title:hover {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.pr-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px 9px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.pr-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.pulls-offline-note,
+.activity-empty {
+  padding: 12px 14px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+/* MetaBrowser 5-Tone Semantic Readiness Chip (3px tag radius strictly here) */
+.readiness-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: var(--radius-tag);
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text-sec);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.45;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.readiness-chip.tone-success {
+  color: var(--tone-success);
+  background: color-mix(in oklab, var(--tone-success) 11%, var(--surface));
+  border-color: color-mix(in oklab, var(--tone-success) 42%, var(--border));
+}
+
+.readiness-chip.tone-attention {
+  color: var(--tone-attention);
+  background: color-mix(in oklab, var(--tone-attention) 11%, var(--surface));
+  border-color: color-mix(in oklab, var(--tone-attention) 44%, var(--border));
+}
+
+.readiness-chip.tone-severe {
+  color: var(--tone-severe);
+  background: color-mix(in oklab, var(--tone-severe) 12%, var(--surface));
+  border-color: color-mix(in oklab, var(--tone-severe) 46%, var(--border));
+}
+
+.readiness-chip.tone-danger {
+  color: var(--tone-danger);
+  background: color-mix(in oklab, var(--tone-danger) 11%, var(--surface));
+  border-color: color-mix(in oklab, var(--tone-danger) 46%, var(--border));
+}
+
+.readiness-chip.tone-muted {
+  color: var(--tone-muted);
+  background: var(--bg-subtle);
+  border-color: var(--border);
+}
+
+/* ── 3. Universal Per-Band Zoom Controls & Expand Button ────────────────── */
+.band-zoom-group {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chrome);
+  background: var(--surface);
+  overflow: hidden;
+  flex-shrink: 0;
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.band-zoom-group button {
+  appearance: none;
+  border: 0;
+  border-right: 1px solid var(--border);
+  border-radius: var(--radius-chrome);
+  background: transparent;
+  color: var(--text-sec);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.band-zoom-group button:last-child {
+  border-right: 0;
+}
+
+.band-zoom-group button:hover:not(:disabled) {
+  background: var(--hover-bg);
+  color: var(--text);
+}
+
+.band-zoom-group button:disabled {
+  opacity: var(--dimmed-opacity);
+  cursor: default;
+}
+
+.band-zoom-group button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  position: relative;
+  z-index: 1;
+}
+
+.band-zoom-group span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  padding: 0 6px;
+  border-right: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-sec);
+  white-space: nowrap;
+}
+
+.band-zoom-group span:last-child {
+  border-right: 0;
+}
+
+.band-expand-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: var(--icon-btn-size);
+  height: var(--icon-btn-size);
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chrome);
+  background: var(--surface);
+  color: var(--text-sec);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  -webkit-user-select: none;
+  user-select: none;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.band-expand-btn:hover,
+.band-expand-btn[aria-expanded="true"] {
+  background: var(--hover-bg);
+  border-color: var(--border-strong);
+  color: var(--accent);
+}
+
+.band-expand-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* ── 4. Upgraded Level-3 VizDoc Reader Controls ───────────────────────────
+ * Flat .seg-group L2 FitStrip ↔ L3 TileRibbon switch, collapsible 8-slider
+ * Physical-Pixel LOD & VRAM Telemetry Drawer, incremental code pager button,
+ * and content-visibility: auto Markdown section container.
+ */
+.reader-rail-toggle {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chrome);
+  background: var(--bg-subtle);
+  overflow: hidden;
+  flex-shrink: 0;
+  font-family: var(--font-sans);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.reader-rail-toggle button,
+.reader-rail-toggle .seg-btn {
+  appearance: none;
+  border: 0;
+  border-right: 1px solid var(--border);
+  border-radius: var(--radius-chrome);
+  background: transparent;
+  color: var(--text-sec);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  padding: 3px 8px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.reader-rail-toggle button:last-child,
+.reader-rail-toggle .seg-btn:last-child {
+  border-right: 0;
+}
+
+.reader-rail-toggle button:hover,
+.reader-rail-toggle .seg-btn:hover {
+  background: var(--hover-bg);
+  color: var(--text);
+}
+
+.reader-rail-toggle :is(button, .seg-btn):is(.is-active, [aria-pressed="true"], [aria-selected="true"]) {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 700;
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.reader-rail-toggle :is(button, .seg-btn):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  position: relative;
+  z-index: 1;
+}
+
+.lod-drawer-toggle {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chrome);
+  background: var(--surface);
+  color: var(--text-sec);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.lod-drawer-toggle:hover {
+  background: var(--hover-bg);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.lod-drawer-toggle.is-open,
+.lod-drawer-toggle[aria-expanded="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.lod-drawer-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.lod-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--surface-raised);
+  border-bottom: 1px solid var(--border);
+  border-radius: var(--radius-chrome);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-sec);
+}
+
+.lod-drawer[hidden],
+.lod-drawer.is-collapsed {
+  display: none;
+}
+
+.lod-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+}
+
+.lod-drawer-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text);
+}
+
+.lod-sliders-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 6px 16px;
+}
+
+.lod-slider-row {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr) 54px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 11px;
+}
+
+.lod-slider-row label {
+  font-weight: 600;
+  color: var(--text-sec);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.lod-slider-row input[type="range"] {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.lod-slider-row .lod-slider-val,
+.lod-slider-row output {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.lod-telemetry-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.lod-telemetry-cell,
+.lod-telemetry-grid > div {
+  padding: 5px 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chrome);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.lod-telemetry-cell strong,
+.lod-telemetry-grid > div strong {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lod-telemetry-cell span,
+.lod-telemetry-grid > div span {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.code-load-more-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  margin-top: 10px;
+  padding: 7px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chrome);
+  background: var(--surface-raised);
+  color: var(--text-sec);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.code-load-more-btn:hover {
+  background: var(--hover-bg);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.code-load-more-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Chunked Markdown sections with native browser offscreen layout skipping */
+.md-section-cv {
+  content-visibility: auto;
+  contain-intrinsic-size: 0 360px;
+}
+
+/* ── 5. ⌘K Search Result Kind Badges (Files, Symbols, Headings, Commits, PRs) */
+.search-kind {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: var(--radius-tag);
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text-sec);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.search-kind.is-file,
+.cmdk-kind-pill.is-file {
+  color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 9%, var(--surface));
+  border-color: color-mix(in oklab, var(--accent) 36%, var(--border));
+}
+
+.search-kind.is-symbol,
+.cmdk-kind-pill.is-symbol {
+  color: var(--lean);
+  background: color-mix(in oklab, var(--lean) 10%, var(--surface));
+  border-color: color-mix(in oklab, var(--lean) 38%, var(--border));
+}
+
+.search-kind.is-heading,
+.cmdk-kind-pill.is-heading {
+  color: var(--ft-md);
+  background: color-mix(in oklab, var(--ft-md) 9%, var(--surface));
+  border-color: color-mix(in oklab, var(--ft-md) 36%, var(--border));
+}
+
+.search-kind.is-commit,
+.cmdk-kind-pill.is-commit {
+  color: var(--git-ref-tag);
+  background: color-mix(in oklab, var(--git-ref-tag) 11%, var(--surface));
+  border-color: color-mix(in oklab, var(--git-ref-tag) 40%, var(--border));
+}
+
+.search-kind.is-pull,
+.cmdk-kind-pill.is-pull {
+  color: var(--git-ref-remote);
+  background: color-mix(in oklab, var(--git-ref-remote) 11%, var(--surface));
+  border-color: color-mix(in oklab, var(--git-ref-remote) 42%, var(--border));
+}
+
+/* Layer 3 Responsive Adjustments */
+@media (max-width: 1020px) {
+  .activity-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .deck-kbd-hint {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .global-deck-inner,
+  .global-deck-bar:not(:has(> .global-deck-inner)) {
+    padding: 5px 14px;
+    gap: 6px 10px;
+  }
+
+  .commit-row-main,
+  .pr-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .commit-diff-toggle,
+  .pr-right {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+
+  .commit-diff-files {
+    padding-left: 14px;
+  }
+
+  .plate-modal-card {
+    width: 96vw;
+    height: 92vh;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   :is(
     .dossier-deck, .dossier-plate, .dossier-nav-link, .lens-toggle, .cmdk-trigger,
@@ -3196,7 +4463,12 @@
     .ft-family-row, .ft-chevron, .ft-more-btn, .ft-share-fill, .treemap-parent-btn,
     .treemap-crumb-btn, .age-bar-fill, .recent-file-row, .recent-file-name,
     .readme-toggle, .readme-chevron, .readme-action-btn, .readme-toc-link,
-    .readme-toc-rail a, .readme-toc-rail button, .domain-card
+    .readme-toc-rail a, .readme-toc-rail button, .domain-card,
+    .global-deck-bar, .deck-select, .playhead-btn, .commits-panel, .pulls-panel,
+    .commit-row, .commit-diff-toggle, .commit-diff-file, .commit-diff-path,
+    .pr-row, .pr-title, .band-zoom-group button, .band-expand-btn,
+    .reader-rail-toggle button, .reader-rail-toggle .seg-btn,
+    .lod-drawer-toggle, .code-load-more-btn
   ) {
     transition: none !important;
     animation: none !important;

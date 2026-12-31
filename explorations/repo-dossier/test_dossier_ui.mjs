@@ -239,10 +239,12 @@ function createFakeDom() {
     ["footer", "dossier-footer"],
     ["div", "hover-panel"], ["div", "ht-thumb-col"], ["canvas", "ht-thumb-canvas"],
     ["div", "ht-thumb-cap"], ["div", "ht-title"], ["div", "ht-path"], ["div", "ht-meta"],
-    ["div", "ht-actions"], ["button", "ht-zoom-btn"], ["button", "ht-unpin-btn"],
+    ["div", "ht-actions"], ["button", "ht-zoom-btn"], ["button", "ht-pin-btn"], ["button", "ht-unpin-btn"],
+    ["div", "plate-modal"],
     ["div", "cmdk-bg"], ["input", "cmdk-input"], ["div", "cmdk-stats"], ["div", "cmdk-results"],
-    ["div", "reader-bg"], ["div", "reader-card"], ["div", "reader-head"], ["div", "reader-body"],
-    ["div", "reader-minimap-bar"], ["span", "reader-ribbon-meta"], ["div", "reader-ribbon-host"],
+    ["div", "reader-bg"], ["div", "reader-card"], ["div", "reader-head"], ["div", "lod-drawer"], ["div", "reader-body"],
+    ["div", "reader-minimap-bar"], ["div", "reader-rail-toggle"], ["span", "reader-ribbon-meta"], ["div", "reader-ribbon-host"],
+    ["div", "reader-fitstrip-host"], ["canvas", "reader-fitstrip-canvas"], ["div", "reader-fitstrip-vp"],
     ["div", "reader-main"], ["aside", "reader-side"],
   ];
   for (const [tag, id] of ids) doc._byId.set(id, createMockElement(tag, id, doc));
@@ -431,16 +433,21 @@ function makeSyntheticDossier({ withOverlay = true, injectXss = false } = {}) {
 
 // ── 1. dossier_plates.js Contract Tests ───────────────────────────────────
 
-test("dossier_plates: registerDossierPlates validates arguments and registers all 6 dossier plates", () => {
+test("dossier_plates: registerDossierPlates validates arguments and registers all 15 dossier plates", () => {
   assert.throws(() => DossierPlates.registerDossierPlates(null), TypeError);
   const reg = PlateRegistry.createPlateRegistry();
   const registered = DossierPlates.registerDossierPlates(reg, { VizCanvas, VizDoc });
-  assert.equal(registered.length, 6);
-  assert.deepEqual(
-    registered.map((p) => p.id),
-    ["arch_blueprint", "complexity_terrain", "mnemonic_wall", "bowtie_loom", "treemap_compact", "treemap_full"]
-  );
-  for (const id of ["arch_blueprint", "complexity_terrain", "mnemonic_wall", "bowtie_loom", "treemap_compact", "treemap_full"]) {
+  const expectedIds = [
+    "arch_blueprint", "complexity_terrain", "mnemonic_wall", "bowtie_loom",
+    "treemap_compact", "treemap_full",
+    "coupling_matrix", "pcb_backplane",
+    "geological_tectonics", "subsystem_xray_multiples",
+    "karyotype_genome", "itol_radial_tree",
+    "watershed_basin", "radial_hive_plot", "subsystem_mini_rivers",
+  ];
+  assert.equal(registered.length, 15);
+  assert.deepEqual(registered.map((p) => p.id), expectedIds);
+  for (const id of expectedIds) {
     const def = reg.get(id);
     assert.ok(def, `missing plate ${id}`);
     assert.equal(typeof def.computeLayout, "function");
@@ -2143,6 +2150,537 @@ test("Layer 2 (XSS Safety): strictly escapes hostile payloads in readme headings
     }
     assert.ok(doc.getElementById("band-docs").innerHTML.includes("&lt;script&gt;boom()&lt;/script&gt;"));
     assert.ok(doc.getElementById("pop-age-panel").innerHTML.includes("&lt;script&gt;boom()&lt;/script&gt;"));
+    app.dispose();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+// ── 7. Layer 3 (vz-x94w): 9 Alternate Lenses, Global Deck, Band 6 Activity & Upgraded Reader ──
+
+function makeSyntheticDossierV3({
+  withOverlay = true,
+  injectXss = false,
+  withGithubPulls = true,
+  withLargeFiles = false,
+} = {}) {
+  const base = makeSyntheticDossierV2({ withOverlay, injectXss });
+  const xss = injectXss ? `<img src=x onerror="alert(1)"><script>boom()</script>` : "";
+  const nowTs = 1766616240;
+
+  base.gitHistory.river.prKindSeries = [
+    { id: "feat", label: "Feature", name: "Feature", colorLight: "#0285d5", colorDark: "#5caef3", values: [4, 7, 5, 3] },
+    { id: "fix", label: "Bug Fix", name: "Bug Fix", colorLight: "#cc5121", colorDark: "#ed845f", values: [2, 3, 4, 2] },
+    { id: "docs", label: "Docs", name: "Docs", colorLight: "#0070b6", colorDark: "#2c98eb", values: [1, 2, 1, 2] },
+  ];
+  base.depthProfile = {
+    labels: ["L0", "L1", "L2"],
+    totalFiles: [6, 3, 1],
+    totalLoc: [2638, 1110, 210],
+    series: [
+      { id: "javascript", label: "JavaScript", name: "JavaScript", colorLight: "#b87408", colorDark: "#f0b443", values: [2166, 640, 0] },
+      { id: "python", label: "Python", name: "Python", colorLight: "#0285d5", colorDark: "#5caef3", values: [120, 420, 210] },
+      { id: "markdown", label: "Markdown", name: "Markdown", colorLight: "#0070b6", colorDark: "#2c98eb", values: [84, 0, 0] },
+    ],
+  };
+  base.shockwaves = [
+    { idx: 1, shortId: "7a8b9c0", ts: nowTs - 7200, files: 24, insertions: 620, deletions: 180, subject: "refactor: unify canvas renderer pipeline" },
+  ];
+
+  // 15 recent commits (to test initial 12 cap + Show all 15 + collapsible inline diffs)
+  base.recentCommits = Array.from({ length: 15 }, (_, idx) => ({
+    id: `${String(idx + 1).padStart(7, "0")}abcdef1234567890`,
+    shortId: `c${String(idx + 1).padStart(6, "0")}`,
+    subject: idx === 0
+      ? `feat(dossier): wire Layer 3 lenses ${xss}`.trim()
+      : idx === 1
+        ? "fix(reader): page large source files safely"
+        : `chore(ci): routine bump #${idx + 1}`,
+    prefix: idx === 0 ? "feat" : idx === 1 ? "fix" : "chore",
+    kind: idx === 0 ? "feat" : idx === 1 ? "fix" : "chore",
+    author: idx % 2 === 0 ? "Alice Dev" : "Bob Reviewer",
+    ts: nowTs - (idx + 1) * 900,
+    refs: idx === 0
+      ? [
+          { name: injectXss ? `main${xss}` : "main", kind: "head" },
+          { name: "origin/main", kind: "remote" },
+          { name: "v0.2.0", kind: "tag" },
+        ]
+      : idx === 1
+        ? [{ name: "feat/layer-3", kind: "branch" }]
+        : [],
+    filesChanged: 3,
+    added: 1,
+    modified: 1,
+    deleted: 1,
+    insertions: 84 + idx,
+    deletions: 19 + idx,
+    topFiles: [
+      { path: "python/src/core/engine.py", status: "A", add: 50, del: 0 },
+      { path: "python/src/core/serve.py", status: "M", add: 34 + idx, del: 10 },
+      { path: "docs/guide.md", status: "D", add: 0, del: 9 + idx },
+    ],
+  }));
+
+  base.githubPulls = withGithubPulls
+    ? {
+        available: true,
+        pulls: [
+          {
+            number: 41,
+            title: injectXss ? `Layer 1 extraction ${xss}` : "Layer 1: extract recentCommits & depthProfile",
+            author: "alice",
+            state: "OPEN",
+            isDraft: false,
+            additions: 420,
+            deletions: 38,
+            changedFiles: 4,
+            headRefName: "stack/layer-1",
+            baseRefName: "main",
+            url: "https://github.com/org/demo-repo/pull/41",
+            verdict: "ready",
+            tone: "success",
+            label: "Ready to merge",
+            stackGroup: "stack-41",
+            stackIndex: 1,
+          },
+          {
+            number: 42,
+            title: "Layer 2: add Band 1 & Band 7 overview panels",
+            author: "alice",
+            state: "OPEN",
+            isDraft: false,
+            additions: 610,
+            deletions: 52,
+            changedFiles: 5,
+            headRefName: "stack/layer-2",
+            baseRefName: "stack/layer-1",
+            url: "https://github.com/org/demo-repo/pull/42",
+            verdict: "checks_pending",
+            tone: "attention",
+            label: "Checks pending",
+            stackGroup: "stack-41",
+            stackIndex: 2,
+          },
+          {
+            number: 49,
+            title: "WIP: experimental WebGPU tile experiment",
+            author: "bob",
+            state: "OPEN",
+            isDraft: true,
+            additions: 95,
+            deletions: 12,
+            changedFiles: 2,
+            headRefName: "wip/webgpu",
+            baseRefName: "main",
+            url: "javascript:alert(1)",
+            verdict: "draft",
+            tone: "muted",
+            label: "Draft",
+            stackGroup: null,
+            stackIndex: null,
+          },
+          {
+            number: 51,
+            title: "Hotfix: failing CI lint check",
+            author: "carol",
+            state: "OPEN",
+            isDraft: false,
+            additions: 14,
+            deletions: 6,
+            changedFiles: 1,
+            headRefName: "fix/lint",
+            baseRefName: "main",
+            url: "https://github.com/org/demo-repo/pull/51",
+            verdict: "checks_failing",
+            tone: "danger",
+            label: "Checks failing",
+            stackGroup: null,
+            stackIndex: null,
+          },
+        ],
+        stacks: [
+          { id: "stack-41", baseRef: injectXss ? `main${xss}` : "main", pulls: [41, 42], count: 2 },
+        ],
+      }
+    : { available: false, pulls: [], stacks: [] };
+
+  if (withLargeFiles) {
+    const rawMap = JSON.parse(zlib.gunzipSync(Buffer.from(base.fileContentsGzB64, "base64")).toString("utf-8"));
+    rawMap["python/src/core/big_module.py"] = Array.from({ length: 1200 }, (_, i) => `VAL_${i + 1} = ${i + 1}`).join("\n");
+    rawMap["docs/BIG_SPEC.md"] = Array.from({ length: 24 }, (_, s) => `## Section ${s + 1}\n\n` + Array.from({ length: 10 }, (__, p) => `Paragraph ${s + 1}.${p + 1} with architectural notes.`).join("\n")).join("\n\n");
+    base.files.push(
+      {
+        i: 50, path: "python/src/core/big_module.py", name: "big_module.py", dir: "python/src/core",
+        packageId: "python", group: "python", zone: "core", role: "authored-source", category: "code",
+        family: "python", colorLight: "#0285d5", colorDark: "#5caef3", loc: 1200, physicalLoc: 1200,
+        bytes: 34000, symbolCount: 2, symbols: [{ n: "fn_1", k: "function", l: 1, e: 2 }, { n: "fn_500", k: "function", l: 999, e: 1000 }],
+        inCode: 0, outCode: 0, inAll: 0, outAll: 0, wsiCode: 0, wsoCode: 0, layerCode: 0, shellCode: "satellite",
+        cycCode: 0, tangleIndex: 0, bornTs: nowTs - 10000, modTs: nowTs - 500, commits: 4, exported: true,
+        isWrapper: false, isMonolith: true, schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "Large 1200-line Python module.",
+      },
+      {
+        i: 51, path: "docs/BIG_SPEC.md", name: "BIG_SPEC.md", dir: "docs",
+        packageId: "docs", group: "docs", zone: "docs", role: "doc", category: "doc",
+        family: "markdown", colorLight: "#0070b6", colorDark: "#2c98eb", loc: 260, physicalLoc: 290,
+        bytes: 12000, symbolCount: 0, symbols: [], inCode: 0, outCode: 0, inAll: 0, outAll: 0,
+        wsiCode: 0, wsoCode: 0, layerCode: 0, shellCode: "doc", cycCode: 0, tangleIndex: 0,
+        bornTs: nowTs - 10000, modTs: nowTs - 500, commits: 2, exported: false, isWrapper: false,
+        isMonolith: false, schemaKeys: [], maturity: "alpha-verified", complexityBalance: null, lead: "Long specification.",
+      }
+    );
+    base.docsCatalog.push({
+      path: "docs/BIG_SPEC.md", title: "Big Spec", loc: 260, physicalLoc: 290, words: 1200,
+      frontmatter: {}, headings: [{ level: 2, text: "Section 1", line: 1 }],
+      hasGuidelinesFooter: false, inLinks: 0, outLinks: 0, inLinkPaths: [], outLinkPaths: [], staleFindings: [],
+    });
+    base.fileContentsGzB64 = zlib.gzipSync(Buffer.from(JSON.stringify(rawMap), "utf-8")).toString("base64");
+  }
+
+  return base;
+}
+
+test("Layer 3 (9 New Plates): all 9 alternate PlateRegistry lenses render cleanly with baseHits >= 2 and getSaveDepth() === 0", () => {
+  const reg = PlateRegistry.createPlateRegistry();
+  DossierPlates.registerDossierPlates(reg, { VizCanvas, VizDoc });
+  const dossier = makeSyntheticDossierV3({ withOverlay: true });
+  const dims = { w: 960, h: 520, dpr: 2 };
+  const palettes = [AtlasShell.DEFAULT_PALETTES.light, AtlasShell.DEFAULT_PALETTES.dark];
+
+  const cases = [
+    { id: "coupling_matrix", state: { selectedPackageId: "python", colorAxis: "filetype" }, hover1: { type: "package", pkg: dossier.packages[0] }, hover2: { type: "matrix-cell", fromPkg: dossier.packages[0], toPkg: dossier.packages[1], count: 1, privateCount: 0, topFiles: [] } },
+    { id: "pcb_backplane", state: { selectedPackageId: "python", colorAxis: "subsystem" }, hover1: { type: "package", pkg: dossier.packages[0] }, hover2: { type: "seam", seam: dossier.seams[1] } },
+    { id: "geological_tectonics", state: { showReviewLens: true, includeAllRoles: false, colorAxis: "filetype" }, hover1: { type: "file", file: dossier.files[1] }, hover2: { type: "annotation", annotation: dossier.annotations[0], id: dossier.annotations[0].id } },
+    { id: "subsystem_xray_multiples", state: { selectedPackageId: "", colorAxis: "role" }, hover1: { type: "package", pkg: dossier.packages[0] }, hover2: { type: "file", file: dossier.files[2] } },
+    { id: "karyotype_genome", state: { colorAxis: "filetype", includeHarness: false, includeFixtures: false }, hover1: { type: "file", file: dossier.files[0] }, hover2: { type: "symbol", file: dossier.files[0], symbol: dossier.files[0].symbols[0], line: 3 } },
+    { id: "itol_radial_tree", state: { colorAxis: "coupling", includeHarness: false, includeFixtures: false }, hover1: { type: "file", file: dossier.files[1] }, hover2: { type: "file", file: dossier.files[2] } },
+    { id: "watershed_basin", state: { layers: { "static-import": true, "cjs-facade": true, "browser-global": true, "build-seam": true, "doc-link": false }, colorAxis: "age", showReviewLens: true }, hover1: { type: "file", file: dossier.files[0] }, hover2: { type: "file", file: dossier.files[1] } },
+    { id: "radial_hive_plot", state: { layers: { "static-import": true, "cjs-facade": true, "browser-global": true, "build-seam": true, "doc-link": true }, colorAxis: "status", showReviewLens: true }, hover1: { type: "file", file: dossier.files[1] }, hover2: { type: "file", file: dossier.files[4] } },
+    { id: "subsystem_mini_rivers", state: { riverMetric: "cumulative", timePlayheadT: 0.5, colorAxis: "subsystem" }, hover1: { type: "river-subsystem", id: "python", label: "python", value: 480, sliceIdx: 1, sliceLabel: "H2", sliceRatio: 0.33 }, hover2: { type: "river-subsystem", id: "typescript", label: "typescript", value: 2100, sliceIdx: 2, sliceLabel: "H3", sliceRatio: 0.66 } },
+  ];
+
+  for (const tc of cases) {
+    const def = reg.get(tc.id);
+    assert.ok(def, `missing plate ${tc.id}`);
+    const renderer = PlateRegistry.createPlateRenderer(def, { surfaceFactory: createMockSurface });
+
+    // First render (base miss) + 2 hover renders (Stage-2 memoized base hits >= 2)
+    const ctx0 = createMockCtx();
+    const res0 = renderer.render(ctx0, dossier, tc.state, dims, palettes[0], null);
+    assert.ok(res0 && res0.layout, `${tc.id}: expected layout`);
+    assert.equal(ctx0.getSaveDepth(), 0, `${tc.id}: unbalanced save/restore on base`);
+
+    const ctx1 = createMockCtx();
+    renderer.render(ctx1, dossier, tc.state, dims, palettes[0], tc.hover1);
+    assert.equal(ctx1.getSaveDepth(), 0, `${tc.id}: unbalanced save/restore on hover1`);
+
+    const ctx2 = createMockCtx();
+    renderer.render(ctx2, dossier, tc.state, dims, palettes[0], tc.hover2);
+    assert.equal(ctx2.getSaveDepth(), 0, `${tc.id}: unbalanced save/restore on hover2`);
+
+    const stats = renderer.getStats();
+    assert.ok(stats.baseHits >= 2, `${tc.id}: expected baseHits >= 2, got ${stats.baseHits}`);
+    assert.equal(stats.baseMisses, 1, `${tc.id}: expected baseMisses === 1 across hover transitions`);
+
+    // Also verify Dark theme + timeCutoffTs renders cleanly with balanced save/restore
+    const ctxDark = createMockCtx();
+    renderer.render(ctxDark, dossier, Object.assign({}, tc.state, { timeCutoffTs: 1766605000 }), dims, palettes[1], tc.hover1);
+    assert.equal(ctxDark.getSaveDepth(), 0, `${tc.id}: unbalanced save/restore in dark mode`);
+
+    renderer.dispose();
+  }
+});
+
+test("Layer 3 (Global Deck, Lens Switching, Terrain Y-Axis, Time Playhead & Full-Screen Focus Modal)", () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dossier = makeSyntheticDossierV3({ withOverlay: true });
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+
+    // Global Control Deck mounted cleanly
+    const deckHtml = doc.getElementById("dossier-deck").innerHTML;
+    assert.ok(deckHtml.includes("global-deck-bar"));
+    assert.ok(deckHtml.includes('id="global-color-axis"'));
+    assert.ok(deckHtml.includes("playhead-wrap"));
+    assert.ok(deckHtml.includes('id="playhead-readout"'));
+
+    // Lazy instantiation check: unused alternate lenses are NOT created upfront
+    const initialStats = app.getPlateStats();
+    assert.ok(initialStats.arch_blueprint && initialStats.complexity_terrain && initialStats.mnemonic_wall && initialStats.bowtie_loom);
+    assert.equal(initialStats.coupling_matrix, undefined, "unused lens coupling_matrix must not instantiate upfront");
+    assert.equal(initialStats.karyotype_genome, undefined, "unused lens karyotype_genome must not instantiate upfront");
+    assert.equal(initialStats.subsystem_mini_rivers, undefined, "unused lens subsystem_mini_rivers must not instantiate upfront");
+
+    // Per-band lens switching across Bands 2–6 lazily instantiates each switched lens
+    app.setBandLens("band2", "coupling_matrix");
+    assert.equal(app.state.band2Lens, "coupling_matrix");
+    assert.ok(app.getPlateStats().coupling_matrix);
+    app.setBandLens("band2", "pcb_backplane");
+    assert.equal(app.state.band2Lens, "pcb_backplane");
+    assert.ok(app.getPlateStats().pcb_backplane);
+
+    // Band 3 terrainYAxis switch + lens toggle hiding Y-Axis group off contour terrain
+    assert.equal(app.state.terrainYAxis, "coupling");
+    app.setTerrainYAxis("churn");
+    assert.equal(app.state.terrainYAxis, "churn");
+    app.setTerrainYAxis("depth");
+    assert.equal(app.state.terrainYAxis, "depth");
+    app.setBandLens("band3", "geological_tectonics");
+    assert.equal(app.state.band3Lens, "geological_tectonics");
+    assert.equal(doc.getElementById("terrain-yaxis-group").hidden, true);
+    app.setBandLens("band3", "subsystem_xray_multiples");
+    assert.ok(app.getPlateStats().subsystem_xray_multiples);
+
+    app.setBandLens("band4", "karyotype_genome");
+    assert.equal(app.state.band4Lens, "karyotype_genome");
+    assert.ok(app.getPlateStats().karyotype_genome);
+    app.setBandLens("band4", "itol_radial_tree");
+    assert.ok(app.getPlateStats().itol_radial_tree);
+
+    app.setBandLens("band5", "watershed_basin");
+    assert.equal(app.state.band5Lens, "watershed_basin");
+    assert.ok(app.getPlateStats().watershed_basin);
+    app.setBandLens("band5", "radial_hive_plot");
+    assert.ok(app.getPlateStats().radial_hive_plot);
+
+    app.setBandLens("band6", "subsystem_mini_rivers");
+    assert.equal(app.state.band6Lens, "subsystem_mini_rivers");
+    assert.ok(app.getPlateStats().subsystem_mini_rivers);
+
+    // Global Color Axis sync across all 6 axes
+    for (const axis of ["role", "subsystem", "coupling", "age", "status", "filetype"]) {
+      app.setColorAxis(axis);
+      assert.equal(app.state.colorAxis, axis);
+      assert.equal(doc.getElementById("global-color-axis").value, axis);
+    }
+
+    // Global Time Playhead updates timeCutoffTs and readout label cleanly
+    assert.equal(app.state.timeCutoffTs, null);
+    app.setTimePlayhead(0.35);
+    assert.ok(Number.isFinite(app.state.timeCutoffTs) && app.state.timeCutoffTs > 0);
+    assert.equal(doc.getElementById("playhead-readout").textContent, "H2");
+    assert.equal(doc.getElementById("playhead-reset-btn").hidden, false);
+    app.setTimePlayhead(1.0);
+    assert.equal(app.state.timeCutoffTs, null);
+    assert.equal(doc.getElementById("playhead-readout").textContent, "HEAD");
+    assert.equal(doc.getElementById("playhead-reset-btn").hidden, true);
+
+    // Full-Screen Plate Focus Modal open, close, and Escape-key close
+    const modalEl = doc.getElementById("plate-modal");
+    app.openPlateModal("band2");
+    assert.equal(modalEl.classList.contains("is-open"), true);
+    assert.equal(modalEl.getAttribute("aria-hidden"), "false");
+    assert.ok(modalEl.innerHTML.includes("canvas-plate-modal"));
+    assert.ok(modalEl.innerHTML.includes("modal-zoom-group"));
+    app.closePlateModal();
+    assert.equal(modalEl.classList.contains("is-open"), false);
+    assert.equal(modalEl.getAttribute("aria-hidden"), "true");
+
+    // Modal Escape key closes modal cleanly
+    app.openPlateModal("band4");
+    assert.equal(modalEl.classList.contains("is-open"), true);
+    const keyHandlers = doc._docListeners.get("keydown") || [];
+    keyHandlers.forEach((fn) => fn({ key: "Escape", target: doc.documentElement, preventDefault() {} }));
+    assert.equal(modalEl.classList.contains("is-open"), false);
+
+    app.dispose();
+    assert.equal(doc._countGlobalListeners(), 0, "expected zero leaked global listeners after Layer 3 interactions");
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("Layer 3 (Band 6): CodeRiver 4 axes, Recent Commits collapsible diffs, Open PRs & Native Stacks, offline hint & XSS escaping", () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dossier = makeSyntheticDossierV3({ withGithubPulls: true, injectXss: true });
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+
+    const band6 = doc.getElementById("band-evolution");
+    const b6Html = band6.innerHTML;
+    // 4 CodeRiver metric axes rendered
+    for (const axis of ["cumulative", "delta", "prkinds", "depth"]) {
+      assert.ok(b6Html.includes(`data-river-metric="${axis}"`), `missing CodeRiver axis ${axis}`);
+      const fakeMetricBtn = doc.createElement("button");
+      fakeMetricBtn.setAttribute("data-river-metric", axis);
+      fakeMetricBtn.disabled = false;
+      fakeMetricBtn.closest = (sel) => (sel === "[data-river-metric]" ? fakeMetricBtn : null);
+      band6.dispatchEvent({ type: "click", target: fakeMetricBtn });
+      assert.equal(app.state.riverMetric, axis);
+    }
+
+    // Recent Commits Swimlane: capped initially at 12 rows with Show all 15 button, ref chips, collapsed diff files
+    const commitsList = doc.getElementById("commits-list");
+    const initRows = commitsList.innerHTML.match(/class="commit-row"/g) || [];
+    assert.equal(initRows.length, 12, `expected 12 initial commit rows, got ${initRows.length}`);
+    assert.ok(commitsList.innerHTML.includes("Show all 15 commits"));
+    assert.ok(commitsList.innerHTML.includes("ref-chip is-head"));
+    assert.ok(commitsList.innerHTML.includes("ref-chip is-remote"));
+    assert.ok(commitsList.innerHTML.includes("ref-chip is-tag"));
+    assert.ok(commitsList.innerHTML.includes('class="commit-diff-files" hidden'));
+
+    // Clicking diff toggle expands inline .commit-diff-files with A/M/D status letters
+    const fakeDiffToggle = doc.createElement("button");
+    fakeDiffToggle.setAttribute("data-commit-toggle", "c000001");
+    fakeDiffToggle.closest = (sel) => (sel === "[data-commit-toggle]" ? fakeDiffToggle : null);
+    band6.dispatchEvent({ type: "click", target: fakeDiffToggle });
+    assert.ok(app.state.expandedCommitIds.has("c000001"));
+    assert.ok(commitsList.innerHTML.includes('aria-expanded="true"'));
+    assert.ok(commitsList.innerHTML.includes("commit-diff-status is-added"));
+    assert.ok(commitsList.innerHTML.includes("commit-diff-status is-modified"));
+    assert.ok(commitsList.innerHTML.includes("commit-diff-status is-deleted"));
+
+    // Clicking Show all 15 expands all 15 commits
+    const fakeShowAll = doc.createElement("button");
+    fakeShowAll.closest = (sel) => (sel === "#commits-show-all-btn" ? fakeShowAll : null);
+    band6.dispatchEvent({ type: "click", target: fakeShowAll });
+    assert.equal((commitsList.innerHTML.match(/class="commit-row"/g) || []).length, 15);
+
+    // Open PRs & Native Stacks: stack-group + readiness-chip tones + javascript: URL neutralized
+    const pullsHtml = doc.getElementById("pulls-list").innerHTML;
+    assert.ok(pullsHtml.includes("stack-group"));
+    assert.ok(pullsHtml.includes("Stack &middot; 2 pulls"));
+    assert.ok(pullsHtml.includes("readiness-chip tone-success"));
+    assert.ok(pullsHtml.includes("readiness-chip tone-attention"));
+    assert.ok(pullsHtml.includes("readiness-chip tone-danger"));
+    assert.ok(pullsHtml.includes("readiness-chip tone-muted"));
+    assert.equal(pullsHtml.includes("javascript:"), false, "unsafe javascript: PR URL must never render");
+
+    // Strict XSS escaping across commits & PRs
+    for (const html of [commitsList.innerHTML, pullsHtml]) {
+      assert.equal(html.includes("<script>"), false);
+      assert.equal(html.includes("<img src=x"), false);
+    }
+    assert.ok(commitsList.innerHTML.includes("&lt;script&gt;boom()&lt;/script&gt;"));
+    assert.ok(pullsHtml.includes("&lt;script&gt;boom()&lt;/script&gt;"));
+
+    app.dispose();
+
+    // Offline GitHub pulls shows quiet 1-line --github hint
+    const { doc: docOff, win: winOff } = createFakeDom();
+    globalThis.document = docOff;
+    globalThis.window = winOff;
+    const dOff = makeSyntheticDossierV3({ withGithubPulls: false });
+    const appOff = DossierApp.mount(dOff, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+    assert.ok(docOff.getElementById("pulls-list").innerHTML.includes("--github"));
+    appOff.dispose();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("Layer 3 (Upgraded Reader & ⌘K): TileRibbon↔FitStrip toggle, 8-slider LOD/VRAM drawer, 500-line code pager, >200L md-section-cv, and ⌘K commits/PRs", async () => {
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dossier = makeSyntheticDossierV3({ withGithubPulls: true, withLargeFiles: true });
+
+    // ⌘K search index includes commits (shortId/subject/ref) & PRs (#number/title/branch)
+    const idx = DossierApp.buildSearchIndex(dossier);
+    const commitHit = DossierApp.searchDossier(idx, "c000001", 10);
+    assert.equal(commitHit[0].type, "commit");
+    assert.equal(commitHit[0].shortId, "c000001");
+    const prHit = DossierApp.searchDossier(idx, "#41", 10);
+    assert.equal(prHit[0].type, "pull");
+    assert.equal(prHit[0].number, 41);
+
+    // >256 KiB source falls back cleanly to chunked WebKit-safe <pre>
+    const hugeStr = `${"const line = 1234567890;\n".repeat(12000)}`;
+    assert.ok(hugeStr.length > 262144);
+    const hugeHtml = DossierApp.renderSourceHtml(hugeStr, 1, "javascript", { vizDoc: VizDoc });
+    assert.ok(hugeHtml.includes("src-large-pre"));
+    assert.ok((hugeHtml.match(/class="src-chunk"/g) || []).length >= 4);
+
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+
+    // Open 1,200-line file -> initially renders first 500 lines + .code-load-more-btn
+    await app.openReader("python/src/core/big_module.py", 1);
+    const mainEl = doc.getElementById("reader-main");
+    assert.equal((mainEl.innerHTML.match(/<tr data-line="/g) || []).length, 500);
+    assert.ok(mainEl.innerHTML.includes("code-load-more-btn"));
+    assert.ok(mainEl.innerHTML.includes("Show next 500 lines"));
+    assert.ok(mainEl.innerHTML.includes("Show all 1,200 lines"));
+
+    // Clicking "Show next 500 lines" expands to 1,000 lines
+    const fakeNextBtn = doc.createElement("button");
+    fakeNextBtn.setAttribute("data-code-pager", "next");
+    fakeNextBtn.closest = (sel) => (sel === "[data-code-pager]" ? fakeNextBtn : null);
+    mainEl.dispatchEvent({ type: "click", target: fakeNextBtn });
+    assert.equal((mainEl.innerHTML.match(/<tr data-line="/g) || []).length, 1000);
+
+    // TileRibbon ↔ FitStrip rail toggle
+    assert.equal(app.state.readerRailMode, "ribbon");
+    assert.equal(doc.getElementById("reader-body").classList.contains("is-ribbon"), true);
+    app.setReaderRailMode("fit");
+    assert.equal(app.state.readerRailMode, "fit");
+    assert.equal(doc.getElementById("reader-body").classList.contains("is-ribbon"), false);
+    assert.equal(doc.getElementById("reader-ribbon-host").hidden, true);
+    assert.equal(doc.getElementById("reader-fitstrip-host").hidden, false);
+    app.setReaderRailMode("ribbon");
+    assert.equal(doc.getElementById("reader-body").classList.contains("is-ribbon"), true);
+
+    // Collapsible 8-slider LOD & VRAM Telemetry Drawer
+    assert.equal(app.state.lodDrawerOpen, false);
+    assert.ok(doc.getElementById("reader-head").innerHTML.includes("lod-drawer-toggle"));
+    app.setLodDrawerOpen(true);
+    assert.equal(app.state.lodDrawerOpen, true);
+    const drawerHtml = doc.getElementById("lod-drawer").innerHTML;
+    assert.equal((drawerHtml.match(/class="lod-slider-row"/g) || []).length, 8, "expected 8 physical-pixel LOD sliders");
+    assert.ok(drawerHtml.includes("lod-telemetry-grid"));
+    const telemHtml = doc.getElementById("lod-telemetry-grid").innerHTML;
+    assert.ok(telemHtml.includes("L1 CardAtlas"));
+    assert.ok(telemHtml.includes("L3 TileRibbon"));
+    assert.ok(telemHtml.includes("VRAM Used / Budget"));
+    app.setLodPreset("ultra");
+    assert.equal(app.state.lodPreset, "ultra");
+    app.setLodPreset("sketch");
+    assert.equal(app.state.lodPreset, "sketch");
+
+    // >200-line Markdown wraps top-level sections in .md-section-cv
+    await app.openReader("docs/BIG_SPEC.md", 1);
+    assert.ok(mainEl.innerHTML.includes('class="md-section-cv"'));
+
+    // ⌘K live results render .search-kind.is-commit and .search-kind.is-pull badges
+    app.openCmdk();
+    const cmdkInput = doc.getElementById("cmdk-input");
+    cmdkInput.value = "c000001";
+    cmdkInput.dispatchEvent({ type: "input" });
+    assert.ok(doc.getElementById("cmdk-results").innerHTML.includes("search-kind is-commit"));
+    cmdkInput.value = "#41";
+    cmdkInput.dispatchEvent({ type: "input" });
+    assert.ok(doc.getElementById("cmdk-results").innerHTML.includes("search-kind is-pull"));
+    app.closeCmdk();
+
+    app.closeReader();
     app.dispose();
   } finally {
     if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
