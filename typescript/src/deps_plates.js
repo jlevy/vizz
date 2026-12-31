@@ -260,8 +260,31 @@
     return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : 14;
   }
 
+  const _coolOffSetCache = new WeakMap();
+
+  function getCoolOffViolationSet(payload) {
+    if (!payload || typeof payload !== "object") return null;
+    if (_coolOffSetCache.has(payload)) return _coolOffSetCache.get(payload);
+    const list = payload.metrics && payload.metrics.coolOffViolations;
+    if (!Array.isArray(list)) {
+      _coolOffSetCache.set(payload, null);
+      return null;
+    }
+    const s = new Set();
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (item && typeof item.purl === "string" && item.purl) s.add(item.purl);
+    }
+    _coolOffSetCache.set(payload, s);
+    return s;
+  }
+
   function isCoolOffHit(node, payload) {
     if (!node || node.isRoot || node.isWorkspace) return false;
+    const violSet = getCoolOffViolationSet(payload);
+    if (violSet !== null) {
+      return !!(node.purl && violSet.has(node.purl));
+    }
     if (typeof node.releaseAgeDays !== "number" || !Number.isFinite(node.releaseAgeDays)) {
       return false;
     }

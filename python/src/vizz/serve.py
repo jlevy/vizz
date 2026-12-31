@@ -1256,8 +1256,14 @@ class _ServerState:
         fdu_version = str(getattr(fdu, "__version__", "unknown"))
         nodes_raw = validated.get("nodes")
         node_count = len(cast(dict[str, Any], nodes_raw)) if isinstance(nodes_raw, dict) else 0
+        repo_name_raw = validated.get("repoName")
+        display_name = (
+            repo_name_raw
+            if isinstance(repo_name_raw, str) and repo_name_raw.strip()
+            else (self.repo_root.name or "Repository")
+        )
         meta: dict[str, Any] = {
-            "name": self.repo_root.name or "Repository",
+            "name": display_name,
             "mode": "deps",
             "vizzVersion": __version__,
             "fduVersion": fdu_version,
@@ -1443,6 +1449,11 @@ class _ServerState:
             raise _HttpError(
                 HTTPStatus.CONFLICT,
                 "Advisory refresh is disabled in --offline mode",
+            )
+        if self.deps_json is not None and self.deps_refresher is None:
+            raise _HttpError(
+                HTTPStatus.CONFLICT,
+                "Advisory refresh is unavailable for static --deps-json snapshots",
             )
 
         with self._advisory_refresh_lock:

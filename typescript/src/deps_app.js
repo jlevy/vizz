@@ -143,8 +143,31 @@
     return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : 14;
   }
 
+  const _coolOffSetCache = new WeakMap();
+
+  function getCoolOffViolationSet(payload) {
+    if (!payload || typeof payload !== "object") return null;
+    if (_coolOffSetCache.has(payload)) return _coolOffSetCache.get(payload);
+    const list = payload.metrics && payload.metrics.coolOffViolations;
+    if (!Array.isArray(list)) {
+      _coolOffSetCache.set(payload, null);
+      return null;
+    }
+    const s = new Set();
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (item && typeof item.purl === "string" && item.purl) s.add(item.purl);
+    }
+    _coolOffSetCache.set(payload, s);
+    return s;
+  }
+
   function isNodeCoolOff(node, payload) {
     if (!node || node.isRoot || node.isWorkspace) return false;
+    const violSet = getCoolOffViolationSet(payload);
+    if (violSet !== null) {
+      return !!(node.purl && violSet.has(node.purl));
+    }
     if (typeof node.releaseAgeDays !== "number" || !Number.isFinite(node.releaseAgeDays)) {
       return false;
     }
@@ -1215,10 +1238,13 @@
     const cmdkStatsEl = (externalCmdk && byId("deps-cmdk-stats")) || byId(`${uid}-cmdk-stats`);
     const cmdkResultsEl = (externalCmdk && byId("deps-cmdk-results")) || byId(`${uid}-cmdk-results`);
 
-    // TooltipDock controller (reuses #deps-hover-panel, #hover-panel, or creates a local panel)
-    let hoverPanelEl =
-      (doc && typeof doc.getElementById === "function" && (doc.getElementById("deps-hover-panel") || doc.getElementById("hover-panel"))) ||
-      null;
+    // TooltipDock controller: only reuse #deps-hover-panel in standalone mode; when embedded
+    // (e.g., Dossier Band 08), create an isolated panel so we never hijack Dossier's #hover-panel.
+    const externalHoverPanel =
+      standalone && doc && typeof doc.getElementById === "function"
+        ? doc.getElementById("deps-hover-panel")
+        : null;
+    let hoverPanelEl = externalHoverPanel;
     if (!hoverPanelEl && doc && typeof doc.createElement === "function") {
       hoverPanelEl = doc.createElement("div");
       hoverPanelEl.className = "hover-panel";
@@ -1248,18 +1274,23 @@
 
     if (dockCtrl) {
       cleanups.push(() => dockCtrl.dispose());
-      const pinBtn = byId("deps-ht-pin-btn") || byId("ht-pin-btn");
-      if (pinBtn) on(pinBtn, "click", () => dockCtrl.togglePin());
-      const unpinBtn = byId(`${uid}-ht-unpin`) || byId("deps-ht-unpin-btn") || byId("ht-unpin-btn");
-      if (unpinBtn) on(unpinBtn, "click", () => dockCtrl.unpin());
+      if (externalHoverPanel) {
+        const pinBtn = byId("deps-ht-pin-btn");
+        if (pinBtn) on(pinBtn, "click", () => dockCtrl.togglePin());
+        const unpinBtn = byId("deps-ht-unpin-btn");
+        if (unpinBtn) on(unpinBtn, "click", () => dockCtrl.unpin());
+      } else {
+        const unpinBtn = byId(`${uid}-ht-unpin`);
+        if (unpinBtn) on(unpinBtn, "click", () => dockCtrl.unpin());
+      }
     }
 
     function showPackagePreview(node, pointer, stageEl, plateId, pin) {
       if (!node || !hoverPanelEl || !dockCtrl) return;
       const spec = buildPackageTooltipSpec(node, payload, { VizCanvas: VC, DepsPlates: DP });
-      const titleEl = byId(`${uid}-ht-title`) || byId("deps-ht-title") || byId("ht-title");
-      const pathEl = byId(`${uid}-ht-path`) || byId("deps-ht-path") || byId("ht-path");
-      const metaEl = byId(`${uid}-ht-meta`) || byId("deps-ht-meta") || byId("ht-meta");
+      const titleEl = externalHoverPanel ? byId("deps-ht-title") : byId(`${uid}-ht-title`);
+      const pathEl = externalHoverPanel ? byId("deps-ht-path") : byId(`${uid}-ht-path`);
+      const metaEl = externalHoverPanel ? byId("deps-ht-meta") : byId(`${uid}-ht-meta`);
       if (titleEl) titleEl.textContent = spec.title;
       if (pathEl) pathEl.textContent = spec.path;
       if (metaEl) metaEl.innerHTML = spec.html;
@@ -1288,25 +1319,42 @@
     }
 
     let unbindThemeBtn = null;
-    let deckCleanups = [];
+    const sectionCleanups = {
+      deck: [],
+      filter: [],
+      drawer: [],
+      plates: [],
+      modal: [],
+      cycles: [],
+    };
 
-    function clearDeckCleanups() {
-      for (let i = 0; i < deckCleanups.length; i++) {
+    function clearSectionCleanups(key) {
+      const list = sectionCleanups[key];
+      if (!list) return;
+      for (let i = 0; i < list.length; i++) {
         try {
-          deckCleanups[i]();
+          list[i]();
         } catch (_err) {
           // Ignore teardown errors
         }
       }
-      deckCleanups = [];
+      list.length = 0;
+    }
+
+    function onScoped(key, el, type, fn) {
+      if (!el || typeof el.addEventListener !== "function") return;
+      el.addEventListener(type, fn);
+      sectionCleanups[key].push(() => {
+        if (typeof el.removeEventListener === "function") el.removeEventListener(type, fn);
+      });
+    }
+
+    function clearDeckCleanups() {
+      clearSectionCleanups("deck");
     }
 
     function onDeck(el, type, fn) {
-      if (!el || typeof el.addEventListener !== "function") return;
-      el.addEventListener(type, fn);
-      deckCleanups.push(() => {
-        if (typeof el.removeEventListener === "function") el.removeEventListener(type, fn);
-      });
+      onScoped("deck", el, type, fn);
     }
 
     function renderDeck() {
@@ -1319,7 +1367,7 @@
       // Preserve live fontset switcher node if already mounted in #deps-fontset-slot
       const prevSlot = byId("deps-fontset-slot");
       const prevFontChildren =
-        prevSlot && Array.isArray(prevSlot.children) ? prevSlot.children.slice() : [];
+        prevSlot && prevSlot.children ? Array.from(prevSlot.children) : [];
       const prevSlotHidden = prevSlot ? prevSlot.hidden : true;
 
       const repoTitle = payload.repoName || "Dependency Workbench";
@@ -1462,9 +1510,10 @@
         `  <button type="button" class="deps-btn" data-tree-action="collapse-all">Collapse</button>` +
         `</div>`;
 
+      clearSectionCleanups("filter");
       const queryEl = byId(`${uid}-tree-query`);
       if (queryEl) {
-        on(queryEl, "input", () => {
+        onScoped("filter", queryEl, "input", () => {
           state.query = queryEl.value || "";
           renderTree();
         });
@@ -1695,9 +1744,10 @@
         `  <div><div class="deps-reverse-kicker" style="margin-bottom:6px">Shortest Paths From Roots (${paths.length})</div><div class="deps-reverse-paths">${pathsHtml}</div></div>` +
         `</div>`;
 
+      clearSectionCleanups("drawer");
       const closeBtn = byId(`${uid}-drawer-close`);
       if (closeBtn) {
-        on(closeBtn, "click", () => {
+        onScoped("drawer", closeBtn, "click", () => {
           state.selectedPurl = null;
           renderReverseDrawer();
           renderTree();
@@ -1856,13 +1906,20 @@
         );
       }).join("");
 
+      clearSectionCleanups("plates");
       for (let i = 0; i < PLATE_CARDS.length; i++) {
-        bindCanvasInteraction(PLATE_CARDS[i].id, byId(`${uid}-canvas-${PLATE_CARDS[i].id}`), byId(`${uid}-stage-${PLATE_CARDS[i].id}`));
+        bindCanvasInteraction(
+          PLATE_CARDS[i].id,
+          byId(`${uid}-canvas-${PLATE_CARDS[i].id}`),
+          byId(`${uid}-stage-${PLATE_CARDS[i].id}`),
+          "plates"
+        );
       }
     }
 
-    function bindCanvasInteraction(plateId, canvasEl, stageEl) {
+    function bindCanvasInteraction(plateId, canvasEl, stageEl, scopeKey) {
       if (!canvasEl) return;
+      const bind = (el, type, fn) => onScoped(scopeKey || "plates", el, type, fn);
       const toCoords = (ev) => {
         const rect = typeof canvasEl.getBoundingClientRect === "function"
           ? canvasEl.getBoundingClientRect()
@@ -1873,7 +1930,7 @@
         return { x, y, pointer: { x: ev.clientX || 0, y: ev.clientY || 0 } };
       };
 
-      on(canvasEl, "mousemove", (ev) => {
+      bind(canvasEl, "mousemove", (ev) => {
         const rend = renderers.get(plateId);
         if (!rend) return;
         const { x, y, pointer } = toCoords(ev);
@@ -1889,7 +1946,7 @@
         }
       });
 
-      on(canvasEl, "mouseleave", () => {
+      bind(canvasEl, "mouseleave", () => {
         if (state.hoveredPlate === plateId) {
           state.hoveredPlate = null;
           state.hoveredHit = null;
@@ -1899,7 +1956,7 @@
         if (dockCtrl) dockCtrl.scheduleHide();
       });
 
-      on(canvasEl, "click", (ev) => {
+      bind(canvasEl, "click", (ev) => {
         const rend = renderers.get(plateId);
         if (!rend) return;
         const { x, y, pointer } = toCoords(ev);
@@ -2003,12 +2060,13 @@
         `</div>`;
       modalEl.classList.add("is-open");
       modalEl.setAttribute("aria-hidden", "false");
+      clearSectionCleanups("modal");
       const mCanvas = byId(`${uid}-modal-canvas`);
       const mBody = byId(`${uid}-modal-body`);
-      bindCanvasInteraction(plateId, mCanvas, mBody);
+      bindCanvasInteraction(plateId, mCanvas, mBody, "modal");
       paintPlate(plateId, mCanvas, mBody);
       const closeBtn = byId(`${uid}-modal-close`);
-      if (closeBtn) on(closeBtn, "click", closeModals);
+      if (closeBtn) onScoped("modal", closeBtn, "click", closeModals);
     }
 
     function openCycles() {
@@ -2042,8 +2100,9 @@
         `</div>`;
       cyclesEl.classList.add("is-open");
       cyclesEl.setAttribute("aria-hidden", "false");
+      clearSectionCleanups("cycles");
       const closeBtn = byId(`${uid}-cycles-close`);
-      if (closeBtn) on(closeBtn, "click", closeModals);
+      if (closeBtn) onScoped("cycles", closeBtn, "click", closeModals);
     }
 
     let searchIndex = buildDepsSearchIndex(payload);
@@ -2311,7 +2370,7 @@
     if (doc) {
       on(doc, "keydown", (ev) => {
         if (!ev) return;
-        if ((ev.metaKey || ev.ctrlKey) && String(ev.key || "").toLowerCase() === "k") {
+        if (standalone && (ev.metaKey || ev.ctrlKey) && String(ev.key || "").toLowerCase() === "k") {
           if (typeof ev.preventDefault === "function") ev.preventDefault();
           openSearch();
           return;
@@ -2360,7 +2419,9 @@
     function dispose() {
       if (disposed) return;
       disposed = true;
-      clearDeckCleanups();
+      for (const key of Object.keys(sectionCleanups)) {
+        clearSectionCleanups(key);
+      }
       if (unbindThemeBtn) {
         unbindThemeBtn();
         unbindThemeBtn = null;

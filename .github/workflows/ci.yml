@@ -100,7 +100,8 @@ jobs:
             typescript/tests/test_code_river.mjs \
             typescript/tests/test_tooltip_dock.mjs \
             typescript/tests/test_canvas_motion.mjs \
-            typescript/tests/test_dossier_ui.mjs
+            typescript/tests/test_dossier_ui.mjs \
+            typescript/tests/test_deps_ui.mjs
 
   test-py:
     name: Python tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
