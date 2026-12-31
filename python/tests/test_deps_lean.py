@@ -1188,6 +1188,68 @@ def test_osv_commit_query_shape_and_deps_dev_projectbatch_uses_github_repo(
 # ── 8. CycloneDX 1.6 & SPDX 2.3 Export on a Lean 4 Graph ─────────────────────
 
 
+def test_lean_path_traversal_url_injection_and_use_local_git_disabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess as _sp
+
+    from vizz.deps.parsers_lean import build_safe_raw_github_url
+
+    assert build_safe_raw_github_url("leanprover", "verso", "a" * 40, "../secret") is None
+    assert build_safe_raw_github_url("leanprover", "verso", "a" * 40, "foo?token=1") is None
+    assert build_safe_raw_github_url("..", "verso", "a" * 40, "lake-manifest.json") is None
+    assert (
+        build_safe_raw_github_url("leanprover", "verso", "a" * 40, "sub/lake-manifest.json")
+        == f"https://raw.githubusercontent.com/leanprover/verso/{'a' * 40}/sub/lake-manifest.json"
+    )
+
+    outside = tmp_path / "outside-secret"
+    outside.mkdir()
+    (outside / "lakefile.toml").write_text('name = "secret"\nversion = "9.9.9"\n', encoding="utf-8")
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".lake" / "packages" / "batteries" / ".git").mkdir(parents=True)
+    (repo / "lake-manifest.json").write_text(
+        json.dumps(
+            {
+                "version": "1.3.0",
+                "name": "demo",
+                "packagesDir": ".lake/packages",
+                "packages": [
+                    {
+                        "type": "path",
+                        "name": "escape",
+                        "dir": "../outside-secret",
+                        "inherited": False,
+                        "configFile": "lakefile.toml",
+                    },
+                    {
+                        "type": "git",
+                        "name": "batteries",
+                        "url": "https://github.com/leanprover-community/batteries",
+                        "rev": "b" * 40,
+                        "inherited": False,
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _forbid_run(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("git subprocess must not run when use_local_git=False")
+
+    monkeypatch.setattr(_sp, "run", _forbid_run)
+    _roots, nodes, _edges, _warnings = parse_lake_workspace(
+        repo / "lake-manifest.json",
+        repo_root=repo,
+        offline=True,
+        use_local_git=False,
+    )
+    assert nodes["pkg:generic/escape@local"].version == "local"
+
+
 def test_cyclonedx_and_spdx_export_for_lean_graph(tmp_path: Path) -> None:
     repo = tmp_path / "lean_sbom"
     repo.mkdir()

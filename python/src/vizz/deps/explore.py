@@ -46,7 +46,7 @@ from vizz.deps.models import (
     parse_github_owner_repo,
 )
 from vizz.deps.parsers_lean import (
-    RAW_GITHUB_BASE,
+    build_safe_raw_github_url,
     fetch_reservoir_json,
     is_hex40_rev,
     parse_lake_workspace,
@@ -1598,7 +1598,9 @@ def _fetch_raw_github_text(
     if offline or pool is None:
         return 0, None
 
-    url = f"{RAW_GITHUB_BASE}/{gh_owner}/{gh_repo}/{git_ref}/{rel_path.lstrip('/')}"
+    url = build_safe_raw_github_url(gh_owner, gh_repo, git_ref, rel_path)
+    if url is None:
+        return 0, None
     try:
         resp = pool.request("GET", url)
     except _NETWORK_ERRORS:

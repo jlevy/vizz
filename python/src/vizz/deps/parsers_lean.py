@@ -580,19 +580,101 @@ def _read_lean_toolchain(directory: Path) -> str | None:
     return raw.splitlines()[0].strip() or None
 
 
+_SAFE_GH_IDENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_SAFE_GH_REF_RE = re.compile(r"^[A-Za-z0-9._/+~^-]+$")
+
+
+def _safe_contained_path(base: Path, *parts: str, boundary: Path) -> Path | None:
+    """Join ``parts`` beneath ``base`` and verify the resolved path stays inside ``boundary``."""
+    cur = base
+    for raw_part in parts:
+        part = raw_part.strip()
+        if not part or "\x00" in part:
+            return None
+        p = Path(part)
+        if p.is_absolute():
+            return None
+        cur = cur / p
+    try:
+        resolved = cur.resolve()
+        bound_resolved = boundary.resolve()
+    except OSError:
+        return None
+    if not resolved.is_relative_to(bound_resolved):
+        return None
+    return resolved
+
+
+def build_safe_raw_github_url(owner: str, repo: str, git_ref: str, rel_path: str) -> str | None:
+    """Validate and percent-encode a ``raw.githubusercontent.com`` URL safely."""
+    o = owner.strip()
+    r = repo.strip()
+    ref = git_ref.strip()
+    if (
+        not o
+        or not r
+        or not ref
+        or o in (".", "..")
+        or r in (".", "..")
+        or not _SAFE_GH_IDENT_RE.fullmatch(o)
+        or not _SAFE_GH_IDENT_RE.fullmatch(r)
+        or not _SAFE_GH_REF_RE.fullmatch(ref)
+        or ".." in ref
+    ):
+        return None
+    raw_segments = [seg for seg in rel_path.replace("\\", "/").lstrip("/").split("/") if seg]
+    if not raw_segments:
+        return None
+    encoded_segments: list[str] = []
+    for seg in raw_segments:
+        if seg in (".", "..") or "?" in seg or "#" in seg or "\x00" in seg:
+            return None
+        encoded_segments.append(urllib.parse.quote(seg, safe=""))
+    enc_ref = "/".join(urllib.parse.quote(s, safe="") for s in ref.split("/") if s)
+    if not enc_ref:
+        return None
+    return (
+        f"{RAW_GITHUB_BASE}/{urllib.parse.quote(o, safe='')}/"
+        f"{urllib.parse.quote(r, safe='')}/{enc_ref}/{'/'.join(encoded_segments)}"
+    )
+
+
+def _sanitized_git_env() -> dict[str, str]:
+    blocked_exact = frozenset(
+        {
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_COMMON_DIR",
+            "GIT_CONFIG",
+            "GIT_CONFIG_PARAMETERS",
+        }
+    )
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in blocked_exact and not k.startswith("GIT_CONFIG_")
+    }
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
 def _read_local_git_commit_date(repo_dir: Path, rev: str) -> str | None:
     """Read commit ISO-8601 date from a materialized local ``.git`` checkout."""
-    if not rev or not _SAFE_GIT_REV_RE.match(rev):
+    if not rev or not _SAFE_GIT_REV_RE.match(rev) or rev.startswith("-"):
         return None
     if not (repo_dir / ".git").exists():
         return None
     try:
         proc = subprocess.run(
-            ["git", "-C", str(repo_dir), "show", "-s", "--format=%cI", rev],
+            ["git", "-C", str(repo_dir), "show", "-s", "--format=%cI", rev, "--"],
             capture_output=True,
             text=True,
             check=False,
             timeout=5,
+            env=_sanitized_git_env(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -612,10 +694,11 @@ def _extract_direct_children_from_dir(
     *,
     manifest_file: str,
     config_file: str,
+    boundary: Path,
 ) -> list[str] | None:
     """Extract direct dependency names from a local materialized Lake package directory."""
-    m_path = pkg_root / manifest_file
-    if m_path.is_file():
+    m_path = _safe_contained_path(pkg_root, manifest_file, boundary=boundary)
+    if m_path is not None and m_path.is_file():
         try:
             raw_doc: Any = json.loads(m_path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
@@ -625,8 +708,8 @@ def _extract_direct_children_from_dir(
             _rn, _pd, sub_entries = parse_lake_manifest_entries(doc)
             return [str(c["name"]) for c in sub_entries if not c["inherited"]]
 
-    c_path = pkg_root / config_file
-    if c_path.is_file():
+    c_path = _safe_contained_path(pkg_root, config_file, boundary=boundary)
+    if c_path is not None and c_path.is_file():
         try:
             cfg = parse_lake_config(c_path)
         except (OSError, ValueError):
@@ -641,8 +724,8 @@ def _extract_direct_children_from_dir(
 
     # Secondary local fallback if declared configFile wasn't present
     for alt in ("lakefile.toml", "lakefile.lean"):
-        alt_path = pkg_root / alt
-        if alt_path != c_path and alt_path.is_file():
+        alt_path = _safe_contained_path(pkg_root, alt, boundary=boundary)
+        if alt_path is not None and alt_path != c_path and alt_path.is_file():
             try:
                 cfg = parse_lake_config(alt_path)
             except (OSError, ValueError):
@@ -670,7 +753,15 @@ def _fetch_remote_dep_children(
     """Fetch pinned-rev manifest (with ``configFile`` 404 fallback) from raw GitHub."""
     name = str(entry["name"])
     cache_key = f"manifest:{owner}/{repo}@{rev}:{rel_manifest}"
-    m_url = f"{RAW_GITHUB_BASE}/{owner}/{repo}/{rev}/{rel_manifest}"
+    m_url = build_safe_raw_github_url(owner, repo, rev, rel_manifest)
+    if m_url is None:
+        return (
+            name,
+            cache_key,
+            None,
+            None,
+            f"Skipping unsafe Lean manifest URL components for {name}",
+        )
     try:
         resp = pool.request("GET", m_url)
     except _NETWORK_ERRORS as exc:
@@ -701,7 +792,15 @@ def _fetch_remote_dep_children(
 
     if resp.status == 404:
         c_rel = _join_subdir(entry.get("subDir"), str(entry.get("configFile") or "lakefile.lean"))
-        c_url = f"{RAW_GITHUB_BASE}/{owner}/{repo}/{rev}/{c_rel}"
+        c_url = build_safe_raw_github_url(owner, repo, rev, c_rel)
+        if c_url is None:
+            return (
+                name,
+                cache_key,
+                None,
+                None,
+                f"Skipping unsafe Lean config URL components for {name}",
+            )
         try:
             resp2 = pool.request("GET", c_url)
         except _NETWORK_ERRORS as exc:
@@ -761,6 +860,7 @@ def parse_lake_workspace(
     offline: bool = False,
     cache: DepsCache | None = None,
     pool: RateLimitedHttpPool | None = None,
+    use_local_git: bool = True,
 ) -> tuple[list[str], dict[str, DepNode], list[DepEdge], list[str]]:
     """Parse a Lean 4 ``lake-manifest.json`` workspace and reconstruct its transitive DAG."""
     raw_doc: Any = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -769,6 +869,7 @@ def parse_lake_workspace(
         raise ValueError(f"Expected JSON object in {manifest_path}")
 
     manifest_dir = manifest_path.parent
+    boundary_root = repo_root.resolve()
     warnings: list[str] = []
 
     manifest_root_name, packages_dir, entries = parse_lake_manifest_entries(doc)
@@ -838,14 +939,22 @@ def parse_lake_workspace(
         entry_by_name[name] = entry
         if entry["type"] == "path":
             rel_dir = entry.get("dir")
-            pkg_dir = (manifest_dir / rel_dir).resolve() if isinstance(rel_dir, str) else None
+            pkg_dir = (
+                _safe_contained_path(manifest_dir, rel_dir, boundary=boundary_root)
+                if isinstance(rel_dir, str)
+                else None
+            )
             sub_tc = _read_lean_toolchain(pkg_dir) if pkg_dir and pkg_dir.is_dir() else None
             sub_ver = "local"
             sub_lics: list[str] = []
             sub_desc: str | None = None
             if pkg_dir and pkg_dir.is_dir():
-                sub_cfg_path = pkg_dir / str(entry.get("configFile") or "lakefile.lean")
-                if sub_cfg_path.is_file():
+                sub_cfg_path = _safe_contained_path(
+                    pkg_dir,
+                    str(entry.get("configFile") or "lakefile.lean"),
+                    boundary=boundary_root,
+                )
+                if sub_cfg_path is not None and sub_cfg_path.is_file():
                     try:
                         sub_cfg = parse_lake_config(sub_cfg_path)
                     except (OSError, ValueError):
@@ -980,24 +1089,35 @@ def parse_lake_workspace(
 
         if entry["type"] == "path":
             rel_dir = entry.get("dir")
-            pkg_dir = (manifest_dir / rel_dir).resolve() if isinstance(rel_dir, str) else None
+            pkg_dir = (
+                _safe_contained_path(manifest_dir, rel_dir, boundary=boundary_root)
+                if isinstance(rel_dir, str)
+                else None
+            )
             if pkg_dir is not None and pkg_dir.is_dir():
                 children = _extract_direct_children_from_dir(
                     pkg_dir,
                     manifest_file=str(entry.get("manifestFile") or "lake-manifest.json"),
                     config_file=str(entry.get("configFile") or "lakefile.lean"),
+                    boundary=boundary_root,
                 )
                 if children is not None:
                     dep_children_map[name] = children
             continue
 
-        # Path A: materialized local `.lake/packages/<name>/<subDir?>`
-        base_pkg_dir = manifest_dir / packages_dir / name
+        # Path A: materialized local `.lake/packages/<name>/<subDir?>` (strictly contained!)
+        base_pkg_dir = _safe_contained_path(
+            manifest_dir, packages_dir, name, boundary=boundary_root
+        )
         sub_dir = entry.get("subDir") if isinstance(entry.get("subDir"), str) else None
-        pkg_root = (base_pkg_dir / sub_dir) if sub_dir else base_pkg_dir
-        if pkg_root.is_dir():
+        pkg_root = (
+            _safe_contained_path(base_pkg_dir, sub_dir, boundary=boundary_root)
+            if (base_pkg_dir is not None and sub_dir)
+            else base_pkg_dir
+        )
+        if base_pkg_dir is not None and pkg_root is not None and pkg_root.is_dir():
             rev_str = str(entry.get("rev") or "").strip()
-            if rev_str and not node.published_at:
+            if use_local_git and rev_str and not node.published_at:
                 git_date = _read_local_git_commit_date(base_pkg_dir, rev_str)
                 if git_date is None and pkg_root != base_pkg_dir:
                     git_date = _read_local_git_commit_date(pkg_root, rev_str)
@@ -1011,12 +1131,13 @@ def parse_lake_workspace(
                 pkg_root,
                 manifest_file=str(entry.get("manifestFile") or "lake-manifest.json"),
                 config_file=str(entry.get("configFile") or "lakefile.lean"),
+                boundary=boundary_root,
             )
             if local_children is not None:
                 dep_children_map[name] = local_children
                 continue
 
-        # Path C: immutable cache lookup (works offline AND online!) + remote fetch on miss
+        # Path C: cache lookup (permanent `immutable` only for 40-hex SHAs!) + remote fetch on miss
         gh = parse_github_owner_repo(entry.get("url"))
         rev_str = str(entry.get("rev") or "").strip()
         if gh is None or not rev_str or rev_str == "local":
@@ -1024,9 +1145,20 @@ def parse_lake_workspace(
         owner, repo = gh
         m_rel = _join_subdir(sub_dir, str(entry.get("manifestFile") or "lake-manifest.json"))
         cache_key = f"manifest:{owner}/{repo}@{rev_str}:{m_rel}"
+        is_pinned_sha = is_hex40_rev(rev_str)
 
         if cache is not None:
-            cached = cache.get("immutable", cache_key, ecosystem="lean", ttl_seconds=None)
+            cached = (
+                cache.get("immutable", cache_key, ecosystem="lean", ttl_seconds=None)
+                if is_pinned_sha
+                else cache.get(
+                    "packages",
+                    cache_key,
+                    ecosystem="lean",
+                    ttl_seconds=RESERVOIR_TTL_SECONDS,
+                    allow_stale=offline,
+                )
+            )
             cached_data = _as_dict(cached.data) if cached is not None else None
             if cached_data is not None and isinstance(cached_data.get("directChildren"), list):
                 dep_children_map[name] = [
@@ -1041,13 +1173,14 @@ def parse_lake_workspace(
 
         def _fetch_one(
             item: tuple[dict[str, Any], str, str, str, str],
-        ) -> tuple[str, str, list[str] | None, str | None, str | None]:
+        ) -> tuple[str, str, str, list[str] | None, str | None, str | None]:
             e, own, rep, rv, rel = item
-            return _fetch_remote_dep_children(
+            nm, ck, kids, sk, warn = _fetch_remote_dep_children(
                 e, owner=own, repo=rep, rev=rv, rel_manifest=rel, pool=pool
             )
+            return nm, ck, rv, kids, sk, warn
 
-        for name, cache_key, children, src_kind, warning in pool.map_tasks(
+        for name, cache_key, rv, children, src_kind, warning in pool.map_tasks(
             _fetch_one, remote_to_fetch, max_workers=8
         ):
             if warning:
@@ -1055,8 +1188,9 @@ def parse_lake_workspace(
             if children is not None:
                 dep_children_map[name] = children
                 if cache is not None and src_kind is not None:
+                    ns = "immutable" if is_hex40_rev(rv) else "packages"
                     cache.put(
-                        "immutable",
+                        ns,
                         cache_key,
                         {"directChildren": children, "source": src_kind},
                         ecosystem="lean",

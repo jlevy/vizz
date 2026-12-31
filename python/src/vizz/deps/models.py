@@ -505,6 +505,7 @@ class DepsOptions:
     auto_exempt: bool = True
     cache_dir: Path | None = None
     use_cargo_metadata: bool = False
+    use_local_git: bool = True
 
 
 @dataclass(slots=True)

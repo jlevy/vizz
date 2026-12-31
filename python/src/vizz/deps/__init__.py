@@ -276,6 +276,7 @@ def extract_deps(
                         offline=effective_opts.offline,
                         cache=cache,
                         pool=active_pool,
+                        use_local_git=effective_opts.use_local_git,
                     )
                 else:
                     graph.warnings.append(
