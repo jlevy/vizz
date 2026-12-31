@@ -1475,9 +1475,9 @@ test("AtlasViews.code_river renders all 4 storytelling axes, layout modes, solo/
     edges: [],
   };
 
-  // Verify all 4 storytelling axes & 3 layout modes produce rich geometry and valid hitTest hits
+  // Verify all 4 axes & 4 layout modes produce rich geometry and valid hitTest hits
   for (const axis of ["categories", "subsystems", "languages", "entities"]) {
-    for (const mode of ["silhouette", "wiggle", "stacked"]) {
+    for (const mode of ["silhouette", "wiggle", "stacked", "normalized"]) {
       const ctx = createRichMockCanvasCtx();
       const state = {
         riverAxis: axis,

@@ -182,13 +182,23 @@
     if (m === "stacked") {
       // Zero baseline
     } else if (m === "wiggle") {
-      // Byron-Wattenberg minimum-wiggle streamgraph baseline
-      for (let t = 0; t < N; t++) {
-        let weighted = 0;
-        for (let s = 0; s < S; s++) {
-          weighted += (S - s) * vals[s][t];
+      // Byron-Wattenberg (2008) minimum-wiggle streamgraph baseline (d3.stackOffsetWiggle):
+      // integrates g0'(t) to minimize sum_s f_s(t) * (g_s'(t))^2 across adjacent slices.
+      g0[0] = -totals[0] * 0.5;
+      for (let t = 1; t < N; t++) {
+        const tot = totals[t];
+        if (tot <= 0) {
+          g0[t] = g0[t - 1];
+          continue;
         }
-        g0[t] = -weighted / (S + 1);
+        let weightedSlope = 0;
+        let cumDf = 0;
+        for (let s = 0; s < S; s++) {
+          const df = vals[s][t] - vals[s][t - 1];
+          weightedSlope += (cumDf + 0.5 * df) * vals[s][t];
+          cumDf += df;
+        }
+        g0[t] = g0[t - 1] - weightedSlope / tot;
       }
     } else {
       // Classic symmetric ThemeRiver silhouette baseline
@@ -538,8 +548,10 @@
       ctx.font = `${wtMonoBold} 8.5px ${fontMono}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
+      const barLabel = (ov.prBars.label || "MERGED PRS / MONTH").toUpperCase();
+      const peakSuffix = !ov.prBars.label || /MONTH|\/MO\b/.test(barLabel) ? "/MO" : "";
       ctx.fillText(
-        `${(ov.prBars.label || "MERGED PRS / MONTH").toUpperCase()} · PEAK ${maxPr.toLocaleString()}/MO`,
+        `${barLabel} · PEAK ${maxPr.toLocaleString()}${peakSuffix}`,
         rx + 2,
         prY0 + 1
       );

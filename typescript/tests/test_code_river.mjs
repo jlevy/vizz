@@ -94,6 +94,43 @@ test("computeRiverLayout handles all 4 modes with monotonic non-overlapping band
   }
 });
 
+test("computeRiverLayout wiggle uses Byron-Wattenberg weighted slope minimization on fluctuating series", () => {
+  const fluctuating = [
+    { id: "a", label: "A", color: "#2563eb", values: [120, 90, 20, 10, 5, 10] },
+    { id: "b", label: "B", color: "#059669", values: [5, 30, 140, 60, 15, 10] },
+    { id: "c", label: "C", color: "#7c3aed", values: [0, 5, 10, 40, 160, 30] },
+    { id: "d", label: "D", color: "#d97706", values: [2, 10, 5, 15, 20, 150] },
+  ];
+  const sil = CodeRiver.computeRiverLayout(fluctuating, "silhouette");
+  const wig = CodeRiver.computeRiverLayout(fluctuating, "wiggle");
+
+  const wiggleEnergy = (lay) => {
+    let energy = 0;
+    for (let t = 1; t < lay.N; t++) {
+      for (let s = 0; s < lay.S; s++) {
+        const v = lay.y1[s][t] - lay.y0[s][t];
+        const mid0 = 0.5 * (lay.y0[s][t - 1] + lay.y1[s][t - 1]);
+        const mid1 = 0.5 * (lay.y0[s][t] + lay.y1[s][t]);
+        energy += v * (mid1 - mid0) * (mid1 - mid0);
+      }
+    }
+    return energy;
+  };
+
+  assert.ok(
+    wiggleEnergy(wig) < wiggleEnergy(sil) * 0.4,
+    `expected Byron-Wattenberg wiggle energy (${wiggleEnergy(wig)}) << silhouette (${wiggleEnergy(sil)})`
+  );
+  // Normalized bottom edge must diverge clearly from symmetric silhouette
+  let maxNormDiff = 0;
+  for (let t = 0; t < sil.N; t++) {
+    const sNorm = (sil.y0[0][t] - sil.minY) / (sil.maxY - sil.minY);
+    const wNorm = (wig.y0[0][t] - wig.minY) / (wig.maxY - wig.minY);
+    maxNormDiff = Math.max(maxNormDiff, Math.abs(sNorm - wNorm));
+  }
+  assert.ok(maxNormDiff > 0.15, `expected distinct normalized baseline, got maxDiff=${maxNormDiff}`);
+});
+
 test("computeRiverLayout handles empty or all-zero series gracefully", () => {
   const empty = CodeRiver.computeRiverLayout([], "silhouette");
   assert.equal(empty.S, 0);

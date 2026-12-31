@@ -28,9 +28,9 @@
           key: "riverMode",
           label: "CodeRiver layout mode",
           options: [
-            { value: "silhouette", label: "Silhouette" },
-            { value: "wiggle", label: "Wiggle" },
+            { value: "silhouette", label: "Stream" },
             { value: "stacked", label: "Stacked" },
+            { value: "normalized", label: "100% Share" },
           ],
         },
       ],
