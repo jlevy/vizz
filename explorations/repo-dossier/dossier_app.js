@@ -61,34 +61,59 @@
     { id: "age", label: "File Age" },
     { id: "status", label: "Status" },
   ];
-  const BAND2_LENSES = [
-    { id: "arch_blueprint", label: "Blueprint" },
-    { id: "coupling_matrix", label: "Coupling Matrix" },
-    { id: "pcb_backplane", label: "PCB Backplane" },
-  ];
-  const BAND3_LENSES = [
-    { id: "complexity_terrain", label: "Contour Terrain" },
-    { id: "geological_tectonics", label: "Tectonics" },
-    { id: "subsystem_xray_multiples", label: "X-Ray Multiples" },
-  ];
   const TERRAIN_Y_AXES = [
     { id: "coupling", label: "Coupling" },
     { id: "churn", label: "Churn" },
     { id: "depth", label: "Depth" },
   ];
-  const BAND4_LENSES = [
-    { id: "mnemonic_wall", label: "Contact Sheet" },
-    { id: "karyotype_genome", label: "Karyotype Genome" },
-    { id: "itol_radial_tree", label: "iTOL Mandala" },
+  const VIEW_PREFS_STORAGE_KEY = "vizz.dossier.viewPrefs.v1";
+  const SIDEBAR_STORAGE_KEY = "vizz.dossier.sidebarCollapsed.v1";
+  const ATLAS_BANDS = Object.freeze([
+    { id: "band-overview", label: "01 · Population", navLabel: "Overview" },
+    { id: "band-architecture", label: "02 · Boundaries", navLabel: "Boundaries" },
+    { id: "band-complexity", label: "03 · Complexity", navLabel: "Complexity" },
+    { id: "band-anatomy", label: "04 · Anatomy", navLabel: "Anatomy" },
+    { id: "band-dependencies", label: "05 · Gravity", navLabel: "Gravity" },
+    { id: "band-evolution", label: "06 · Evolution", navLabel: "Evolution" },
+    { id: "band-docs", label: "07 · Documentation", navLabel: "Docs & README" },
+  ]);
+  const ATLAS_VIEWS = Object.freeze([
+    { id: "overview_population", bandId: "band-overview", title: "File Overview & Compact Treemap", shortSub: "Tracked vs. ignored · 6-group breakdown", defaultOpen: true, kind: "dom+plate", plateId: "treemap_compact" },
+    { id: "loc_summary", bandId: "band-overview", title: "Lines of Code · fdu Semantic Summary", shortSub: "Code · Comments · Blank · Role & ext breakdown", defaultOpen: true, kind: "dom", plateId: null },
+    { id: "treemap_full", bandId: "band-overview", title: "Full Drillable Squarified Treemap", shortSub: "Multi-level folder drill · Bytes/Files/LOC", defaultOpen: false, kind: "plate", plateId: "treemap_full" },
+    { id: "recency_age", bandId: "band-overview", title: "File-Age Freshness & Recent Burst", shortSub: "6-tier OKLCH recency ramp · top 30 files", defaultOpen: false, kind: "dom", plateId: null },
+    { id: "arch_blueprint", bandId: "band-architecture", title: "System-Boundary Blueprint", shortSub: "Package enclosures · strata · seam arcs", defaultOpen: true, kind: "plate", plateId: "arch_blueprint" },
+    { id: "coupling_matrix", bandId: "band-architecture", title: "Directed N×N Coupling Matrix", shortSub: "Log-OKLCH directed heatmap · fan-in/out", defaultOpen: false, kind: "plate", plateId: "coupling_matrix" },
+    { id: "pcb_backplane", bandId: "band-architecture", title: "PCB / VLSI Manhattan Backplane", shortSub: "IC die packages · orthogonal signal bus", defaultOpen: false, kind: "plate", plateId: "pcb_backplane" },
+    { id: "complexity_terrain", bandId: "band-complexity", title: "Complexity Contour Terrain & Review Lens", shortSub: "KDE contours · uneven spatial annotations", defaultOpen: true, kind: "plate", plateId: "complexity_terrain" },
+    { id: "geological_tectonics", bandId: "band-complexity", title: "Geological Tectonics Cross-Section", shortSub: "6 depth strata · magma conduits · fault lines", defaultOpen: false, kind: "plate", plateId: "geological_tectonics" },
+    { id: "subsystem_xray_multiples", bandId: "band-complexity", title: "Subsystem Small-Multiples X-Ray", shortSub: "Global-scale skylines · corner N×N matrices", defaultOpen: false, kind: "plate", plateId: "subsystem_xray_multiples" },
+    { id: "mnemonic_wall", bandId: "band-anatomy", title: "Object-Mnemonic Contact Sheet", shortSub: "VizDoc L1 specimens · click-a-bay zoom", defaultOpen: true, kind: "plate", plateId: "mnemonic_wall" },
+    { id: "karyotype_genome", bandId: "band-anatomy", title: "Codebase Karyotype / Genome", shortSub: "20-bin Symbol-DNA tracks · micro-locus strip", defaultOpen: false, kind: "plate", plateId: "karyotype_genome" },
+    { id: "itol_radial_tree", bandId: "band-anatomy", title: "iTOL 5-Ring Radial Tree-of-Code", shortSub: "Cladogram · 5 trait rings · hollow chords", defaultOpen: false, kind: "plate", plateId: "itol_radial_tree" },
+    { id: "bowtie_loom", bandId: "band-dependencies", title: "Bow-Tie Gravity Well & Blast Radius", shortSub: "Core spine · 5 edge layers · live BFS", defaultOpen: true, kind: "plate", plateId: "bowtie_loom" },
+    { id: "watershed_basin", bandId: "band-dependencies", title: "Hydrological Watershed River Basin", shortSub: "Strahler streams · chokepoint dams", defaultOpen: false, kind: "plate", plateId: "watershed_basin" },
+    { id: "radial_hive_plot", bandId: "band-dependencies", title: "Radial 4-Axis Hive Plot & Loom", shortSub: "Zero-jitter X-cross · inter-axis ribbons", defaultOpen: false, kind: "plate", plateId: "radial_hive_plot" },
+    { id: "vertebral_spine", bandId: "band-dependencies", title: "Architectural Vertebral Spine & Ribs", shortSub: "Load-bearing hub spine · category ribs", defaultOpen: false, kind: "plate", plateId: "vertebral_spine" },
+    { id: "code_river", bandId: "band-evolution", title: "Scrubbable CodeRiver Streamgraph", shortSub: "Cumulative · Churn Δ · PR Kinds · Depth", defaultOpen: true, kind: "river", plateId: "code_river" },
+    { id: "commits_pulls", bandId: "band-evolution", title: "Recent Commits, Open PRs & Stacks", shortSub: "Ref chips · inline diffs · PR readiness", defaultOpen: true, kind: "dom", plateId: null },
+    { id: "subsystem_mini_rivers", bandId: "band-evolution", title: "Subsystem Mini-River Multiples", shortSub: "Synchronized sparklines · linked crosshair", defaultOpen: false, kind: "plate", plateId: "subsystem_mini_rivers" },
+    { id: "chronicle_strata", bandId: "band-evolution", title: "Temporal Evolution Chronicle Enclaves", shortSub: "Growth rings · birth ripples · synapses", defaultOpen: false, kind: "plate", plateId: "chronicle_strata" },
+    { id: "docs_readme", bandId: "band-docs", title: "Authoritative README, Docs Strip & Collections", shortSub: "KPress README · folded-paper miniatures", defaultOpen: true, kind: "dom", plateId: null },
+  ]);
+  const LOC_SCOPES = [
+    { id: "code", label: "Source Code" },
+    { id: "all", label: "All Files" },
+    { id: "authored-source", label: "Authored" },
+    { id: "test", label: "Tests" },
   ];
-  const BAND5_LENSES = [
-    { id: "bowtie_loom", label: "Bow-Tie Loom" },
-    { id: "watershed_basin", label: "Watershed Basin" },
-    { id: "radial_hive_plot", label: "Radial Hive" },
-  ];
-  const BAND6_LENSES = [
-    { id: "code_river", label: "CodeRiver" },
-    { id: "subsystem_mini_rivers", label: "Mini-River Multiples" },
+  const LOC_INITIAL_CAP = 12;
+  const BAND_BY_ID = new Map(ATLAS_BANDS.map((b) => [b.id, b]));
+  const VIEW_BY_ID = new Map(ATLAS_VIEWS.map((v) => [v.id, v]));
+  const VIEWS_BY_BAND = new Map(ATLAS_BANDS.map((b) => [b.id, ATLAS_VIEWS.filter((v) => v.bandId === b.id)]));
+  const MINI_RIVER_METRICS = [
+    { id: "cumulative", label: "Cumulative LOC" },
+    { id: "delta", label: "Commit Churn Δ" },
   ];
   const RIVER_MODES = [
     { id: "silhouette", label: "Silhouette" },
@@ -203,11 +228,6 @@
     { id: "bytes", label: "Bytes" },
     { id: "files", label: "Files" },
     { id: "loc", label: "LOC" },
-  ];
-  const BAND1_LENSES = [
-    { id: "summary", label: "Summary" },
-    { id: "treemap", label: "Full Treemap" },
-    { id: "age", label: "File Age & Recent" },
   ];
   const pl = (n) => (Number(n) === 1 ? "" : "s");
   const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -357,6 +377,23 @@
         kindLo: "pull pr",
       });
     }
+    for (const v of ATLAS_VIEWS) {
+      const bandInfo = BAND_BY_ID.get(v.bandId);
+      const bandLbl = bandInfo ? bandInfo.label : v.bandId;
+      const sub = `${bandLbl} · ${v.shortSub}`;
+      items.push({
+        type: "view",
+        viewId: v.id,
+        bandId: v.bandId,
+        name: v.title,
+        kind: "view",
+        path: sub,
+        line: 1,
+        nameLo: v.title.toLowerCase(),
+        pathLo: `${v.id.replace(/_/g, " ")} ${v.shortSub} ${bandLbl}`.toLowerCase(),
+        kindLo: `view atlas panel ${v.id.toLowerCase()}`,
+      });
+    }
     return items;
   }
 
@@ -365,7 +402,7 @@
     if (!Array.isArray(index) || !index.length) return [];
     const q = String(query == null ? "" : query).trim().toLowerCase();
     if (!q) return index.filter((it) => it.type === "file").sort((a, b) => (b.inCode || 0) - (a.inCode || 0) || (b.loc || 0) - (a.loc || 0) || a.path.localeCompare(b.path)).slice(0, cap);
-    const tokens = q.split(/\s+/).filter(Boolean), typeBonus = { file: 22, symbol: 16, pull: 15, commit: 14, heading: 8 }, scored = [];
+    const tokens = q.split(/\s+/).filter(Boolean), typeBonus = { file: 22, view: 20, symbol: 16, pull: 15, commit: 14, heading: 8 }, scored = [];
     for (let i = 0; i < index.length; i++) {
       const it = index[i], hay = `${it.nameLo} ${it.pathLo} ${it.kindLo}`;
       if (!tokens.every((tk) => hay.includes(tk))) continue;
@@ -762,28 +799,145 @@
       return out;
     };
 
+    const getStorage = () => {
+      try {
+        if (typeof window !== "undefined" && window.localStorage) return window.localStorage;
+        if (typeof globalThis !== "undefined" && globalThis.localStorage) return globalThis.localStorage;
+      } catch (_err) { /* ignore opaque origin / private mode */ }
+      return null;
+    };
+    const buildDefaultViewPrefs = () => {
+      const m = {};
+      for (const v of ATLAS_VIEWS) m[v.id] = !!v.defaultOpen;
+      return m;
+    };
+    const loadViewPrefs = () => {
+      const prefs = buildDefaultViewPrefs();
+      const st = getStorage();
+      if (!st || typeof st.getItem !== "function") return prefs;
+      try {
+        const raw = st.getItem(VIEW_PREFS_STORAGE_KEY);
+        if (!raw) return prefs;
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          for (const v of ATLAS_VIEWS) {
+            if (typeof parsed[v.id] === "boolean") prefs[v.id] = parsed[v.id];
+          }
+        }
+      } catch (_err) { /* ignore corrupt JSON */ }
+      return prefs;
+    };
+    const saveViewPrefs = () => {
+      const st = getStorage();
+      if (!st || typeof st.setItem !== "function") return;
+      try { st.setItem(VIEW_PREFS_STORAGE_KEY, JSON.stringify(state.openViews)); } catch (_err) { /* ignore quota */ }
+    };
+    const loadSidebarCollapsed = () => {
+      const st = getStorage();
+      if (!st || typeof st.getItem !== "function") return false;
+      try {
+        const raw = st.getItem(SIDEBAR_STORAGE_KEY);
+        return raw === "1" || raw === "true";
+      } catch (_err) { return false; }
+    };
+    const saveSidebarCollapsed = () => {
+      const st = getStorage();
+      if (!st || typeof st.setItem !== "function") return;
+      try { st.setItem(SIDEBAR_STORAGE_KEY, state.sidebarCollapsed ? "1" : "0"); } catch (_err) { /* ignore */ }
+    };
+
     const state = {
       showReviewLens: true, selectedPackageId: null, hoveredPackageId: null, hoveredAnnotationId: null, hoveredNoteY: null,
       measure: hasPopulation ? "bytes" : "loc", showIgnored: true, band1Lens: "summary", treemapPath: "",
       detailsOpen: false, expandedFamilies: new Set(), expandedMore: new Set(), hoveredFamilyId: null,
+      locScope: "code", locSortCol: "code", locSortDir: "desc", locExpandedKeys: new Set(), locShowAll: false,
       readmeExpanded: true,
-      band2Lens: "arch_blueprint",
-      band3Lens: "complexity_terrain",
+      openViews: loadViewPrefs(),
+      activeViewId: "overview_population",
+      sidebarCollapsed: loadSidebarCollapsed(),
+      sidebarMobileOpen: false,
+      band2Lens: "arch_blueprint", band3Lens: "complexity_terrain", band4Lens: "mnemonic_wall", band5Lens: "bowtie_loom", band6Lens: "code_river",
       terrainYAxis: "coupling",
-      band4Lens: "mnemonic_wall",
-      band5Lens: "bowtie_loom",
-      band6Lens: "code_river",
       includeAllRoles: false, postureFilter: "all", colorAxis: "filetype", lodMode: "retina",
       timePlayheadT: 1, timeCutoffTs: null, timePlaying: false,
       viewZoom: 1, panX: 0, panY: 0, focusedBayId: null, focusedBayLabel: "", focusedBayCount: 0,
       includeHarness: false, includeFixtures: false,
       edgeLayers: Object.fromEntries(EDGE_LAYERS.map((l) => [l.id, l.defaultOn])),
-      focusedFileIdx: null, riverMode: "silhouette", riverMetric: "cumulative", riverSoloId: null,
+      focusedFileIdx: null, riverMode: "silhouette", riverMetric: "cumulative", miniRiverMetric: "cumulative", riverSoloId: null,
       riverHoverBucket: null, riverHoverSeries: null,
       commitsShowAll: false, expandedCommitIds: new Set(),
       readerRailMode: "ribbon", lodDrawerOpen: false, lodPreset: "retina", lodRules: cloneLodRules("retina"),
-      modalBand: null,
+      modalBand: null, modalView: null,
     };
+    const isViewOpen = (viewId) => !!(state.openViews && state.openViews[viewId]);
+
+    // Optional live local file fallback when served over HTTP alongside a `/api/file` endpoint
+    let liveFileApiEnabled =
+      typeof window !== "undefined" &&
+      typeof fetch === "function" &&
+      window.location &&
+      (window.location.protocol === "http:" || window.location.protocol === "https:");
+    const liveFileCache = new Map();
+    async function fetchLiveFileText(relPath) {
+      if (!liveFileApiEnabled || !relPath) return null;
+      if (liveFileCache.has(relPath)) return liveFileCache.get(relPath);
+      try {
+        const repoKey = encodeURIComponent(String(repo.name || ""));
+        const url = `/api/file?repo=${repoKey}&path=${encodeURIComponent(relPath)}`;
+        const res = await fetch(url);
+        if (res && res.ok) {
+          const ct = (res.headers && typeof res.headers.get === "function" ? res.headers.get("content-type") : "") || "";
+          if (!ct.toLowerCase().includes("text/html")) {
+            const txt = await res.text();
+            if (typeof txt === "string") {
+              liveFileCache.set(relPath, txt);
+              return txt;
+            }
+          }
+        }
+        // Static servers without /api/file return 404/405/501 — disable further probes cleanly
+        if (res && (res.status === 404 || res.status === 405 || res.status === 501)) {
+          const apiHeader = res.headers && typeof res.headers.get === "function" ? res.headers.get("x-vizz-file-api") : null;
+          if (!apiHeader) liveFileApiEnabled = false;
+        }
+      } catch (_err) {
+        liveFileApiEnabled = false;
+      }
+      liveFileCache.set(relPath, null);
+      return null;
+    }
+
+    function buildStructuralFallbackText(f, doc) {
+      const cmt = (f && (f.family === "python" || f.family === "shell" || f.family === "yaml" || f.family === "toml" || f.family === "ruby")) ? "#" : "//";
+      const lines = [
+        `${cmt} Structural AST outline for ${f.path}`,
+        `${cmt} Full text exceeded the offline HTML archive budget (${fmtBytes(f.bytes || 0)}, ${fmtNum(displayLines(doc || f))} lines).`,
+        `${cmt} Tip: serve with a live local /api/file endpoint to inspect every tail file on demand.`,
+        "",
+      ];
+      if (f.lead) {
+        lines.push(`${cmt} Summary: ${String(f.lead).replace(/\s+/g, " ").trim()}`);
+        lines.push("");
+      }
+      const syms = Array.isArray(f.symbols) ? f.symbols : [];
+      if (syms.length) {
+        lines.push(`${cmt} Parsed Symbols (${fmtNum(f.symbolCount || syms.length)} total, ${fmtNum(syms.length)} indexed):`);
+        for (const s of syms) {
+          if (!s || !s.n) continue;
+          const span = s.e && s.e > s.l ? `L${s.l}-L${s.e}` : `L${s.l || 1}`;
+          lines.push(`  [${span}] ${s.k || "symbol"} ${s.n}`);
+        }
+      } else if (doc && Array.isArray(doc.headings) && doc.headings.length) {
+        lines.push(`${cmt} Document Outline (${doc.headings.length} headings):`);
+        for (const h of doc.headings) {
+          if (!h || !h.text) continue;
+          lines.push(`${"#".repeat(clamp(Number(h.level) || 1, 1, 6))} ${h.text}  (L${h.line || 1})`);
+        }
+      } else if (Array.isArray(f.schemaKeys) && f.schemaKeys.length) {
+        lines.push(`${cmt} Top-level keys: ${f.schemaKeys.join(", ")}`);
+      }
+      return lines.join("\n") + "\n";
+    }
 
     const contentLoader = Shell && Shell.createContentLoader ? Shell.createContentLoader({ embeddedGzBase64: () => dossier.fileContentsGzB64 || "" }) : null;
     const contentCacheView = {
@@ -807,11 +961,14 @@
 
     const stageCompositors = [];
     function createStagePainter(canvasEl) {
-      const comp = canMotion && canvasEl ? CM.createStageCompositor(canvasEl) : null;
-      if (comp) stageCompositors.push(comp);
+      let comp = null;
       let lastTw = 0, lastTh = 0, destroyed = false;
       const paint = (w, h, transition, drawFn) => {
         if (destroyed) return null;
+        if (!comp && canMotion && canvasEl) {
+          comp = CM.createStageCompositor(canvasEl);
+          if (comp) stageCompositors.push(comp);
+        }
         const dpr = clamp(typeof window !== "undefined" && Number.isFinite(window.devicePixelRatio) ? window.devicePixelRatio : 1, 1, 3);
         const tw = Math.max(1, Math.round(w * dpr)), th = Math.max(1, Math.round(h * dpr)), resized = lastTw !== tw || lastTh !== th;
         lastTw = tw; lastTh = th;
@@ -828,6 +985,7 @@
           if (typeof comp.destroy === "function") comp.destroy();
           const idx = stageCompositors.indexOf(comp);
           if (idx >= 0) stageCompositors.splice(idx, 1);
+          comp = null;
         }
       };
       return paint;
@@ -835,6 +993,7 @@
 
     // ── Level 2: Calm 2-Slot Anchored Hover Preview Card ────────────────────
     const deckEl = $("dossier-deck");
+    const workbenchShellEl = $("workbench-shell"), sidebarEl = $("atlas-sidebar"), sidebarBackdropEl = $("atlas-sidebar-backdrop");
     const hoverPanel = $("hover-panel"), htThumbCol = $("ht-thumb-col"), htThumbCanvas = $("ht-thumb-canvas"), htThumbCap = $("ht-thumb-cap");
     const htTitle = $("ht-title"), htPath = $("ht-path"), htMeta = $("ht-meta"), htActions = $("ht-actions"), htZoomBtn = $("ht-zoom-btn"), htPinBtn = $("ht-pin-btn"), htUnpinBtn = $("ht-unpin-btn");
     let hoverFilePath = null, hoverFileLine = 1, lastThumbKey = null, readerOpen = false, modalOpen = false, snapTimer = null;
@@ -856,8 +1015,8 @@
       if (state.hoveredFamilyId === next) return;
       state.hoveredFamilyId = next;
       syncFamilyHoverDom();
-      if (state.band1Lens === "summary" && ho.skipPlate !== "treemap_compact") paintPlate("treemap_compact", "hover");
-      else if (state.band1Lens === "treemap" && ho.skipPlate !== "treemap_full") paintPlate("treemap_full", "hover");
+      if (hasPopulation && isViewOpen("overview_population") && ho.skipPlate !== "treemap_compact") paintView("overview_population", "hover");
+      if (isViewOpen("treemap_full") && ho.skipPlate !== "treemap_full") paintView("treemap_full", "hover");
     }
 
     function clearExternalHoverHighlights() {
@@ -869,12 +1028,12 @@
       state.hoveredAnnotationId = null;
       state.hoveredNoteY = null;
       state.hoveredFamilyId = null;
-      if (hadPkg) { syncPkgChipStates(); paintBand("band2", "hover"); }
-      if (hadAnn) { highlightMarginNote(null, false); paintBand("band3", "hover"); if (!hadPkg) paintBand("band2", "hover"); }
+      if (hadPkg) { syncPkgChipStates(); paintBandViews("band-architecture", "hover"); }
+      if (hadAnn) { highlightMarginNote(null, false); paintBandViews("band-complexity", "hover"); if (!hadPkg) paintBandViews("band-architecture", "hover"); }
       if (hadFam) {
         syncFamilyHoverDom();
-        if (state.band1Lens === "summary") paintPlate("treemap_compact", "hover");
-        else if (state.band1Lens === "treemap") paintPlate("treemap_full", "hover");
+        if (hasPopulation && isViewOpen("overview_population")) paintView("overview_population", "hover");
+        if (isViewOpen("treemap_full")) paintView("treemap_full", "hover");
       }
     }
 
@@ -1530,9 +1689,10 @@
       }
       renderReaderSidebar(f, edgesPair);
       readerMain.innerHTML = `<div style="padding:18px;font-size:12.5px;color:var(--text-muted)">Loading ${esc(f.path)}…</div>`;
-      const rawText = contentLoader ? await contentLoader.getText(f.path) : null;
+      let rawText = contentLoader ? await contentLoader.getText(f.path) : null;
+      if (rawText == null) rawText = await fetchLiveFileText(f.path);
       if (disposed || !readerOpen || readerFile !== f) return;
-      const text = rawText != null ? rawText : `// Content not embedded for ${f.path}\n`;
+      const text = rawText != null ? rawText : buildStructuralFallbackText(f, doc);
       const normText = trimTrailingNl(text);
       const textLines = normText.split("\n");
       readerTotalLines = Math.max(1, textLines.length);
@@ -1626,13 +1786,14 @@
       const op = ev.target && ev.target.closest && ev.target.closest("[data-open-path]"); if (op) openReader(op.getAttribute("data-open-path"), 1);
     });
 
-    // ── Instant ⌘K / / Command Palette (Files, Symbols, Headings, Commits, PRs) ─
+    // ── Instant ⌘K / / Command Palette (Views, Files, Symbols, Headings, Commits, PRs) ─
     const cmdkBg = $("cmdk-bg"), cmdkInput = $("cmdk-input"), cmdkStats = $("cmdk-stats"), cmdkResults = $("cmdk-results");
     let cmdkOpen = false, cmdkItems = [], cmdkSel = 0;
     let jumpToCommit = () => {}, jumpToPull = () => {};
     function executeCmdkItem(c) {
       if (!c) return;
       closeCmdk();
+      if (c.type === "view") return jumpToView(c.viewId);
       if (c.type === "commit") return jumpToCommit(c.shortId || c.commitId);
       if (c.type === "pull") return jumpToPull(c.number);
       openReader(c.path, c.line || 1);
@@ -1644,15 +1805,15 @@
       const cCnt = Array.isArray(dossier.recentCommits) ? dossier.recentCommits.length : 0;
       const pCnt = dossier.githubPulls && Array.isArray(dossier.githubPulls.pulls) ? dossier.githubPulls.pulls.length : 0;
       const extraMeta = `${cCnt ? ` · ${fmtNum(cCnt)} commit${pl(cCnt)}` : ""}${pCnt ? ` · ${fmtNum(pCnt)} PR${pl(pCnt)}` : ""}`;
-      if (cmdkStats) cmdkStats.innerHTML = `<span>${cmdkItems.length} match${cmdkItems.length === 1 ? "" : "es"} · ${fmtNum(files.length)} file${pl(files.length)} · ${fmtNum(kpis.totalSymbols || 0)} symbol${pl(kpis.totalSymbols || 0)}${extraMeta}</span><span>↑↓ navigate · ↵ open</span>`;
+      if (cmdkStats) cmdkStats.innerHTML = `<span>${cmdkItems.length} match${cmdkItems.length === 1 ? "" : "es"} · ${ATLAS_VIEWS.length} views · ${fmtNum(files.length)} file${pl(files.length)} · ${fmtNum(kpis.totalSymbols || 0)} symbol${pl(kpis.totalSymbols || 0)}${extraMeta}</span><span>↑↓ navigate · ↵ open</span>`;
       cmdkResults.innerHTML = cmdkItems.length
         ? cmdkItems.map((it, idx) => {
             const kindCls = `search-kind is-${esc(it.type || "file")}`;
-            const kindLbl = it.type === "file" ? it.kind : it.type === "commit" ? `commit · ${it.shortId}` : it.type === "pull" ? `PR #${it.number}` : `${it.type}:${it.kind}`;
-            const rightLbl = it.type === "file" ? `${fmtNum(it.loc)} LOC` : it.type === "commit" ? `${fmtNum(it.filesChanged || 0)}f` : it.type === "pull" ? esc(it.label || "OPEN") : `L${it.line}`;
+            const kindLbl = it.type === "view" ? "view" : it.type === "file" ? it.kind : it.type === "commit" ? `commit · ${it.shortId}` : it.type === "pull" ? `PR #${it.number}` : `${it.type}:${it.kind}`;
+            const rightLbl = it.type === "view" ? (isViewOpen(it.viewId) ? "Open" : "Show") : it.type === "file" ? `${fmtNum(it.loc)} LOC` : it.type === "commit" ? `${fmtNum(it.filesChanged || 0)}f` : it.type === "pull" ? esc(it.label || "OPEN") : `L${it.line}`;
             return `<button type="button" class="cmdk-item${idx === cmdkSel ? " is-selected" : ""}" data-cmdk-idx="${idx}" role="option" aria-selected="${idx === cmdkSel}"><span class="cmdk-item-left"><span class="cmdk-kind-pill ${kindCls}">${esc(kindLbl)}</span><span class="cmdk-item-main"><span class="cmdk-item-title">${esc(it.name)}</span><span class="cmdk-item-sub">${esc(it.path)}</span></span></span><span class="cmdk-item-right">${rightLbl}</span></button>`;
           }).join("")
-        : `<div class="cmdk-empty">No matching files, symbols, doc headings, commits, or PRs.</div>`;
+        : `<div class="cmdk-empty">No matching views, files, symbols, doc headings, commits, or PRs.</div>`;
       const activeEl = typeof cmdkResults.querySelector === "function" ? cmdkResults.querySelector(".cmdk-item.is-selected") : null;
       if (activeEl && typeof activeEl.scrollIntoView === "function") activeEl.scrollIntoView({ block: "nearest" });
     }
@@ -1669,16 +1830,266 @@
     if (cmdkResults) addListener(cmdkResults, "click", (ev) => { const b = ev.target && ev.target.closest && ev.target.closest("[data-cmdk-idx]"), c = b && cmdkItems[Number(b.getAttribute("data-cmdk-idx"))]; if (c) executeCmdkItem(c); });
     if (cmdkBg) addListener(cmdkBg, "click", (ev) => { if (ev.target === cmdkBg) closeCmdk(); });
     addListener(document, "keydown", (ev) => {
-      const tag = ev.target && ev.target.tagName, typing = tag === "INPUT" || tag === "TEXTAREA" || (ev.target && ev.target.isContentEditable);
+      const tag = ev.target && ev.target.tagName;
+      const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (ev.target && ev.target.isContentEditable);
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") { ev.preventDefault(); cmdkOpen ? closeCmdk() : openCmdk(); }
-      else if (!typing && ev.key === "/" && !cmdkOpen && !readerOpen) { ev.preventDefault(); openCmdk(); }
-      else if (ev.key === "Escape") { if (cmdkOpen) closeCmdk(); else if (readerOpen) closeReader(); else if (modalOpen) closePlateModal(); else if (dockCtrl && dockCtrl.isVisible()) dockCtrl.hide(); }
+      else if (!typing && ev.key === "/" && !cmdkOpen && !readerOpen && !modalOpen) { ev.preventDefault(); openCmdk(); }
+      else if (!typing && ev.key === "\\" && !ev.metaKey && !ev.ctrlKey && !ev.altKey && !cmdkOpen && !readerOpen && !modalOpen) { ev.preventDefault(); toggleSidebar(); }
+      else if (ev.key === "Escape") {
+        if (cmdkOpen) closeCmdk();
+        else if (readerOpen) closeReader();
+        else if (modalOpen) closePlateModal();
+        else if (state.sidebarMobileOpen) { state.sidebarMobileOpen = false; syncSidebarUi(); }
+        else if (dockCtrl && dockCtrl.isVisible()) dockCtrl.hide();
+      }
     });
 
-    // ── Sticky Top Rail (#dossier-deck) + Global Control Deck + Scrollspy ───
-    let lensToggleBtn = null, terrainLensPill = null, marginaliaCol = null, marginaliaHead = null, marginaliaList = null, marginaliaCount = null, postureRow = null;
+    // ── Sticky Top Rail (#dossier-deck) + Atlas Sidebar + Global Control Deck ─
+    let lensToggleBtn = null, sidebarToggleBtn = null, terrainLensPill = null, marginaliaCol = null, marginaliaHead = null, marginaliaList = null, marginaliaCount = null, postureRow = null;
     let globalColorAxisEl = null, playheadToggleBtn = null, playheadSliderEl = null, playheadReadoutEl = null, playheadResetBtn = null;
     let playbackCtrl = null, fallbackRafId = null, fallbackLastTs = 0;
+    let scheduleResizeRepaint = () => {};
+    let renderPopOnOpen = () => {}, renderLocOnOpen = () => {}, renderTreemapCrumbsOnOpen = () => {}, renderAgeOnOpen = () => {};
+
+    const isMobileViewport = () =>
+      typeof window !== "undefined" && Number.isFinite(window.innerWidth) && window.innerWidth > 0 && window.innerWidth <= 1024;
+
+    function syncSidebarUi() {
+      if (workbenchShellEl) {
+        workbenchShellEl.classList.toggle("is-sidebar-collapsed", !!state.sidebarCollapsed);
+        workbenchShellEl.classList.toggle("is-sidebar-mobile-open", !!state.sidebarMobileOpen);
+      }
+      if (sidebarToggleBtn) {
+        const expanded = isMobileViewport() ? !!state.sidebarMobileOpen : !state.sidebarCollapsed;
+        sidebarToggleBtn.setAttribute("aria-expanded", String(expanded));
+        sidebarToggleBtn.classList.toggle("is-active", expanded);
+      }
+    }
+
+    function toggleSidebar(forceOpen) {
+      if (isMobileViewport()) {
+        state.sidebarMobileOpen = typeof forceOpen === "boolean" ? forceOpen : !state.sidebarMobileOpen;
+        syncSidebarUi();
+        return;
+      }
+      state.sidebarCollapsed = typeof forceOpen === "boolean" ? !forceOpen : !state.sidebarCollapsed;
+      saveSidebarCollapsed();
+      syncSidebarUi();
+      scheduleResizeRepaint();
+    }
+
+    function detectActivePreset() {
+      let allTrue = true, matchDefault = true, matchMin = true;
+      for (const v of ATLAS_VIEWS) {
+        const on = isViewOpen(v.id);
+        if (!on) allTrue = false;
+        if (on !== !!v.defaultOpen) matchDefault = false;
+        if (on !== (v.id === "overview_population" || v.id === "loc_summary")) matchMin = false;
+      }
+      if (matchDefault) return "default";
+      if (allTrue) return "all";
+      if (matchMin) return "min";
+      return null;
+    }
+
+    function syncSidebarCountsAndPresets() {
+      let totalOpen = 0;
+      for (const b of ATLAS_BANDS) {
+        const vs = VIEWS_BY_BAND.get(b.id) || [];
+        let bandOpen = 0;
+        for (const v of vs) { if (isViewOpen(v.id)) bandOpen += 1; }
+        totalOpen += bandOpen;
+        const bcEl = $(`atlas-band-count-${b.id}`);
+        if (bcEl) bcEl.textContent = `${bandOpen}/${vs.length}`;
+      }
+      const openCntEl = $("atlas-open-count");
+      if (openCntEl) openCntEl.textContent = `${totalOpen} / ${ATLAS_VIEWS.length} open`;
+      const activePreset = detectActivePreset();
+      for (const pid of ["default", "all", "min"]) {
+        const pEl = $(`atlas-preset-${pid}`);
+        if (pEl) {
+          const on = activePreset === pid;
+          pEl.classList.toggle("is-active", on);
+          pEl.setAttribute("aria-pressed", String(on));
+        }
+      }
+    }
+
+    function syncViewDom(viewId) {
+      const on = isViewOpen(viewId);
+      const panelEl = $(`view-panel-${viewId}`);
+      if (panelEl) panelEl.classList.toggle("is-collapsed", !on);
+      const toggleEl = $(`view-toggle-${viewId}`);
+      if (toggleEl) toggleEl.setAttribute("aria-expanded", String(on));
+      const bodyEl = $(`view-body-${viewId}`);
+      if (bodyEl) bodyEl.hidden = !on;
+      const navItemEl = $(`atlas-nav-item-${viewId}`);
+      if (navItemEl) navItemEl.classList.toggle("is-view-closed", !on);
+      const visBtnEl = $(`atlas-vis-${viewId}`);
+      if (visBtnEl) {
+        visBtnEl.classList.toggle("is-open", on);
+        visBtnEl.setAttribute("aria-pressed", String(on));
+        visBtnEl.setAttribute("title", on ? "Hide view" : "Show view");
+      }
+    }
+
+    function setActiveSidebarView(viewId) {
+      if (!viewId || !VIEW_BY_ID.has(viewId)) return;
+      state.activeViewId = viewId;
+      for (const v of ATLAS_VIEWS) {
+        const navItemEl = $(`atlas-nav-item-${v.id}`);
+        if (navItemEl) navItemEl.classList.toggle("is-active", v.id === viewId);
+      }
+    }
+
+    function syncAllViewPanelsDom() {
+      for (const v of ATLAS_VIEWS) syncViewDom(v.id);
+      setActiveSidebarView(state.activeViewId);
+      syncSidebarCountsAndPresets();
+      syncSidebarUi();
+    }
+
+    function paintOpenedView(viewId, transition) {
+      const tr = transition || "none";
+      if (!isViewOpen(viewId)) return;
+      if (viewId === "overview_population") {
+        renderPopOnOpen(tr);
+        return;
+      }
+      if (viewId === "loc_summary") {
+        renderLocOnOpen();
+        return;
+      }
+      if (viewId === "treemap_full") {
+        renderTreemapCrumbsOnOpen();
+        paintView("treemap_full", tr);
+        return;
+      }
+      if (viewId === "recency_age") {
+        renderAgeOnOpen();
+        return;
+      }
+      if (viewId === "code_river") {
+        paintRiver(tr);
+        return;
+      }
+      if (viewId === "docs_readme") {
+        observeOrPaintDocThumbs(false);
+        renderReadmeBodyIfReady();
+        return;
+      }
+      if (viewHosts.has(viewId)) paintView(viewId, tr);
+    }
+
+    function setViewOpen(viewId, nextOpen, viewOpts) {
+      if (!VIEW_BY_ID.has(viewId)) return;
+      const vo = viewOpts || {};
+      const next = !!nextOpen;
+      const prev = isViewOpen(viewId);
+      state.openViews[viewId] = next;
+      syncViewDom(viewId);
+      syncSidebarCountsAndPresets();
+      if (!vo.skipPersist) saveViewPrefs();
+      if (next && (!prev || vo.forcePaint) && !vo.skipPaint) {
+        paintOpenedView(viewId, vo.transition || "none");
+      }
+    }
+
+    function applyViewPreset(presetId) {
+      const p = presetId === "all" || presetId === "min" ? presetId : "default";
+      const newlyOpened = [];
+      for (const v of ATLAS_VIEWS) {
+        const prev = isViewOpen(v.id);
+        const next = p === "all" ? true : p === "min" ? (v.id === "overview_population" || v.id === "loc_summary") : !!v.defaultOpen;
+        state.openViews[v.id] = next;
+        syncViewDom(v.id);
+        if (next && !prev) newlyOpened.push(v.id);
+      }
+      saveViewPrefs();
+      syncSidebarCountsAndPresets();
+      for (const vid of newlyOpened) paintOpenedView(vid, "none");
+    }
+
+    function jumpToView(viewId) {
+      const v = VIEW_BY_ID.get(viewId);
+      if (!v) return;
+      if (!isViewOpen(viewId)) setViewOpen(viewId, true);
+      setActiveSidebarView(viewId);
+      setActiveNavBand(v.bandId);
+      if (state.sidebarMobileOpen) {
+        state.sidebarMobileOpen = false;
+        syncSidebarUi();
+      }
+      const panelEl = $(`view-panel-${viewId}`);
+      if (panelEl && typeof panelEl.scrollIntoView === "function") {
+        panelEl.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }
+
+    function renderAtlasSidebar() {
+      if (!sidebarEl) return;
+      const viewBadge = (vid) => {
+        if (vid === "loc_summary") {
+          const cl = (dossier.locSummary && dossier.locSummary.totals && Number(dossier.locSummary.totals.codeLines)) || Number(kpis.authoredSourceLoc) || 0;
+          return cl ? fmtCompactLoc(cl) : "";
+        }
+        if (vid === "arch_blueprint" && packages.length) return `${packages.length} pkg`;
+        if (vid === "complexity_terrain" && annotations.length) return `${annotations.length}`;
+        if (vid === "mnemonic_wall" && files.length) return fmtCompactCount(files.length);
+        if (vid === "commits_pulls") {
+          const rc = Array.isArray(dossier.recentCommits) ? dossier.recentCommits.length : 0;
+          return rc ? `${rc}` : "";
+        }
+        if (vid === "docs_readme" && docsCatalog.length) return `${docsCatalog.length}`;
+        return "";
+      };
+      const groupsHtml = ATLAS_BANDS.map((b) => {
+        const vs = VIEWS_BY_BAND.get(b.id) || [];
+        const bandOpen = vs.filter((v) => isViewOpen(v.id)).length;
+        const itemsHtml = vs.map((v) => {
+          const on = isViewOpen(v.id);
+          const act = state.activeViewId === v.id;
+          const badge = viewBadge(v.id);
+          return `<li class="atlas-nav-item${on ? "" : " is-view-closed"}${act ? " is-active" : ""}" id="atlas-nav-item-${v.id}" data-nav-view="${v.id}"><button type="button" class="atlas-vis-btn${on ? " is-open" : ""}" id="atlas-vis-${v.id}" data-vis-toggle="${v.id}" aria-pressed="${on}" aria-label="Toggle ${esc(v.title)}" title="${on ? "Hide view" : "Show view"}"></button><button type="button" class="atlas-nav-jump" data-view-jump="${v.id}" title="${esc(v.title)} — ${esc(v.shortSub)}">${esc(v.title)}</button>${badge ? `<span class="atlas-nav-badge">${esc(badge)}</span>` : ""}</li>`;
+        }).join("");
+        return `<div class="atlas-nav-group" data-nav-band="${b.id}"><button type="button" class="atlas-nav-cat" data-nav-band-jump="${b.id}"><span>${esc(b.label)}</span><span class="atlas-nav-cat-count" id="atlas-band-count-${b.id}">${bandOpen}/${vs.length}</span></button><ul class="atlas-nav-list">${itemsHtml}</ul></div>`;
+      }).join("");
+      const activePreset = detectActivePreset();
+      const openCnt = ATLAS_VIEWS.filter((v) => isViewOpen(v.id)).length;
+      sidebarEl.innerHTML = `<div class="atlas-sidebar-head"><div class="atlas-sidebar-top"><span class="atlas-sidebar-kicker">Atlas Directory</span><span class="atlas-open-count" id="atlas-open-count">${openCnt} / ${ATLAS_VIEWS.length} open</span></div><div class="atlas-preset-bar"><div class="seg-group" role="group" aria-label="View layout presets"><button type="button" class="seg-btn${activePreset === "default" ? " is-active" : ""}" id="atlas-preset-default" data-atlas-preset="default" aria-pressed="${activePreset === "default"}">Default</button><button type="button" class="seg-btn${activePreset === "all" ? " is-active" : ""}" id="atlas-preset-all" data-atlas-preset="all" aria-pressed="${activePreset === "all"}">All</button><button type="button" class="seg-btn${activePreset === "min" ? " is-active" : ""}" id="atlas-preset-min" data-atlas-preset="min" aria-pressed="${activePreset === "min"}">Min</button></div></div></div>${groupsHtml}`;
+      addListener(sidebarEl, "click", (ev) => {
+        if (!ev.target || typeof ev.target.closest !== "function") return;
+        const pBtn = ev.target.closest("[data-atlas-preset]");
+        if (pBtn) return applyViewPreset(pBtn.getAttribute("data-atlas-preset"));
+        const visBtn = ev.target.closest("[data-vis-toggle]");
+        if (visBtn) {
+          const vid = visBtn.getAttribute("data-vis-toggle");
+          if (vid) setViewOpen(vid, !isViewOpen(vid));
+          return;
+        }
+        const jBtn = ev.target.closest("[data-view-jump]");
+        if (jBtn) {
+          const vid = jBtn.getAttribute("data-view-jump");
+          if (vid) jumpToView(vid);
+          return;
+        }
+        const bBtn = ev.target.closest("[data-nav-band-jump]");
+        if (bBtn) {
+          const bid = bBtn.getAttribute("data-nav-band-jump");
+          const bandEl = bid ? $(bid) : null;
+          if (bid) setActiveNavBand(bid);
+          if (state.sidebarMobileOpen) { state.sidebarMobileOpen = false; syncSidebarUi(); }
+          if (bandEl && typeof bandEl.scrollIntoView === "function") bandEl.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      });
+    }
+    if (sidebarBackdropEl) {
+      addListener(sidebarBackdropEl, "click", () => {
+        state.sidebarMobileOpen = false;
+        syncSidebarUi();
+      });
+    }
+    renderAtlasSidebar();
 
     function formatPlayheadLabel(t) {
       if (t >= 0.995) return "HEAD";
@@ -1693,18 +2104,18 @@
       return `${Math.round(t * 100)}%`;
     }
 
-    const PLAYBACK_BAND_SECTIONS = {
-      band2: "band-architecture",
-      band3: "band-complexity",
-      band4: "band-anatomy",
-      band5: "band-dependencies",
-      band6: "band-evolution",
-    };
-    const deferredPlaybackBands = new Set();
+    const TIMELINE_VIEW_IDS = [
+      "arch_blueprint", "coupling_matrix", "pcb_backplane",
+      "complexity_terrain", "geological_tectonics", "subsystem_xray_multiples",
+      "mnemonic_wall", "karyotype_genome", "itol_radial_tree",
+      "bowtie_loom", "watershed_basin", "radial_hive_plot", "vertebral_spine",
+      "code_river", "subsystem_mini_rivers", "chronicle_strata",
+    ];
+    const deferredPlaybackViews = new Set();
 
-    function isBandNearViewport(bandId) {
-      const secId = PLAYBACK_BAND_SECTIONS[bandId];
-      const el = secId ? $(secId) : null;
+    function isViewNearViewport(viewId) {
+      const v = VIEW_BY_ID.get(viewId);
+      const el = $(`view-panel-${viewId}`) || (v ? $(v.bandId) : null);
       if (!el || typeof el.getBoundingClientRect !== "function") return true;
       const rect = el.getBoundingClientRect();
       if (!rect || (rect.width === 0 && rect.height === 0)) return true;
@@ -1713,13 +2124,13 @@
       return rect.bottom >= -pad && rect.top <= vh + pad;
     }
 
-    function flushDeferredPlaybackBands(onlyVisible) {
-      if (!deferredPlaybackBands.size) return;
-      for (const bid of Array.from(deferredPlaybackBands)) {
-        if (onlyVisible && !isBandNearViewport(bid)) continue;
-        deferredPlaybackBands.delete(bid);
-        if (bid === "band6") paintBand6("none");
-        else paintBand(bid, "none");
+    function flushDeferredPlaybackViews(onlyVisible) {
+      if (!deferredPlaybackViews.size) return;
+      for (const vid of Array.from(deferredPlaybackViews)) {
+        if (!isViewOpen(vid)) { deferredPlaybackViews.delete(vid); continue; }
+        if (onlyVisible && !isViewNearViewport(vid)) continue;
+        deferredPlaybackViews.delete(vid);
+        paintView(vid, "none");
       }
     }
 
@@ -1730,7 +2141,7 @@
         playheadToggleBtn.setAttribute("aria-pressed", String(state.timePlaying));
         playheadToggleBtn.textContent = state.timePlaying ? "⏸ Pause" : "▶ Play";
       }
-      if (!state.timePlaying) flushDeferredPlaybackBands(false);
+      if (!state.timePlaying) flushDeferredPlaybackViews(false);
     }
 
     function setTimePlayhead(nextT, playOpts) {
@@ -1755,17 +2166,17 @@
       }
       if (playheadResetBtn) playheadResetBtn.hidden = t >= 0.999;
       if (po.fromPlayback) {
-        for (const bid of ["band2", "band3", "band4", "band5"]) {
-          if (!cutoffChanged) continue;
-          if (!isBandNearViewport(bid)) { deferredPlaybackBands.add(bid); continue; }
-          deferredPlaybackBands.delete(bid);
-          paintBand(bid, "none");
+        for (const vid of TIMELINE_VIEW_IDS) {
+          if (!isViewOpen(vid)) continue;
+          const needsContinuous = vid === "code_river" || vid === "subsystem_mini_rivers" || vid === "chronicle_strata";
+          if (!needsContinuous && !cutoffChanged) continue;
+          if (!isViewNearViewport(vid)) { deferredPlaybackViews.add(vid); continue; }
+          deferredPlaybackViews.delete(vid);
+          paintView(vid, "none");
         }
-        if (!isBandNearViewport("band6")) deferredPlaybackBands.add("band6");
-        else { deferredPlaybackBands.delete("band6"); paintBand6("none"); }
       } else {
-        deferredPlaybackBands.clear();
-        paintBands2To6("layout");
+        deferredPlaybackViews.clear();
+        paintOpenTimelineViews("layout");
       }
       if (modalOpen) paintModal("none");
     }
@@ -1825,10 +2236,12 @@
       const anatomySection = $("band-anatomy");
       if (anatomySection && typeof anatomySection.querySelectorAll === "function") {
         anatomySection.querySelectorAll("[data-wall-axis]").forEach((b) => {
-          b.classList.toggle("is-active", normalizeColorAxis(b.getAttribute("data-wall-axis")) === norm);
+          const on = normalizeColorAxis(b.getAttribute("data-wall-axis")) === norm;
+          b.classList.toggle("is-active", on);
+          b.setAttribute("aria-pressed", String(on));
         });
       }
-      paintBands2To6("layout");
+      paintOpenTimelineViews("layout");
       if (modalOpen) paintModal("layout");
     }
 
@@ -1850,13 +2263,17 @@
     if (deckEl) {
       const mark = String(repo.name || "D").trim().charAt(0).toUpperCase() || "D";
       const axisOptsHtml = GLOBAL_COLOR_AXES.map((a) => `<option value="${a.id}"${state.colorAxis === a.id ? " selected" : ""}>${esc(a.label)}</option>`).join("");
-      deckEl.innerHTML = `<div class="dossier-deck-inner"><div class="dossier-identity"><span class="dossier-mark" aria-hidden="true">${esc(mark)}</span><span class="dossier-repo-name">${esc(repo.fullName || repo.name || "Repository")}</span>${repo.headSha ? `<span class="dossier-sha-tag">${esc(repo.headSha)}</span>` : ""}</div><nav class="dossier-nav" aria-label="Dossier sections"><a class="dossier-nav-link is-active" href="#band-overview">Overview</a><a class="dossier-nav-link" href="#band-architecture">Boundaries</a><a class="dossier-nav-link" href="#band-complexity">Complexity</a><a class="dossier-nav-link" href="#band-anatomy">Contact Sheet</a><a class="dossier-nav-link" href="#band-dependencies">Gravity Well</a><a class="dossier-nav-link" href="#band-evolution">Evolution</a><a class="dossier-nav-link" href="#band-docs">Docs &amp; README</a></nav><div class="dossier-deck-actions"><button type="button" class="lens-toggle is-on" id="lens-toggle-btn" aria-pressed="true">Review Lens: On</button><button type="button" class="cmdk-trigger" id="cmdk-open-btn">Search <span class="kbd-hint">⌘K</span></button><button type="button" class="btn" id="theme-toggle-btn" aria-label="Switch to Dark theme">☾ Dark</button></div></div><div class="global-deck-bar" id="global-deck-bar"><div class="global-deck-inner"><label class="deck-control" for="global-color-axis"><span class="deck-control-label">Color Axis</span><select class="deck-select" id="global-color-axis" aria-label="Global color axis">${axisOptsHtml}</select></label><span class="deck-divider" aria-hidden="true"></span><div class="deck-control playhead-wrap" id="playhead-wrap"><span class="deck-control-label">Timeline</span><button type="button" class="playhead-btn" id="playhead-toggle-btn" aria-pressed="false" aria-label="Play repository timeline">▶ Play</button><input type="range" class="playhead-slider" id="playhead-slider" min="6" max="100" value="100" aria-label="Repository timeline playhead"><span class="playhead-readout" id="playhead-readout">HEAD</span><button type="button" class="playhead-btn" id="playhead-reset-btn" hidden>Reset</button></div><span class="deck-kbd-hint"><span class="kbd-hint">⌘K</span> Search · <span class="kbd-hint">Shift+Click</span> Pin preview</span></div></div>`;
+      const sidebarIconSvg = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><line x1="5.75" y1="2.5" x2="5.75" y2="13.5"/></svg>`;
+      const navLinksHtml = ATLAS_BANDS.map((b, idx) => `<a class="dossier-nav-link${idx === 0 ? " is-active" : ""}" href="#${b.id}">${esc(b.navLabel)}</a>`).join("");
+      deckEl.innerHTML = `<div class="dossier-deck-inner"><div class="dossier-identity"><button type="button" class="sidebar-toggle-btn${state.sidebarCollapsed ? "" : " is-active"}" id="sidebar-toggle-btn" aria-label="Toggle Atlas View Directory" title="Toggle view directory (\\)" aria-expanded="${!state.sidebarCollapsed}">${sidebarIconSvg}</button><span class="dossier-mark" aria-hidden="true">${esc(mark)}</span><span class="dossier-repo-name">${esc(repo.fullName || repo.name || "Repository")}</span>${repo.headSha ? `<span class="dossier-sha-tag">${esc(repo.headSha)}</span>` : ""}</div><nav class="dossier-nav" aria-label="Dossier sections">${navLinksHtml}</nav><div class="dossier-deck-actions"><button type="button" class="lens-toggle is-on" id="lens-toggle-btn" aria-pressed="true">Review Lens: On</button><button type="button" class="cmdk-trigger" id="cmdk-open-btn">Search <span class="kbd-hint">⌘K</span></button><button type="button" class="btn" id="theme-toggle-btn" aria-label="Switch to Dark theme">☾ Dark</button></div></div><div class="global-deck-bar" id="global-deck-bar"><div class="global-deck-inner"><label class="deck-control" for="global-color-axis"><span class="deck-control-label">Color Axis</span><select class="deck-select" id="global-color-axis" aria-label="Global color axis">${axisOptsHtml}</select></label><span class="deck-divider" aria-hidden="true"></span><div class="deck-control playhead-wrap" id="playhead-wrap"><span class="deck-control-label">Timeline</span><button type="button" class="playhead-btn" id="playhead-toggle-btn" aria-pressed="false" aria-label="Play repository timeline">▶ Play</button><input type="range" class="playhead-slider" id="playhead-slider" min="6" max="100" value="100" aria-label="Repository timeline playhead"><span class="playhead-readout" id="playhead-readout">HEAD</span><button type="button" class="playhead-btn" id="playhead-reset-btn" hidden>Reset</button></div><span class="deck-kbd-hint"><span class="kbd-hint">\\</span> Sidebar · <span class="kbd-hint">⌘K</span> Search · <span class="kbd-hint">Shift+Click</span> Pin preview</span></div></div>`;
+      sidebarToggleBtn = $("sidebar-toggle-btn");
       lensToggleBtn = $("lens-toggle-btn");
       globalColorAxisEl = $("global-color-axis");
       playheadToggleBtn = $("playhead-toggle-btn");
       playheadSliderEl = $("playhead-slider");
       playheadReadoutEl = $("playhead-readout");
       playheadResetBtn = $("playhead-reset-btn");
+      if (sidebarToggleBtn) addListener(sidebarToggleBtn, "click", () => toggleSidebar());
       if (lensToggleBtn) addListener(lensToggleBtn, "click", () => setReviewLens(!state.showReviewLens));
       if ($("cmdk-open-btn")) addListener($("cmdk-open-btn"), "click", openCmdk);
       const themeBtnEl = $("theme-toggle-btn");
@@ -1901,11 +2318,11 @@
       });
     }
 
-    // ── Shared PlateRegistry + Lazy Lens Stage Host (1×–4× Vector Zoom/Pan) ─
+    // ── Shared PlateRegistry + Lazy Per-View Stage Host (1×–4× Vector Zoom/Pan) ─
     const plateReg = PR && PR.createPlateRegistry ? PR.createPlateRegistry() : null;
     if (plateReg && DP && typeof DP.registerDossierPlates === "function") DP.registerDossierPlates(plateReg, { VizCanvas: VC, VizDoc: VZ });
     const mountedPlates = new Map();
-    const bandHosts = new Map();
+    const viewHosts = new Map();
     const modalRenderers = new Map();
 
     // Single shared window drag-pan tracker across all zoomable stages + modal (zero extra global listeners!)
@@ -1919,7 +2336,7 @@
     });
 
     function createLensStageHost(cfg) {
-      const { bandId, stageEl, canvasEl, zoomPctEl, initialPlateId, getData, getState, handlers, rendererPool } = cfg;
+      const { viewId, stageEl, canvasEl, zoomPctEl, initialPlateId, getData, getState, handlers, rendererPool } = cfg;
       if (!canvasEl || !plateReg || !PR || !PR.createPlateRenderer) return null;
       const h = handlers || {};
       const renderStage = createStagePainter(canvasEl);
@@ -1942,10 +2359,7 @@
         if (!def) return null;
         const r = PR.createPlateRenderer(def);
         localRenderers.set(pid, r);
-        if (!rendererPool) {
-          mountedPlates.set(pid, { plateId: pid, paint: (tr) => { if (activePlateId === pid) paint(tr); }, renderer: r });
-          if (typeof r.dispose === "function") cleanups.push(() => r.dispose());
-        }
+        if (!rendererPool && typeof r.dispose === "function") cleanups.push(() => r.dispose());
         return r;
       };
 
@@ -1955,7 +2369,7 @@
       const syncZoomUi = () => {
         if (zoomPctEl) zoomPctEl.textContent = `${Math.round(cam.zoom * 100)}%`;
         if (stageEl) stageEl.classList.toggle("is-zoomed", cam.zoom > 1.01);
-        if (bandId === "band4") {
+        if (!rendererPool && activePlateId === "mnemonic_wall") {
           state.viewZoom = Math.min(3.5, cam.zoom);
           state.panX = cam.panX;
           state.panY = cam.panY;
@@ -2097,19 +2511,11 @@
       }
 
       const host = {
-        bandId,
+        viewId: viewId || initialPlateId,
         getActivePlateId: () => activePlateId,
         getZoom: () => cam.zoom,
         setZoom,
         resetZoom: (tr) => { cam.zoom = 1; cam.panX = 0; cam.panY = 0; syncZoomUi(); paint(tr || "layout"); },
-        setActivePlate: (nextPid, tr) => {
-          if (!nextPid || !plateReg.get(nextPid)) return;
-          activePlateId = nextPid;
-          hoverHit = null;
-          cam.zoom = 1; cam.panX = 0; cam.panY = 0;
-          syncZoomUi();
-          paint(tr || "layout");
-        },
         paint,
         _onDragMove: (ev) => {
           if (!dragging) return;
@@ -2139,41 +2545,41 @@
       };
       if (!rendererPool) {
         cleanups.push(() => host.destroy());
-        if (bandId) bandHosts.set(bandId, host);
-        else mountedPlates.set(initialPlateId, { plateId: initialPlateId, paint, get renderer() { return localRenderers.get(initialPlateId) || null; } });
+        const hostKey = viewId || initialPlateId;
+        viewHosts.set(hostKey, host);
+        mountedPlates.set(initialPlateId, { plateId: initialPlateId, viewId: hostKey, paint, get renderer() { return localRenderers.get(initialPlateId) || null; } });
       }
       return host;
     }
 
-    function bindPlateCanvas(plateId, canvasEl, getData, getState, handlers) {
-      return createLensStageHost({
-        bandId: null,
-        stageEl: null,
-        canvasEl,
-        zoomPctEl: null,
-        initialPlateId: plateId,
-        getData: () => getData(),
-        getState: () => getState(),
-        handlers: Object.assign({ enableZoom: false }, handlers || {}),
-      });
-    }
-
-    const paintPlate = (id, tr) => { const p = mountedPlates.get(id); if (p) p.paint(tr || "none"); };
-    const paintBand = (bandId, tr) => { const host = bandHosts.get(bandId); if (host) host.paint(tr || "none"); };
-    function paintBands2To6(tr) {
-      paintBand("band2", tr);
-      paintBand("band3", tr);
-      paintBand("band4", tr);
-      paintBand("band5", tr);
-      paintBand6(tr);
+    const paintView = (viewId, tr) => {
+      if (viewId === "code_river") { paintRiver(tr || "none"); return; }
+      const host = viewHosts.get(viewId);
+      if (host) host.paint(tr || "none");
+      else {
+        const p = mountedPlates.get(viewId);
+        if (p) p.paint(tr || "none");
+      }
+    };
+    const paintBandViews = (bandId, tr, optsBand) => {
+      const skip = optsBand && optsBand.skipViewId;
+      for (const v of VIEWS_BY_BAND.get(bandId) || []) {
+        if (v.id === skip || !isViewOpen(v.id)) continue;
+        if (v.kind === "plate" || v.kind === "river" || v.kind === "dom+plate") paintView(v.id, tr);
+      }
+    };
+    function paintOpenTimelineViews(tr) {
+      for (const vid of TIMELINE_VIEW_IDS) {
+        if (isViewOpen(vid)) paintView(vid, tr);
+      }
     }
 
     const onBand4AtlasDirty = () => {
       if (disposed) return;
       const mp = mountedPlates.get("mnemonic_wall");
       if (mp && mp.renderer && typeof mp.renderer.invalidate === "function") mp.renderer.invalidate("base");
-      paintBand("band4", "none");
-      if (modalOpen && state.modalBand === "band4") {
+      if (isViewOpen("mnemonic_wall")) paintView("mnemonic_wall", "none");
+      if (modalOpen && state.modalView === "mnemonic_wall") {
         const mr = modalRenderers.get("mnemonic_wall");
         if (mr && typeof mr.invalidate === "function") mr.invalidate("base");
         paintModal("none");
@@ -2186,15 +2592,21 @@
       vizDocRegistry: vizRegistry,
       onAtlasDirty: onBand4AtlasDirty,
     });
+    const getBand2State = () => ({ selectedPackageId: state.selectedPackageId, showReviewLens: state.showReviewLens, colorAxis: state.colorAxis, timeCutoffTs: state.timeCutoffTs });
+    const getBand3State = () => ({ showReviewLens: state.showReviewLens, includeAllRoles: state.includeAllRoles, selectedPackageId: state.selectedPackageId, terrainYAxis: state.terrainYAxis, colorAxis: state.colorAxis, timeCutoffTs: state.timeCutoffTs });
+    const getBand4State = () => ({ colorAxis: state.colorAxis, lodMode: state.lodMode, focusedBayId: state.focusedBayId || "", includeHarness: state.includeHarness, includeFixtures: state.includeFixtures, packageFilter: state.selectedPackageId || "", selectedPackageId: state.selectedPackageId || "", showReviewLens: state.showReviewLens, timeCutoffTs: state.timeCutoffTs });
+    const getBand5State = () => ({ layers: { ...state.edgeLayers }, packageFilter: state.selectedPackageId || "", selectedPackageId: state.selectedPackageId || "", focusedFileIdx: state.focusedFileIdx, showReviewLens: state.showReviewLens, colorAxis: state.colorAxis, timeCutoffTs: state.timeCutoffTs });
+    const getMiniRiversState = () => ({ riverMetric: state.miniRiverMetric, timePlayheadT: state.timePlayheadT, timeCutoffTs: state.timeCutoffTs, colorAxis: state.colorAxis, riverSoloId: state.riverSoloId });
+    const getChronicleState = () => ({ timePlayheadT: state.timePlayheadT, timeCutoffTs: state.timeCutoffTs, selectedPackageId: state.selectedPackageId || "", colorAxis: state.colorAxis, riverSoloId: state.riverSoloId });
 
-    const BAND_TITLES = {
-      band1: "Full Repository Treemap",
-      band2: "Band 2 · Boundaries & Coupling",
-      band3: "Band 3 · Structural Complexity & Tectonics",
-      band4: "Band 4 · Codebase Anatomy & Genome",
-      band5: "Band 5 · Dependency Topology & Blast Radius",
-      band6: "Band 6 · Temporal Evolution & Subsystems",
-    };
+    const LEGACY_BAND_TO_VIEW = Object.freeze({
+      band1: "treemap_full",
+      band2: "arch_blueprint",
+      band3: "complexity_terrain",
+      band4: "mnemonic_wall",
+      band5: "bowtie_loom",
+      band6: "code_river",
+    });
     const plateModalEl = $("plate-modal");
     let modalHost = null, modalRiverPainter = null, modalRiverCanvas = null, lastModalRiverRes = null, modalCleanups = [], lastModalTriggerEl = null;
 
@@ -2218,6 +2630,7 @@
       teardownModal();
       modalOpen = false;
       state.modalBand = null;
+      state.modalView = null;
       if (dockCtrl) dockCtrl.hide();
       if (plateModalEl) {
         plateModalEl.classList.remove("is-open");
@@ -2233,29 +2646,44 @@
     function paintModal(transition) {
       if (!modalOpen) return;
       if (modalHost) { modalHost.paint(transition || "none"); return; }
-      if (state.modalBand === "band6" && state.band6Lens === "code_river" && modalRiverCanvas && modalRiverPainter) {
+      if (state.modalView === "code_river" && modalRiverCanvas && modalRiverPainter) {
         lastModalRiverRes = paintRiverInto(modalRiverCanvas, modalRiverPainter, transition || "none");
       }
     }
 
-    function resolveBandConfig(bandId) {
-      if (bandId === "band1") return { plateId: "treemap_full", isRiver: false, getData: () => dossier, getState: () => ({ measure: state.measure, showIgnored: state.showIgnored, treemapPath: state.treemapPath, selectedPackageId: state.selectedPackageId }) };
-      if (bandId === "band2") return { plateId: state.band2Lens, isRiver: false, getData: () => dossier, getState: () => ({ selectedPackageId: state.selectedPackageId, showReviewLens: state.showReviewLens, colorAxis: state.colorAxis, timeCutoffTs: state.timeCutoffTs }) };
-      if (bandId === "band3") return { plateId: state.band3Lens, isRiver: false, getData: () => dossier, getState: () => ({ showReviewLens: state.showReviewLens, includeAllRoles: state.includeAllRoles, selectedPackageId: state.selectedPackageId, terrainYAxis: state.terrainYAxis, colorAxis: state.colorAxis, timeCutoffTs: state.timeCutoffTs }) };
-      if (bandId === "band4") return { plateId: state.band4Lens, isRiver: false, getData: getBand4Data, getState: () => ({ colorAxis: state.colorAxis, lodMode: state.lodMode, focusedBayId: state.focusedBayId || "", includeHarness: state.includeHarness, includeFixtures: state.includeFixtures, packageFilter: state.selectedPackageId || "", selectedPackageId: state.selectedPackageId || "", showReviewLens: state.showReviewLens, timeCutoffTs: state.timeCutoffTs }) };
-      if (bandId === "band5") return { plateId: state.band5Lens, isRiver: false, getData: () => dossier, getState: () => ({ layers: { ...state.edgeLayers }, packageFilter: state.selectedPackageId || "", selectedPackageId: state.selectedPackageId || "", focusedFileIdx: state.focusedFileIdx, showReviewLens: state.showReviewLens, colorAxis: state.colorAxis, timeCutoffTs: state.timeCutoffTs }) };
-      if (bandId === "band6") {
-        if (state.band6Lens === "subsystem_mini_rivers") {
-          return { plateId: "subsystem_mini_rivers", isRiver: false, getData: () => dossier, getState: () => ({ riverMetric: state.riverMetric, timePlayheadT: state.timePlayheadT, timeCutoffTs: state.timeCutoffTs, colorAxis: state.colorAxis, riverSoloId: state.riverSoloId }) };
-        }
-        return { plateId: "code_river", isRiver: true };
+    function resolveModalConfig(viewIdOrBandId) {
+      const target = LEGACY_BAND_TO_VIEW[viewIdOrBandId] || viewIdOrBandId;
+      if (target === "code_river") return { viewId: "code_river", plateId: "code_river", bandKey: "band-evolution", isRiver: true, title: "Scrubbable CodeRiver Streamgraph" };
+      if (target === "treemap_compact" || target === "overview_population") {
+        return { viewId: "treemap_compact", plateId: "treemap_compact", bandKey: "band-overview", isRiver: false, getData: () => dossier, getState: () => ({ measure: state.measure, showIgnored: state.showIgnored, treemapPath: "", selectedPackageId: state.selectedPackageId }) };
+      }
+      if (target === "treemap_full") {
+        return { viewId: "treemap_full", plateId: "treemap_full", bandKey: "band-overview", isRiver: false, getData: () => dossier, getState: () => ({ measure: state.measure, showIgnored: state.showIgnored, treemapPath: state.treemapPath, selectedPackageId: state.selectedPackageId }) };
+      }
+      if (target === "arch_blueprint" || target === "coupling_matrix" || target === "pcb_backplane") {
+        return { viewId: target, plateId: target, bandKey: "band-architecture", isRiver: false, getData: () => dossier, getState: getBand2State };
+      }
+      if (target === "complexity_terrain" || target === "geological_tectonics" || target === "subsystem_xray_multiples") {
+        return { viewId: target, plateId: target, bandKey: "band-complexity", isRiver: false, getData: () => dossier, getState: getBand3State };
+      }
+      if (target === "mnemonic_wall" || target === "karyotype_genome" || target === "itol_radial_tree") {
+        return { viewId: target, plateId: target, bandKey: "band-anatomy", isRiver: false, getData: getBand4Data, getState: getBand4State };
+      }
+      if (target === "bowtie_loom" || target === "watershed_basin" || target === "radial_hive_plot" || target === "vertebral_spine") {
+        return { viewId: target, plateId: target, bandKey: "band-dependencies", isRiver: false, getData: () => dossier, getState: getBand5State };
+      }
+      if (target === "subsystem_mini_rivers") {
+        return { viewId: target, plateId: target, bandKey: "band-evolution", isRiver: false, getData: () => dossier, getState: getMiniRiversState };
+      }
+      if (target === "chronicle_strata") {
+        return { viewId: target, plateId: target, bandKey: "band-evolution", isRiver: false, getData: () => dossier, getState: getChronicleState };
       }
       return null;
     }
 
-    function openPlateModal(bandId, triggerEl) {
+    function openPlateModal(viewIdOrBandId, triggerEl) {
       if (!plateModalEl) return;
-      const cfg = resolveBandConfig(bandId);
+      const cfg = resolveModalConfig(viewIdOrBandId);
       if (!cfg) return;
       if (!modalOpen) {
         const activeEl = typeof document !== "undefined" ? document.activeElement : null;
@@ -2264,9 +2692,11 @@
       teardownModal();
       if (dockCtrl) dockCtrl.hide();
       modalOpen = true;
-      state.modalBand = bandId;
+      state.modalView = cfg.viewId;
+      state.modalBand = cfg.bandKey;
       const plateDef = !cfg.isRiver && plateReg ? plateReg.get(cfg.plateId) : null;
-      const titleTxt = (plateDef && plateDef.title) || BAND_TITLES[bandId] || "Plate Focus";
+      const viewMeta = VIEW_BY_ID.get(cfg.viewId);
+      const titleTxt = cfg.title || (viewMeta && viewMeta.title) || (plateDef && plateDef.title) || "Plate Focus";
       plateModalEl.innerHTML = `<div class="plate-modal-backdrop" id="plate-modal-backdrop"></div><div class="plate-modal-card"><div class="plate-modal-head"><h3 class="plate-modal-title" id="plate-modal-title">${esc(titleTxt)}</h3><div class="plate-modal-actions">${cfg.isRiver ? "" : `<div class="band-zoom-group" id="modal-zoom-group"><button type="button" id="modal-zoom-out" aria-label="Zoom out">&minus;</button><span id="modal-zoom-pct">100%</span><button type="button" id="modal-zoom-in" aria-label="Zoom in">+</button><button type="button" id="modal-zoom-reset">Reset</button></div>`}<button type="button" class="icon-btn" id="plate-modal-close" aria-label="Close full-screen focus">&times;</button></div></div><div class="plate-modal-stage" id="plate-modal-stage"><canvas id="canvas-plate-modal"></canvas></div><div class="plate-modal-foot"><span>Hover marks for live VizDoc preview · Shift+Click to pin · ⌘/Ctrl+Scroll zoom · Drag to pan</span><span>Press <span class="kbd-hint">ESC</span> to close</span></div></div>`;
       plateModalEl.classList.add("is-open");
       plateModalEl.setAttribute("aria-hidden", "false");
@@ -2309,7 +2739,7 @@
               const sid = lastRiverSeries[hit.seriesIdx].id;
               state.riverSoloId = state.riverSoloId === sid ? null : sid;
               lastModalRiverRes = paintRiverInto(modalRiverCanvas, modalRiverPainter, "layout");
-              paintBand6("layout");
+              paintBandViews("band-evolution", "layout");
             }
           });
           bindModal(modalCanvas, "mouseleave", () => {
@@ -2320,7 +2750,7 @@
         }
       } else {
         modalHost = createLensStageHost({
-          bandId: "modal",
+          viewId: "modal",
           stageEl: modalStage,
           canvasEl: modalCanvas,
           zoomPctEl: modalZoomPct,
@@ -2335,7 +2765,7 @@
               if (hit.type === "river-subsystem") {
                 state.riverSoloId = state.riverSoloId === hit.id ? null : hit.id;
                 paintModal("layout");
-                paintBand6("layout");
+                paintBandViews("band-evolution", "layout");
                 return;
               }
               if (hit.type === "treemap-cell") {
@@ -2358,45 +2788,6 @@
     }
     cleanups.push(() => { teardownModal(); });
 
-    function setBandLens(bandId, nextLens) {
-      if (bandId === "band2") {
-        if (!BAND2_LENSES.some((l) => l.id === nextLens)) return;
-        state.band2Lens = nextLens;
-        const sec = $("band-architecture");
-        if (sec && typeof sec.querySelectorAll === "function") sec.querySelectorAll("[data-band2-lens]").forEach((b) => { const on = b.getAttribute("data-band2-lens") === nextLens; b.classList.toggle("is-active", on); b.setAttribute("aria-pressed", String(on)); });
-        const host = bandHosts.get("band2"); if (host) host.setActivePlate(nextLens, "layout");
-      } else if (bandId === "band3") {
-        if (!BAND3_LENSES.some((l) => l.id === nextLens)) return;
-        state.band3Lens = nextLens;
-        const sec = $("band-complexity");
-        if (sec && typeof sec.querySelectorAll === "function") sec.querySelectorAll("[data-band3-lens]").forEach((b) => { const on = b.getAttribute("data-band3-lens") === nextLens; b.classList.toggle("is-active", on); b.setAttribute("aria-pressed", String(on)); });
-        const yGrp = $("terrain-yaxis-group");
-        if (yGrp) yGrp.hidden = nextLens !== "complexity_terrain";
-        const host = bandHosts.get("band3"); if (host) host.setActivePlate(nextLens, "layout");
-      } else if (bandId === "band4") {
-        if (!BAND4_LENSES.some((l) => l.id === nextLens)) return;
-        state.band4Lens = nextLens;
-        const sec = $("band-anatomy");
-        if (sec && typeof sec.querySelectorAll === "function") sec.querySelectorAll("[data-band4-lens]").forEach((b) => { const on = b.getAttribute("data-band4-lens") === nextLens; b.classList.toggle("is-active", on); b.setAttribute("aria-pressed", String(on)); });
-        const lodSelEl = $("wall-lod-sel");
-        if (lodSelEl) lodSelEl.hidden = nextLens !== "mnemonic_wall";
-        const host = bandHosts.get("band4"); if (host) host.setActivePlate(nextLens, "layout");
-      } else if (bandId === "band5") {
-        if (!BAND5_LENSES.some((l) => l.id === nextLens)) return;
-        state.band5Lens = nextLens;
-        const sec = $("band-dependencies");
-        if (sec && typeof sec.querySelectorAll === "function") sec.querySelectorAll("[data-band5-lens]").forEach((b) => { const on = b.getAttribute("data-band5-lens") === nextLens; b.classList.toggle("is-active", on); b.setAttribute("aria-pressed", String(on)); });
-        const host = bandHosts.get("band5"); if (host) host.setActivePlate(nextLens, "layout");
-      } else if (bandId === "band6") {
-        if (!BAND6_LENSES.some((l) => l.id === nextLens)) return;
-        state.band6Lens = nextLens;
-        syncBand6LensUi();
-        updateRiverReadout(null);
-        paintBand6("layout");
-      }
-      if (modalOpen && state.modalBand === bandId) openPlateModal(bandId);
-    }
-
     function setTerrainYAxis(nextAxis) {
       const y = nextAxis === "churn" || nextAxis === "depth" ? nextAxis : "coupling";
       state.terrainYAxis = y;
@@ -2408,20 +2799,61 @@
           b.setAttribute("aria-pressed", String(on));
         });
       }
-      paintBand("band3", "layout");
-      if (modalOpen && state.modalBand === "band3") paintModal("layout");
+      if (isViewOpen("complexity_terrain")) paintView("complexity_terrain", "layout");
+      if (modalOpen && state.modalView === "complexity_terrain") paintModal("layout");
     }
 
-    const renderLensGroupHtml = (attrName, lenses, activeId, ariaLbl) =>
-      `<div class="seg-group" role="group" aria-label="${esc(ariaLbl)}">${lenses.map((l) => `<button type="button" class="seg-btn${activeId === l.id ? " is-active" : ""}" ${attrName}="${l.id}" aria-pressed="${activeId === l.id}">${esc(l.label)}</button>`).join("")}</div>`;
-    const renderBandZoomHtml = (prefix) =>
-      `<div class="band-zoom-group"><button type="button" id="${prefix}-zoom-out" aria-label="Zoom out">&minus;</button><span id="${prefix}-zoom-pct">100%</span><button type="button" id="${prefix}-zoom-in" aria-label="Zoom in">+</button><button type="button" id="${prefix}-zoom-reset">Reset</button></div>`;
-    const renderExpandBtnHtml = (bandId) =>
-      `<button type="button" class="band-expand-btn" data-expand-band="${bandId}" title="Full-screen plate focus" aria-label="Full-screen plate focus">⤢</button>`;
+    const renderViewZoomHtml = (viewId) =>
+      `<div class="band-zoom-group" data-zoom-group="${viewId}"><button type="button" data-zoom-act="out" data-zoom-view="${viewId}" aria-label="Zoom out">&minus;</button><span id="zoom-pct-${viewId}">100%</span><button type="button" data-zoom-act="in" data-zoom-view="${viewId}" aria-label="Zoom in">+</button><button type="button" data-zoom-act="reset" data-zoom-view="${viewId}">Reset</button></div>`;
+    const renderViewExpandHtml = (viewId) =>
+      `<button type="button" class="band-expand-btn" data-expand-view="${viewId}" title="Full-screen plate focus" aria-label="Full-screen plate focus">⤢</button>`;
+    const renderViewPanelHtml = (viewId, bodyHtml, optsPanel) => {
+      const v = VIEW_BY_ID.get(viewId);
+      const po = optsPanel || {};
+      const on = isViewOpen(viewId);
+      const actionsHtml = po.actionsHtml || "";
+      const paddedCls = po.padded ? " is-padded" : "";
+      return `<article class="view-panel${on ? "" : " is-collapsed"}" id="view-panel-${v.id}" data-view-id="${v.id}" data-band-id="${v.bandId}"><div class="view-panel-head" data-panel-head="${v.id}"><div class="view-panel-head-left"><button type="button" class="view-panel-toggle" id="view-toggle-${v.id}" data-view-toggle="${v.id}" aria-expanded="${on}" aria-controls="view-body-${v.id}"><span class="view-panel-chevron" aria-hidden="true">▸</span><span class="view-panel-title">${esc(v.title)}</span></button><span class="view-panel-sub">${esc(v.shortSub)}</span></div><span class="view-panel-state-pill" data-collapsed-only>Closed</span><div class="view-panel-actions">${actionsHtml}</div></div><div class="view-panel-body${paddedCls}" id="view-body-${v.id}"${on ? "" : " hidden"}>${bodyHtml}</div></article>`;
+    };
+    const handlePanelChromeClick = (ev) => {
+      if (!ev.target || typeof ev.target.closest !== "function") return false;
+      const tog = ev.target.closest("[data-view-toggle]");
+      if (tog) {
+        const vid = tog.getAttribute("data-view-toggle");
+        if (vid) setViewOpen(vid, !isViewOpen(vid));
+        return true;
+      }
+      const zBtn = ev.target.closest("[data-zoom-act][data-zoom-view]");
+      if (zBtn) {
+        const vid = zBtn.getAttribute("data-zoom-view"), act = zBtn.getAttribute("data-zoom-act");
+        const host = vid ? viewHosts.get(vid) : null;
+        if (host) {
+          if (act === "in") host.setZoom(host.getZoom() + 0.35, "layout");
+          else if (act === "out") host.setZoom(host.getZoom() - 0.35, "layout");
+          else if (act === "reset") host.resetZoom("layout");
+        }
+        return true;
+      }
+      const expBtn = ev.target.closest("[data-expand-view]");
+      if (expBtn) {
+        const vid = expBtn.getAttribute("data-expand-view");
+        if (vid) openPlateModal(vid, expBtn);
+        return true;
+      }
+      const head = ev.target.closest("[data-panel-head]");
+      if (head && !ev.target.closest(".view-panel-actions") && !ev.target.closest("button, a, input, select, label")) {
+        const vid = head.getAttribute("data-panel-head");
+        if (vid && !isViewOpen(vid)) {
+          setViewOpen(vid, true);
+          return true;
+        }
+      }
+      return false;
+    };
 
     // ── Band 1: Editorial Masthead, MetaBrowser File Overview & Reading Rail ─
     const overviewEl = $("band-overview");
-    let setMeasure = () => {}, setShowIgnored = () => {}, setBand1Lens = () => {}, setTreemapPath = () => {}, setDetailsOpen = () => {};
+    let setMeasure = () => {}, setShowIgnored = () => {}, setBand1Lens = () => {}, setTreemapPath = () => {}, setDetailsOpen = () => {}, setLocScope = () => {};
     function handleTreemapFullClick(hit, inModal) {
       if (!hit) return;
       const curPath = String(state.treemapPath || "").replace(/^\/+|\/+$/g, "");
@@ -2522,19 +2954,328 @@
       const readingHtml = readingSteps.length
         ? `<div><div class="strat-head" style="margin-bottom:6px"><span>Architectural Reading Spine · Hover any step for Retina VizDoc preview, click to read</span><span class="prov-tag is-curated"><span class="prov-dot"></span>Curated</span></div><div class="reading-rail" style="--reading-steps:${readingSteps.length}">${readingSteps.map((rp, i) => `<button type="button" class="reading-step" data-preview-path="${esc(rp.path)}" data-open-path="${esc(rp.path)}" data-preview-note="${esc(rp.why || "")}" title="${esc(rp.path)}"><span class="reading-step-num">${String(i + 1).padStart(2, "0")}</span><span class="reading-step-name">${esc(rp.path.split("/").pop())}</span><span class="reading-step-why">${fmtInline(rp.why)}</span></button>`).join("")}</div></div>`
         : "";
-      const popShellHtml = hasPopulation
-        ? (() => {
-            const ign = (dossier.population.metrics && dossier.population.metrics.ignored) || { files: 0, bytes: 0 };
-            const ignFiles = Math.max(0, Number(ign.files) || 0);
-            const ignBytes = Math.max(0, Number(ign.bytes) || 0);
-            const truncMark = dossier.population.metrics && dossier.population.metrics.truncated ? "+" : "";
-            const ignToggleHtml = ignFiles > 0
-              ? `<label class="pop-ignored-toggle" id="pop-ignored-label"><input type="checkbox" id="pop-ignored-check"${state.showIgnored ? " checked" : ""}><span>Show ignored</span><span class="pop-ignored-badge">+${fmtCompactCount(ignFiles)}${truncMark} ignored &middot; ${fmtBytes(ignBytes)}</span></label>`
-              : "";
-            return `<section class="pop-section" id="pop-section" aria-label="Repository File Overview and Disk Footprint"><div class="pop-toolbar"><div class="pop-toolbar-left"><div class="seg-group" role="group" aria-label="Population measure">${POP_MEASURES.map((m) => `<button type="button" class="seg-btn${state.measure === m.id ? " is-active" : ""}" data-pop-measure="${m.id}" aria-pressed="${state.measure === m.id}">${esc(m.label)}</button>`).join("")}</div>${ignToggleHtml}</div><div class="pop-toolbar-right"><div class="seg-group" role="tablist" aria-label="Overview lens">${BAND1_LENSES.map((l) => `<button type="button" class="seg-btn${state.band1Lens === l.id ? " is-active" : ""}" role="tab" data-band1-lens="${l.id}" aria-selected="${state.band1Lens === l.id}">${esc(l.label)}</button>`).join("")}</div><button type="button" class="band-expand-btn" id="band1-expand-btn" data-expand-band="band1" title="Full-screen plate focus" aria-label="Expand Full Treemap"${state.band1Lens === "treemap" ? "" : " hidden"}>⤢</button></div></div><div class="pop-lens-pane" id="pop-pane-summary"><div class="pop-grid"><div class="pop-main"><div id="pop-totals-host"></div><div class="ft-details" id="pop-details-host"></div><div class="treemap-wrap"><div class="treemap-stage-compact" id="treemap-stage-compact"><canvas id="canvas-treemap-compact"></canvas></div></div></div><aside class="pop-legend-rail" id="pop-legend-rail" aria-label="File type legend"></aside></div></div><div class="pop-lens-pane" id="pop-pane-treemap" hidden><div class="treemap-wrap"><div class="treemap-crumb-bar" id="treemap-crumb-bar"></div><div class="treemap-stage-full" id="treemap-stage-full"><canvas id="canvas-treemap-full"></canvas></div></div><div id="treemap-full-legend" style="margin-top:10px"></div></div><div class="pop-lens-pane" id="pop-pane-age" hidden><div class="age-panel" id="pop-age-panel"></div></div></section>`;
-          })()
+      const buildLocFallback = () => {
+        const byLang = new Map();
+        const byRole = {};
+        const zeroAcc = () => ({ files: 0, analyzedFiles: 0, bytes: 0, codeLines: 0, commentLines: 0, codeBlankLines: 0, blankLines: 0, nonblankLines: 0, physicalLines: 0 });
+        const tot = zeroAcc();
+        for (const f of files) {
+          if (!f) continue;
+          const fam = String(f.family || "other");
+          const grp = f.category === "code" ? "code" : f.category === "docs" ? "docs" : f.category === "data" ? "data" : "other";
+          const ploc = Math.max(0, Number(f.physicalLoc || f.loc) || 0);
+          const loc = Math.max(0, Number(f.loc) || 0);
+          const blk = Math.max(0, ploc - loc);
+          const isCode = grp === "code";
+          const add = (a) => {
+            a.files += 1;
+            a.bytes += Math.max(0, Number(f.bytes) || 0);
+            if (isCode) { a.analyzedFiles += 1; a.codeLines += loc; a.codeBlankLines += blk; }
+            a.blankLines += blk;
+            a.nonblankLines += loc;
+            a.physicalLines += ploc;
+          };
+          add(tot);
+          const rid = String(f.role || "authored-source");
+          if (!byRole[rid]) byRole[rid] = zeroAcc();
+          add(byRole[rid]);
+          const key = `${grp}:${fam}`;
+          if (!byLang.has(key)) {
+            byLang.set(key, {
+              id: fam, label: fam.replace(/(^|-)([a-z])/g, (_, s, c) => (s ? " " : "") + c.toUpperCase()),
+              family: fam, group: grp, isCodeFamily: isCode, slocSupported: isCode,
+              colorLight: f.colorLight || "#6d767e", colorDark: f.colorDark || f.colorLight || "#a4acb7",
+              ...zeroAcc(), rolesMap: new Map(), extsMap: new Map(),
+            });
+          }
+          const row = byLang.get(key);
+          add(row);
+          if (!row.rolesMap.has(rid)) row.rolesMap.set(rid, { id: rid, label: rid, ...zeroAcc() });
+          add(row.rolesMap.get(rid));
+          const extM = /(\.[^./]+)$/.exec(String(f.name || f.path || ""));
+          const ext = extM ? extM[1].toLowerCase() : "(no ext)";
+          if (!row.extsMap.has(ext)) row.extsMap.set(ext, { ext, ...zeroAcc() });
+          add(row.extsMap.get(ext));
+        }
+        const groups = [];
+        const codeRows = [];
+        for (const [gid, glabel] of [["code", "Code"], ["docs", "Documentation"], ["data", "Data"], ["other", "Other"]]) {
+          const rows = Array.from(byLang.values())
+            .filter((r) => r.group === gid)
+            .map((r) => ({
+              ...r,
+              shareCodePct: tot.codeLines > 0 ? Math.round((1000 * r.codeLines) / tot.codeLines) / 10 : 0,
+              shareAllPct: tot.physicalLines > 0 ? Math.round((1000 * r.physicalLines) / tot.physicalLines) / 10 : 0,
+              commentRatioPct: 0,
+              roles: Array.from(r.rolesMap.values()).sort((a, b) => b.physicalLines - a.physicalLines),
+              extensions: Array.from(r.extsMap.values()).sort((a, b) => b.physicalLines - a.physicalLines),
+            }))
+            .sort((a, b) => b.codeLines - a.codeLines || b.physicalLines - a.physicalLines);
+          if (!rows.length) continue;
+          const gTot = zeroAcc();
+          for (const r of rows) {
+            for (const k of Object.keys(gTot)) gTot[k] += r[k];
+          }
+          groups.push({ id: gid, label: glabel, totals: { ...gTot, commentRatioPct: 0 }, rows });
+          if (gid === "code") codeRows.push(...rows);
+        }
+        return {
+          analyzer: "fdu/code-sloc-v1",
+          totals: { ...tot, commentRatioPct: 0, sourceFiles: codeRows.reduce((a, r) => a + r.files, 0), textFiles: tot.files, codePhysicalLines: codeRows.reduce((a, r) => a + r.physicalLines, 0) },
+          byRole,
+          groups,
+          codeRows,
+        };
+      };
+      const locSummaryData = (dossier.locSummary && Array.isArray(dossier.locSummary.groups)) ? dossier.locSummary : buildLocFallback();
+
+      const renderLocSummaryHtml = () => {
+        const sc = state.locScope || "code";
+        const isAllGroups = sc === "all";
+        const isRoleSlice = sc === "authored-source" || sc === "test";
+        const roleLabelMap = {
+          "authored-source": "Authored Source",
+          test: "Automated Tests",
+          doc: "Documentation",
+          "config-ci": "Config & CI",
+          fixture: "Test Fixtures",
+          "generated-harness": "Generated Harness",
+        };
+        const projectRow = (r) => {
+          if (!isRoleSlice) return r;
+          const matched = (Array.isArray(r.roles) ? r.roles : []).find((rl) => rl && rl.id === sc);
+          if (!matched || Number(matched.files) <= 0) return null;
+          return {
+            ...r,
+            files: Number(matched.files) || 0,
+            analyzedFiles: Number(matched.analyzedFiles) || 0,
+            bytes: Number(matched.bytes) || 0,
+            codeLines: Number(matched.codeLines) || 0,
+            commentLines: Number(matched.commentLines) || 0,
+            codeBlankLines: Number(matched.codeBlankLines) || 0,
+            blankLines: Number(matched.blankLines) || 0,
+            nonblankLines: Number(matched.nonblankLines) || 0,
+            physicalLines: Number(matched.physicalLines) || 0,
+            slocSupported: Number(matched.analyzedFiles) > 0,
+            roles: [matched],
+          };
+        };
+        const rawGroups = Array.isArray(locSummaryData.groups) ? locSummaryData.groups : [];
+        const activeGroups = [];
+        const flatRows = [];
+        for (const grp of rawGroups) {
+          if (sc === "code" && grp.id !== "code") continue;
+          const rows = (Array.isArray(grp.rows) ? grp.rows : []).map(projectRow).filter(Boolean);
+          if (!rows.length) continue;
+          activeGroups.push({ id: grp.id, label: grp.label, rows });
+          flatRows.push(...rows);
+        }
+        const sumRows = (list) => list.reduce((a, r) => {
+          a.files += Number(r.files) || 0;
+          a.analyzedFiles += Number(r.analyzedFiles) || 0;
+          a.bytes += Number(r.bytes) || 0;
+          a.codeLines += Number(r.codeLines) || 0;
+          a.commentLines += Number(r.commentLines) || 0;
+          a.codeBlankLines += Number(r.codeBlankLines) || 0;
+          a.blankLines += Number(r.blankLines) || 0;
+          a.nonblankLines += Number(r.nonblankLines) || 0;
+          a.physicalLines += Number(r.physicalLines) || 0;
+          return a;
+        }, { files: 0, analyzedFiles: 0, bytes: 0, codeLines: 0, commentLines: 0, codeBlankLines: 0, blankLines: 0, nonblankLines: 0, physicalLines: 0 });
+        const scopeTotals = sumRows(flatRows);
+        const nonSlocNonblank = flatRows.reduce((a, r) => a + (r.slocSupported ? 0 : (Number(r.nonblankLines) || 0)), 0);
+        const useCodeShare = sc === "code" && scopeTotals.codeLines > 0;
+        const shareDenom = Math.max(1, useCodeShare ? scopeTotals.codeLines : scopeTotals.physicalLines);
+        const rowMetricVal = (r, col) => {
+          if (col === "label") return String(r.label || r.id || "").toLowerCase();
+          if (col === "files") return Number(r.files) || 0;
+          if (col === "code") return r.slocSupported ? (Number(r.codeLines) || 0) : (sc === "code" ? -1 : (Number(r.nonblankLines) || 0));
+          if (col === "comments") return r.slocSupported ? (Number(r.commentLines) || 0) : -1;
+          if (col === "blank") return Number(r.blankLines) || 0;
+          if (col === "total") return Number(r.physicalLines) || 0;
+          return useCodeShare ? (r.slocSupported ? (Number(r.codeLines) || 0) : -1) : (Number(r.physicalLines) || 0);
+        };
+        const sortRows = (list) => {
+          const col = state.locSortCol || "code";
+          const dir = state.locSortDir === "asc" ? 1 : -1;
+          return list.slice().sort((a, b) => {
+            const va = rowMetricVal(a, col), vb = rowMetricVal(b, col);
+            if (col === "label") return dir * String(va).localeCompare(String(vb));
+            if (va !== vb) return dir * (va - vb);
+            const pa = Number(a.physicalLines) || 0, pb = Number(b.physicalLines) || 0;
+            if (pa !== pb) return pb - pa;
+            return String(a.label || a.id).localeCompare(String(b.label || b.id));
+          });
+        };
+        const cmtDenom = scopeTotals.codeLines + scopeTotals.commentLines;
+        const cmtPct = cmtDenom > 0 ? ((100 * scopeTotals.commentLines) / cmtDenom).toFixed(1) : "0.0";
+        const physDenom = Math.max(1, scopeTotals.physicalLines);
+        const wCode = (100 * scopeTotals.codeLines) / physDenom;
+        const wCmt = (100 * scopeTotals.commentLines) / physDenom;
+        const wNb = (100 * nonSlocNonblank) / physDenom;
+        const wBlk = Math.max(0, 100 - wCode - wCmt - wNb);
+
+        const sortArrow = (col) => (state.locSortCol === col ? (state.locSortDir === "asc" ? " ↑" : " ↓") : "");
+        const thBtn = (col, lbl, extraCls) => `<th${extraCls ? ` class="${extraCls}"` : ""}><button type="button" class="loc-sort-btn${state.locSortCol === col ? " is-active" : ""}" data-loc-sort="${col}">${esc(lbl)}${sortArrow(col)}</button></th>`;
+
+        const fmtFilesCell = (analyzed, total) => {
+          const a = Number(analyzed) || 0, t = Number(total) || 0;
+          if (a === t && t > 0) return `${fmtNum(t)}`;
+          if (a > 0) return `${fmtNum(a)}<span class="loc-files-denom">/${fmtNum(t)}</span>`;
+          return `${fmtNum(t)}`;
+        };
+
+        const renderRowAndChildren = (r) => {
+          const rKey = `${r.group}:${r.id}`;
+          const isExp = state.locExpandedKeys.has(rKey);
+          const cl = safeColor(r.colorLight), cd = safeColor(r.colorDark || r.colorLight), cur = isDark() ? cd : cl;
+          const sloc = !!r.slocSupported;
+          const shareNum = useCodeShare ? (sloc ? (Number(r.codeLines) || 0) : 0) : (Number(r.physicalLines) || 0);
+          const sharePct = shareNum > 0 ? (100 * shareNum) / shareDenom : 0;
+          const shareTxt = shareNum > 0 ? (sharePct < 0.1 ? "<0.1%" : `${sharePct.toFixed(1)}%`) : "—";
+          const barW = clamp(sharePct, 0, 100);
+          let barInner = "";
+          if (barW > 0) {
+            if (sloc && r.physicalLines > 0) {
+              const pCode = (barW * r.codeLines) / r.physicalLines;
+              const pCmt = (barW * r.commentLines) / r.physicalLines;
+              const pBlk = Math.max(0, barW - pCode - pCmt);
+              barInner = `<span class="loc-share-seg-code" style="width:${pCode.toFixed(2)}%"></span><span class="loc-share-seg-comment" style="width:${pCmt.toFixed(2)}%"></span><span class="loc-share-seg-blank" style="width:${pBlk.toFixed(2)}%"></span>`;
+            } else {
+              const nb = Math.max(0, Number(r.nonblankLines) || 0);
+              const pNb = r.physicalLines > 0 ? (barW * nb) / r.physicalLines : barW;
+              const pBlk = Math.max(0, barW - pNb);
+              barInner = `<span class="loc-share-seg-code" style="width:${pNb.toFixed(2)}%"></span><span class="loc-share-seg-blank" style="width:${pBlk.toFixed(2)}%"></span>`;
+            }
+          }
+          const codeCellHtml = sloc
+            ? `<td class="loc-num-code">${fmtNum(r.codeLines)}</td>`
+            : (sc === "code"
+              ? `<td class="loc-num-dash" title="${fmtNum(r.nonblankLines)} nonblank lines (semantic SLOC unsupported by fdu)">—</td>`
+              : `<td class="loc-num-nonblank" title="Nonblank lines (no semantic comment parser)">${fmtNum(r.nonblankLines)}</td>`);
+          const cmtCellHtml = sloc
+            ? `<td class="loc-num-comment">${fmtNum(r.commentLines)}</td>`
+            : `<td class="loc-num-dash">—</td>`;
+          const tagHtml = !sloc && r.group === "code" ? `<span class="loc-lang-tag" title="Line-counted only (semantic comment parser not enabled in fdu)">lines</span>` : "";
+          const out = [
+            `<tr class="loc-lang-row${isExp ? " is-expanded" : ""}" data-loc-row="${esc(rKey)}" data-var-col-l="${cl}" data-var-col-d="${cd}" style="--item-color:${cur}" aria-expanded="${isExp}"><th scope="row"><button type="button" class="loc-lang-btn" data-loc-toggle="${esc(rKey)}" aria-expanded="${isExp}"><span class="ft-chevron" aria-hidden="true">▸</span><span class="ft-dot"></span><span class="loc-lang-name">${esc(r.label || r.id)}</span></button>${tagHtml}</th><td>${fmtFilesCell(r.analyzedFiles, r.files)}</td>${codeCellHtml}${cmtCellHtml}<td class="loc-num-blank">${fmtNum(r.blankLines)}</td><td class="loc-num-total">${fmtNum(r.physicalLines)}</td><td><div class="loc-share-wrap"><div class="loc-share-bar">${barInner}</div><span class="loc-share-pct">${shareTxt}</span></div></td></tr>`,
+          ];
+          if (isExp) {
+            const subRoles = (Array.isArray(r.roles) ? r.roles : []).filter((rl) => rl && Number(rl.files) > 0);
+            const subExts = !isRoleSlice ? (Array.isArray(r.extensions) ? r.extensions : []).filter((ex) => ex && Number(ex.files) > 0) : [];
+            const rDenom = Math.max(1, Number(r.physicalLines) || 1);
+            if (subRoles.length > 1 || (subRoles.length === 1 && !isRoleSlice)) {
+              out.push(`<tr class="loc-sub-head"><td colspan="7">By Role</td></tr>`);
+              for (const rl of subRoles) {
+                const rlSloc = Number(rl.analyzedFiles) > 0;
+                const pct = ((100 * (Number(rl.physicalLines) || 0)) / rDenom).toFixed(1);
+                out.push(`<tr class="loc-sub-row"><td>${esc(rl.label || roleLabelMap[rl.id] || rl.id)}</td><td>${fmtFilesCell(rl.analyzedFiles, rl.files)}</td><td class="${rlSloc ? "loc-num-code" : "loc-num-nonblank"}">${fmtNum(rlSloc ? rl.codeLines : rl.nonblankLines)}</td><td class="loc-num-comment">${rlSloc ? fmtNum(rl.commentLines) : "—"}</td><td class="loc-num-blank">${fmtNum(rl.blankLines)}</td><td class="loc-num-total">${fmtNum(rl.physicalLines)}</td><td class="loc-share-pct">${pct}%</td></tr>`);
+              }
+            }
+            if (subExts.length) {
+              out.push(`<tr class="loc-sub-head"><td colspan="7">By Extension</td></tr>`);
+              for (const ex of subExts.slice(0, 10)) {
+                const exSloc = Number(ex.analyzedFiles) > 0;
+                const pct = ((100 * (Number(ex.physicalLines) || 0)) / rDenom).toFixed(1);
+                out.push(`<tr class="loc-sub-row"><td><code>${esc(ex.ext)}</code></td><td>${fmtFilesCell(ex.analyzedFiles, ex.files)}</td><td class="${exSloc ? "loc-num-code" : "loc-num-nonblank"}">${fmtNum(exSloc ? ex.codeLines : ex.nonblankLines)}</td><td class="loc-num-comment">${exSloc ? fmtNum(ex.commentLines) : "—"}</td><td class="loc-num-blank">${fmtNum(ex.blankLines)}</td><td class="loc-num-total">${fmtNum(ex.physicalLines)}</td><td class="loc-share-pct">${pct}%</td></tr>`);
+              }
+            }
+          }
+          return out.join("");
+        };
+
+        const bodyRows = [];
+        let hiddenCount = 0;
+        if (isAllGroups) {
+          for (const grp of activeGroups) {
+            const gTot = sumRows(grp.rows);
+            const gPct = ((100 * gTot.physicalLines) / shareDenom).toFixed(1);
+            const gCodeVal = gTot.analyzedFiles > 0 ? fmtNum(gTot.codeLines) : fmtNum(gTot.nonblankLines);
+            bodyRows.push(`<tr class="loc-group-row"><th scope="row">${esc(grp.label)}</th><td>${fmtNum(gTot.files)}</td><td>${gCodeVal}</td><td>${gTot.analyzedFiles > 0 ? fmtNum(gTot.commentLines) : "—"}</td><td>${fmtNum(gTot.blankLines)}</td><td>${fmtNum(gTot.physicalLines)}</td><td class="loc-share-pct">${gPct}%</td></tr>`);
+            const sorted = sortRows(grp.rows);
+            const vis = state.locShowAll ? sorted : sorted.slice(0, LOC_INITIAL_CAP);
+            hiddenCount += Math.max(0, sorted.length - vis.length);
+            for (const r of vis) bodyRows.push(renderRowAndChildren(r));
+          }
+        } else {
+          const sorted = sortRows(flatRows);
+          const vis = state.locShowAll ? sorted : sorted.slice(0, LOC_INITIAL_CAP);
+          hiddenCount = Math.max(0, sorted.length - vis.length);
+          for (const r of vis) bodyRows.push(renderRowAndChildren(r));
+        }
+        if (hiddenCount > 0) {
+          bodyRows.push(`<tr class="loc-more-row"><td colspan="7"><button type="button" class="ft-more-btn" id="loc-show-more-btn">Show +${fmtNum(hiddenCount)} more language${pl(hiddenCount)} ▸</button></td></tr>`);
+        } else if (state.locShowAll && flatRows.length > LOC_INITIAL_CAP) {
+          bodyRows.push(`<tr class="loc-more-row"><td colspan="7"><button type="button" class="ft-more-btn" id="loc-show-less-btn">Show top ${LOC_INITIAL_CAP} ▴</button></td></tr>`);
+        }
+
+        const scopePillsHtml = `<div class="seg-group" role="group" aria-label="Lines of code scope">${LOC_SCOPES.map((s) => `<button type="button" class="seg-btn${sc === s.id ? " is-active" : ""}" data-loc-scope="${s.id}" aria-pressed="${sc === s.id}">${esc(s.label)}</button>`).join("")}</div>`;
+        const covTxt = `${fmtNum(scopeTotals.analyzedFiles)}/${fmtNum(scopeTotals.files)} SLOC-analyzed · ${esc(locSummaryData.analyzer || "fdu")}`;
+        const kpiParts = [
+          `<span class="loc-kpi-item"><span class="loc-swatch is-code"></span><strong>${fmtNum(scopeTotals.codeLines)}</strong> code</span>`,
+          `<span class="loc-kpi-item"><span class="loc-swatch is-comment"></span><strong>${fmtNum(scopeTotals.commentLines)}</strong> comments (${cmtPct}%)</span>`,
+          ...(nonSlocNonblank > 0 ? [`<span class="loc-kpi-item"><span class="loc-swatch is-nonblank"></span><strong>${fmtNum(nonSlocNonblank)}</strong> nonblank</span>`] : []),
+          `<span class="loc-kpi-item"><span class="loc-swatch is-blank"></span><strong>${fmtNum(scopeTotals.blankLines)}</strong> blank</span>`,
+          `<span class="loc-kpi-item"><strong>${fmtNum(scopeTotals.physicalLines)}</strong> total</span>`,
+        ].join("");
+        const codeColLabel = sc === "code" ? "Code" : "Code / Nonblank";
+        const footCodeVal = sc === "code" ? fmtNum(scopeTotals.codeLines) : fmtNum(scopeTotals.codeLines + nonSlocNonblank);
+        const tableHtml = flatRows.length
+          ? `<div class="loc-table-scroll"><table class="loc-table"><thead><tr>${thBtn("label", "Language")}${thBtn("files", "Files")}${thBtn("code", codeColLabel)}${thBtn("comments", "Comments")}${thBtn("blank", "Blank")}${thBtn("total", "Total")}${thBtn("share", "Share", "loc-col-share")}</tr></thead><tbody>${bodyRows.join("")}</tbody><tfoot><tr class="loc-total-row"><th scope="row">Total</th><td>${fmtFilesCell(scopeTotals.analyzedFiles, scopeTotals.files)}</td><td class="loc-num-code">${footCodeVal}</td><td class="loc-num-comment">${fmtNum(scopeTotals.commentLines)}</td><td class="loc-num-blank">${fmtNum(scopeTotals.blankLines)}</td><td class="loc-num-total">${fmtNum(scopeTotals.physicalLines)}</td><td class="loc-share-pct">100.0%</td></tr></tfoot></table></div>`
+          : `<div class="loc-empty">No files matched this scope.</div>`;
+
+        return `<div class="loc-summary-wrap" id="loc-summary-wrap"><div class="loc-summary-toolbar"><div class="loc-summary-toolbar-left">${scopePillsHtml}<span class="loc-summary-coverage">${covTxt}</span></div><div class="loc-summary-kpis">${kpiParts}</div></div><div class="loc-mix-bar" role="img" aria-label="Semantic line composition"><span class="loc-mix-seg is-code" style="width:${wCode.toFixed(2)}%" title="Code: ${fmtNum(scopeTotals.codeLines)}"></span><span class="loc-mix-seg is-comment" style="width:${wCmt.toFixed(2)}%" title="Comments: ${fmtNum(scopeTotals.commentLines)}"></span><span class="loc-mix-seg is-nonblank" style="width:${wNb.toFixed(2)}%" title="Nonblank (non-SLOC): ${fmtNum(nonSlocNonblank)}"></span><span class="loc-mix-seg is-blank" style="width:${wBlk.toFixed(2)}%" title="Blank: ${fmtNum(scopeTotals.blankLines)}"></span></div>${tableHtml}</div>`;
+      };
+
+      const measureSegHtml = `<div class="seg-group" role="group" aria-label="Population measure">${POP_MEASURES.map((m) => `<button type="button" class="seg-btn${state.measure === m.id ? " is-active" : ""}" data-pop-measure="${m.id}" aria-pressed="${state.measure === m.id}">${esc(m.label)}</button>`).join("")}</div>`;
+      const ignMetrics = (hasPopulation && dossier.population.metrics && dossier.population.metrics.ignored) || { files: 0, bytes: 0 };
+      const ignFilesCnt = Math.max(0, Number(ignMetrics.files) || 0);
+      const ignBytesCnt = Math.max(0, Number(ignMetrics.bytes) || 0);
+      const truncMark = hasPopulation && dossier.population.metrics && dossier.population.metrics.truncated ? "+" : "";
+      const ignToggleHtml = ignFilesCnt > 0
+        ? `<label class="pop-ignored-toggle" id="pop-ignored-label"><input type="checkbox" id="pop-ignored-check"${state.showIgnored ? " checked" : ""}><span>Show ignored</span><span class="pop-ignored-badge">+${fmtCompactCount(ignFilesCnt)}${truncMark} ignored &middot; ${fmtBytes(ignBytesCnt)}</span></label>`
         : "";
-      overviewEl.innerHTML = `<div class="masthead-top"><div class="masthead-main"><div class="band-head" style="align-items:center"><span class="band-kicker" id="h-overview">01 · Executive Orientation</span>${overlay ? `<span class="prov-tag is-curated"><span class="prov-dot"></span>Curated Overlay @ ${esc(overlay.commit || "HEAD")}${overlay.commitsBehind > 0 ? ` (${overlay.commitsBehind} behind)` : ""}</span>` : `<span class="prov-tag is-measured"><span class="prov-dot"></span>Measured + Heuristic Telemetry</span>`}</div><h1 class="masthead-title">${esc(repo.fullName || repo.name || "Repository Dossier")}</h1><p class="masthead-mission">${esc((overlay && overlay.purpose && overlay.purpose.summary) || repo.description || "Repository orientation telemetry extracted via fdu.")}</p>${quickStartHtml}<div class="masthead-meta-rule">${metaParts.join('<span class="meta-sep" aria-hidden="true">·</span>')}</div></div><aside class="masthead-aside-strip"><div class="aside-kicker">Delivery Modes</div>${deliveryHtml}<div class="aside-kicker" style="margin-top:4px">Signal Provenance</div><div><span class="prov-tag is-measured"><span class="prov-dot"></span>Measured</span> Deterministic fdu, Git &amp; CI</div><div><span class="prov-tag is-heuristic"><span class="prov-dot"></span>Heuristic</span> Automated seam &amp; debt audits</div><div><span class="prov-tag is-curated"><span class="prov-dot"></span>Curated</span> Commit-stamped review lens</div></aside></div><div class="telemetry-ribbon">${telemItems.map((t) => `<div class="telem-datum${t.cls ? ` ${t.cls}` : ""}" data-preview-summary="${esc(t.key)}"><span class="telem-lbl">${esc(t.lbl)}</span><span class="telem-val">${t.val}</span><span class="telem-sub">${esc(t.sub)}</span></div>`).join("")}</div>${popShellHtml}<div class="stratigraphy-strip"><div class="strat-track"><div class="strat-head"><span>File Roles (100% of Repo)</span><span>${fmtNum(kpis.totalLoc)} LOC</span></div><div class="strat-bar">${roleTrack.bar}</div><div class="strat-legend">${roleTrack.leg}</div></div><div class="strat-track"><div class="strat-head"><span>Authored Languages (Harness &amp; Fixtures Excluded)</span><span>${fmtNum(kpis.authoredSourceLoc)} LOC</span></div><div class="strat-bar">${langTrack.bar}</div><div class="strat-legend">${langTrack.leg}</div></div></div>${readingHtml}`;
+
+      const overviewPanelHtml = hasPopulation
+        ? renderViewPanelHtml(
+            "overview_population",
+            `<section class="pop-section" id="pop-section" aria-label="Repository File Overview and Disk Footprint"><div class="pop-toolbar"><div class="pop-toolbar-left">${measureSegHtml}${ignToggleHtml}</div><div class="pop-toolbar-right"><button type="button" class="btn" id="open-full-treemap-btn" style="font-size:11.5px;padding:3px 9px">Open Full Treemap ↓</button></div></div><div class="pop-grid"><div class="pop-main"><div id="pop-totals-host"></div><div class="ft-details" id="pop-details-host"></div><div class="treemap-wrap"><div class="treemap-stage-compact" id="treemap-stage-compact"><canvas id="canvas-treemap-compact"></canvas></div></div></div><aside class="pop-legend-rail" id="pop-legend-rail" aria-label="File type legend"></aside></div></section>`,
+            { padded: true, actionsHtml: renderViewExpandHtml("overview_population") }
+          )
+        : renderViewPanelHtml("overview_population", `<div class="loc-empty">Population telemetry unavailable in this snapshot.</div>`, { padded: true });
+
+      const locPanelHtml = renderViewPanelHtml(
+        "loc_summary",
+        `<div id="loc-summary-host"></div>`,
+        { padded: true }
+      );
+
+      const treemapFullPanelHtml = renderViewPanelHtml(
+        "treemap_full",
+        `<div class="treemap-wrap" id="treemap-full-wrap"><div class="treemap-crumb-bar" id="treemap-crumb-bar"></div><div class="treemap-stage-full" id="treemap-stage-full"><canvas id="canvas-treemap-full"></canvas></div><div id="treemap-full-legend" style="padding:10px 14px"></div></div>`,
+        { padded: false, actionsHtml: `${measureSegHtml}${renderViewZoomHtml("treemap_full")}${renderViewExpandHtml("treemap_full")}` }
+      );
+
+      const agePanelHtml = renderViewPanelHtml(
+        "recency_age",
+        `<div class="age-panel" id="pop-age-panel"></div>`,
+        { padded: true }
+      );
+
+      overviewEl.innerHTML = `<div class="masthead-top"><div class="masthead-main"><div class="band-head" style="align-items:center"><span class="band-kicker" id="h-overview">01 · Executive Orientation</span>${overlay ? `<span class="prov-tag is-curated"><span class="prov-dot"></span>Curated Overlay @ ${esc(overlay.commit || "HEAD")}${overlay.commitsBehind > 0 ? ` (${overlay.commitsBehind} behind)` : ""}</span>` : `<span class="prov-tag is-measured"><span class="prov-dot"></span>Measured + Heuristic Telemetry</span>`}</div><h1 class="masthead-title">${esc(repo.fullName || repo.name || "Repository Dossier")}</h1><p class="masthead-mission">${esc((overlay && overlay.purpose && overlay.purpose.summary) || repo.description || "Repository orientation telemetry extracted via fdu.")}</p>${quickStartHtml}<div class="masthead-meta-rule">${metaParts.join('<span class="meta-sep" aria-hidden="true">·</span>')}</div></div><aside class="masthead-aside-strip"><div class="aside-kicker">Delivery Modes</div>${deliveryHtml}<div class="aside-kicker" style="margin-top:4px">Signal Provenance</div><div><span class="prov-tag is-measured"><span class="prov-dot"></span>Measured</span> Deterministic fdu, Git &amp; CI</div><div><span class="prov-tag is-heuristic"><span class="prov-dot"></span>Heuristic</span> Automated seam &amp; debt audits</div><div><span class="prov-tag is-curated"><span class="prov-dot"></span>Curated</span> Commit-stamped review lens</div></aside></div><div class="telemetry-ribbon">${telemItems.map((t) => `<div class="telem-datum${t.cls ? ` ${t.cls}` : ""}" data-preview-summary="${esc(t.key)}"><span class="telem-lbl">${esc(t.lbl)}</span><span class="telem-val">${t.val}</span><span class="telem-sub">${esc(t.sub)}</span></div>`).join("")}</div><div class="band-views">${overviewPanelHtml}${locPanelHtml}${treemapFullPanelHtml}${agePanelHtml}</div><div class="stratigraphy-strip"><div class="strat-track"><div class="strat-head"><span>File Roles (100% of Repo)</span><span>${fmtNum(kpis.totalLoc)} LOC</span></div><div class="strat-bar">${roleTrack.bar}</div><div class="strat-legend">${roleTrack.leg}</div></div><div class="strat-track"><div class="strat-head"><span>Authored Languages (Harness &amp; Fixtures Excluded)</span><span>${fmtNum(kpis.authoredSourceLoc)} LOC</span></div><div class="strat-bar">${langTrack.bar}</div><div class="strat-legend">${langTrack.leg}</div></div></div>${readingHtml}`;
+
+      const locHostEl = $("loc-summary-host");
+      const refreshLocSummary = () => {
+        if (locHostEl && isViewOpen("loc_summary")) locHostEl.innerHTML = renderLocSummaryHtml();
+      };
+      renderLocOnOpen = refreshLocSummary;
+      setLocScope = (nextScope) => {
+        const valid = LOC_SCOPES.some((s) => s.id === nextScope) ? nextScope : "code";
+        state.locScope = valid;
+        state.locShowAll = false;
+        refreshLocSummary();
+      };
+      refreshLocSummary();
 
       if (hasPopulation) {
         popSectionEl = $("pop-section");
@@ -2563,7 +3304,6 @@
 
         const totalsHost = $("pop-totals-host"), detailsHost = $("pop-details-host"), legendRailEl = $("pop-legend-rail");
         const fullLegendEl = $("treemap-full-legend"), crumbBarEl = $("treemap-crumb-bar"), agePanelEl = $("pop-age-panel");
-        const paneSummary = $("pop-pane-summary"), paneTreemap = $("pop-pane-treemap"), paneAge = $("pop-pane-age");
         const ignCheckEl = $("pop-ignored-check");
 
         const activeScope = () => (state.showIgnored ? "total" : "tracked");
@@ -2587,6 +3327,12 @@
             .slice()
             .sort((a, b) => (Number(b.metrics[sc][state.measure]) || 0) - (Number(a.metrics[sc][state.measure]) || 0))
             .slice(0, 4);
+          const hasSem = sc !== "ignored" && Number(mObj.analyzedFiles) > 0;
+          const semNote = hasSem
+            ? `fdu SLOC: ${fmtNum(mObj.codeLines)} code · ${fmtNum(mObj.commentLines)} comments · ${fmtNum(mObj.blankLines)} blank (${fmtNum(mObj.physicalLines)} physical).`
+            : (sc !== "ignored" && Number(mObj.physicalLines) > 0
+              ? `Lines: ${fmtNum(mObj.loc)} nonblank · ${fmtNum(mObj.blankLines)} blank (${fmtNum(mObj.physicalLines)} physical).`
+              : "Linked across population bars, file-type legend, breakdown details, and treemap.");
           return {
             spec: {
               title: entry.fam.label || entry.fam.id,
@@ -2598,14 +3344,14 @@
               kpis: [
                 { label: "Files", value: fmtNum(mObj.files) },
                 { label: "Size", value: fmtBytes(mObj.bytes) },
-                { label: "LOC", value: fmtNum(mObj.loc) },
+                { label: hasSem ? "Code LOC" : "LOC", value: fmtNum(hasSem ? mObj.codeLines : mObj.loc) },
               ],
               rows: exts.map((ex) => ({
                 label: ex.ext,
                 value: fmtPopMetric(ex.metrics[sc][state.measure], state.measure, true),
                 detail: `${fmtNum(ex.metrics[sc].files)} file${pl(ex.metrics[sc].files)}`,
               })),
-              note: "Linked across population bars, file-type legend, breakdown details, and treemap.",
+              note: semNote,
             },
             file: sc === "ignored" ? null : entry.topFile,
           };
@@ -2846,37 +3592,52 @@
         };
 
         const syncPopToolbar = () => {
-          if (popSectionEl && typeof popSectionEl.querySelectorAll === "function") {
-            popSectionEl.querySelectorAll("[data-pop-measure]").forEach((b) => {
+          if (overviewEl && typeof overviewEl.querySelectorAll === "function") {
+            overviewEl.querySelectorAll("[data-pop-measure]").forEach((b) => {
               const on = b.getAttribute("data-pop-measure") === state.measure;
               b.classList.toggle("is-active", on);
               b.setAttribute("aria-pressed", String(on));
             });
-            popSectionEl.querySelectorAll("[data-band1-lens]").forEach((b) => {
-              const on = b.getAttribute("data-band1-lens") === state.band1Lens;
-              b.classList.toggle("is-active", on);
-              b.setAttribute("aria-selected", String(on));
-            });
           }
           if (ignCheckEl) ignCheckEl.checked = state.showIgnored;
-          if (paneSummary) paneSummary.hidden = state.band1Lens !== "summary";
-          if (paneTreemap) paneTreemap.hidden = state.band1Lens !== "treemap";
-          if (paneAge) paneAge.hidden = state.band1Lens !== "age";
-          const b1Exp = $("band1-expand-btn");
-          if (b1Exp) b1Exp.hidden = state.band1Lens !== "treemap";
         };
 
         const refreshPopViews = (transition) => {
           syncPopToolbar();
+          if (isViewOpen("overview_population")) {
+            if (totalsHost) totalsHost.innerHTML = renderPopTotalsHtml();
+            if (detailsHost) detailsHost.innerHTML = renderPopDetailsHtml();
+            if (legendRailEl) legendRailEl.innerHTML = renderPopLegendHtml(true);
+            syncFamilyHoverDom();
+            paintView("overview_population", transition || "layout");
+          }
+          if (isViewOpen("treemap_full")) {
+            if (fullLegendEl) fullLegendEl.innerHTML = renderPopLegendHtml(false);
+            renderTreemapCrumbBar();
+            syncFamilyHoverDom();
+            paintView("treemap_full", transition || "layout");
+          }
+          if (isViewOpen("recency_age") && agePanelEl) {
+            agePanelEl.innerHTML = renderAgePanelHtml();
+          }
+        };
+
+        renderPopOnOpen = (tr) => {
+          syncPopToolbar();
           if (totalsHost) totalsHost.innerHTML = renderPopTotalsHtml();
           if (detailsHost) detailsHost.innerHTML = renderPopDetailsHtml();
           if (legendRailEl) legendRailEl.innerHTML = renderPopLegendHtml(true);
+          syncFamilyHoverDom();
+          paintView("overview_population", tr || "none");
+        };
+        renderTreemapCrumbsOnOpen = () => {
+          syncPopToolbar();
           if (fullLegendEl) fullLegendEl.innerHTML = renderPopLegendHtml(false);
           renderTreemapCrumbBar();
-          if (agePanelEl) agePanelEl.innerHTML = renderAgePanelHtml();
           syncFamilyHoverDom();
-          if (state.band1Lens === "summary") paintPlate("treemap_compact", transition || "layout");
-          else if (state.band1Lens === "treemap") paintPlate("treemap_full", transition || "layout");
+        };
+        renderAgeOnOpen = () => {
+          if (agePanelEl) agePanelEl.innerHTML = renderAgePanelHtml();
         };
 
         setMeasure = (nextMeasure) => {
@@ -2893,13 +3654,11 @@
         };
         setBand1Lens = (nextLens) => {
           const l = nextLens === "treemap" || nextLens === "age" ? nextLens : "summary";
-          if (state.band1Lens === l) return;
           state.band1Lens = l;
           setHoveredFamily(null);
-          syncPopToolbar();
-          if (l === "summary") paintPlate("treemap_compact", "layout");
-          else if (l === "treemap") { renderTreemapCrumbBar(); paintPlate("treemap_full", "layout"); }
-          else if (l === "age" && agePanelEl) agePanelEl.innerHTML = renderAgePanelHtml();
+          if (l === "treemap") setViewOpen("treemap_full", true);
+          else if (l === "age") setViewOpen("recency_age", true);
+          else setViewOpen("overview_population", true);
         };
         setTreemapPath = (nextPath) => {
           const clean = String(nextPath || "").trim().replace(/^\/+|\/+$/g, "");
@@ -2907,52 +3666,16 @@
           const resolved = node && typeof node.path === "string" ? node.path.replace(/^\/+|\/+$/g, "") : "";
           state.treemapPath = resolved;
           renderTreemapCrumbBar();
-          if (state.band1Lens === "treemap") paintPlate("treemap_full", "layout");
+          if (isViewOpen("treemap_full")) paintView("treemap_full", "layout");
         };
         setDetailsOpen = (nextOpen) => {
           state.detailsOpen = !!nextOpen;
           if (detailsHost) { detailsHost.innerHTML = renderPopDetailsHtml(); syncFamilyHoverDom(); }
         };
 
-        if (popSectionEl) {
-          addListener(popSectionEl, "click", (ev) => {
-            if (!ev.target || typeof ev.target.closest !== "function") return;
-            const mBtn = ev.target.closest("[data-pop-measure]");
-            if (mBtn) return setMeasure(mBtn.getAttribute("data-pop-measure"));
-            const lBtn = ev.target.closest("[data-band1-lens]");
-            if (lBtn) return setBand1Lens(lBtn.getAttribute("data-band1-lens"));
-            const b1Exp = ev.target.closest("#band1-expand-btn");
-            if (b1Exp) return openPlateModal("band1", b1Exp);
-            if (ev.target.closest("#ft-details-toggle")) return setDetailsOpen(!state.detailsOpen);
-            const fBtn = ev.target.closest("[data-ft-family-toggle]") || ev.target.closest(".ft-family-row");
-            if (fBtn) {
-              const fid = fBtn.getAttribute("data-ft-family-toggle") || fBtn.getAttribute("data-ft-bucket") || fBtn.getAttribute("data-family");
-              if (fid) {
-                if (state.expandedFamilies.has(fid)) state.expandedFamilies.delete(fid);
-                else state.expandedFamilies.add(fid);
-                if (detailsHost) { detailsHost.innerHTML = renderPopDetailsHtml(); syncFamilyHoverDom(); }
-              }
-              return;
-            }
-            const moreBtn = ev.target.closest("[data-ft-more]");
-            if (moreBtn) {
-              const mk = moreBtn.getAttribute("data-ft-more");
-              if (mk) {
-                state.expandedMore.add(mk);
-                if (detailsHost) { detailsHost.innerHTML = renderPopDetailsHtml(); syncFamilyHoverDom(); }
-              }
-              return;
-            }
-            if (ev.target.closest("#treemap-parent-btn")) {
-              const cur = state.treemapPath || "";
-              const parent = cur.includes("/") ? cur.slice(0, cur.lastIndexOf("/")) : "";
-              return setTreemapPath(parent);
-            }
-            const cBtn = ev.target.closest("[data-treemap-crumb]");
-            if (cBtn && !cBtn.disabled) return setTreemapPath(cBtn.getAttribute("data-treemap-crumb") || "");
-          });
-          if (ignCheckEl) addListener(ignCheckEl, "change", () => setShowIgnored(!!ignCheckEl.checked));
+        if (ignCheckEl) addListener(ignCheckEl, "change", () => setShowIgnored(!!ignCheckEl.checked));
 
+        if (popSectionEl) {
           let activeFamTrig = null;
           addListener(popSectionEl, "mouseover", (ev) => {
             if (!ev.target || typeof ev.target.closest !== "function") return;
@@ -2980,44 +3703,139 @@
           });
         }
 
-        bindPlateCanvas(
-          "treemap_compact",
-          $("canvas-treemap-compact"),
-          () => dossier,
-          () => ({ measure: state.measure, showIgnored: state.showIgnored, treemapPath: "", selectedPackageId: state.selectedPackageId }),
-          {
+        createLensStageHost({
+          viewId: "overview_population",
+          stageEl: $("treemap-stage-compact"),
+          canvasEl: $("canvas-treemap-compact"),
+          zoomPctEl: null,
+          initialPlateId: "treemap_compact",
+          getData: () => dossier,
+          getState: () => ({ measure: state.measure, showIgnored: state.showIgnored, treemapPath: "", selectedPackageId: state.selectedPackageId }),
+          handlers: {
             fallbackHeight: 220,
-            isVisible: () => state.band1Lens === "summary",
+            enableZoom: false,
+            isVisible: () => isViewOpen("overview_population"),
             onHoverChange: (hit) => setHoveredFamily(hit && !hit.isRest && hit.family ? hit.family : null, { skipPlate: "treemap_compact" }),
             onClick: (hit) => {
               if (!hit) return;
-              if (hit.isDir) { setTreemapPath(hit.path || ""); setBand1Lens("treemap"); return; }
+              if (hit.isDir) { setTreemapPath(hit.path || ""); jumpToView("treemap_full"); return; }
               const f = resolveHitFile(hit);
               if (f) return openReader(f.path, 1);
-              if (hit.parentPath) { setTreemapPath(hit.parentPath); setBand1Lens("treemap"); return; }
-              if (hit.isRest && hit.parentPath != null) { setTreemapPath(hit.parentPath); setBand1Lens("treemap"); }
+              if (hit.parentPath) { setTreemapPath(hit.parentPath); jumpToView("treemap_full"); return; }
+              if (hit.isRest && hit.parentPath != null) { setTreemapPath(hit.parentPath); jumpToView("treemap_full"); }
             },
-          }
-        );
+          },
+        });
 
-        bindPlateCanvas(
-          "treemap_full",
-          $("canvas-treemap-full"),
-          () => dossier,
-          () => ({ measure: state.measure, showIgnored: state.showIgnored, treemapPath: state.treemapPath, selectedPackageId: state.selectedPackageId }),
-          {
+        createLensStageHost({
+          viewId: "treemap_full",
+          stageEl: $("treemap-stage-full"),
+          canvasEl: $("canvas-treemap-full"),
+          zoomPctEl: $("zoom-pct-treemap_full"),
+          initialPlateId: "treemap_full",
+          getData: () => dossier,
+          getState: () => ({ measure: state.measure, showIgnored: state.showIgnored, treemapPath: state.treemapPath, selectedPackageId: state.selectedPackageId }),
+          handlers: {
             fallbackHeight: 460,
-            isVisible: () => state.band1Lens === "treemap",
+            isVisible: () => isViewOpen("treemap_full"),
             onHoverChange: (hit) => setHoveredFamily(hit && !hit.isRest && hit.family ? hit.family : null, { skipPlate: "treemap_full" }),
             onClick: (hit) => handleTreemapFullClick(hit, false),
+          },
+        });
+
+        addListener(overviewEl, "click", (ev) => {
+          if (!ev.target || typeof ev.target.closest !== "function") return;
+          if (handlePanelChromeClick(ev)) return;
+          if (ev.target.closest("#open-full-treemap-btn")) return jumpToView("treemap_full");
+          const mBtn = ev.target.closest("[data-pop-measure]");
+          if (mBtn) return setMeasure(mBtn.getAttribute("data-pop-measure"));
+          if (ev.target.closest("#ft-details-toggle")) return setDetailsOpen(!state.detailsOpen);
+          const fBtn = ev.target.closest("[data-ft-family-toggle]") || ev.target.closest(".ft-family-row");
+          if (fBtn) {
+            const fid = fBtn.getAttribute("data-ft-family-toggle") || fBtn.getAttribute("data-ft-bucket") || fBtn.getAttribute("data-family");
+            if (fid) {
+              if (state.expandedFamilies.has(fid)) state.expandedFamilies.delete(fid);
+              else state.expandedFamilies.add(fid);
+              if (detailsHost) { detailsHost.innerHTML = renderPopDetailsHtml(); syncFamilyHoverDom(); }
+            }
+            return;
           }
-        );
+          const moreBtn = ev.target.closest("[data-ft-more]");
+          if (moreBtn) {
+            const mk = moreBtn.getAttribute("data-ft-more");
+            if (mk) {
+              state.expandedMore.add(mk);
+              if (detailsHost) { detailsHost.innerHTML = renderPopDetailsHtml(); syncFamilyHoverDom(); }
+            }
+            return;
+          }
+          if (ev.target.closest("#treemap-parent-btn")) {
+            const cur = state.treemapPath || "";
+            const parent = cur.includes("/") ? cur.slice(0, cur.lastIndexOf("/")) : "";
+            return setTreemapPath(parent);
+          }
+          const cBtn = ev.target.closest("[data-treemap-crumb]");
+          if (cBtn && !cBtn.disabled) return setTreemapPath(cBtn.getAttribute("data-treemap-crumb") || "");
+          const locScBtn = ev.target.closest("[data-loc-scope]");
+          if (locScBtn) return setLocScope(locScBtn.getAttribute("data-loc-scope"));
+          const locSortBtn = ev.target.closest("[data-loc-sort]");
+          if (locSortBtn) {
+            const col = locSortBtn.getAttribute("data-loc-sort");
+            if (col) {
+              if (state.locSortCol === col) state.locSortDir = state.locSortDir === "asc" ? "desc" : "asc";
+              else { state.locSortCol = col; state.locSortDir = col === "label" ? "asc" : "desc"; }
+              refreshLocSummary();
+            }
+            return;
+          }
+          const locTog = ev.target.closest("[data-loc-toggle]") || ev.target.closest(".loc-lang-row");
+          if (locTog) {
+            const key = locTog.getAttribute("data-loc-toggle") || locTog.getAttribute("data-loc-row");
+            if (key) {
+              if (state.locExpandedKeys.has(key)) state.locExpandedKeys.delete(key);
+              else state.locExpandedKeys.add(key);
+              refreshLocSummary();
+            }
+            return;
+          }
+          if (ev.target.closest("#loc-show-more-btn")) { state.locShowAll = true; refreshLocSummary(); return; }
+          if (ev.target.closest("#loc-show-less-btn")) { state.locShowAll = false; refreshLocSummary(); return; }
+        });
 
         refreshPopViews("none");
+      } else {
+        addListener(overviewEl, "click", (ev) => {
+          if (!ev.target || typeof ev.target.closest !== "function") return;
+          if (handlePanelChromeClick(ev)) return;
+          const locScBtn = ev.target.closest("[data-loc-scope]");
+          if (locScBtn) return setLocScope(locScBtn.getAttribute("data-loc-scope"));
+          const locSortBtn = ev.target.closest("[data-loc-sort]");
+          if (locSortBtn) {
+            const col = locSortBtn.getAttribute("data-loc-sort");
+            if (col) {
+              if (state.locSortCol === col) state.locSortDir = state.locSortDir === "asc" ? "desc" : "asc";
+              else { state.locSortCol = col; state.locSortDir = col === "label" ? "asc" : "desc"; }
+              refreshLocSummary();
+            }
+            return;
+          }
+          const locTog = ev.target.closest("[data-loc-toggle]") || ev.target.closest(".loc-lang-row");
+          if (locTog) {
+            const key = locTog.getAttribute("data-loc-toggle") || locTog.getAttribute("data-loc-row");
+            if (key) {
+              if (state.locExpandedKeys.has(key)) state.locExpandedKeys.delete(key);
+              else state.locExpandedKeys.add(key);
+              refreshLocSummary();
+            }
+            return;
+          }
+          if (ev.target.closest("#loc-show-more-btn")) { state.locShowAll = true; refreshLocSummary(); return; }
+          if (ev.target.closest("#loc-show-less-btn")) { state.locShowAll = false; refreshLocSummary(); return; }
+        });
       }
     }
 
-    // ── Band 2: System-Boundary Blueprint / Coupling Matrix / PCB Backplane ─
+    // ── Band 2: Boundaries — Blueprint, Coupling Matrix & PCB Backplane ─────
     const archEl = $("band-architecture");
     let archFilterSlot = null, pkgStripEl = null, wallFilterSlot = null, bayBreadcrumbEl = null;
     const syncPkgChipStates = () => { if (!pkgStripEl) return; pkgStripEl.querySelectorAll(".pkg-chip").forEach((c) => { const pid = c.getAttribute("data-pkg-id"); c.classList.toggle("is-selected", pid === state.selectedPackageId); c.classList.toggle("is-hovered", pid === state.hoveredPackageId); }); };
@@ -3032,9 +3850,9 @@
       state.focusedBayId = nextId;
       state.focusedBayLabel = nextId ? String(bayLabel || nextId) : "";
       state.focusedBayCount = nextId ? (Number(fileCount) || 0) : 0;
-      const b4 = bandHosts.get("band4");
-      if (b4) b4.resetZoom("layout");
-      else { state.viewZoom = 1; state.panX = 0; state.panY = 0; paintBand("band4", "layout"); }
+      const wallHost = viewHosts.get("mnemonic_wall");
+      if (wallHost) wallHost.resetZoom("layout");
+      else { state.viewZoom = 1; state.panX = 0; state.panY = 0; if (isViewOpen("mnemonic_wall")) paintView("mnemonic_wall", "layout"); }
       syncBayBreadcrumb();
     }
     function setSelectedPackage(pkgId) {
@@ -3075,47 +3893,65 @@
         const chipLoc = isDocChip && docLoc > 0 ? docLoc : srcLoc;
         return `<button type="button" class="pkg-chip" data-pkg-id="${esc(p.id)}" title="${esc(p.name || p.id)}"><span class="dot" data-col-l="${ml}" data-col-d="${md}" style="background:${isDark() ? md : ml}"></span><span>${esc(shortPkgChipName(p))}</span><span class="pkg-chip-loc">${fmtCompactLoc(chipLoc)} LOC</span></button>`;
       }).join("");
-      archEl.innerHTML = `<div class="band-head"><div><div class="band-kicker">02 · Runtime &amp; Packaging Topology</div><h2 class="band-title" id="h-architecture">System-Boundary &amp; Interface-Port Blueprint</h2><p class="band-sub">Proportional package boundaries, directed coupling matrix, and PCB signal backplane. Hover any package, cell, or seam; click to cross-filter Bands 2–5.</p></div><div class="band-controls"><span id="arch-filter-slot"></span><span class="prov-tag is-measured"><span class="prov-dot"></span>${packages.length} package${pl(packages.length)} · ${seams.length} seam${pl(seams.length)}</span></div></div><div class="dossier-plate"><div class="plate-toolbar"><div class="band-lens-bar" style="margin-left:0">${renderLensGroupHtml("data-band2-lens", BAND2_LENSES, state.band2Lens, "Band 2 topology lens")}</div><div class="plate-toolbar-group">${renderBandZoomHtml("band2")}${renderExpandBtnHtml("band2")}</div></div><div class="dossier-stage stage-arch" id="stage-arch"><canvas id="canvas-arch"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span class="legend-item"><span class="legend-line" style="color:var(--accent)"></span>Declared Seam</span><span class="legend-item"><span class="legend-line is-dashed" style="color:var(--ok)"></span>Clean Piercing</span><span class="legend-item"><span class="legend-line is-dashed" style="color:var(--danger)"></span>Private Piercing</span><span class="legend-item"><span class="legend-line" style="color:var(--text-muted)"></span>External Engine</span><span class="legend-item"><span class="note-num" style="width:15px;height:15px;font-size:9px">1</span>Review Pins</span></div><span>Hover packages, seams, or chips · Click package to filter</span></div><div class="pkg-hover-strip" id="pkg-hover-strip">${pkgChipsHtml}</div></div>`;
+      const bpPanelHtml = renderViewPanelHtml(
+        "arch_blueprint",
+        `<div class="dossier-plate"><div class="dossier-stage stage-arch" id="stage-arch_blueprint"><canvas id="canvas-arch_blueprint"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span class="legend-item"><span class="legend-line" style="color:var(--accent)"></span>Declared Seam</span><span class="legend-item"><span class="legend-line is-dashed" style="color:var(--ok)"></span>Clean Piercing</span><span class="legend-item"><span class="legend-line is-dashed" style="color:var(--danger)"></span>Private Piercing</span><span class="legend-item"><span class="legend-line" style="color:var(--text-muted)"></span>External Engine</span><span class="legend-item"><span class="note-num" style="width:15px;height:15px;font-size:9px">1</span>Review Pins</span></div><span>Hover packages, seams, or chips · Click package to filter</span></div><div class="pkg-hover-strip" id="pkg-hover-strip">${pkgChipsHtml}</div></div>`,
+        { actionsHtml: `${renderViewZoomHtml("arch_blueprint")}${renderViewExpandHtml("arch_blueprint")}` }
+      );
+      const matPanelHtml = renderViewPanelHtml(
+        "coupling_matrix",
+        `<div class="dossier-plate"><div class="dossier-stage stage-arch" id="stage-coupling_matrix"><canvas id="canvas-coupling_matrix"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Rows = Callers</span><span>Cols = Targets</span><span>Log-OKLCH intensity = directed edge count</span></div><span>Click cell to inspect · Click package to cross-filter</span></div></div>`,
+        { actionsHtml: `${renderViewZoomHtml("coupling_matrix")}${renderViewExpandHtml("coupling_matrix")}` }
+      );
+      const pcbPanelHtml = renderViewPanelHtml(
+        "pcb_backplane",
+        `<div class="dossier-plate"><div class="dossier-stage stage-arch" id="stage-pcb_backplane"><canvas id="canvas-pcb_backplane"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>IC Die = Package</span><span>Pins = Exported API</span><span>Manhattan Bus = Cross-package edges</span></div><span>Hover die or signal trace · Click to filter</span></div></div>`,
+        { actionsHtml: `${renderViewZoomHtml("pcb_backplane")}${renderViewExpandHtml("pcb_backplane")}` }
+      );
+      archEl.innerHTML = `<div class="band-header-compact"><span class="band-kicker" id="h-architecture">02 · Boundaries</span><span class="band-title-inline">Runtime &amp; Packaging Topology</span><div class="band-header-meta"><span id="arch-filter-slot"></span><span class="prov-tag is-measured"><span class="prov-dot"></span>${packages.length} package${pl(packages.length)} · ${seams.length} seam${pl(seams.length)}</span></div></div><div class="band-views">${bpPanelHtml}${matPanelHtml}${pcbPanelHtml}</div>`;
       archFilterSlot = $("arch-filter-slot"); pkgStripEl = $("pkg-hover-strip");
-      const band2Host = createLensStageHost({
-        bandId: "band2", stageEl: $("stage-arch"), canvasEl: $("canvas-arch"), zoomPctEl: $("band2-zoom-pct"), initialPlateId: state.band2Lens,
-        getData: () => dossier,
-        getState: () => ({ selectedPackageId: state.selectedPackageId, showReviewLens: state.showReviewLens, colorAxis: state.colorAxis, timeCutoffTs: state.timeCutoffTs }),
-        handlers: {
-          fallbackHeight: 460,
-          onHoverChange: (hit) => {
-            const pid = hit && hit.type === "package" && hit.pkg ? hit.pkg.id : null;
-            if (state.hoveredPackageId !== pid) { state.hoveredPackageId = pid; syncPkgChipStates(); }
-            if (hit && hit.type === "annotation" && hit.annotation) highlightMarginNote(hit.annotation.id, false);
-            else if (!state.hoveredAnnotationId) highlightMarginNote(null, false);
-          },
-          onClick: (hit) => {
-            if (hit.type === "matrix-cell") {
-              const mf = resolveHitFile(hit);
-              if (mf) return openReader(mf.path, 1);
-              if (hit.fromPkg && hit.fromPkg.id) return setSelectedPackage(hit.fromPkg.id);
-              return;
-            }
-            const pid = resolveHitPkgId(hit); if (pid) return setSelectedPackage(pid);
-            const f = resolveHitFile(hit); if (f) openReader(f.path, hit.annotation && hit.annotation.lineRange ? hit.annotation.lineRange[0] : 1);
-          },
+      const band2Handlers = (vid) => ({
+        fallbackHeight: 460,
+        isVisible: () => isViewOpen(vid),
+        onHoverChange: (hit) => {
+          const pid = hit && hit.type === "package" && hit.pkg ? hit.pkg.id : null;
+          if (state.hoveredPackageId !== pid) { state.hoveredPackageId = pid; syncPkgChipStates(); }
+          if (hit && hit.type === "annotation" && hit.annotation) highlightMarginNote(hit.annotation.id, false);
+          else if (!state.hoveredAnnotationId) highlightMarginNote(null, false);
+        },
+        onClick: (hit) => {
+          if (hit.type === "matrix-cell") {
+            const mf = resolveHitFile(hit);
+            if (mf) return openReader(mf.path, 1);
+            if (hit.fromPkg && hit.fromPkg.id) return setSelectedPackage(hit.fromPkg.id);
+            return;
+          }
+          const pid = resolveHitPkgId(hit); if (pid) return setSelectedPackage(pid);
+          const f = resolveHitFile(hit); if (f) openReader(f.path, hit.annotation && hit.annotation.lineRange ? hit.annotation.lineRange[0] : 1);
         },
       });
+      for (const vid of ["arch_blueprint", "coupling_matrix", "pcb_backplane"]) {
+        createLensStageHost({
+          viewId: vid,
+          stageEl: $(`stage-${vid}`),
+          canvasEl: $(`canvas-${vid}`),
+          zoomPctEl: $(`zoom-pct-${vid}`),
+          initialPlateId: vid,
+          getData: () => dossier,
+          getState: getBand2State,
+          handlers: band2Handlers(vid),
+        });
+      }
       addListener(archEl, "click", (ev) => {
         if (!ev.target || typeof ev.target.closest !== "function") return;
+        if (handlePanelChromeClick(ev)) return;
         if (ev.target.closest("[data-clear-pkg]")) return setSelectedPackage(null);
-        const lBtn = ev.target.closest("[data-band2-lens]"); if (lBtn) return setBandLens("band2", lBtn.getAttribute("data-band2-lens"));
-        if (ev.target.closest("#band2-zoom-in")) return band2Host && band2Host.setZoom(band2Host.getZoom() + 0.35, "layout");
-        if (ev.target.closest("#band2-zoom-out")) return band2Host && band2Host.setZoom(band2Host.getZoom() - 0.35, "layout");
-        if (ev.target.closest("#band2-zoom-reset")) return band2Host && band2Host.resetZoom("layout");
-        const exp2 = ev.target.closest('[data-expand-band="band2"]');
-        if (exp2) return openPlateModal("band2", exp2);
         const chip = ev.target.closest(".pkg-chip");
         if (chip) setSelectedPackage(chip.getAttribute("data-pkg-id"));
       });
     }
 
-    // ── Band 3: Complexity Contour Terrain / Tectonics / X-Ray Multiples ────
+    // ── Band 3: Complexity — Contour Terrain, Tectonics & Subsystem X-Ray ───
     const complexityEl = $("band-complexity");
     let visibleNoteCount = annotations.length;
     const renderMarginaliaCount = () => { if (marginaliaCount) marginaliaCount.textContent = `Review Sidenotes (${visibleNoteCount}/${annotations.length})${state.showReviewLens ? "" : " · Lens Off"}`; };
@@ -3141,7 +3977,6 @@
       marginaliaList.innerHTML = entries.map(({ ann, num }) => {
         const pm = postureMeta(ann.posture), tgts = Array.isArray(ann.targets) ? ann.targets : [], lineStart = ann.lineRange && Number(ann.lineRange[0]) > 0 ? Math.round(Number(ann.lineRange[0])) : 1;
         const primary = tgts.find((p) => filesByPath.has(p)) || tgts[0] || "";
-        // Append :lineStart ONLY to ann.targets[0] so secondary targets never get stamped with another file's line number
         const filesHtml = tgts.slice(0, 4).map((tp, idx) => {
           const targetLine = idx === 0 ? lineStart : 1;
           return `<button type="button" class="file-link" data-preview-path="${esc(tp)}" data-open-path="${esc(tp)}" data-preview-line="${targetLine}" data-open-line="${targetLine}" data-ann-id="${esc(ann.id)}">${esc(tp)}${targetLine > 1 ? `:${targetLine}` : ""}</button>`;
@@ -3150,74 +3985,110 @@
       }).join("");
     }
     if (complexityEl) {
-      const yAxisHtml = `<div class="seg-group" id="terrain-yaxis-group" role="group" aria-label="Terrain Y axis"${state.band3Lens === "complexity_terrain" ? "" : " hidden"}>${TERRAIN_Y_AXES.map((ya) => `<button type="button" class="seg-btn${state.terrainYAxis === ya.id ? " is-active" : ""}" data-terrain-yaxis="${ya.id}" aria-pressed="${state.terrainYAxis === ya.id}">${esc(ya.label)}</button>`).join("")}</div>`;
-      complexityEl.innerHTML = `<div class="band-head"><div><div class="band-kicker">03 · Structural Complexity &amp; Spatial Review Lens</div><h2 class="band-title" id="h-complexity">Complexity Contour Terrain &amp; Sidenotes</h2><p class="band-sub">Pure structural reality (coupling vs. mass, churn, or depth over a 2D KDE field), stratigraphic tectonics, and subsystem X-Ray multiples paired with review notes.</p></div><div class="band-controls"><button type="button" class="dossier-pill is-active" data-terrain-roles="authored">Authored Only</button><button type="button" class="dossier-pill" data-terrain-roles="all">All Roles</button><button type="button" class="dossier-pill is-active" id="terrain-lens-pill">Review Lens: On</button></div></div><div class="terrain-split"><div><div class="plate-toolbar"><div class="band-lens-bar" style="margin-left:0">${renderLensGroupHtml("data-band3-lens", BAND3_LENSES, state.band3Lens, "Band 3 complexity lens")}${yAxisHtml}</div><div class="plate-toolbar-group">${renderBandZoomHtml("band3")}${renderExpandBtnHtml("band3")}</div></div><div class="dossier-stage stage-terrain" id="stage-terrain"><canvas id="canvas-terrain"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>● Exported</span><span>□ Unexported</span><span>◇ Wrapper</span><span>△ Plugin</span><span>Color = Active Axis</span><span>Contours = Density</span><span>①–${Math.max(1, annotations.length)} = Review Lens</span></div><span>Hover any glyph or halo</span></div></div><aside class="marginalia-col" id="marginalia-col"><div class="marginalia-head" id="marginalia-head"><div class="marginalia-head-row"><span class="marginalia-count" id="marginalia-count"></span><span class="prov-tag ${overlay ? "is-curated" : "is-heuristic"}"><span class="prov-dot"></span>${overlay ? "Curated + Heuristic" : "Heuristic"}</span></div><div class="posture-filter-row" id="posture-filter-row"></div></div><div id="marginalia-list"></div></aside></div>`;
+      const yAxisHtml = `<div class="seg-group" id="terrain-yaxis-group" role="group" aria-label="Terrain Y axis">${TERRAIN_Y_AXES.map((ya) => `<button type="button" class="seg-btn${state.terrainYAxis === ya.id ? " is-active" : ""}" data-terrain-yaxis="${ya.id}" aria-pressed="${state.terrainYAxis === ya.id}">${esc(ya.label)}</button>`).join("")}</div>`;
+      const terrainPanelHtml = renderViewPanelHtml(
+        "complexity_terrain",
+        `<div class="terrain-split"><div><div class="plate-toolbar"><div class="plate-toolbar-group">${yAxisHtml}</div><div class="plate-toolbar-group"><button type="button" class="dossier-pill${state.includeAllRoles ? "" : " is-active"}" data-terrain-roles="authored">Authored Only</button><button type="button" class="dossier-pill${state.includeAllRoles ? " is-active" : ""}" data-terrain-roles="all">All Roles</button><button type="button" class="dossier-pill${state.showReviewLens ? " is-active" : ""}" id="terrain-lens-pill">Review Lens: ${state.showReviewLens ? "On" : "Off"}</button></div></div><div class="dossier-stage stage-terrain" id="stage-complexity_terrain"><canvas id="canvas-complexity_terrain"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>● Exported</span><span>□ Unexported</span><span>◇ Wrapper</span><span>△ Plugin</span><span>Contours = Density</span><span>①–${Math.max(1, annotations.length)} = Review Lens</span></div><span>Hover any glyph or halo</span></div></div><aside class="marginalia-col" id="marginalia-col"><div class="marginalia-head" id="marginalia-head"><div class="marginalia-head-row"><span class="marginalia-count" id="marginalia-count"></span><span class="prov-tag ${overlay ? "is-curated" : "is-heuristic"}"><span class="prov-dot"></span>${overlay ? "Curated + Heuristic" : "Heuristic"}</span></div><div class="posture-filter-row" id="posture-filter-row"></div></div><div id="marginalia-list"></div></aside></div>`,
+        { actionsHtml: `${renderViewZoomHtml("complexity_terrain")}${renderViewExpandHtml("complexity_terrain")}` }
+      );
+      const tectonicsPanelHtml = renderViewPanelHtml(
+        "geological_tectonics",
+        `<div class="dossier-plate"><div class="dossier-stage stage-terrain" id="stage-geological_tectonics"><canvas id="canvas-geological_tectonics"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Depth Strata = Dependency Rank</span><span>Magma Conduits = Deep Cross-Layer Callers</span><span>Faults = Cycle Risks</span></div><span>Hover any stratum or node · Click to read</span></div></div>`,
+        { actionsHtml: `${renderViewZoomHtml("geological_tectonics")}${renderViewExpandHtml("geological_tectonics")}` }
+      );
+      const xrayPanelHtml = renderViewPanelHtml(
+        "subsystem_xray_multiples",
+        `<div class="dossier-plate"><div class="dossier-stage stage-terrain" id="stage-subsystem_xray_multiples"><canvas id="canvas-subsystem_xray_multiples"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Global-scale file skylines</span><span>Corner N×N internal coupling matrices</span><span>Shared Color Axis</span></div><span>Hover any subsystem card or file · Click to filter or read</span></div></div>`,
+        { actionsHtml: `${renderViewZoomHtml("subsystem_xray_multiples")}${renderViewExpandHtml("subsystem_xray_multiples")}` }
+      );
+      complexityEl.innerHTML = `<div class="band-header-compact"><span class="band-kicker" id="h-complexity">03 · Complexity</span><span class="band-title-inline">Structural Complexity, Tectonics &amp; Review Lens</span><div class="band-header-meta"><span class="prov-tag ${overlay ? "is-curated" : "is-heuristic"}"><span class="prov-dot"></span>${annotations.length} note${pl(annotations.length)}</span></div></div><div class="band-views">${terrainPanelHtml}${tectonicsPanelHtml}${xrayPanelHtml}</div>`;
       marginaliaCol = $("marginalia-col"); marginaliaHead = $("marginalia-head"); marginaliaList = $("marginalia-list"); marginaliaCount = $("marginalia-count"); postureRow = $("posture-filter-row"); terrainLensPill = $("terrain-lens-pill");
       renderMarginalia();
-      const band3Host = createLensStageHost({
-        bandId: "band3", stageEl: $("stage-terrain"), canvasEl: $("canvas-terrain"), zoomPctEl: $("band3-zoom-pct"), initialPlateId: state.band3Lens,
-        getData: () => dossier,
-        getState: () => ({ showReviewLens: state.showReviewLens, includeAllRoles: state.includeAllRoles, selectedPackageId: state.selectedPackageId, terrainYAxis: state.terrainYAxis, colorAxis: state.colorAxis, timeCutoffTs: state.timeCutoffTs }),
-        handlers: {
-          fallbackHeight: 540,
-          onHoverChange: (hit) => { const aid = hit && hit.annotation && state.showReviewLens ? hit.annotation.id : null; highlightMarginNote(aid, !!aid); },
-          onClick: (hit) => {
-            if (hit.type === "package") { const pid = resolveHitPkgId(hit); if (pid) return setSelectedPackage(pid); }
-            const f = resolveHitFile(hit); if (f) openReader(f.path, hit.annotation && hit.annotation.lineRange ? hit.annotation.lineRange[0] : 1);
-          },
+      const band3Handlers = (vid) => ({
+        fallbackHeight: 540,
+        isVisible: () => isViewOpen(vid),
+        onHoverChange: (hit) => { const aid = hit && hit.annotation && state.showReviewLens ? hit.annotation.id : null; highlightMarginNote(aid, !!aid); },
+        onClick: (hit) => {
+          if (hit.type === "package") { const pid = resolveHitPkgId(hit); if (pid) return setSelectedPackage(pid); }
+          const f = resolveHitFile(hit); if (f) openReader(f.path, hit.annotation && hit.annotation.lineRange ? hit.annotation.lineRange[0] : 1);
         },
       });
+      for (const vid of ["complexity_terrain", "geological_tectonics", "subsystem_xray_multiples"]) {
+        createLensStageHost({
+          viewId: vid,
+          stageEl: $(`stage-${vid}`),
+          canvasEl: $(`canvas-${vid}`),
+          zoomPctEl: $(`zoom-pct-${vid}`),
+          initialPlateId: vid,
+          getData: () => dossier,
+          getState: getBand3State,
+          handlers: band3Handlers(vid),
+        });
+      }
       addListener(complexityEl, "click", (ev) => {
         if (!ev.target || typeof ev.target.closest !== "function") return;
+        if (handlePanelChromeClick(ev)) return;
         if (ev.target.closest("#terrain-lens-pill")) return setReviewLens(!state.showReviewLens);
-        const lBtn = ev.target.closest("[data-band3-lens]"); if (lBtn) return setBandLens("band3", lBtn.getAttribute("data-band3-lens"));
         const yBtn = ev.target.closest("[data-terrain-yaxis]"); if (yBtn) return setTerrainYAxis(yBtn.getAttribute("data-terrain-yaxis"));
-        if (ev.target.closest("#band3-zoom-in")) return band3Host && band3Host.setZoom(band3Host.getZoom() + 0.35, "layout");
-        if (ev.target.closest("#band3-zoom-out")) return band3Host && band3Host.setZoom(band3Host.getZoom() - 0.35, "layout");
-        if (ev.target.closest("#band3-zoom-reset")) return band3Host && band3Host.resetZoom("layout");
-        const exp3 = ev.target.closest('[data-expand-band="band3"]');
-        if (exp3) return openPlateModal("band3", exp3);
-        const rBtn = ev.target.closest("[data-terrain-roles]"); if (rBtn) { state.includeAllRoles = rBtn.getAttribute("data-terrain-roles") === "all"; complexityEl.querySelectorAll("[data-terrain-roles]").forEach((b) => b.classList.toggle("is-active", b === rBtn)); return paintBand("band3", "layout"); }
+        const rBtn = ev.target.closest("[data-terrain-roles]"); if (rBtn) { state.includeAllRoles = rBtn.getAttribute("data-terrain-roles") === "all"; complexityEl.querySelectorAll("[data-terrain-roles]").forEach((b) => b.classList.toggle("is-active", b === rBtn)); return paintBandViews("band-complexity", "layout"); }
         const pBtn = ev.target.closest("[data-posture]"); if (pBtn) { state.postureFilter = pBtn.getAttribute("data-posture"); renderMarginalia(); }
       });
     }
 
-    // ── Band 4: Contact Sheet / Karyotype Genome / iTOL Radial Tree ─────────
+    // ── Band 4: Anatomy — Contact Sheet, Karyotype Genome & iTOL Mandala ────
     const anatomyEl = $("band-anatomy");
     if (anatomyEl) {
-      anatomyEl.innerHTML = `<div class="band-head"><div><div class="band-kicker">04 · Whole-Repo Contact Sheet, Karyotype Genome &amp; iTOL Mandala</div><h2 class="band-title" id="h-anatomy">Object-Mnemonic Contact Sheet</h2><p class="band-sub">Live VizDoc specimens by subsystem bay, codebase karyotype chromosomes with micro-locus sequence strip, or iTOL radial tree-of-code with 5 concentric trait rings.</p></div><div class="band-controls"><span id="wall-filter-slot"></span></div></div><div class="dossier-plate"><div class="plate-toolbar"><div class="plate-toolbar-group"><div class="band-lens-bar" style="margin-left:0">${renderLensGroupHtml("data-band4-lens", BAND4_LENSES, state.band4Lens, "Band 4 anatomy lens")}</div><div class="axis-pills">${WALL_AXES.map((a) => `<button type="button" class="dossier-pill${state.colorAxis === a.id ? " is-active" : ""}" data-wall-axis="${a.id}">${esc(a.label)}</button>`).join("")}</div><select class="lod-select" id="wall-lod-sel" aria-label="VizDoc detail level"><option value="retina" selected>Retina</option><option value="ultra">Ultra</option><option value="sketch">Sketch</option></select><div class="bay-breadcrumb" id="bay-breadcrumb"></div></div><div class="plate-toolbar-group">${renderBandZoomHtml("wall")}<button type="button" class="dossier-pill${state.includeHarness ? " is-warn-active" : " is-off"}" data-wall-toggle="includeHarness">Harness (${fmtNum(kpis.harnessFiles)})</button><button type="button" class="dossier-pill${state.includeFixtures ? " is-warn-active" : " is-off"}" data-wall-toggle="includeFixtures">Fixtures (${fmtNum(kpis.fixtureFiles)})</button>${renderExpandBtnHtml("band4")}</div></div><div class="dossier-stage stage-wall" id="stage-wall"><canvas id="canvas-wall"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Folded page = Doc</span><span>Dashed header = Config/Schema</span><span>DNA bar = Code symbols</span><span>Click bay header or symbol · ⌘/Ctrl+Scroll zoom</span></div><span>${fmtNum(files.length)} indexed file${pl(files.length)}</span></div></div>`;
+      const wallPanelHtml = renderViewPanelHtml(
+        "mnemonic_wall",
+        `<div class="dossier-plate"><div class="plate-toolbar"><div class="plate-toolbar-group"><div class="axis-pills">${WALL_AXES.map((a) => `<button type="button" class="dossier-pill${state.colorAxis === a.id ? " is-active" : ""}" data-wall-axis="${a.id}">${esc(a.label)}</button>`).join("")}</div><select class="lod-select" id="wall-lod-sel" aria-label="VizDoc detail level"><option value="retina" selected>Retina</option><option value="ultra">Ultra</option><option value="sketch">Sketch</option></select><div class="bay-breadcrumb" id="bay-breadcrumb"></div></div><div class="plate-toolbar-group"><button type="button" class="dossier-pill${state.includeHarness ? " is-warn-active" : " is-off"}" data-wall-toggle="includeHarness">Harness (${fmtNum(kpis.harnessFiles)})</button><button type="button" class="dossier-pill${state.includeFixtures ? " is-warn-active" : " is-off"}" data-wall-toggle="includeFixtures">Fixtures (${fmtNum(kpis.fixtureFiles)})</button></div></div><div class="dossier-stage stage-wall" id="stage-mnemonic_wall"><canvas id="canvas-mnemonic_wall"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Folded page = Doc</span><span>Dashed header = Config/Schema</span><span>DNA bar = Code symbols</span><span>Click bay header or symbol · ⌘/Ctrl+Scroll zoom</span></div><span>${fmtNum(files.length)} indexed file${pl(files.length)}</span></div></div>`,
+        { actionsHtml: `${renderViewZoomHtml("mnemonic_wall")}${renderViewExpandHtml("mnemonic_wall")}` }
+      );
+      const karyoPanelHtml = renderViewPanelHtml(
+        "karyotype_genome",
+        `<div class="dossier-plate"><div class="dossier-stage stage-wall" id="stage-karyotype_genome"><canvas id="canvas-karyotype_genome"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Chromosomes = Subsystems</span><span>20-bin Bands = Symbol-DNA</span><span>Bottom Strip = Micro-Locus Sequence</span></div><span>Hover band or locus · Click to inspect file</span></div></div>`,
+        { actionsHtml: `${renderViewZoomHtml("karyotype_genome")}${renderViewExpandHtml("karyotype_genome")}` }
+      );
+      const itolPanelHtml = renderViewPanelHtml(
+        "itol_radial_tree",
+        `<div class="dossier-plate"><div class="dossier-stage stage-wall" id="stage-itol_radial_tree"><canvas id="canvas-itol_radial_tree"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Cladogram = Directory Hierarchy</span><span>5 Outer Rings = Mass · Symbols · Fan-In · Churn · Role</span><span>Inner Chords = Cross-Package Imports</span></div><span>Hover leaf or ring · Click to inspect</span></div></div>`,
+        { actionsHtml: `${renderViewZoomHtml("itol_radial_tree")}${renderViewExpandHtml("itol_radial_tree")}` }
+      );
+      anatomyEl.innerHTML = `<div class="band-header-compact"><span class="band-kicker" id="h-anatomy">04 · Anatomy</span><span class="band-title-inline">Object-Mnemonic Specimens, Genome &amp; Radial Tree</span><div class="band-header-meta"><span id="wall-filter-slot"></span><span class="prov-tag is-measured"><span class="prov-dot"></span>${fmtNum(files.length)} file${pl(files.length)}</span></div></div><div class="band-views">${wallPanelHtml}${karyoPanelHtml}${itolPanelHtml}</div>`;
       wallFilterSlot = $("wall-filter-slot"); bayBreadcrumbEl = $("bay-breadcrumb");
       const lodSel = $("wall-lod-sel");
-      if (lodSel) addListener(lodSel, "change", () => { state.lodMode = lodSel.value; paintBand("band4", "layout"); });
-      const band4Host = createLensStageHost({
-        bandId: "band4", stageEl: $("stage-wall"), canvasEl: $("canvas-wall"), zoomPctEl: $("wall-zoom-pct"), initialPlateId: state.band4Lens,
-        getData: getBand4Data,
-        getState: () => ({ colorAxis: state.colorAxis, lodMode: state.lodMode, focusedBayId: state.focusedBayId || "", includeHarness: state.includeHarness, includeFixtures: state.includeFixtures, packageFilter: state.selectedPackageId || "", selectedPackageId: state.selectedPackageId || "", showReviewLens: state.showReviewLens, timeCutoffTs: state.timeCutoffTs }),
-        handlers: {
-          fallbackHeight: 560,
-          onClick: (hit) => {
-            if (hit.type === "bay") return setFocusedBay(hit.bayId, hit.bayLabel, hit.fileCount);
-            if (hit.type === "symbol" && hit.file) return openReader(hit.file.path, hit.line || 1);
-            const f = resolveHitFile(hit); if (f) openReader(f.path, 1);
-          },
+      if (lodSel) addListener(lodSel, "change", () => { state.lodMode = lodSel.value; paintBandViews("band-anatomy", "layout"); });
+      const band4Handlers = (vid) => ({
+        fallbackHeight: 560,
+        isVisible: () => isViewOpen(vid),
+        onClick: (hit) => {
+          if (hit.type === "bay") return setFocusedBay(hit.bayId, hit.bayLabel, hit.fileCount);
+          if (hit.type === "symbol" && hit.file) return openReader(hit.file.path, hit.line || 1);
+          const f = resolveHitFile(hit); if (f) openReader(f.path, 1);
         },
       });
+      for (const vid of ["mnemonic_wall", "karyotype_genome", "itol_radial_tree"]) {
+        createLensStageHost({
+          viewId: vid,
+          stageEl: $(`stage-${vid}`),
+          canvasEl: $(`canvas-${vid}`),
+          zoomPctEl: $(`zoom-pct-${vid}`),
+          initialPlateId: vid,
+          getData: getBand4Data,
+          getState: getBand4State,
+          handlers: band4Handlers(vid),
+        });
+      }
       addListener(anatomyEl, "click", (ev) => {
         if (!ev.target || typeof ev.target.closest !== "function") return;
+        if (handlePanelChromeClick(ev)) return;
         if (ev.target.closest("[data-clear-pkg]")) return setSelectedPackage(null);
         if (ev.target.closest("#bay-back-btn")) return setFocusedBay(null);
-        const lBtn = ev.target.closest("[data-band4-lens]"); if (lBtn) return setBandLens("band4", lBtn.getAttribute("data-band4-lens"));
         const aBtn = ev.target.closest("[data-wall-axis]"); if (aBtn) return setColorAxis(aBtn.getAttribute("data-wall-axis"));
-        const tBtn = ev.target.closest("[data-wall-toggle]"); if (tBtn) { const k = tBtn.getAttribute("data-wall-toggle"); state[k] = !state[k]; tBtn.classList.toggle("is-warn-active", state[k]); tBtn.classList.toggle("is-off", !state[k]); return paintBand("band4", "layout"); }
-        if (ev.target.closest("#wall-zoom-in")) return band4Host && band4Host.setZoom(band4Host.getZoom() + 0.35, "layout");
-        if (ev.target.closest("#wall-zoom-out")) return band4Host && band4Host.setZoom(band4Host.getZoom() - 0.35, "layout");
-        if (ev.target.closest("#wall-zoom-reset")) return band4Host && band4Host.resetZoom("layout");
-        const exp4 = ev.target.closest('[data-expand-band="band4"]');
-        if (exp4) return openPlateModal("band4", exp4);
+        const tBtn = ev.target.closest("[data-wall-toggle]"); if (tBtn) { const k = tBtn.getAttribute("data-wall-toggle"); state[k] = !state[k]; tBtn.classList.toggle("is-warn-active", state[k]); tBtn.classList.toggle("is-off", !state[k]); return paintBandViews("band-anatomy", "layout"); }
       });
     }
 
-    // ── Band 5: Bow-Tie Loom / Watershed Basin / Radial Hive Plot ───────────
+    // ── Band 5: Gravity — Bow-Tie, Watershed, Hive Plot & Vertebral Spine ───
     const depsEl = $("band-dependencies");
     let sccPillEl = null, watershedEl = null;
     const updateSccPill = () => {
@@ -3242,32 +4113,56 @@
       }
     };
     if (depsEl) {
-      depsEl.innerHTML = `<div class="band-head"><div><div class="band-kicker">05 · Core-Periphery Gravity Well &amp; Blast-Radius Loom</div><h2 class="band-title" id="h-dependencies">Bow-Tie Dependency Topology</h2><p class="band-sub">Switch cleanly between the Bow-Tie gravity well, hydrological Watershed basin, and 4-axis Radial Hive plot. Toggle Doc Links on to inspect Markdown loops.</p></div><div class="band-controls"><span class="scc-pill" id="scc-status-pill"></span></div></div><div class="dossier-plate"><div class="plate-toolbar"><div class="plate-toolbar-group"><div class="band-lens-bar" style="margin-left:0">${renderLensGroupHtml("data-band5-lens", BAND5_LENSES, state.band5Lens, "Band 5 dependency lens")}</div><div class="layer-pill-row">${EDGE_LAYERS.map((l) => `<button type="button" class="dossier-pill${state.edgeLayers[l.id] ? (l.id === "doc-link" ? " is-warn-active" : " is-active") : " is-off"}" data-edge-layer="${l.id}">${esc(l.label)}</button>`).join("")}</div></div><div class="plate-toolbar-group">${renderBandZoomHtml("band5")}${renderExpandBtnHtml("band5")}</div></div><div class="dossier-stage stage-bowtie" id="stage-bowtie"><canvas id="canvas-bowtie"></canvas></div><div class="watershed-readout" id="watershed-readout"></div></div>`;
+      const layerPillsHtml = `<div class="layer-pill-row">${EDGE_LAYERS.map((l) => `<button type="button" class="dossier-pill${state.edgeLayers[l.id] ? (l.id === "doc-link" ? " is-warn-active" : " is-active") : " is-off"}" data-edge-layer="${l.id}">${esc(l.label)}</button>`).join("")}</div>`;
+      const bowtiePanelHtml = renderViewPanelHtml(
+        "bowtie_loom",
+        `<div class="dossier-plate"><div class="plate-toolbar"><div class="plate-toolbar-group">${layerPillsHtml}</div><div class="plate-toolbar-group"><span style="font-size:11.5px;color:var(--text-muted)">Shared across Gravity views</span></div></div><div class="dossier-stage stage-bowtie" id="stage-bowtie_loom"><canvas id="canvas-bowtie_loom"></canvas></div><div class="watershed-readout" id="watershed-readout"></div></div>`,
+        { actionsHtml: `${renderViewZoomHtml("bowtie_loom")}${renderViewExpandHtml("bowtie_loom")}` }
+      );
+      const watershedPanelHtml = renderViewPanelHtml(
+        "watershed_basin",
+        `<div class="dossier-plate"><div class="dossier-stage stage-bowtie" id="stage-watershed_basin"><canvas id="canvas-watershed_basin"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Headwaters = Leaf Utilities</span><span>Tributaries = Strahler Order</span><span>Chokepoint Dams = High-Fan-In Bridges</span></div><span>Hover stream or dam to trace blast radius · Click to read</span></div></div>`,
+        { actionsHtml: `${renderViewZoomHtml("watershed_basin")}${renderViewExpandHtml("watershed_basin")}` }
+      );
+      const hivePanelHtml = renderViewPanelHtml(
+        "radial_hive_plot",
+        `<div class="dossier-plate"><div class="dossier-stage stage-bowtie" id="stage-radial_hive_plot"><canvas id="canvas-radial_hive_plot"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>4 Axes = Core · Services · UI/CLI · Tests/Docs</span><span>Ribbons = Directed Inter-Axis Dependencies</span></div><span>Hover node or ribbon · Click to read</span></div></div>`,
+        { actionsHtml: `${renderViewZoomHtml("radial_hive_plot")}${renderViewExpandHtml("radial_hive_plot")}` }
+      );
+      const spinePanelHtml = renderViewPanelHtml(
+        "vertebral_spine",
+        `<div class="dossier-plate"><div class="dossier-stage stage-bowtie" id="stage-vertebral_spine"><canvas id="canvas-vertebral_spine"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Central Vertebrae = Load-Bearing Hubs</span><span>Bilateral Ribs = Dependent Subsystems</span><span>Spinal Cords = Backbone Coupling</span></div><span>Hover vertebra or rib · Click to open in VizDoc Reader</span></div></div>`,
+        { actionsHtml: `${renderViewZoomHtml("vertebral_spine")}${renderViewExpandHtml("vertebral_spine")}` }
+      );
+      depsEl.innerHTML = `<div class="band-header-compact"><span class="band-kicker" id="h-dependencies">05 · Gravity</span><span class="band-title-inline">Dependency Topology, Watershed &amp; Backbone</span><div class="band-header-meta"><span class="scc-pill" id="scc-status-pill"></span></div></div><div class="band-views">${bowtiePanelHtml}${watershedPanelHtml}${hivePanelHtml}${spinePanelHtml}</div>`;
       sccPillEl = $("scc-status-pill"); watershedEl = $("watershed-readout");
       updateSccPill(); updateWatershedReadout(null);
-      const band5Host = createLensStageHost({
-        bandId: "band5", stageEl: $("stage-bowtie"), canvasEl: $("canvas-bowtie"), zoomPctEl: $("band5-zoom-pct"), initialPlateId: state.band5Lens,
-        getData: () => dossier,
-        getState: () => ({ layers: { ...state.edgeLayers }, packageFilter: state.selectedPackageId || "", selectedPackageId: state.selectedPackageId || "", focusedFileIdx: state.focusedFileIdx, showReviewLens: state.showReviewLens, colorAxis: state.colorAxis, timeCutoffTs: state.timeCutoffTs }),
-        handlers: {
-          fallbackHeight: 510,
-          onHoverChange: (hit) => updateWatershedReadout(hit),
-          onClick: (hit) => { const f = resolveHitFile(hit); if (f) openReader(f.path, 1); },
-        },
+      const band5Handlers = (vid) => ({
+        fallbackHeight: 510,
+        isVisible: () => isViewOpen(vid),
+        onHoverChange: (hit) => updateWatershedReadout(hit),
+        onClick: (hit) => { const f = resolveHitFile(hit); if (f) openReader(f.path, 1); },
       });
+      for (const vid of ["bowtie_loom", "watershed_basin", "radial_hive_plot", "vertebral_spine"]) {
+        createLensStageHost({
+          viewId: vid,
+          stageEl: $(`stage-${vid}`),
+          canvasEl: $(`canvas-${vid}`),
+          zoomPctEl: $(`zoom-pct-${vid}`),
+          initialPlateId: vid,
+          getData: () => dossier,
+          getState: getBand5State,
+          handlers: band5Handlers(vid),
+        });
+      }
       addListener(depsEl, "click", (ev) => {
         if (!ev.target || typeof ev.target.closest !== "function") return;
-        const lBtn5 = ev.target.closest("[data-band5-lens]"); if (lBtn5) return setBandLens("band5", lBtn5.getAttribute("data-band5-lens"));
-        if (ev.target.closest("#band5-zoom-in")) return band5Host && band5Host.setZoom(band5Host.getZoom() + 0.35, "layout");
-        if (ev.target.closest("#band5-zoom-out")) return band5Host && band5Host.setZoom(band5Host.getZoom() - 0.35, "layout");
-        if (ev.target.closest("#band5-zoom-reset")) return band5Host && band5Host.resetZoom("layout");
-        const exp5 = ev.target.closest('[data-expand-band="band5"]');
-        if (exp5) return openPlateModal("band5", exp5);
+        if (handlePanelChromeClick(ev)) return;
         const lBtn = ev.target.closest("[data-edge-layer]"); if (!lBtn) return;
         const id = lBtn.getAttribute("data-edge-layer"); state.edgeLayers[id] = !state.edgeLayers[id];
         lBtn.classList.toggle(id === "doc-link" ? "is-warn-active" : "is-active", state.edgeLayers[id]); lBtn.classList.toggle("is-off", !state.edgeLayers[id]);
-        updateSccPill(); paintBand("band5", "layout");
-        if (modalOpen && state.modalBand === "band5") paintModal("layout");
+        updateSccPill(); paintBandViews("band-dependencies", "layout");
+        if (modalOpen && state.modalBand === "band-dependencies") paintModal("layout");
       });
     }
 
@@ -3365,15 +4260,8 @@
     }
 
     function paintRiver(transition) {
+      if (!isViewOpen("code_river")) return;
       lastRiverRes = paintRiverInto(riverCanvas, riverPainter, transition);
-    }
-
-    function paintBand6(transition) {
-      if (state.band6Lens === "subsystem_mini_rivers") {
-        if (miniRiversHost) miniRiversHost.paint(transition || "none");
-      } else {
-        paintRiver(transition || "none");
-      }
     }
 
     function formatCommitSubjectHtml(subject, prefix) {
@@ -3473,55 +4361,73 @@
       const pullsCount = gp && gp.available && Array.isArray(gp.pulls) ? gp.pulls.length : 0;
       const stacksCount = gp && gp.available && Array.isArray(gp.stacks) ? gp.stacks.length : 0;
 
-      evolutionEl.innerHTML = `<div class="band-head"><div><div class="band-kicker">06 · Temporal Evolution, Recent Commits &amp; Open PRs</div><h2 class="band-title" id="h-evolution">Commit Cadence &amp; Subsystem Evolution</h2><p class="band-sub">Subsystem CodeRiver streamgraph with milestone &amp; shockwave overlays, Tufte mini-river multiples, recent commit swimlane, and open PR stack readiness.</p></div><div class="band-controls"><span class="prov-tag is-measured"><span class="prov-dot"></span>${fmtNum(commitsTotal)} commit${pl(commitsTotal)} · ${fmtNum(authorsTotal)} author${pl(authorsTotal)}</span></div></div><div class="dossier-plate"><div class="plate-toolbar"><div class="plate-toolbar-group"><div class="band-lens-bar" style="margin-left:0">${renderLensGroupHtml("data-band6-lens", BAND6_LENSES, state.band6Lens, "Band 6 evolution lens")}</div>${metricRowHtml}${modeRowHtml}</div><div class="plate-toolbar-group"><span style="font-size:11.5px;color:var(--text-muted)">${fmtNum(commitsTotal)} commit${pl(commitsTotal)} · ${esc(gh.bucketUnit || "bucket")} buckets</span>${renderExpandBtnHtml("band6")}</div></div><div class="dossier-stage stage-river" id="stage-river"><canvas id="canvas-river"></canvas></div><div class="dossier-stage stage-river" id="stage-mini-rivers" hidden><canvas id="canvas-mini-rivers"></canvas></div><div class="river-hover-readout" id="river-hover-readout"></div></div><div class="activity-grid" id="band6-activity-grid"><div class="commits-panel" id="commits-panel"><div class="commits-panel-head"><h3 class="activity-panel-title">Recent Commits</h3><span id="commits-head-meta">${fmtNum(recentList.length)} latest commit${pl(recentList.length)}</span></div><div id="commits-list"></div></div><div class="pulls-panel" id="pulls-panel"><div class="pulls-panel-head"><h3 class="activity-panel-title">Open PRs &amp; Stacks</h3><span>${gp && gp.available ? `${fmtNum(pullsCount)} open${stacksCount ? ` · ${fmtNum(stacksCount)} stack${pl(stacksCount)}` : ""}` : "Offline"}</span></div><div id="pulls-list"></div></div></div>`;
+      const miniMetricHtml = `<div class="seg-group" id="mini-river-metric-row" role="group" aria-label="Mini-river axis">${MINI_RIVER_METRICS.map((mt) => { const dis = mt.id === "delta" && !hasDelta; return `<button type="button" class="seg-btn${state.miniRiverMetric === mt.id ? " is-active" : ""}${dis ? " is-off" : ""}" data-mini-river-metric="${mt.id}" aria-pressed="${state.miniRiverMetric === mt.id}"${dis ? " disabled" : ""}>${esc(mt.label)}</button>`; }).join("")}</div>`;
+      const riverPanelHtml = renderViewPanelHtml(
+        "code_river",
+        `<div class="dossier-plate"><div class="plate-toolbar"><div class="plate-toolbar-group">${metricRowHtml}${modeRowHtml}</div><div class="plate-toolbar-group"><span style="font-size:11.5px;color:var(--text-muted)">${fmtNum(commitsTotal)} commit${pl(commitsTotal)} · ${esc(gh.bucketUnit || "bucket")} buckets</span></div></div><div class="dossier-stage stage-river" id="stage-code_river"><canvas id="canvas-code_river"></canvas></div><div class="river-hover-readout" id="river-hover-readout"></div></div>`,
+        { actionsHtml: renderViewExpandHtml("code_river") }
+      );
+      const commitsPullsPanelHtml = renderViewPanelHtml(
+        "commits_pulls",
+        `<div class="activity-grid" id="band6-activity-grid"><div class="commits-panel" id="commits-panel"><div class="commits-panel-head"><h3 class="activity-panel-title">Recent Commits</h3><span id="commits-head-meta">${fmtNum(recentList.length)} latest commit${pl(recentList.length)}</span></div><div id="commits-list"></div></div><div class="pulls-panel" id="pulls-panel"><div class="pulls-panel-head"><h3 class="activity-panel-title">Open PRs &amp; Stacks</h3><span>${gp && gp.available ? `${fmtNum(pullsCount)} open${stacksCount ? ` · ${fmtNum(stacksCount)} stack${pl(stacksCount)}` : ""}` : "Offline"}</span></div><div id="pulls-list"></div></div></div>`,
+        { padded: true }
+      );
+      const miniRiversPanelHtml = renderViewPanelHtml(
+        "subsystem_mini_rivers",
+        `<div class="dossier-plate"><div class="plate-toolbar"><div class="plate-toolbar-group">${miniMetricHtml}</div><div class="plate-toolbar-group"><span style="font-size:11.5px;color:var(--text-muted)">Click any subsystem sparkline to solo across Evolution views</span></div></div><div class="dossier-stage stage-river" id="stage-subsystem_mini_rivers"><canvas id="canvas-subsystem_mini_rivers"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Shared global Y-axis</span><span>Synchronized hover crosshair</span><span>Playhead cursor synced with top deck</span></div><span>Click card to solo</span></div></div>`,
+        { actionsHtml: `${renderViewZoomHtml("subsystem_mini_rivers")}${renderViewExpandHtml("subsystem_mini_rivers")}` }
+      );
+      const chroniclePanelHtml = renderViewPanelHtml(
+        "chronicle_strata",
+        `<div class="dossier-plate"><div class="dossier-stage stage-arch" id="stage-chronicle_strata"><canvas id="canvas-chronicle_strata"></canvas></div><div class="dossier-legend-bar"><div class="legend-items"><span>Concentric Rings = Growth Eras</span><span>Birth Ripples = New Files</span><span>Synapse Arcs = Co-Evolving Imports</span></div><span>Scrub top Timeline to replay · Hover enclave or file</span></div></div>`,
+        { actionsHtml: `${renderViewZoomHtml("chronicle_strata")}${renderViewExpandHtml("chronicle_strata")}` }
+      );
 
-      riverCanvas = $("canvas-river"); riverReadout = $("river-hover-readout");
+      evolutionEl.innerHTML = `<div class="band-header-compact"><span class="band-kicker" id="h-evolution">06 · Evolution</span><span class="band-title-inline">Commit Cadence, CodeRiver, PRs &amp; Chronicle Enclaves</span><div class="band-header-meta"><span class="prov-tag is-measured"><span class="prov-dot"></span>${fmtNum(commitsTotal)} commit${pl(commitsTotal)} · ${fmtNum(authorsTotal)} author${pl(authorsTotal)}</span></div></div><div class="band-views">${riverPanelHtml}${commitsPullsPanelHtml}${miniRiversPanelHtml}${chroniclePanelHtml}</div>`;
+
+      riverCanvas = $("canvas-code_river"); riverReadout = $("river-hover-readout");
       commitsListEl = $("commits-list"); commitsHeadMetaEl = $("commits-head-meta");
       const pullsListEl = $("pulls-list");
       if (commitsListEl) commitsListEl.innerHTML = renderCommitsPanelHtml();
       if (pullsListEl) pullsListEl.innerHTML = renderPullsPanelHtml();
       riverPainter = riverCanvas ? createStagePainter(riverCanvas) : null;
-      const stageRiverEl = $("stage-river"), stageMiniEl = $("stage-mini-rivers"), modeRowEl = $("river-mode-row");
-
-      syncBand6LensUi = () => {
-        const isMini = state.band6Lens === "subsystem_mini_rivers";
-        if (isMini && (state.riverMetric === "prkinds" || state.riverMetric === "depth")) {
-          state.riverMetric = "cumulative";
-        }
-        if (stageRiverEl) stageRiverEl.hidden = isMini;
-        if (stageMiniEl) stageMiniEl.hidden = !isMini;
-        if (modeRowEl) modeRowEl.hidden = isMini;
-        if (evolutionEl && typeof evolutionEl.querySelectorAll === "function") {
-          evolutionEl.querySelectorAll("[data-band6-lens]").forEach((b) => {
-            const on = b.getAttribute("data-band6-lens") === state.band6Lens;
-            b.classList.toggle("is-active", on);
-            b.setAttribute("aria-pressed", String(on));
-          });
-          evolutionEl.querySelectorAll("[data-river-metric]").forEach((b) => {
-            const mid = b.getAttribute("data-river-metric");
-            b.hidden = isMini && (mid === "prkinds" || mid === "depth");
-            const on = mid === state.riverMetric;
-            b.classList.toggle("is-active", on);
-            b.setAttribute("aria-pressed", String(on));
-          });
-        }
-      };
-      syncBand6LensUi();
 
       miniRiversHost = createLensStageHost({
-        bandId: "band6", stageEl: stageMiniEl, canvasEl: $("canvas-mini-rivers"), zoomPctEl: null, initialPlateId: "subsystem_mini_rivers",
+        viewId: "subsystem_mini_rivers",
+        stageEl: $("stage-subsystem_mini_rivers"),
+        canvasEl: $("canvas-subsystem_mini_rivers"),
+        zoomPctEl: $("zoom-pct-subsystem_mini_rivers"),
+        initialPlateId: "subsystem_mini_rivers",
         getData: () => dossier,
-        getState: () => ({ riverMetric: state.riverMetric, timePlayheadT: state.timePlayheadT, timeCutoffTs: state.timeCutoffTs, colorAxis: state.colorAxis, riverSoloId: state.riverSoloId }),
+        getState: getMiniRiversState,
         handlers: {
-          fallbackHeight: 290, enableZoom: false,
-          isVisible: () => state.band6Lens === "subsystem_mini_rivers",
+          fallbackHeight: 300,
+          isVisible: () => isViewOpen("subsystem_mini_rivers"),
           onHoverChange: (hit) => updateRiverReadout(hit),
           onClick: (hit) => {
             if (hit && hit.type === "river-subsystem" && hit.id) {
               state.riverSoloId = state.riverSoloId === hit.id ? null : hit.id;
               updateRiverReadout(hit);
-              paintBand6("layout");
+              paintBandViews("band-evolution", "layout");
             }
+          },
+        },
+      });
+
+      createLensStageHost({
+        viewId: "chronicle_strata",
+        stageEl: $("stage-chronicle_strata"),
+        canvasEl: $("canvas-chronicle_strata"),
+        zoomPctEl: $("zoom-pct-chronicle_strata"),
+        initialPlateId: "chronicle_strata",
+        getData: () => dossier,
+        getState: getChronicleState,
+        handlers: {
+          fallbackHeight: 480,
+          isVisible: () => isViewOpen("chronicle_strata"),
+          onClick: (hit) => {
+            const pid = resolveHitPkgId(hit); if (pid) return setSelectedPackage(pid);
+            const f = resolveHitFile(hit); if (f) openReader(f.path, 1);
           },
         },
       });
@@ -3533,6 +4439,7 @@
 
       jumpToCommit = (sha) => {
         if (!sha) return;
+        if (!isViewOpen("commits_pulls")) setViewOpen("commits_pulls", true);
         const shaStr = String(sha);
         const targetIdx = recentList.findIndex((c) => c && (c.shortId === shaStr || c.id === shaStr));
         if (targetIdx >= COMMITS_INITIAL_CAP) state.commitsShowAll = true;
@@ -3545,6 +4452,7 @@
         if (row && typeof row.scrollIntoView === "function") row.scrollIntoView({ behavior: "smooth", block: "center" });
       };
       jumpToPull = (prNum) => {
+        if (!isViewOpen("commits_pulls")) setViewOpen("commits_pulls", true);
         const panel = $("pulls-panel") || evolutionEl;
         const prStr = String(prNum);
         const matchedRow = panel && typeof panel.querySelectorAll === "function"
@@ -3557,16 +4465,13 @@
       updateRiverReadout(null);
       addListener(evolutionEl, "click", (ev) => {
         if (!ev.target || typeof ev.target.closest !== "function") return;
-        const b6Btn = ev.target.closest("[data-band6-lens]");
-        if (b6Btn) return setBandLens("band6", b6Btn.getAttribute("data-band6-lens"));
-        const exp6 = ev.target.closest('[data-expand-band="band6"]');
-        if (exp6) return openPlateModal("band6", exp6);
+        if (handlePanelChromeClick(ev)) return;
         const modeBtn = ev.target.closest("[data-river-mode]");
         if (modeBtn) {
           state.riverMode = modeBtn.getAttribute("data-river-mode");
           evolutionEl.querySelectorAll("[data-river-mode]").forEach((x) => { const on = x === modeBtn; x.classList.toggle("is-active", on); x.setAttribute("aria-pressed", String(on)); });
           paintRiver("layout");
-          if (modalOpen && state.modalBand === "band6") paintModal("layout");
+          if (modalOpen && state.modalView === "code_river") paintModal("layout");
           return;
         }
         const metricBtn = ev.target.closest("[data-river-metric]");
@@ -3574,8 +4479,16 @@
           state.riverMetric = metricBtn.getAttribute("data-river-metric");
           evolutionEl.querySelectorAll("[data-river-metric]").forEach((x) => { const on = x === metricBtn; x.classList.toggle("is-active", on); x.setAttribute("aria-pressed", String(on)); });
           updateRiverReadout(null);
-          paintBand6("layout");
-          if (modalOpen && state.modalBand === "band6") paintModal("layout");
+          paintRiver("layout");
+          if (modalOpen && state.modalView === "code_river") paintModal("layout");
+          return;
+        }
+        const miniBtn = ev.target.closest("[data-mini-river-metric]");
+        if (miniBtn && !miniBtn.disabled) {
+          state.miniRiverMetric = miniBtn.getAttribute("data-mini-river-metric");
+          evolutionEl.querySelectorAll("[data-mini-river-metric]").forEach((x) => { const on = x === miniBtn; x.classList.toggle("is-active", on); x.setAttribute("aria-pressed", String(on)); });
+          if (isViewOpen("subsystem_mini_rivers")) paintView("subsystem_mini_rivers", "layout");
+          if (modalOpen && state.modalView === "subsystem_mini_rivers") paintModal("layout");
           return;
         }
         const cToggle = ev.target.closest("[data-commit-toggle]");
@@ -3803,7 +4716,12 @@
         : "";
       const collectionsHtml = renderCollectionsHtml(dossier.collections);
 
-      docsBandEl.innerHTML = `<div class="band-head"><div><div class="band-kicker">07 · Authoritative README, Living Docs &amp; Domain Collections</div><h2 class="band-title" id="h-docs">Documentation, README &amp; Collections</h2><p class="band-sub">Rendered root README with sticky right-rail outline, folded-paper VizDoc documentation thumbnails, and conditional domain collection telemetry.</p></div><div class="band-controls"><span class="prov-tag is-measured"><span class="prov-dot"></span>${docsCatalog.length} doc${pl(docsCatalog.length)} · ${footerOk}/${docsCatalog.length} guidelines footer</span><span class="sem-chip ${staleCount > 0 ? "tone-warn" : "tone-ok"}">${staleCount > 0 ? `${staleCount} stale finding${pl(staleCount)}` : "0 stale findings"}</span></div></div>${readmePanelHtml}<div class="docs-contact-head"><h3>Folded-Paper Documentation Contact Strip (${docsCatalog.length})</h3><div class="band-controls"><span class="prov-tag is-measured"><span class="prov-dot"></span>${footerOk}/${docsCatalog.length} guidelines footer</span><span class="sem-chip ${staleCount > 0 ? "tone-warn" : "tone-ok"}">${staleCount > 0 ? `${staleCount} stale finding${pl(staleCount)}` : "0 stale findings"}</span></div></div><div class="docs-contact-strip" id="docs-contact-strip">${renderDocCardsHtml()}</div>${collectionsHtml}`;
+      const docsPanelHtml = renderViewPanelHtml(
+        "docs_readme",
+        `${readmePanelHtml}<div class="docs-contact-head"><h3>Folded-Paper Documentation Contact Strip (${docsCatalog.length})</h3><div class="band-controls"><span class="prov-tag is-measured"><span class="prov-dot"></span>${footerOk}/${docsCatalog.length} guidelines footer</span><span class="sem-chip ${staleCount > 0 ? "tone-warn" : "tone-ok"}">${staleCount > 0 ? `${staleCount} stale finding${pl(staleCount)}` : "0 stale findings"}</span></div></div><div class="docs-contact-strip" id="docs-contact-strip">${renderDocCardsHtml()}</div>${collectionsHtml}`,
+        { padded: true }
+      );
+      docsBandEl.innerHTML = `<div class="band-header-compact"><span class="band-kicker" id="h-docs">07 · Documentation</span><span class="band-title-inline">Authoritative README, Living Docs &amp; Domain Collections</span><div class="band-header-meta"><span class="prov-tag is-measured"><span class="prov-dot"></span>${docsCatalog.length} doc${pl(docsCatalog.length)}</span><span class="sem-chip ${staleCount > 0 ? "tone-warn" : "tone-ok"}">${staleCount > 0 ? `${staleCount} stale` : "0 stale"}</span></div></div><div class="band-views">${docsPanelHtml}</div>`;
 
       docsStripEl = $("docs-contact-strip");
       const readmePanelEl = $("readme-panel"), readmeToggleBtn = $("readme-toggle-btn");
@@ -3859,6 +4777,7 @@
 
       addListener(docsBandEl, "click", (ev) => {
         if (!ev.target || typeof ev.target.closest !== "function") return;
+        if (handlePanelChromeClick(ev)) return;
         if (ev.target.closest("#docs-show-all-btn")) {
           docsExpanded = true;
           if (docsStripEl) {
@@ -3903,7 +4822,7 @@
     let activeDomTrigger = null, lastDomTarget = null, lastDomPtr = { x: 0, y: 0 };
 
     function computeNoteYFor(el) {
-      const terrainCanvas = $("canvas-terrain");
+      const terrainCanvas = $("canvas-complexity_terrain");
       const noteEl = el && (el.classList && el.classList.contains("margin-note") ? el : (el.closest && el.closest(".margin-note")));
       if (!noteEl || !terrainCanvas || typeof terrainCanvas.getBoundingClientRect !== "function" || typeof noteEl.getBoundingClientRect !== "function") return null;
       const tRect = terrainCanvas.getBoundingClientRect(), nRect = noteEl.getBoundingClientRect();
@@ -3924,7 +4843,7 @@
             const nextNoteY = computeNoteYFor(trig);
             if (state.hoveredAnnotationId !== aid || state.hoveredNoteY !== nextNoteY) {
               state.hoveredAnnotationId = aid; state.hoveredNoteY = nextNoteY;
-              highlightMarginNote(aid, false); paintBand("band3", "hover"); paintBand("band2", "hover");
+              highlightMarginNote(aid, false); paintBandViews("band-complexity", "hover"); paintBandViews("band-architecture", "hover");
             }
           }
           if (f) { const ae = aid ? annById.get(aid) : null; showHover({ id: `dom:${pPath}`, type: "file", file: f, line: Math.max(1, Number(trig.getAttribute("data-preview-line")) || 1), note: trig.getAttribute("data-preview-note") || "", annotation: ae ? ae.ann : null, annIndex: ae ? ae.num : null }, stage, plateId, ptr, false, prefSide); }
@@ -3932,14 +4851,14 @@
         }
         if (trig.classList.contains("pkg-chip")) {
           const pid = trig.getAttribute("data-pkg-id"), pkg = pkgById.get(pid);
-          if (pkg) { state.hoveredPackageId = pid; syncPkgChipStates(); paintBand("band2", "hover"); const ep = (pkg.entrypoints || []).find((p) => filesByPath.has(p)); showHover({ id: `chip:${pid}`, type: "package", pkg, file: ep ? filesByPath.get(ep) : null }, stage, "band-architecture", ptr, false); }
+          if (pkg) { state.hoveredPackageId = pid; syncPkgChipStates(); paintBandViews("band-architecture", "hover"); const ep = (pkg.entrypoints || []).find((p) => filesByPath.has(p)); showHover({ id: `chip:${pid}`, type: "package", pkg, file: ep ? filesByPath.get(ep) : null }, stage, "band-architecture", ptr, false); }
           return;
         }
         if (trig.classList.contains("margin-note")) {
           const aid = trig.getAttribute("data-ann-id"), ae = annById.get(aid);
           if (ae) {
             state.hoveredAnnotationId = aid; state.hoveredNoteY = computeNoteYFor(trig);
-            highlightMarginNote(aid, false); paintBand("band3", "hover"); paintBand("band2", "hover");
+            highlightMarginNote(aid, false); paintBandViews("band-complexity", "hover"); paintBandViews("band-architecture", "hover");
             showHover({ id: `note:${aid}`, type: "annotation", annotation: ae.ann, annIndex: ae.num, file: filesByPath.get(trig.getAttribute("data-primary-path") || "") || null, line: Math.max(1, Number(trig.getAttribute("data-primary-line")) || 1) }, stage, "band-complexity", ptr, false, "left");
           }
           return;
@@ -3969,9 +4888,9 @@
         const prev = activeDomTrigger; activeDomTrigger = null;
         // Retain linked highlights while pointer crosses into the docked hover card
         if (rel && hoverPanel && typeof hoverPanel.contains === "function" && hoverPanel.contains(rel)) return;
-        if (prev.classList.contains("pkg-chip") && !(rel && rel.closest && rel.closest(".pkg-chip"))) { state.hoveredPackageId = null; syncPkgChipStates(); paintBand("band2", "hover"); }
+        if (prev.classList.contains("pkg-chip") && !(rel && rel.closest && rel.closest(".pkg-chip"))) { state.hoveredPackageId = null; syncPkgChipStates(); paintBandViews("band-architecture", "hover"); }
         const prevNote = prev.closest && prev.closest(".margin-note");
-        if (prevNote && !(rel && rel.closest && rel.closest(".margin-note") === prevNote)) { state.hoveredAnnotationId = null; state.hoveredNoteY = null; highlightMarginNote(null, false); paintBand("band3", "hover"); paintBand("band2", "hover"); }
+        if (prevNote && !(rel && rel.closest && rel.closest(".margin-note") === prevNote)) { state.hoveredAnnotationId = null; state.hoveredNoteY = null; highlightMarginNote(null, false); paintBandViews("band-complexity", "hover"); paintBandViews("band-architecture", "hover"); }
         if (dockCtrl) dockCtrl.scheduleHide(180);
       });
       addListener(pageEl, "click", (ev) => {
@@ -3984,11 +4903,11 @@
     }
     bindDomHoverPreview();
 
-    // ── Lightweight Band Scrollspy for Sticky Top Nav ───────────────────────
-    if (typeof IntersectionObserver === "function" && deckEl) {
-      const bandIds = ["band-overview", "band-architecture", "band-complexity", "band-anatomy", "band-dependencies", "band-evolution", "band-docs"];
+    // ── Lightweight Band & View Scrollspy for Top Rail + Atlas Sidebar ──────
+    if (typeof IntersectionObserver === "function") {
+      const bandIds = ATLAS_BANDS.map((b) => b.id);
       const bandEls = bandIds.map((id) => $(id)).filter(Boolean);
-      if (bandEls.length) {
+      if (deckEl && bandEls.length) {
         const navObserver = new IntersectionObserver((entries) => {
           let best = null;
           for (const en of entries) {
@@ -3999,11 +4918,35 @@
         bandEls.forEach((el) => navObserver.observe(el));
         cleanups.push(() => navObserver.disconnect());
       }
+      const viewPanelEls = ATLAS_VIEWS.map((v) => $(`view-panel-${v.id}`)).filter(Boolean);
+      if (sidebarEl && viewPanelEls.length) {
+        const viewObserver = new IntersectionObserver((entries) => {
+          let best = null;
+          for (const en of entries) {
+            if (en.isIntersecting && (!best || en.intersectionRatio > best.intersectionRatio)) best = en;
+          }
+          const vid = best && best.target && best.target.getAttribute ? best.target.getAttribute("data-view-id") : null;
+          if (vid) setActiveSidebarView(vid);
+        }, { rootMargin: "-14% 0px -68% 0px", threshold: [0, 0.2, 0.6] });
+        viewPanelEls.forEach((el) => viewObserver.observe(el));
+        cleanups.push(() => viewObserver.disconnect());
+      }
     }
 
     if (footerEl) {
       const prof = dossier.profile || {};
-      footerEl.innerHTML = `<span>Schema <code>${esc(dossier.schema || "vizz.dossier/2")}</code> · Profile: <strong>${esc(prof.name || prof.id || "generic")}</strong> · Generated ${esc(dossier.generatedAt || "")}</span><span>Hover-first orientation powered by <code>@vizz/web-kit</code> · Press <span class="kbd-hint">⌘K</span> or <span class="kbd-hint">/</span> to jump to any symbol</span>`;
+      footerEl.innerHTML = `<span>Schema <code>${esc(dossier.schema || "vizz.dossier/2")}</code> · Profile: <strong>${esc(prof.name || prof.id || "generic")}</strong> · Generated ${esc(dossier.generatedAt || "")}</span><span>Hover-first orientation powered by <code>@vizz/web-kit</code> · Press <span class="kbd-hint">\\</span> for view directory · <span class="kbd-hint">⌘K</span> to search</span>`;
+    }
+
+    // Backwards-compatible helper: opens the target lens's explicit view panel
+    function setBandLens(bandKey, lensId) {
+      const vid = String(lensId || "");
+      if (bandKey === "band2") state.band2Lens = vid;
+      else if (bandKey === "band3") state.band3Lens = vid;
+      else if (bandKey === "band4") state.band4Lens = vid;
+      else if (bandKey === "band5") state.band5Lens = vid;
+      else if (bandKey === "band6") state.band6Lens = vid;
+      if (VIEW_BY_ID.has(vid)) setViewOpen(vid, true);
     }
 
     // ── Background Content Warming + Global Repaint & Resize Lifecycle ──────
@@ -4012,9 +4955,11 @@
         if (disposed) return;
         if (arch && typeof arch === "object") {
           contentWarmEpoch += 1;
-          paintPlate("mnemonic_wall", "none");
-          observeOrPaintDocThumbs(true);
-          renderReadmeBodyIfReady();
+          if (isViewOpen("mnemonic_wall")) paintView("mnemonic_wall", "none");
+          if (isViewOpen("docs_readme")) {
+            observeOrPaintDocThumbs(true);
+            renderReadmeBodyIfReady();
+          }
         }
       });
     }
@@ -4030,13 +4975,14 @@
           if (val && el.style && typeof el.style.setProperty === "function") el.style.setProperty("--item-color", val);
         });
       }
-      if (hasPopulation) {
-        if (state.band1Lens === "summary") paintPlate("treemap_compact", transition || "none");
-        else if (state.band1Lens === "treemap") paintPlate("treemap_full", transition || "none");
+      for (const v of ATLAS_VIEWS) {
+        if (!isViewOpen(v.id)) continue;
+        if (v.kind === "plate" || v.kind === "river" || v.kind === "dom+plate") {
+          paintView(v.id, transition || "none");
+        }
       }
-      paintBands2To6(transition || "none");
       if (modalOpen) paintModal(transition || "none");
-      if (!ro.skipDocThumbs) observeOrPaintDocThumbs(false);
+      if (!ro.skipDocThumbs && isViewOpen("docs_readme")) observeOrPaintDocThumbs(false);
       if (readerOpen && readerFile) {
         if (tileRibbon) tileRibbon.setTheme(getPal(), fileAccent(readerFile));
         if (state.readerRailMode === "fit") paintReaderFitStrip();
@@ -4045,7 +4991,7 @@
 
     let resizeTimer = null;
     let lastPageW = pageEl ? (pageEl.clientWidth || 0) : 0;
-    const scheduleResizeRepaint = () => {
+    scheduleResizeRepaint = () => {
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
         resizeTimer = null;
@@ -4057,7 +5003,7 @@
 
     addListener(window, "resize", scheduleResizeRepaint);
     addListener(window, "scroll", () => {
-      flushDeferredPlaybackBands(true);
+      flushDeferredPlaybackViews(true);
       const pinned = !!(dockCtrl && dockCtrl.isPinned());
       if (!pinned && ((dockCtrl && dockCtrl.isVisible()) || state.hoveredPackageId || state.hoveredAnnotationId || state.hoveredFamilyId)) {
         snapHideHover();
@@ -4075,6 +5021,7 @@
       cleanups.push(() => ro.disconnect());
     }
 
+    syncAllViewPanelsDom();
     repaintAllCanvases("none");
 
     function dispose() {
@@ -4100,7 +5047,7 @@
           try { mod.releaseThumbSurface(); } catch (_err) { /* ignore */ }
         }
       }
-      bandHosts.clear();
+      viewHosts.clear();
       mountedPlates.clear();
     }
 
@@ -4115,14 +5062,16 @@
     return {
       state, openReader, closeReader, openCmdk, closeCmdk, repaintAllCanvases,
       setSelectedPackage, setFocusedBay, setReviewLens,
-      setMeasure, setShowIgnored, setBand1Lens, setTreemapPath, setDetailsOpen, setHoveredFamily,
+      setMeasure, setShowIgnored, setBand1Lens, setTreemapPath, setDetailsOpen, setHoveredFamily, setLocScope,
       setColorAxis, setTimePlayhead, setBandLens, setTerrainYAxis,
+      setViewOpen, applyViewPreset, toggleSidebar, jumpToView,
       openPlateModal, closePlateModal, setReaderRailMode, setLodDrawerOpen, setLodPreset,
       getPlateStats, dispose,
     };
   }
 
   const VizzDossierApp = {
+    ATLAS_BANDS, ATLAS_VIEWS,
     esc, safeColor, safeHref, fmtBytes, fmtRelativeAge,
     buildSearchIndex, searchDossier, renderMarkdownHtml, renderSourceHtml, computeLiveSccSummary, mount,
   };
