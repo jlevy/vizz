@@ -1308,7 +1308,18 @@
             if (readerRibbonHost) readerRibbonHost.style.display = "block";
             if (readerMinimapWrap) readerMinimapWrap.style.display = "none";
             if (railZoomBar) railZoomBar.style.display = "flex";
-            tileRibbon.setDoc(dl, { theme: pal, lodPolicy: activeLodPolicy, accentColor: accent, ftTag, symCount });
+            const kCols = (isDark && ds && ds.kindColorsDark) ? ds.kindColorsDark : (ds && ds.kindColors);
+            tileRibbon.setDoc(dl, {
+              theme: pal,
+              lodPolicy: activeLodPolicy,
+              accentColor: accent,
+              ftTag,
+              symCount,
+              syms: f.syms,
+              kindColors: kCols,
+              kindCounts: f.kc,
+              isDag: !!(ds && ds.isDag),
+            });
             if (hasUnifiedTileRibbon()) {
               tileRibbon.setFitMode(railMode === "fit");
               if (railMode !== "fit") tileRibbon.setZoom(ribbonZoom);
@@ -1826,6 +1837,7 @@
             if (tKey !== lastThumbKey) {
               lastThumbKey = tKey;
               global.AtlasViews.drawLongThumbnail(hoverThumbCanvas, f, ds, getPalette(), {
+                width: 164,
                 rawText: rawTxt,
                 lod: lodMode,
                 lodPolicy: activeLodPolicy,
@@ -1835,7 +1847,30 @@
                   ? `DOC PAGE · ${f.loc}L`
                   : f.cat === "data"
                     ? `DATA SCHEMA · ${f.loc}L`
-                    : `${(f.ft || "CODE").toUpperCase()} OUTLINE · ${f.loc}L`;
+                    : f.sc > 0
+                      ? `SYMBOL MAP · ${f.sc} SYM · ${f.loc}L`
+                      : `${(f.ft || "CODE").toUpperCase()} · ${f.loc}L`;
+            }
+            if (rawTxt === null && !(f.syms && f.syms.length)) {
+              const reqDsKey = activeDsKey;
+              const reqIdx = f.i;
+              loadFullFileText(f).then((loadedTxt) => {
+                if (
+                  typeof loadedTxt === "string" &&
+                  !readerOpen &&
+                  activeDsKey === reqDsKey &&
+                  currentHoverFileIdx === reqIdx &&
+                  dockCtrl.isVisible()
+                ) {
+                  lastThumbKey = null;
+                  global.AtlasViews.drawLongThumbnail(hoverThumbCanvas, f, DATASETS[reqDsKey], getPalette(), {
+                    width: 164,
+                    rawText: loadedTxt,
+                    lod: lodMode,
+                    lodPolicy: activeLodPolicy,
+                  });
+                }
+              });
             }
           } else {
             hoverThumbCol.classList.add("is-empty");

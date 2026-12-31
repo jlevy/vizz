@@ -22,9 +22,11 @@ export interface DocSymbolEntry {
   n?: string;
   k?: string;
   l?: number;
+  e?: number;
   name?: string;
   kind?: string;
   line?: number;
+  endLine?: number;
 }
 
 export interface DocHeadingEntry {
@@ -39,7 +41,11 @@ export interface DocLandmark {
   kind: string;
   priority: number;
   tint: number;
+  symCode?: number;
 }
+
+export type AtlasSymTuple = [number, number, number, string] | [number, number, string];
+export type FitStripMode = "symbolMap" | "fit" | "auto";
 
 export interface DocDescriptor {
   id?: string | number;
@@ -55,7 +61,8 @@ export interface DocDescriptor {
   b?: number;
   sc?: number;
   doc?: Array<[number, number, number, string]>;
-  syms?: Array<[number, number, number, string]>;
+  syms?: AtlasSymTuple[];
+  bar?: number[];
   symbols?: DocSymbolEntry[];
   headings?: DocHeadingEntry[];
   dat?: Record<string, unknown>;
@@ -99,6 +106,7 @@ export interface DisplayList {
   totalLines: number;
   totalBaseH: number;
   parseMs: number;
+  alertCount: number;
   meta: {
     name: string;
     path: string;
@@ -289,7 +297,9 @@ export interface TileRibbonOptions {
   couplingDeg?: number;
   kindCounts?: number[];
   kindColors?: string[];
-  syms?: Array<[number, number, number, string]>;
+  syms?: AtlasSymTuple[];
+  bar?: number[];
+  mode?: FitStripMode;
   surfaceFactory?: (w: number, h: number) => HTMLCanvasElement | OffscreenCanvas | null;
   onJumpLine?: (line: number) => void;
   onZoomChange?: (zoom: number) => void;
@@ -312,7 +322,7 @@ export interface TileRibbonHandle {
       couplingDeg?: number;
       kindCounts?: number[];
       kindColors?: string[];
-      syms?: Array<[number, number, number, string]>;
+      syms?: AtlasSymTuple[];
     }
   ): void;
   setFitMode(nextFit: boolean): void;
@@ -406,7 +416,36 @@ export function createTileCache(registry: VizDocRegistry, opts?: Record<string, 
 };
 export function buildDisplayList(docDesc: DocDescriptor, rawText?: string | null): DisplayList;
 export function createRegistry(opts?: { budgetLimits?: SurfaceBudgetLimits; maxDisplayLists?: number; atlasOpts?: Record<string, unknown> }): VizDocRegistry;
-export function renderFitStrip(canvas: HTMLCanvasElement | OffscreenCanvas, displayList: DisplayList, theme: ThemePalette, lodPolicy: LodPolicy, opts?: Record<string, unknown>): FitStripGeom | null;
+export interface FitStripOptions {
+  width?: number;
+  height?: number;
+  dpr?: number;
+  lod?: LodPresetKey;
+  mode?: FitStripMode;
+  isMinimap?: boolean;
+  showLandmarks?: boolean;
+  accentColor?: string;
+  registry?: VizDocRegistry | null;
+  budget?: SurfaceBudget | null;
+  surfaceFactory?: (w: number, h: number) => HTMLCanvasElement | OffscreenCanvas | null;
+  ftTag?: string;
+  symCount?: number;
+  couplingDeg?: number;
+  hasAlert?: boolean;
+  isSorry?: boolean;
+  alertLabel?: string;
+  isCycle?: boolean;
+  isDag?: boolean;
+  syms?: AtlasSymTuple[] | null;
+  bar?: number[] | null;
+  kindCounts?: number[] | null;
+  kindColors?: string[] | null;
+  footerLeft?: string;
+  footerRight?: string;
+  [key: string]: unknown;
+}
+
+export function renderFitStrip(canvas: HTMLCanvasElement | OffscreenCanvas, displayList: DisplayList, theme: ThemePalette, lodPolicy: LodPolicy, opts?: FitStripOptions): FitStripGeom | null;
 export function renderRetinaTile(displayList: DisplayList, tileIdx: number, tileCssW: number, zoom: number, theme: ThemePalette, lodPolicy: LodPolicy, opts?: Record<string, unknown>): RenderedTileResult | null;
 export function mountTileRibbon(container: HTMLElement, opts?: TileRibbonOptions): TileRibbonHandle | null;
 export function quantizeZoomBucket(zoom: number): number;

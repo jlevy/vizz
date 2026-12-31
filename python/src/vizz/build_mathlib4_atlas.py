@@ -150,7 +150,7 @@ __EXTRA_CSS__
 <div id="hover-panel" class="hover-panel" role="tooltip" aria-live="polite">
   <div id="hover-thumb-col" class="hover-thumb-col is-empty" role="button" tabindex="0" title="Click thumbnail to open full Lean 4 VizDoc Reader">
     <div class="hover-thumb-frame">
-      <canvas id="hover-thumb-canvas" width="146" height="224"></canvas>
+      <canvas id="hover-thumb-canvas" width="156" height="232"></canvas>
       <div class="hover-thumb-overlay">⊕ Read Source</div>
     </div>
     <div id="hover-thumb-cap" class="hover-thumb-cap">LEAN 4</div>

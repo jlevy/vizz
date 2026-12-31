@@ -1691,7 +1691,11 @@ test("DisplayList extracts normalized landmarks from symbols, syms, headings, an
   assert.ok(Math.abs(spanEof - spanTop) < 1e-6, `EOF span shrunk: ${spanEof} vs ${spanTop}`);
 });
 
-test("Prominent symbols render crisply in both renderRetinaTile and wide renderFitStrip while keeping small hover cards uncluttered", () => {
+test("Prominent symbols render crisply in renderRetinaTile, wide renderFitStrip, and compact 128x200 symbolMap", () => {
+  function parseFontPx(fontStr) {
+    const m = String(fontStr || "").match(/(\d+(?:\.\d+)?)px/);
+    return m ? Number(m[1]) : 10;
+  }
   function createCapturingSurface(w, h) {
     const texts = [];
     const ctx = {
@@ -1721,7 +1725,22 @@ test("Prominent symbols render crisply in both renderRetinaTile and wide renderF
       stroke() {},
       strokeRect() {},
       fillRect() {},
-      fillText(text, x, y) { texts.push({ text, x, y, font: this.font }); },
+      measureText(str) {
+        const px = parseFontPx(this.font);
+        const mono = /mono/i.test(this.font);
+        return { width: String(str || "").length * px * (mono ? 0.60 : 0.50) };
+      },
+      fillText(text, x, y) {
+        texts.push({
+          text: String(text),
+          x,
+          y,
+          font: this.font,
+          fillStyle: this.fillStyle,
+          globalAlpha: this.globalAlpha,
+          textAlign: this.textAlign,
+        });
+      },
       drawImage() {},
     };
     return {
@@ -1811,7 +1830,7 @@ test("Prominent symbols render crisply in both renderRetinaTile and wide renderF
   assert.equal(gNoLm.cacheHit, false, "showLandmarks must be part of FitStrip cache key");
   assert.equal(offscreens[1]._texts.filter((t) => t.font.includes("8.5px")).length, 0);
 
-  // 3. Small hover card (128x200) remains uncluttered (zero 8.5px prominent landmark pills)
+  // 3. Compact hover card (128x200) now switches to legible symbolMap with >= 8.5px names, >= 14px row pitch, and zero < 6px dust
   const smallTarget = createCapturingSurface(128, 200);
   const smallOff = [];
   VizDoc.renderFitStrip(smallTarget, dl, { isDark: false }, lod, {
@@ -1825,7 +1844,14 @@ test("Prominent symbols render crisply in both renderRetinaTile and wide renderF
       return s;
     },
   });
-  assert.equal(smallOff[0]._texts.filter((t) => t.font.includes("8.5px")).length, 0, "small hover cards must stay uncluttered");
+  const smallTexts = smallOff[0]._texts;
+  const smallSymRows = smallTexts.filter((t) => parseFontPx(t.font) >= 8.5).sort((a, b) => a.y - b.y);
+  assert.ok(smallSymRows.length >= 8, `expected >= 8 legible symbolMap rows on 128x200 card, got ${smallSymRows.length}`);
+  for (let i = 1; i < smallSymRows.length; i++) {
+    assert.ok(smallSymRows[i].y - smallSymRows[i - 1].y >= 14.0, `128x200 symbolMap rows overlapped: gap ${smallSymRows[i].y - smallSymRows[i - 1].y}`);
+  }
+  const subSix = smallTexts.filter((t) => parseFontPx(t.font) < 6.0);
+  assert.equal(subSix.length, 0, `expected zero < 6.0px dust on 128x200 card, found ${subSix.map((t) => `${t.text}@${t.font}`).join(", ")}`);
 });
 
 test("Unified mountTileRibbon supports Fit <-> Zoom, constant-height clamped viewport, proportional tracking on 8,282 lines, wheel transitions, and symbol hover pill", () => {
@@ -2266,4 +2292,381 @@ test("AtlasViews safety helpers: safeCssColor, 100k maxNum without stack overflo
     if (savedDoc === undefined) delete globalThis.document;
     else globalThis.document = savedDoc;
   }
+});
+
+test("vz-d92v Code Symbol Map: font-size floor, WCAG AA >= 4.5:1 contrast, rawText=null parity, zero overlap, bounds & CODE_KIND_MAP", () => {
+  function parseFontPx(fontStr) {
+    const m = String(fontStr || "").match(/(\d+(?:\.\d+)?)px/);
+    return m ? Number(m[1]) : 0;
+  }
+
+  function parseRgba(str) {
+    const s = String(str || "").trim();
+    if (s.startsWith("#")) {
+      const h = s.slice(1);
+      if (h.length === 3 || h.length === 4) {
+        return [
+          parseInt(h[0] + h[0], 16),
+          parseInt(h[1] + h[1], 16),
+          parseInt(h[2] + h[2], 16),
+          h.length === 4 ? parseInt(h[3] + h[3], 16) / 255 : 1,
+        ];
+      }
+      if (h.length === 6 || h.length === 8) {
+        return [
+          parseInt(h.slice(0, 2), 16),
+          parseInt(h.slice(2, 4), 16),
+          parseInt(h.slice(4, 6), 16),
+          h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1,
+        ];
+      }
+    }
+    const m = s.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i);
+    if (m) {
+      return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] !== undefined ? Number(m[4]) : 1];
+    }
+    throw new Error(`Unparseable color: ${str}`);
+  }
+
+  function relLum(r, g, b) {
+    const lin = (v) => {
+      const c = v / 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  }
+
+  function wcagContrast(fgStr, globalAlpha, bgHex) {
+    const fg = parseRgba(fgStr);
+    const bg = parseRgba(bgHex);
+    const a = Math.max(0, Math.min(1, fg[3] * (globalAlpha == null ? 1 : globalAlpha)));
+    const cr = fg[0] * a + bg[0] * (1 - a);
+    const cg = fg[1] * a + bg[1] * (1 - a);
+    const cb = fg[2] * a + bg[2] * (1 - a);
+    const l1 = relLum(cr, cg, cb);
+    const l2 = relLum(bg[0], bg[1], bg[2]);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  }
+
+  function createDetailedCapturingSurface(w, h) {
+    const texts = [];
+    const ctx = {
+      font: "",
+      fillStyle: "#000000",
+      strokeStyle: "",
+      lineWidth: 1,
+      globalAlpha: 1,
+      shadowColor: "",
+      shadowBlur: 0,
+      shadowOffsetY: 0,
+      textAlign: "left",
+      textBaseline: "top",
+      save() {},
+      restore() {},
+      translate() {},
+      setTransform() {},
+      clearRect() {},
+      beginPath() {},
+      closePath() {},
+      moveTo() {},
+      lineTo() {},
+      rect() {},
+      arc() {},
+      clip() {},
+      fill() {},
+      stroke() {},
+      strokeRect() {},
+      fillRect() {},
+      measureText(str) {
+        const px = parseFontPx(this.font) || 8.5;
+        const mono = /mono/i.test(this.font);
+        return { width: String(str || "").length * px * (mono ? 0.60 : 0.50) };
+      },
+      fillText(text, x, y) {
+        texts.push({
+          text: String(text),
+          x,
+          y,
+          font: this.font,
+          px: parseFontPx(this.font),
+          fillStyle: this.fillStyle,
+          globalAlpha: this.globalAlpha,
+          textAlign: this.textAlign,
+        });
+      },
+      drawImage() {},
+    };
+    return {
+      width: w,
+      height: h,
+      style: {},
+      _texts: texts,
+      getContext() { return ctx; },
+    };
+  }
+
+  function makeSyntheticCodeFile(totalLines, symCount) {
+    const lines = new Array(totalLines).fill("    let step = compute_next();");
+    const symbols = [];
+    const syms = [];
+    for (let i = 0; i < symCount; i++) {
+      const ln = Math.max(1, Math.min(totalLines, Math.floor(((i + 0.5) / symCount) * totalLines)));
+      const isType = i % 4 === 0;
+      const isMod = i % 4 === 1;
+      const name = isType ? `EngineType${i}` : isMod ? `StageMod${i}` : `compute_metric_${i}`;
+      lines[ln - 1] = isType ? `pub struct ${name} {` : isMod ? `impl Display for ${name} {` : `pub async fn ${name}() -> usize {`;
+      symbols.push({ n: name, k: isType ? "struct" : isMod ? "mod" : "function", l: ln });
+      syms.push([isType ? 0 : isMod ? 1 : 2, ln, Math.min(totalLines, ln + 4), name]);
+    }
+    return { text: lines.join("\n"), symbols, syms };
+  }
+
+  // 1 & 2. Font-size floor & WCAG AA contrast floor across 30L, 250L, 5000L x 1x/2x DPR x 156x232 & 164x250 x Light/Dark
+  let minSymPx = Infinity;
+  let minMetaPx = Infinity;
+  let minLightContrast = Infinity;
+  let minDarkContrast = Infinity;
+  let minPrimaryLightContrast = Infinity;
+  let minPrimaryDarkContrast = Infinity;
+
+  for (const totalLines of [30, 250, 5000]) {
+    const { text, symbols } = makeSyntheticCodeFile(totalLines, 15);
+    const dl = VizDoc.buildDisplayList(
+      { id: `sample_${totalLines}.rs`, name: `sample_${totalLines}.rs`, kind: "code", ft: "rust", loc: totalLines, symbols },
+      text
+    );
+    for (const [cssW, cssH] of [[156, 232], [164, 250]]) {
+      for (const dpr of [1, 2]) {
+        for (const isDark of [false, true]) {
+          const bgHex = isDark ? "#1b1e27" : "#ffffff";
+          const lod = VizDoc.createLodPolicy("retina", dpr);
+          const surf = createDetailedCapturingSurface(cssW * dpr, cssH * dpr);
+          VizDoc.renderFitStrip(surf, dl, { isDark }, lod, {
+            width: cssW,
+            height: cssH,
+            dpr,
+            mode: "symbolMap",
+            ftTag: "RUST",
+            symCount: symbols.length,
+          });
+
+          const draws = surf._texts;
+          assert.ok(draws.length > 0, `expected fillText draws for ${totalLines}L ${cssW}x${cssH} @${dpr}x dark=${isDark}`);
+
+          const subSix = draws.filter((d) => d.px < 6.0);
+          assert.equal(subSix.length, 0, `found < 6.0px draw: ${JSON.stringify(subSix)}`);
+
+          for (const d of draws) {
+            const isSymRow = d.y >= 28 && d.y <= cssH - 20 && d.textAlign === "left";
+            if (isSymRow) {
+              minSymPx = Math.min(minSymPx, d.px);
+              assert.ok(d.px >= 8.5, `symbol name "${d.text}" rendered at ${d.px}px < 8.5px`);
+            } else {
+              minMetaPx = Math.min(minMetaPx, d.px);
+              assert.ok(d.px >= 6.5, `metadata "${d.text}" rendered at ${d.px}px < 6.5px`);
+            }
+            const cr = wcagContrast(d.fillStyle, d.globalAlpha, bgHex);
+            if (isDark) {
+              minDarkContrast = Math.min(minDarkContrast, cr);
+              if (isSymRow) minPrimaryDarkContrast = Math.min(minPrimaryDarkContrast, cr);
+            } else {
+              minLightContrast = Math.min(minLightContrast, cr);
+              if (isSymRow) minPrimaryLightContrast = Math.min(minPrimaryLightContrast, cr);
+            }
+            assert.ok(
+              cr >= 4.5,
+              `WCAG AA contrast failure (${cr.toFixed(2)}:1 < 4.5:1) on "${d.text}" fill=${d.fillStyle} alpha=${d.globalAlpha} bg=${bgHex}`
+            );
+            if (isSymRow) {
+              assert.ok(cr >= 10.0, `primary symbol contrast (${cr.toFixed(2)}:1 < 10:1) on "${d.text}"`);
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.ok(minSymPx >= 8.5, `minSymPx=${minSymPx}`);
+  assert.ok(minMetaPx >= 6.5, `minMetaPx=${minMetaPx}`);
+  assert.ok(minLightContrast >= 4.5 && minDarkContrast >= 4.5);
+  assert.ok(minPrimaryLightContrast >= 10.0 && minPrimaryDarkContrast >= 10.0);
+
+  // 3. Non-empty landmark count & rawText === null (coarse) vs 1,000-line complete parity at 1x & 2x DPR
+  const parityData = makeSyntheticCodeFile(1000, 15);
+  const dlCoarseSymbols = VizDoc.buildDisplayList(
+    { id: "parity_sym.rs", name: "parity_sym.rs", kind: "code", ft: "rust", loc: 1000, symbols: parityData.symbols },
+    null
+  );
+  const dlCoarseSyms = VizDoc.buildDisplayList(
+    { id: "parity_tup.rs", name: "parity_tup.rs", kind: "code", ft: "rust", loc: 1000, isDag: false, syms: parityData.syms },
+    null
+  );
+  const dlComplete = VizDoc.buildDisplayList(
+    { id: "parity_full.rs", name: "parity_full.rs", kind: "code", ft: "rust", loc: 1000, symbols: parityData.symbols },
+    parityData.text
+  );
+  assert.ok(dlCoarseSymbols.blocks.some((b) => b.hasLandmark), "coarse buildDisplayList must map docDesc.symbols into landmark blocks");
+  assert.ok(dlCoarseSyms.blocks.some((b) => b.hasLandmark), "coarse buildDisplayList must map docDesc.syms into landmark blocks");
+
+  for (const dpr of [1, 2]) {
+    const lod = VizDoc.createLodPolicy("retina", dpr);
+    for (const [label, dl] of [["coarse-symbols", dlCoarseSymbols], ["coarse-syms", dlCoarseSyms], ["complete-1000L", dlComplete]]) {
+      const surf = createDetailedCapturingSurface(156 * dpr, 232 * dpr);
+      VizDoc.renderFitStrip(surf, dl, { isDark: false }, lod, {
+        width: 156,
+        height: 232,
+        dpr,
+        mode: "symbolMap",
+        ftTag: "RUST",
+      });
+      const symNames = new Set(
+        surf._texts
+          .filter((t) => t.px >= 8.5 && t.textAlign === "left")
+          .map((t) => t.text)
+      );
+      assert.ok(
+        symNames.size >= 8,
+        `expected >= 8 distinct symbol names for ${label} @${dpr}x, got ${symNames.size}: ${Array.from(symNames).join(", ")}`
+      );
+    }
+  }
+
+  // 4. Zero overlap, horizontal bounds [gutterRight, cssW - 6], and 45-char ellipsis truncation
+  const longSymName = "very_long_descriptive_symbol_name_that_exceeds";
+  assert.ok(longSymName.length >= 45);
+  const longSyms = [
+    { n: longSymName, k: "function", l: 10 },
+    ...Array.from({ length: 14 }, (_, idx) => ({ n: `stage_handler_${idx}`, k: idx % 3 === 0 ? "struct" : "function", l: 25 + idx * 18 })),
+  ];
+  const dlLong = VizDoc.buildDisplayList(
+    { id: "long_names.ts", name: "long_names.ts", kind: "code", ft: "typescript", loc: 320, symbols: longSyms },
+    null
+  );
+  const surfBounds = createDetailedCapturingSurface(156 * 2, 232 * 2);
+  const lod2 = VizDoc.createLodPolicy("retina", 2);
+  VizDoc.renderFitStrip(surfBounds, dlLong, { isDark: false }, lod2, {
+    width: 156,
+    height: 232,
+    dpr: 2,
+    mode: "symbolMap",
+    ftTag: "TS",
+  });
+  const gutterRight = 4 + 16; // px(4) + gutterW(16) = 20
+  const bodyDraws = surfBounds._texts.filter((t) => t.y >= 28 && t.y <= 212);
+  const symNameRows = bodyDraws.filter((t) => t.px >= 8.5 && t.textAlign === "left").sort((a, b) => a.y - b.y);
+  assert.ok(symNameRows.length >= 10, `expected >= 10 rows on 156x232, got ${symNameRows.length}`);
+  for (let i = 1; i < symNameRows.length; i++) {
+    const gap = symNameRows[i].y - symNameRows[i - 1].y;
+    assert.ok(gap >= 14.0, `symbol rows overlapped: y[${i}]-y[${i - 1}] = ${gap.toFixed(2)} < 14.0`);
+  }
+  for (const d of bodyDraws) {
+    assert.ok(
+      d.x >= gutterRight && d.x <= 156 - 6,
+      `outline draw "${d.text}" x=${d.x} escaped [${gutterRight}, ${156 - 6}]`
+    );
+  }
+  const truncatedDraw = symNameRows.find((r) => r.text.startsWith("very_long"));
+  assert.ok(truncatedDraw, "expected 45-char symbol row to be rendered");
+  assert.ok(truncatedDraw.text.endsWith("…"), `expected 45-char symbol name to be truncated with '…', got "${truncatedDraw.text}"`);
+  assert.ok(truncatedDraw.text.length < longSymName.length, "45-char symbol name must be shortened");
+  assert.ok(
+    surfBounds._texts.some((t) => /\+\d+ more/.test(t.text) && t.px >= 7.5),
+    "expected '+N more' footer row at >= 7.5px when landmarks exceed visible rows"
+  );
+
+  // 5. CODE_KIND_MAP Regression (isDag: false)
+  const dlKind = VizDoc.buildDisplayList({
+    id: "score.rs",
+    name: "score.rs",
+    kind: "code",
+    ft: "rust",
+    loc: 140,
+    isDag: false,
+    syms: [
+      [0, 1, 20, "MyStruct"],
+      [1, 22, 40, "MyStruct"],
+      [2, 45, 90, "compute_score"],
+      [4, 95, 120, "test_score"],
+    ],
+  }, null);
+  const byName = new Map(dlKind.landmarks.map((lm) => [`${lm.line}:${lm.name}`, lm]));
+  assert.equal(byName.get("1:MyStruct").kind, "type");
+  assert.equal(byName.get("1:MyStruct").priority, 3);
+  assert.equal(byName.get("22:MyStruct").kind, "mod");
+  assert.equal(byName.get("22:MyStruct").priority, 2);
+  assert.equal(byName.get("45:compute_score").kind, "fn");
+  assert.equal(byName.get("45:compute_score").priority, 2);
+  assert.equal(byName.get("95:test_score").kind, "test");
+  assert.equal(byName.get("95:test_score").priority, 1);
+  assert.notEqual(byName.get("95:test_score").tint, VizDoc.TINT.ALERT);
+  assert.equal(dlKind.alertCount, 0);
+
+  // 6. classifyCodeLine improvements + zero-symbol fallback + mode cache-key separation + retina code threshold
+  assert.equal(VizDoc.LOD_PRESETS.retina.rules.code.textPhysPx, 7.6);
+  const tsSrc = [
+    "export interface ScoreConfig {",
+    "  limit: number;",
+    "}",
+    "export type ScoreId = string;",
+    "export class ScoreEngine {",
+    "  async computeBatch(items: string[]) {",
+    "    if (items.length === 0) {",
+    "      return [];",
+    "    }",
+    "    return items;",
+    "  }",
+    "}",
+    "export const DEFAULT_LIMIT = 100;",
+    "export async function runPipeline() {",
+    "  return true;",
+    "}",
+    "export function formatScore(v: number) {",
+    "  return String(v);",
+    "}",
+  ].join("\n");
+  const dlTs = VizDoc.buildDisplayList({ id: "engine.ts", name: "engine.ts", kind: "code", ft: "typescript" }, tsSrc);
+  const tsLmNames = new Set(dlTs.landmarks.map((l) => l.name));
+  for (const expected of ["ScoreConfig", "ScoreId", "ScoreEngine", "computeBatch", "DEFAULT_LIMIT", "runPipeline", "formatScore"]) {
+    assert.ok(tsLmNames.has(expected), `expected classifyCodeLine/extractLandmarks to find "${expected}", got: ${Array.from(tsLmNames).join(", ")}`);
+  }
+  assert.equal(tsLmNames.has("if"), false, "control flow 'if (...)' must not be misclassified as a class method");
+
+  const zeroSymDl = VizDoc.buildDisplayList(
+    { id: "script.sh", name: "script.sh", kind: "code", ft: "shell" },
+    "#!/usr/bin/env bash\nset -euo pipefail\necho 'ready'\n"
+  );
+  const zeroSurf = createDetailedCapturingSurface(156, 232);
+  VizDoc.renderFitStrip(zeroSurf, zeroSymDl, { isDark: false }, VizDoc.createLodPolicy("retina", 1), {
+    width: 156,
+    height: 232,
+    dpr: 1,
+    mode: "symbolMap",
+    ftTag: "SH",
+  });
+  assert.ok(zeroSurf._texts.length >= 2, "zero-symbol file must still render readable summary rows");
+  for (const d of zeroSurf._texts) {
+    assert.ok(d.px >= 6.5, `zero-symbol fallback drew sub-6.5px text: ${d.text}@${d.px}`);
+    assert.ok(wcagContrast(d.fillStyle, d.globalAlpha, "#ffffff") >= 4.5);
+  }
+
+  // Mode cache-key separation: symbolMap vs fit at identical dimensions must not collide in SurfaceBudget
+  const reg = VizDoc.createRegistry();
+  const cTarget = createDetailedCapturingSurface(212, 320);
+  const g1 = VizDoc.renderFitStrip(cTarget, dlComplete, { isDark: false }, lod2, {
+    width: 212,
+    height: 320,
+    dpr: 2,
+    mode: "symbolMap",
+    registry: reg,
+    surfaceFactory: createDetailedCapturingSurface,
+  });
+  const g2 = VizDoc.renderFitStrip(cTarget, dlComplete, { isDark: false }, lod2, {
+    width: 212,
+    height: 320,
+    dpr: 2,
+    mode: "fit",
+    registry: reg,
+    surfaceFactory: createDetailedCapturingSurface,
+  });
+  assert.equal(g1.cacheHit, false);
+  assert.equal(g2.cacheHit, false, "mode: 'fit' must miss cache entry stored under mode: 'symbolMap'");
 });

@@ -144,7 +144,7 @@ def render_dossier_html(
 <div class="hover-panel" id="hover-panel" role="dialog" aria-label="File or component preview">
   <div class="hover-thumb-col is-empty" id="ht-thumb-col" tabindex="0" role="button" aria-label="Expand document in Source Reader">
     <div class="hover-thumb-frame">
-      <canvas id="ht-thumb-canvas" width="128" height="200"></canvas>
+      <canvas id="ht-thumb-canvas" width="156" height="232"></canvas>
       <div class="hover-thumb-overlay">Click to read full file</div>
     </div>
     <div class="hover-thumb-cap" id="ht-thumb-cap">Preview</div>

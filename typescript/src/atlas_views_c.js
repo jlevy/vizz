@@ -307,7 +307,7 @@
 
     const rawText = opts && typeof opts.rawText === "string" && opts.rawText.length > 0 ? opts.rawText : null;
     const isMinimap = !!(opts && opts.isMinimap);
-    const cssW = Math.round((opts && opts.width) || 148);
+    const cssW = Math.round((opts && opts.width) || 164);
     const logVal = Math.log10(Math.max(1, f.loc || 1) + 10);
     const minH = (opts && opts.minHeight) || 164;
     const maxH = (opts && opts.maxHeight) || 370;
@@ -349,6 +349,7 @@
         height: cssH,
         dpr,
         isMinimap,
+        mode: (opts && opts.mode) || (isMinimap ? "fit" : "symbolMap"),
         registry: vizRegistry,
         accentColor: mbFamilyColor(f, ds, P),
         isSorry: f.st === "sorry",
@@ -357,6 +358,7 @@
         symCount: f.sc || 0,
         couplingDeg: (f.in || 0) + (f.out || 0),
         syms: kind === "code" ? f.syms : null,
+        bar: Array.isArray(f.bar) ? f.bar : null,
         kindColors: kCols,
         kindCounts: f.kc,
         isDag: !!(ds && ds.isDag),
@@ -875,61 +877,85 @@
         const bhAvail = Math.max(8, by1 - by0);
         const kCols = (pal.isDark && ds.kindColorsDark) ? ds.kindColorsDark : ds.kindColors;
 
-        if (f.syms && f.syms.length > 0) {
+        // Crisp left 4px proportional DNA rail (f.syms or f.bar) — zero dimmed bars behind text!
+        const railW = 4;
+        const hasSyms = Array.isArray(f.syms) && f.syms.length > 0;
+        const hasBar = Array.isArray(f.bar) && f.bar.some((b) => b >= 0);
+        c.fillStyle = pal.isDark ? "rgba(148,163,184,0.12)" : "rgba(15,23,42,0.06)";
+        c.fillRect(ix, by0, railW, bhAvail);
+        if (hasSyms) {
           const maxL = Math.max(f.loc || 1, f.syms[f.syms.length - 1][2] || 1, 1);
-          const step = Math.max(1, Math.floor(f.syms.length / 26));
+          const step = Math.max(1, Math.floor(f.syms.length / 32));
           for (let si = 0; si < f.syms.length; si += step) {
             const [code, l0, l1] = f.syms[si];
-            const isPrimary = code === 0 || (ds.isDag && (code === 3 || code === 4));
             const sy = by0 + ((l0 - 1) / maxL) * bhAvail;
-            const sh = Math.max(1.2, Math.min(3.5, ((Math.max(1, l1 - l0 + 1)) / maxL) * bhAvail));
-            const ind = isPrimary ? 0 : 3;
+            const sh = Math.max(1.6, Math.min(5.0, ((Math.max(1, l1 - l0 + 1)) / maxL) * bhAvail));
             c.fillStyle = kCols?.[code] || codeFamCol;
-            c.globalAlpha = isPrimary ? 0.72 : 0.26;
-            c.fillRect(ix + ind, sy, Math.max(4, (iw - ind) * (isPrimary ? 0.92 : 0.62)), Math.min(sh, by1 - sy));
+            c.fillRect(ix + 0.5, sy, railW - 1, Math.min(sh, Math.max(1.4, by1 - sy)));
           }
-          c.globalAlpha = 1;
+        } else if (hasBar) {
+          const stepH = bhAvail / f.bar.length;
+          for (let bi = 0; bi < f.bar.length; bi++) {
+            const code = f.bar[bi];
+            if (code >= 0) {
+              c.fillStyle = kCols?.[code] || codeFamCol;
+              c.fillRect(ix + 0.5, by0 + bi * stepH, railW - 1, Math.max(1.4, stepH - 0.8));
+            }
+          }
+        } else {
+          c.fillStyle = hexA(codeFamCol, pal.isDark ? 0.55 : 0.42);
+          c.fillRect(ix + 1, by0 + 1, railW - 2, Math.max(2, bhAvail - 2));
+        }
 
-          const lSz = wCard >= 62 ? 5.4 : wCard >= 44 ? 4.6 : 3.8;
+        // Clean right prioritized symbol outline on pure card background (7.5-8.0px, >= 4.5:1 contrast)
+        const outX = ix + railW + 3;
+        const outW = Math.max(8, ix + iw - outX);
+        if (hasSyms && bhAvail >= 12 && outW >= 18) {
+          const lSz = wCard >= 84 ? 8.0 : 7.5;
           const rLand = resolveEl("codeLandmark", lSz);
-          if (rLand.textAlpha > 0.02 && bhAvail >= 14) {
+          if (rLand.textAlpha > 0.02) {
+            const symPriRank = (code) => {
+              if (ds.isDag) {
+                return code === 4 ? 0 : code === 3 ? 1 : code === 0 ? 2 : code === 5 ? 3 : code === 2 ? 4 : 5;
+              }
+              // Non-DAG CODE_KIND_MAP: 0=type, 2=fn/method, 1=impl/mod, 3=const, 4=test
+              return code === 0 ? 0 : code === 2 ? 1 : code === 1 ? 2 : code === 3 ? 3 : 4;
+            };
+            const maxRows = Math.max(2, Math.min(5, Math.floor(bhAvail / 10.5)));
             const landmarks = f.syms
               .filter((s) => s[3])
-              .sort((a, b) => {
-                const pa = a[0] === 0 || (ds.isDag && (a[0] === 3 || a[0] === 4)) ? 0 : 1;
-                const pb = b[0] === 0 || (ds.isDag && (b[0] === 3 || b[0] === 4)) ? 0 : 1;
-                return pa - pb || (b[2] - b[1]) - (a[2] - a[1]);
-              })
-              .slice(0, bhAvail >= 48 ? 4 : bhAvail >= 32 ? 3 : 2);
-            const rowH = Math.min(10.5, bhAvail / Math.max(1, landmarks.length));
+              .sort((a, b) => symPriRank(a[0]) - symPriRank(b[0]) || (b[2] - b[1]) - (a[2] - a[1]) || a[1] - b[1])
+              .slice(0, maxRows)
+              .sort((a, b) => a[1] - b[1]);
+            const rowH = Math.min(13.5, Math.max(9.5, bhAvail / Math.max(1, landmarks.length)));
+            const textInk = pal.isDark ? "#f1f5f9" : "#111827";
             const batch = VZ ? VZ.createDrawBatch() : null;
             landmarks.forEach(([code, _l0, _l1, nm], li) => {
-              const ly = by0 + li * rowH + 1;
-              if (ly + 5 > by1) return;
-              c.fillStyle = pal.isDark ? "rgba(21,29,43,0.78)" : "rgba(255,255,255,0.84)";
-              c.fillRect(ix - 0.5, ly - 0.5, iw + 1, Math.min(rowH - 1, lSz + 2.2));
+              const ly = by0 + li * rowH;
+              if (ly + lSz > by1 + 1) return;
+              const midY = ly + rowH * 0.5;
               c.fillStyle = kCols?.[code] || codeFamCol;
-              c.fillRect(ix, ly + 0.8, 1.8, Math.max(3.5, lSz));
-              if (batch) batch.push(`${pal.weightMonoBold || 580} ${lSz}px ${pal.fontMono}`, pal.text, rLand.textAlpha, "top", "left", clipMicro(nm, iw - 3.5, lSz, true), ix + 3.2, ly + 0.4);
+              c.fillRect(outX, midY - lSz * 0.45, 2.2, Math.max(5.5, lSz * 0.9));
+              let clipped = clipMicro(nm, outW - 4.5, lSz, true);
+              if (clipped.length < nm.length && clipped.length > 2) clipped = `${clipped.slice(0, clipped.length - 1)}…`;
+              const rowFont = `${code === 0 ? (pal.weightMonoBold || 580) : (pal.weightMonoNormal || 400)} ${lSz}px ${pal.fontMono}`;
+              if (batch) {
+                batch.push(rowFont, textInk, rLand.textAlpha, "middle", "left", clipped, outX + 4.2, midY);
+              } else {
+                c.fillStyle = textInk;
+                c.font = rowFont;
+                c.textAlign = "left";
+                c.textBaseline = "middle";
+                c.fillText(clipped, outX + 4.2, midY);
+              }
             });
             if (batch) batch.flush(c);
           }
-        } else if (f.bar && f.bar.some((b) => b >= 0)) {
-          const stepH = bhAvail / 10;
-          for (let bi = 0; bi < 10; bi++) {
-            const code = f.bar[bi * 2] >= 0 ? f.bar[bi * 2] : f.bar[bi * 2 + 1];
-            if (code >= 0) {
-              c.fillStyle = kCols?.[code] || codeFamCol;
-              c.globalAlpha = code === 0 ? 0.85 : 0.42;
-              c.fillRect(ix, by0 + bi * stepH, iw * (code === 0 ? 0.9 : 0.65), Math.max(1.5, stepH - 1.2));
-            }
-          }
-          c.globalAlpha = 1;
         } else {
           c.fillStyle = pal.isDark ? "rgba(148,163,184,0.18)" : "rgba(15,23,42,0.13)";
-          for (let ly = by0; ly < by1 - 1; ly += 3.2) {
+          for (let ly = by0 + 1; ly < by1 - 1; ly += 3.6) {
             const ind = ((Math.round(ly) + f.i) % 3) * 2.5;
-            c.fillRect(ix + ind, ly, (iw - ind) * (0.45 + hash01(f.i + Math.round(ly)) * 0.5), 1.3);
+            c.fillRect(outX + ind, ly, Math.max(4, (outW - ind) * (0.45 + hash01(f.i + Math.round(ly)) * 0.5)), 1.3);
           }
         }
 

@@ -453,6 +453,9 @@
       });
     }
     const rawForThumb = cachedText !== null ? cachedText : synthesizeLeanFallback(f);
+    const entityColors = Array.isArray(DATA.entityMeta)
+      ? DATA.entityMeta.map((e) => (pal.isDark ? e.dark : e.color))
+      : null;
     const dl = vizRegistry.getDisplayList(
       {
         id: `mathlib4:${f.i}:${f.p}`,
@@ -462,20 +465,24 @@
         cat: "code",
         ft: "lean4",
         loc: f.loc,
+        syms: f.syms,
         isDag: true,
       },
       rawForThumb
     );
     const lod = VZ.createLodPolicy("retina", dpr);
     VZ.renderFitStrip(hoverThumbCanvas, dl, pal, lod, {
-      width: 146,
-      height: 224,
+      width: 156,
+      height: 232,
       dpr,
+      mode: "symbolMap",
       registry: vizRegistry,
       accentColor: accent,
       ftTag: "LEAN4",
       symCount: f.decls,
       couplingDeg: f.inD + f.outD,
+      syms: f.syms,
+      kindColors: entityColors,
       isDag: true,
       footerLeft: `↓${f.inD} ↑${f.outD}`,
       footerRight: `L${f.depth}`,
