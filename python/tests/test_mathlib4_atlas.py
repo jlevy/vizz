@@ -111,8 +111,8 @@ class TestMathlib4Atlas(unittest.TestCase):
                 f"Hover selector `{sel}` target `{target}` has no transition declaration in atlas.css",
             )
 
-        # 4. Both atlas shells must use shared CanvasMotion.createStageCompositor
-        for js_name in ("atlas_app.js", "mathlib4_app.js"):
+        # 4. Both app shells must use shared CanvasMotion.createStageCompositor
+        for js_name in ("dossier_app.js", "mathlib4_app.js"):
             js = (WEB_DIR / js_name).read_text(encoding="utf-8")
             self.assertIn("CanvasMotion", js, f"{js_name} must wire shared CanvasMotion")
             self.assertIn(

@@ -1,13 +1,14 @@
 # Repository Orientation Dossier
 
-> **Promoted to core `vizz`:** The Dossier Python engine and builder now live in
+> **Promoted to core `vizz`:** The Dossier Python engine and builder live in
 > [`python/src/vizz/extract_dossier.py`](../../python/src/vizz/extract_dossier.py) and
 > [`python/src/vizz/build_dossier.py`](../../python/src/vizz/build_dossier.py), the
 > stylesheet and interactive plates live in [`typescript/src/`](../../typescript/src/)
 > (`dossier.css`, `dossier_app.js`, `dossier_plate*.js`), and the CI-gated test suites
 > live in [`python/tests/test_dossier.py`](../../python/tests/test_dossier.py) and
 > [`typescript/tests/test_dossier_ui.mjs`](../../typescript/tests/test_dossier_ui.mjs).
-> This directory retains the example `vizz_overlay.json` overlay for `make dossier`.
+> This directory retains the example `vizz_overlay.json` overlay for `make demo` and
+> `make serve`.
 
 Standalone one-page repository orientation dossier dogfooding `vizz`, `fdu >= 0.8.0`,
 and all seven `@vizz/web-kit` modules (`VizDoc`, `VizCanvas`, `TooltipDock`,
@@ -19,7 +20,7 @@ model.
 
 ## Architecture
 
-- **Pure structural base layer:** `extract_dossier.py` emits a `vizz.dossier/1` JSON
+- **Pure structural base layer:** `extract_dossier.py` emits a `vizz.dossier/2` JSON
   payload from deterministic `fdu`, Git, AST, manifest, and documentation analysis.
   Per-file records carry strictly objective telemetry rather than directory-wide
   verdicts.
@@ -63,19 +64,21 @@ model.
 ## Usage
 
 ```shell
-# Build the jlevy/vizz dogfood dossier with curated overlay into dist/vizz-dossier.html
-make dossier
+# Serve the live God-View Dossier for this repo with curated overlay
+make serve
 
-# Build a zero-overlay dossier for any local Git repository
-UV_CONFIG_FILE=$(pwd)/python/uv.toml uv run --project python --locked \
-  python -m vizz.build_dossier /path/to/repo --out dist/repo-dossier.html
+# Build the standalone offline HTML dossier into dist/vizz-dossier.html
+make demo
+
+# Serve or build a zero-overlay dossier for any local Git repository
+vizz serve /path/to/repo
+vizz build /path/to/repo --out dist/repo-dossier.html
 
 # Optional: add a curated vizz.dossier.overlay/2 file, select a fontset, or fetch GitHub metadata
-UV_CONFIG_FILE=$(pwd)/python/uv.toml uv run --project python --locked \
-  python -m vizz.build_dossier /path/to/repo \
-    --overlay /path/to/overlay.json \
-    --fontset public \
-    --out dist/repo-dossier.html --github
+vizz build /path/to/repo \
+  --overlay /path/to/overlay.json \
+  --fontset public \
+  --out dist/repo-dossier.html --github
 ```
 
 Run `vizz fonts pull public` (or `make fonts-pull`) once if `~/.cache/metabrowser/fonts`

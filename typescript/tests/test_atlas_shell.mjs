@@ -1500,8 +1500,8 @@ test("createPlaybackController honors custom minT/maxT/restartT, seek({ pause: t
 
 // ── App Shell Unification Contract Check ───────────────────────────────────
 
-test("atlas_app.js and mathlib4_app.js both consume unified AtlasShell controllers and live vizz serve bridge", () => {
-  for (const name of ["atlas_app.js", "mathlib4_app.js"]) {
+test("dossier_app.js and mathlib4_app.js both consume unified AtlasShell controllers and live vizz serve bridge", () => {
+  for (const name of ["dossier_app.js", "mathlib4_app.js"]) {
     const src = fs.readFileSync(path.join(SRC_DIR, name), "utf8");
     for (const sym of [
       "AtlasShell",

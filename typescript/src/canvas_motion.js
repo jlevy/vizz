@@ -1,6 +1,6 @@
 // CanvasMotion — Unified Metabrowser-Aligned Canvas2D Transition Engine
 // Shared zero-dependency 60fps dual-buffer cross-dissolve compositor used by
-// both Deep Code & Lean Viz Atlas (atlas_app.js) and Mathlib4 Atlas (mathlib4_app.js)
+// both the Repository Orientation Dossier (dossier_app.js) and Mathlib4 Atlas (mathlib4_app.js)
 // so every hover highlight, drill-down, axis/layout toggle, filter, and theme
 // switch shares one consistent easing curve and CSS-token-driven timing.
 //

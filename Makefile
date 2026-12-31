@@ -17,7 +17,7 @@ UV ?= uv
 NODE ?= node
 PNPM ?= pnpm
 
-.PHONY: help install install-locked fmt lint lint-check test check build verify-package demo dossier fonts-pull clean \
+.PHONY: help install install-locked fmt lint lint-check test check build verify-package demo dossier serve fonts-pull clean \
 	python-install python-install-locked python-fmt python-fmt-check python-lint \
 	python-typecheck python-lint-check python-test python-check python-build python-verify-package \
 	ts-install ts-lock-check ts-typecheck ts-check ts-test
@@ -32,8 +32,9 @@ help:
 	@echo "make test           Run TypeScript/Node contract tests and Python pytest suite"
 	@echo "make build          Build offline locked Python sdist and wheel into dist/"
 	@echo "make verify-package Build and verify sdist hygiene, wheel contents, and isolated CLI smoke test"
-	@echo "make demo           Build standalone dist/vizz-atlas.html demo for this repository"
-	@echo "make dossier        Build standalone dist/vizz-dossier.html orientation dossier for this repository"
+	@echo "make demo           Build standalone dist/vizz-dossier.html God-View Dossier for this repository"
+	@echo "make dossier        Alias for make demo"
+	@echo "make serve          Serve the live God-View Dossier for this repository over loopback HTTP"
 	@echo "make fonts-pull     Download curated offline fontset into ~/.cache/vizz/fonts (FONTSET=public|all|<id>)"
 	@echo "make clean          Remove generated dist/, fixtures/, and caches"
 
@@ -56,10 +57,12 @@ build: python-build
 verify-package: python-verify-package
 
 demo:
-	$(UV) run --project $(PYTHON_DIR) --locked vizz atlas . --out $(DIST_DIR)/vizz-atlas.html
-
-dossier:
 	$(UV) run --project $(PYTHON_DIR) --locked vizz build . --overlay explorations/repo-dossier/vizz_overlay.json --out $(DIST_DIR)/vizz-dossier.html
+
+dossier: demo
+
+serve:
+	$(UV) run --project $(PYTHON_DIR) --locked vizz serve . --overlay explorations/repo-dossier/vizz_overlay.json
 
 fonts-pull:
 	@if [ "$(FONTSET)" = "all" ]; then \

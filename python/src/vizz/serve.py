@@ -1,11 +1,10 @@
 """Local HTTP server for interactive vizz visualizations with on-demand file loading.
 
 Serves the 22-view God-View Repository Orientation Dossier (`mode="dossier"`,
-default), the legacy 14-plate Repository Visualization Atlas (`mode="atlas"`), or
-the 6-plate Mathlib4 Code River Atlas (`mode="mathlib"`) directly over loopback
-HTTP using Python's standard library (`http.server.ThreadingHTTPServer`), loading
-full repository file contents on demand via `/api/file?path=<relpath>` instead of
-gzipping the repository upfront.
+default) or the 6-plate Mathlib4 Code River Atlas (`mode="mathlib"`) directly
+over loopback HTTP using Python's standard library
+(`http.server.ThreadingHTTPServer`), loading full repository file contents on
+demand via `/api/file?path=<relpath>` instead of gzipping the repository upfront.
 """
 
 from __future__ import annotations
@@ -34,12 +33,10 @@ from typing import Any, Literal, cast
 import fdu
 
 from vizz import (
-    atlas_data,
-    build_atlas,
     build_mathlib4_atlas,
-    extract_fdu_graph,
     extract_mathlib4,
     fonts,
+    html_assets,
 )
 from vizz._assets import __version__, web_dir
 from vizz.build_dossier import (
@@ -49,7 +46,7 @@ from vizz.build_dossier import (
 )
 from vizz.extract_dossier import _is_secret_path, extract_dossier
 
-ServeMode = Literal["dossier", "atlas", "mathlib"]
+ServeMode = Literal["dossier", "mathlib"]
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 0
@@ -71,20 +68,6 @@ ASSET_MIME_TYPES: dict[str, str] = {
 DOSSIER_JS_FILES: tuple[str, ...] = (
     *WEB_KIT_SCRIPTS,
     *DOSSIER_SCRIPTS,
-)
-
-ATLAS_JS_FILES: tuple[str, ...] = (
-    "vizdoc.js",
-    "viz_canvas.js",
-    "tooltip_dock.js",
-    "canvas_motion.js",
-    "atlas_shell.js",
-    "code_river.js",
-    "atlas_views_a.js",
-    "atlas_views_b.js",
-    "atlas_views_c.js",
-    "atlas_views_d.js",
-    "atlas_app.js",
 )
 
 MATHLIB_JS_FILES: tuple[str, ...] = (
@@ -741,54 +724,6 @@ def _collect_dossier_allowed(dossier: dict[str, Any]) -> frozenset[str]:
     return frozenset(allowed)
 
 
-def _collect_atlas_allowed_and_synthetic(
-    dataset: dict[str, Any],
-) -> tuple[frozenset[str], Mapping[str, bytes]]:
-    """Extract allowed real repo paths and synthesized lean: file bodies from an atlas snapshot."""
-    allowed: set[str] = set()
-    for ds_key in ("fdu_full", "fdu_crates"):
-        raw_ds = dataset.get(ds_key)
-        if not isinstance(raw_ds, dict):
-            continue
-        ds = cast(dict[str, Any], raw_ds)
-        raw_files = ds.get("files")
-        if not isinstance(raw_files, list):
-            continue
-        for raw_entry in cast(list[Any], raw_files):
-            if not isinstance(raw_entry, dict):
-                continue
-            entry = cast(dict[str, Any], raw_entry)
-            raw_ck = entry.get("ck")
-            raw_p = entry.get("p")
-            candidate: Any = raw_ck if isinstance(raw_ck, str) and raw_ck else raw_p
-            if isinstance(candidate, str):
-                canonical = _canonicalize_indexed_path(candidate)
-                if canonical is not None:
-                    allowed.add(canonical)
-
-    synthetic: dict[str, bytes] = {}
-    raw_lean_ds = dataset.get("lean_full")
-    if isinstance(raw_lean_ds, dict):
-        lean_ds = cast(dict[str, Any], raw_lean_ds)
-        raw_lean_files = lean_ds.get("files")
-        if isinstance(raw_lean_files, list):
-            for raw_entry in cast(list[Any], raw_lean_files):
-                if not isinstance(raw_entry, dict):
-                    continue
-                entry = cast(dict[str, Any], raw_entry)
-                ck = entry.get("ck")
-                if not isinstance(ck, str) or not ck.startswith("lean:"):
-                    raw_p = entry.get("p")
-                    if isinstance(raw_p, str) and raw_p:
-                        ck = f"lean:{raw_p}"
-                    else:
-                        continue
-                if ck not in synthetic:
-                    synthetic[ck] = atlas_data._synthesize_lean_full_text(entry).encode("utf-8")
-
-    return frozenset(allowed), MappingProxyType(synthetic)
-
-
 def _collect_mathlib_allowed(files_list: list[Any]) -> frozenset[str]:
     """Extract canonical allowed .lean relative paths from mathlib dataset['files'] rows."""
     allowed: set[str] = set()
@@ -823,83 +758,6 @@ def _read_optional_mathlib_archive(data_json_path: Path) -> str:
     return content_gz_b64
 
 
-def _render_live_atlas_html(
-    datasets: dict[str, Any],
-    fonts_dir: Path | None,
-    *,
-    fontset: str | Path | None = None,
-    font_cache: Path | None = None,
-) -> str:
-    """Render the live 14-plate atlas HTML referencing /assets/* and /api/fonts/*."""
-    entry = fonts.resolve_fontset(fontset, cache_dir=font_cache)
-    use_legacy_inline = (
-        entry.status == "not_cached"
-        and fonts_dir is not None
-        and build_atlas.discover_fonts_dir(fonts_dir) is not None
-    )
-    if use_legacy_inline:
-        font_css, _font_desc = build_atlas.resolve_embedded_font_css(
-            fontset=fontset, font_cache=font_cache, fonts_dir=fonts_dir
-        )
-        if "</style" in font_css.lower():
-            raise ValueError("Embedded font CSS contains a closing </style tag sequence")
-        css_tags = (
-            f'<link rel="stylesheet" href="/assets/atlas.css" />\n<style>\n{font_css}\n</style>'
-        )
-    else:
-        css_tags = (
-            '<link rel="stylesheet" href="/assets/atlas.css" />\n'
-            f'<link rel="stylesheet" id="vizz-fontset-css" href="{entry.css_url}" />'
-        )
-
-    style_block = "<style>\n__CSS__\n</style>"
-    script_block = "<script>\n__JS__\n</script>"
-    if build_atlas.HTML_TEMPLATE.count(style_block) != 1:
-        raise ValueError("Expected atlas HTML template style block exactly once")
-    if build_atlas.HTML_TEMPLATE.count(script_block) != 1:
-        raise ValueError("Expected atlas HTML template script block exactly once")
-
-    js_tags = "\n".join(
-        [
-            f'<script src="/assets/{LIVE_BRIDGE_ASSET_NAME}"></script>',
-            *(f'<script src="/assets/{fn}"></script>' for fn in ATLAS_JS_FILES),
-        ]
-    )
-
-    live_template = (
-        build_atlas.HTML_TEMPLATE.replace(
-            '<html lang="en" data-theme="light">',
-            f'<html lang="en" data-theme="light" data-app-font="{entry.id}">',
-            1,
-        )
-        .replace(style_block, css_tags, 1)
-        .replace(script_block, js_tags, 1)
-    )
-
-    data_json = build_atlas.escape_json_script(json.dumps(datasets, separators=(",", ":")))
-    sf = datasets["fdu_full"]["stats"]
-    sc = datasets["fdu_crates"]["stats"]
-    sl = datasets["lean_full"]["stats"]
-
-    repl_map = {
-        "__DATA_JSON__": data_json,
-        "__CONTENT_GZ__": "",
-        "__FDU_FULL_BADGE__": f"{sf['files']:,}f · {sf['symbols']:,} syms",
-        "__FDU_CRATES_BADGE__": f"{sc['files']:,}f · {sc['symbols']:,} syms",
-        "__LEAN_BADGE__": f"{sl['files']:,}f · {sl['symbols']:,} decls",
-        "__FDU_FULL_FILES__": f"{sf['files']:,}",
-        "__FDU_FULL_SYMS__": f"{sf['symbols']:,}",
-        "__LEAN_FILES__": f"{sl['files']:,}",
-        "__LEAN_DECLS__": f"{sl['symbols']:,}",
-    }
-    for tok in repl_map:
-        if live_template.count(tok) != 1:
-            raise ValueError(f"Expected live atlas template placeholder {tok} exactly once")
-
-    token_re = re.compile("|".join(re.escape(tok) for tok in repl_map))
-    return token_re.sub(lambda m: repl_map[m.group(0)], live_template)
-
-
 def _render_live_mathlib_html(
     data: dict[str, Any],
     fonts_dir: Path | None,
@@ -913,11 +771,11 @@ def _render_live_mathlib_html(
     use_legacy_inline = (
         entry.status == "not_cached"
         and fonts_dir is not None
-        and build_atlas.discover_fonts_dir(fonts_dir) is not None
+        and html_assets.discover_fonts_dir(fonts_dir) is not None
     )
     font_css = ""
     if use_legacy_inline:
-        font_css, _font_desc = build_atlas.resolve_embedded_font_css(
+        font_css, _font_desc = html_assets.resolve_embedded_font_css(
             fontset=fontset, font_cache=font_cache, fonts_dir=fonts_dir
         )
         if "</style" in font_css.lower():
@@ -968,7 +826,7 @@ def _render_live_mathlib_html(
     repl_map = {
         "__FONTS_CSS__": font_css,
         "__EXTRA_CSS__": extra_css,
-        "__DATA_JSON__": build_atlas.escape_json_script(raw_data),
+        "__DATA_JSON__": html_assets.escape_json_script(raw_data),
         "__CONTENT_GZ_B64__": content_gz_b64,
     }
     for tok in repl_map:
@@ -1361,39 +1219,6 @@ class _ServerState:
             allowed_files = _collect_dossier_allowed(dataset)
             empty_dossier_synthetic: dict[str, bytes] = {}
             synthetic_files: Mapping[str, bytes] = MappingProxyType(empty_dossier_synthetic)
-        elif self.mode == "atlas":
-            with tempfile.TemporaryDirectory(prefix="vizz-serve-") as tmp:
-                fixtures_dir = Path(tmp)
-                extract_fdu_graph.extract_all(
-                    repo_root=self.repo_root,
-                    out_dir=fixtures_dir,
-                    use_fdu=self.use_fdu,
-                )
-                dataset = atlas_data.build_all(
-                    fixtures_dir=fixtures_dir,
-                    repo_root=self.repo_root,
-                )
-            html = _render_live_atlas_html(
-                dataset,
-                self.fonts_dir,
-                fontset=self.fontset,
-                font_cache=self.font_cache,
-            )
-            datasets_list = list(dataset.keys())
-            raw_fdu_full = dataset.get("fdu_full")
-            fdu_full: dict[str, Any] = (
-                cast(dict[str, Any], raw_fdu_full) if isinstance(raw_fdu_full, dict) else {}
-            )
-            raw_fdu_stats = fdu_full.get("stats")
-            fdu_stats: dict[str, Any] = (
-                cast(dict[str, Any], raw_fdu_stats) if isinstance(raw_fdu_stats, dict) else {}
-            )
-            raw_fdu_files = fdu_full.get("files")
-            files_entries: list[Any] = (
-                cast(list[Any], raw_fdu_files) if isinstance(raw_fdu_files, list) else []
-            )
-            file_count = int(fdu_stats.get("files", len(files_entries)))
-            allowed_files, synthetic_files = _collect_atlas_allowed_and_synthetic(dataset)
         else:
             content_gz_b64 = ""
             if self.data_json is not None:
@@ -2133,8 +1958,13 @@ def create_server(
     quiet: bool = True,
 ) -> VizzServer:
     """Create and bind a local VizzServer without blocking or calling sys.exit."""
-    if mode not in ("dossier", "atlas", "mathlib"):
-        raise ValueError(f"Invalid mode {mode!r}; expected 'dossier', 'atlas', or 'mathlib'")
+    serve_mode: ServeMode
+    if mode == "dossier":
+        serve_mode = "dossier"
+    elif mode == "mathlib":
+        serve_mode = "mathlib"
+    else:
+        raise ValueError(f"Invalid mode {mode!r}; expected 'dossier' or 'mathlib'")
     if not (0 <= port <= 65535):
         raise ValueError(f"Invalid port {port}; expected 0..65535")
 
@@ -2167,7 +1997,7 @@ def create_server(
     web_root = web_dir().resolve(strict=True)
     state = _ServerState(
         repo_root=resolved_root,
-        mode=mode,
+        mode=serve_mode,
         data_json=resolved_data_json,
         overlay_path=resolved_overlay_path,
         query_github=query_github,

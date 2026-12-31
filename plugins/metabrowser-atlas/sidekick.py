@@ -35,6 +35,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, TypedDict, cast
 
 import fdu
@@ -552,6 +553,68 @@ def _build_overview(fdu_full: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _canonicalize_indexed_path(raw: str) -> str | None:
+    """Normalize an indexed dataset path; return None for any unsafe or .git path."""
+    if not raw or "\x00" in raw or "\\" in raw or raw.startswith("/"):
+        return None
+    if len(raw) >= 2 and raw[1] == ":":
+        return None
+    cleaned = raw[2:] if raw.startswith("./") else raw
+    try:
+        canonical, _parts = serve._validate_and_split_rel_path(cleaned)
+    except serve._HttpError:
+        return None
+    return canonical
+
+
+def _collect_atlas_allowed_and_synthetic(
+    dataset: dict[str, Any],
+) -> tuple[frozenset[str], Mapping[str, bytes]]:
+    """Extract allowed real repo paths and synthesized lean: file bodies from an atlas snapshot."""
+    allowed: set[str] = set()
+    for ds_key in ("fdu_full", "fdu_crates"):
+        raw_ds = dataset.get(ds_key)
+        if not isinstance(raw_ds, dict):
+            continue
+        ds = cast(dict[str, Any], raw_ds)
+        raw_files = ds.get("files")
+        if not isinstance(raw_files, list):
+            continue
+        for raw_entry in cast(list[Any], raw_files):
+            if not isinstance(raw_entry, dict):
+                continue
+            entry = cast(dict[str, Any], raw_entry)
+            raw_ck = entry.get("ck")
+            raw_p = entry.get("p")
+            candidate: Any = raw_ck if isinstance(raw_ck, str) and raw_ck else raw_p
+            if isinstance(candidate, str):
+                canonical = _canonicalize_indexed_path(candidate)
+                if canonical is not None:
+                    allowed.add(canonical)
+
+    synthetic: dict[str, bytes] = {}
+    raw_lean_ds = dataset.get("lean_full")
+    if isinstance(raw_lean_ds, dict):
+        lean_ds = cast(dict[str, Any], raw_lean_ds)
+        raw_lean_files = lean_ds.get("files")
+        if isinstance(raw_lean_files, list):
+            for raw_entry in cast(list[Any], raw_lean_files):
+                if not isinstance(raw_entry, dict):
+                    continue
+                entry = cast(dict[str, Any], raw_entry)
+                ck = entry.get("ck")
+                if not isinstance(ck, str) or not ck.startswith("lean:"):
+                    raw_p = entry.get("p")
+                    if isinstance(raw_p, str) and raw_p:
+                        ck = f"lean:{raw_p}"
+                    else:
+                        continue
+                if ck not in synthetic:
+                    synthetic[ck] = atlas_data._synthesize_lean_full_text(entry).encode("utf-8")
+
+    return frozenset(allowed), MappingProxyType(synthetic)
+
+
 def _resolve_root_directory(root_dir: Path) -> Path:
     """Resolve ``root_dir`` strictly and raise path-redacted errors on failure."""
     try:
@@ -642,7 +705,7 @@ def build_directory_atlas_state(
             status=HTTPStatus.FORBIDDEN,
         ) from None
 
-    allowed_files, synthetic_files = serve._collect_atlas_allowed_and_synthetic(datasets)
+    allowed_files, synthetic_files = _collect_atlas_allowed_and_synthetic(datasets)
     raw_fdu_full = datasets.get("fdu_full")
     fdu_full: dict[str, Any] = (
         cast(dict[str, Any], raw_fdu_full) if isinstance(raw_fdu_full, dict) else {}

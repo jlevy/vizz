@@ -1,13 +1,17 @@
 # `vizz` (Python Package and CLI)
 
-Python CLI and offline HTML atlas builder for [`vizz`](https://github.com/jlevy/vizz),
-powered by [`fdu`](https://github.com/jlevy/fdu) (`>= 0.8.0`).
+Python CLI, live loopback HTTP server, and standalone offline HTML dossier builder for
+[`vizz`](https://github.com/jlevy/vizz), powered by [`fdu`](https://github.com/jlevy/fdu)
+(`>= 0.8.0`).
 
 ## Usage
 
 ```shell
-uv run --project python vizz atlas /path/to/any/repo --out dist/atlas.html
-uv run --project python vizz mathlib /path/to/mathlib4 --out dist/mathlib4-atlas.html
+vizz serve .                                              # live God-View Dossier in your browser
+vizz build . --out report.html                            # standalone offline HTML dossier
+vizz extract . --out dossier.json                         # vizz.dossier/2 JSON payload
+vizz mathlib /path/to/mathlib4 --out dist/mathlib4.html   # 6-plate Lean 4 atlas
+vizz fonts list                                           # manage offline Fontset/v1 cache
 ```
 
 ## Local Development
