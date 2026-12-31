@@ -6,7 +6,7 @@
 
 **Status:** Draft
 
-**Tracking:** Epic `vz-ng57` (Research `vz-kp6s`, Spec `vz-ursd`, Phases 1–4: `vz-rg4w`, `vz-q4us`, `vz-0nfw`, `vz-gauy`)
+**Tracking:** Epic `vz-ng57` (Research `vz-kp6s`, Spec `vz-ursd`, Phases 1–5: `vz-rg4w`, `vz-q4us`, `vz-0nfw`, `vz-ygmb`, `vz-gauy`)
 
 **Research Basis:** [research-2026-12-31-dependency-graph-ecosystems.md](../research/research-2026-12-31-dependency-graph-ecosystems.md) (PR #48, Layer 1)
 
@@ -17,7 +17,8 @@
 third-party package dependencies across Rust, Python, and Node remain invisible.
 This plan specifies an end-to-end dependency extraction, rate-limited enrichment,
 idempotent file caching, and interactive visualization subsystem across **Rust (Cargo)**,
-**Python (`uv` and PyPI)**, and **Node (`pnpm`, `npm`, Yarn, and Bun)**.
+**Python (`uv` and PyPI)**, **Node (`pnpm`, `npm`, Yarn, and Bun)**, and **Lean 4 (Lake
+and Reservoir)**.
 
 The architecture pairs fast offline lockfile parsing and safe native resolver APIs with
 a two-tier per-host rate-limited thread pool, an atomic local file cache
@@ -29,12 +30,15 @@ dependencies**.
 
 ## Goals
 
-- **Extract exact dependency DAGs across Rust, Python, and Node without installing
-  packages or executing untrusted scripts:** Parse committed lockfiles directly in
-  milliseconds (`Cargo.lock`, `uv.lock`, `pnpm-lock.yaml` v6/v9/v10, `package-lock.json`
-  v2/v3, plus `bun.lock`, `yarn.lock`, `poetry.lock`, and `pdm.lock`), invoking
-  `cargo metadata --locked --offline` when a warm `$CARGO_HOME` is present and
-  `uv lock --no-config --no-build` for unlocked or remote Python targets.
+- **Extract exact dependency DAGs across Rust, Python, Node, and Lean 4 without
+  installing packages or executing untrusted scripts:** Parse committed lockfiles
+  directly in milliseconds (`Cargo.lock`, `uv.lock`, `pnpm-lock.yaml` v6/v9/v10,
+  `package-lock.json` v2/v3, `bun.lock`, `yarn.lock`, `poetry.lock`, `pdm.lock`, and
+  `lake-manifest.json` v5–v7 and `"1.0.0"`–`"1.3.0"`), invoking
+  `cargo metadata --locked --offline` when a warm `$CARGO_HOME` is present,
+  `uv lock --no-config --no-build` for unlocked or remote Python targets, and local
+  `.lake/packages/` or immutable pinned-`rev` GitHub manifest fetches to reconstruct
+  Lean 4 transitive edges.
 - **Separate runtime, dev, build, optional, and peer dependencies accurately:** Compute
   exact five-scope reachability (`runtime`, `dev`, `build`, `optional`, `peer`), minimum
   depth, exclusive subtree weights (`exclusiveSubtreeNodes`, `exclusiveSubtreeBytes`,
@@ -69,8 +73,9 @@ dependencies**.
 - Supporting authenticated private registries (Artifactory, CodeArtifact, `.npmrc` /
   `.netrc` credential helpers) in this stack; cache keys and transport headers leave a
   clean seam for future auth support.
-- Covering ecosystems outside Rust, Python, and Node (Go, Maven, NuGet, RubyGems); the
-  `purl`-keyed `vizz.deps/1` schema extends cleanly later without migration.
+- Covering ecosystems outside Rust, Python, Node, and Lean 4 (Go, Maven, NuGet,
+  RubyGems); the `purl`-keyed `vizz.deps/1` schema extends cleanly later without
+  migration.
 - Polling `crates.io/api/v1` across full lockfiles (strict `<= 1 req/s` crawler policy)
   or using `deps.dev :dependencies` for Cargo or recent PyPI graphs (empirically broken
   or stale in [the research brief](../research/research-2026-12-31-dependency-graph-ecosystems.md)).
@@ -107,6 +112,21 @@ implementation-critical constraints that govern this design:
    `AtlasShell` / `theme` (zero hardcoded numeric font weights), and all CSS in
    `typescript/src/deps.css` and `dossier.css` must contain zero raw `#hex` literals,
    zero numeric `font-weight` literals, and zero `-webkit-font-smoothing`.
+7. **Lean 4 / Lake manifests are flat git-commit lockfiles with distinct Reservoir and
+   OSV contracts:** Empirical probes across five public Lean 4 repos (`mathlib4`, `FLT`,
+   `PrimeNumberTheoremAnd`, `verso`, `batteries`) established that `lake-manifest.json`
+   (currently schema `"1.3.0"`) records direct (`inherited: false`) versus transitive
+   (`inherited: true`) entries without per-package edges, and Lake has no
+   `cargo metadata`-style JSON graph CLI. Transitive edges reconstruct with zero
+   mismatches via local `.lake/packages/` or immutable pinned-`rev` GitHub raw fetches
+   (with `configFile` fallback for repos such as `subverso` that omit
+   `lake-manifest.json`). Reservoir’s `/api/v1/packages/<o>/<p>` strips `ETag`, whereas
+   its static `/index/<owner_lo>/<pkg_lo>/{metadata,versions,builds}.json` supports 100%
+   `304 Not Modified` (and `/index/manifest.json` is `52.1 MB` uncompressed—never fetch
+   it on the hot path). For Lean git commits, `osv.dev` must be queried by
+   `{"commit": "<rev>"}` rather than `pkg:github` PURL, and `deps.dev` `projectbatch`
+   must be keyed by the GitHub repository URL (`quote4`, `mathlib4`) rather than the
+   Lake package name (`Qq`, `mathlib`).
 
 ## Design
 
@@ -138,6 +158,7 @@ flowchart LR
 | `parsers_rust.py` | Primary extractor via `cargo metadata --format-version 1 --locked --offline` (with optional `--filter-platform <triple>`) capturing exact `normal`/`build`/`dev`, `cfg(...)`, renames, `procMacro`, `customBuild`, and local metadata; automatic fallback to stdlib `tomllib` over `Cargo.lock` v1–v4 and workspace `Cargo.toml`s when Cargo or `$CARGO_HOME` is cold; reads `deny.toml` cool-off exemptions. |
 | `parsers_python.py` | Primary extractor via stdlib `tomllib` over `uv.lock` (`v1 rev 5`) and `pyproject.toml`, handling missing `version` on editable dynamic roots, PEP 503 normalization, PEP 508 markers, exact `runtime` / `optional[extra]` / `dev[group]` split, and target-platform wheel size selection; reads `uv.toml` `[options.exclude-newer-package]`; Phase 3 adds `poetry.lock` and `pdm.lock`. |
 | `parsers_node.py` | Primary extractors for `pnpm-lock.yaml` (v6/v9/v10, nested peer-paren parsing, workspace `link:` dereferencing, importer BFS scope classification, peer-variant counting) and `package-lock.json` (v2/v3 upward `node_modules/` hoisting walk, alias handling, `os`/`cpu` active-platform filtering, `hasInstallScript`); reads `pnpm-workspace.yaml` `minimumReleaseAgeExclude`; Phase 3 adds `bun.lock` JSONC and `yarn.lock` v1/Berry. |
+| `parsers_lean.py` | Phase 4 extractor for Lean 4 / Lake (`lake-manifest.json` v5–v7 and `"1.0.0"`–`"1.3.0"`, `lakefile.toml`, `lakefile.lean`, `lean-toolchain`): emits standards-compliant `pkg:github/<owner>/<repo>@<rev>[#<subDir>]` PURLs, reconstructs exact transitive DAG edges via local `.lake/packages/` or immutable pinned-`rev` GitHub raw fetches (with `configFile` fallback), tags cross-package `lintDriver`/`testDriver` as `scope="dev"` and `meta if` conditionals as `scope="optional"`, and captures `leanToolchain`. |
 | `analytics.py` | Computes BFS root reachability per scope (`runtime`, `dev`, `build`, `optional`, `peer`), minimum depth, **exclusive subtree weight** (`exclusiveSubtreeNodes`, `exclusiveSubtreeBytes`, `activePlatformBytes`), duplicate-version clusters, peer splits, Tarjan SCC cycles, license distribution, 14-day cool-off violations (respecting `firstPartyExceptions`), and CVE summary counts. |
 | `cache.py` | Idempotent crash-safe file cache rooted at `${XDG_CACHE_HOME:-~/.cache}/vizz/deps/` (`CACHEDIR.TAG`, `v1/` namespaces: `immutable`, `versions`, `advisories`, `advisories/osv`, `packages`, `projects`), SHA-256 sharded path-safe keys, atomic `tmp + os.replace`, TTL and `ETag`/`Last-Modified` storage, and `status` / `prune` / `clear` operations. |
 | `http_pool.py` | Per-host lock-free-sleep `TokenBucket` and `threading.Semaphore`, thread-local `http.client.HTTPSConnection` keep-alive pool, `Accept-Encoding: gzip`, descriptive `User-Agent`, `Retry-After` (integer seconds and RFC 9110 date) plus full-jitter exponential backoff on `429`/`502`/`503`/`504`, and a pluggable `Transport` protocol for deterministic offline unit tests. |
@@ -211,6 +232,9 @@ vizz serve   [PATH] --deps [--deps-offline] [--deps-cache-dir PATH]
 | `pypi.org` | `10 req/s` | `20` | `10` | `1` | `1h` TTL and `ETag` `If-None-Match` (`304`) |
 | `files.pythonhosted.org` | `15 req/s` | `30` | `12` | `1` | Permanent (`Cache-Control: immutable`) |
 | `registry.npmjs.org` | `10 req/s` | `20` | `10` | `1` | Permanent for `/<enc_pkg>/<ver>`; `1h` and `ETag` for `/latest` |
+| `reservoir.lean-lang.org` | `10 req/s` | `20` | `8` | `1` | `24h` TTL and `ETag` (`304`) on `/index/<o_lo>/<p_lo>/*.json` |
+| `raw.githubusercontent.com` | `15 req/s` | `30` | `10` | `1` | Permanent in `immutable/lean` for 40-char pinned `rev` manifests |
+| `api.github.com` | `2 req/s` | `5` | `2` | `1` | Permanent in `immutable/lean` (only on Reservoir `rev` date miss) |
 
 ## Implementation Plan
 
@@ -226,7 +250,8 @@ of the formal GitHub PR stack rooted at PR #48 (`research/vz-kp6s-dependency-gra
 | Layer 3 (`vz-rg4w`) | `feat/vz-rg4w-deps-core-extractors-cache` | Phase 1: Python core extractors, analytics, rate-limited thread pool, file cache, Tier-1 enrichment, SBOM export, and `vizz deps extract\|cache\|audit` |
 | Layer 4 (`vz-q4us`) | `feat/vz-q4us-deps-tree-workbench` | Phase 2: Interactive Dependency Tree, six Canvas2D plates, `TooltipDock` Package Cards, `⌘K` search, and standalone `vizz deps build\|serve` |
 | Layer 5 (`vz-0nfw`) | `feat/vz-0nfw-deps-tier2-explore-lockfiles` | Phase 3: Tier-2 direct registry enrichment (`--sizes`, `--check-updates`, `--check-yanked`), `vizz deps explore`, additional lockfiles (`bun.lock`, `yarn.lock`, `poetry.lock`, `pdm.lock`), and auto-exemptions |
-| Layer 6 (`vz-gauy`) | `feat/vz-gauy-deps-dossier-plugin` | Phase 4: God-View Dossier Band 08 · Supply Chain (`--deps`), MetaBrowser sidekick integration, and top-level documentation updates |
+| Layer 6 (`vz-ygmb`) | `feat/vz-ygmb-deps-lean4-lake-reservoir` | Phase 4: Lean 4 / Lake / Reservoir extraction (`lake-manifest.json`, `lakefile.{toml,lean}`, `lean-toolchain`), transitive `rev` DAG reconstruction, Reservoir static-index `ETag` and `osv.dev` commit enrichment, `vizz deps explore lean:...`, and UI ecosystem/SHA support |
+| Layer 7 (`vz-gauy`) | `feat/vz-gauy-deps-dossier-plugin` | Phase 5: God-View Dossier Band 08 · Supply Chain (`--deps`), MetaBrowser sidekick integration, and top-level documentation updates |
 
 ### Phase 1 (`vz-rg4w`): Core Lockfile Extractors, Rate-Limited Thread Pool, File Cache, Tier-1 Enrichment, and CLI
 
@@ -257,7 +282,15 @@ of the formal GitHub PR stack rooted at PR #48 (`research/vz-kp6s-dependency-gra
 - [ ] Auto-read first-party cool-off exemptions from `uv.toml` (`[options.exclude-newer-package]`), `deny.toml`, and `pnpm-workspace.yaml` (`minimumReleaseAgeExclude`), merged with `--exempt-pkg`.
 - [ ] Add deterministic mock-HTTP tests for `ETag`/`304`, HTTP `Range` ZIP Central Directory reads, remote explore fallbacks, all four new lockfiles, and auto-exemptions.
 
-### Phase 4 (`vz-gauy`): God-View Dossier Band 08 · Supply Chain, MetaBrowser Plugin Hook, and Documentation
+### Phase 4 (`vz-ygmb`): Lean 4 / Lake / Reservoir Extraction, Enrichment, and Visualization
+
+- [ ] Extend `models.py` (`Ecosystem` with `"lean"`, `DepNode.lean_toolchain`, `make_lean_purl` emitting `pkg:github/<owner>/<repo>@<rev>[#<subDir>]` and `pkg:generic/...`, and `parse_purl` support) and `analytics.py` (`".lake"` in `SKIP_DISCOVERY_DIRS`, `"lake-manifest.json"` discovery, `leanToolchains` metric).
+- [ ] Implement `python/src/vizz/deps/parsers_lean.py` supporting `lake-manifest.json` (v5–v7 and `"1.0.0"`–`"1.3.0"`), `lakefile.toml`, `lakefile.lean` (`require`, `meta if`, `testDriver`/`lintDriver`), `lean-toolchain`, local `.lake/packages/` Path A reconstruction, and immutable pinned-`rev` `raw.githubusercontent.com` Path C reconstruction (with `configFile` fallback).
+- [ ] Add `reservoir.lean-lang.org`, `raw.githubusercontent.com`, and `api.github.com` host rate limits to `http_pool.py`; update `enrich.py` to query `osv.dev` by `{"commit": rev}` for Lean git nodes and include Lean GitHub repos in `deps.dev` `projectbatch`; add `_enrich_lean_tier2` in `tier2.py` reading Reservoir `/index/<o_lo>/<p_lo>/{metadata,versions,builds}.json` (`ETag`/`304`, exact `(rev, toolchain, built)` build selection, and `api.github.com` commit-date fallback).
+- [ ] Extend `explore.py` and `cli.py` with `vizz deps explore lean:<owner>/<pkg>[@rev|tag]` (plus flagship aliases `mathlib`, `batteries`, `aesop`, `verso`) and default `--ecosystems cargo,pypi,npm,lean`.
+- [ ] Add Lean 4 ecosystem palette (`light.lean`, `dark.lean`), `leanToolchain` metadata display, and short 12-char commit SHA formatting in `deps_plates.js` and `deps_app.js`, backed by offline Python (`test_deps_lean.py`) and Node (`test_deps_ui.mjs`) tests.
+
+### Phase 5 (`vz-gauy`): God-View Dossier Band 08 · Supply Chain, MetaBrowser Plugin Hook, and Documentation
 
 - [ ] Add opt-in `--deps`, `--deps-offline`, and `--deps-cache-dir` flags to `vizz extract`, `vizz build`, and `vizz serve`, embedding `dossier.externalDeps` only when requested (`--no-deps` default stays 100% offline).
 - [ ] Mount **Band 08 · Supply Chain** (`band-supply-chain`) in `build_dossier.py` and `dossier_app.js` using `deps_app.js` and `deps_plates.js`, showing Band 08 in the Atlas Directory and `⌘K` search whenever `dossier.externalDeps` is present.
