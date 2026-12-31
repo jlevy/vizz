@@ -1,9 +1,10 @@
 """Local HTTP server for interactive vizz visualizations with on-demand file loading.
 
-Serves the 14-plate Repository Visualization Atlas (`mode="atlas"`) or the
-6-plate Mathlib4 Code River Atlas (`mode="mathlib"`) directly over loopback HTTP
-using Python's standard library (`http.server.ThreadingHTTPServer`), loading full
-repository file contents on demand via `/api/file?path=<relpath>` instead of
+Serves the 22-view God-View Repository Orientation Dossier (`mode="dossier"`,
+default), the legacy 14-plate Repository Visualization Atlas (`mode="atlas"`), or
+the 6-plate Mathlib4 Code River Atlas (`mode="mathlib"`) directly over loopback
+HTTP using Python's standard library (`http.server.ThreadingHTTPServer`), loading
+full repository file contents on demand via `/api/file?path=<relpath>` instead of
 gzipping the repository upfront.
 """
 
@@ -33,7 +34,6 @@ from typing import Any, Literal, cast
 import fdu
 
 from vizz import (
-    __version__,
     atlas_data,
     build_atlas,
     build_mathlib4_atlas,
@@ -41,9 +41,15 @@ from vizz import (
     extract_mathlib4,
     fonts,
 )
-from vizz._assets import web_dir
+from vizz._assets import __version__, web_dir
+from vizz.build_dossier import (
+    DOSSIER_SCRIPTS,
+    WEB_KIT_SCRIPTS,
+    render_live_dossier_html,
+)
+from vizz.extract_dossier import _is_secret_path, extract_dossier
 
-ServeMode = Literal["atlas", "mathlib"]
+ServeMode = Literal["dossier", "atlas", "mathlib"]
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 0
@@ -61,6 +67,11 @@ ASSET_MIME_TYPES: dict[str, str] = {
     ".css": "text/css; charset=utf-8",
     ".woff2": "font/woff2",
 }
+
+DOSSIER_JS_FILES: tuple[str, ...] = (
+    *WEB_KIT_SCRIPTS,
+    *DOSSIER_SCRIPTS,
+)
 
 ATLAS_JS_FILES: tuple[str, ...] = (
     "vizdoc.js",
@@ -303,43 +314,78 @@ _LIVE_API_BRIDGE_JS = """window.__VIZZ_LIVE_API__ = "/api";
     void cssReady.then(awaitFonts, awaitFonts);
   }
 
+  let fontsetsCatalogPromise = null;
+  let loadedCatalog = null;
+  let loadedById = Object.create(null);
+
+  function loadFontsetsCatalog() {
+    if (!document.getElementById("vizz-fontset-css")) {
+      return Promise.resolve(null);
+    }
+    if (!fontsetsCatalogPromise) {
+      fontsetsCatalogPromise = fetch(window.__VIZZ_LIVE_API__ + "/fonts/fontsets", {
+        credentials: "same-origin",
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((payload) => {
+          if (!payload || !Array.isArray(payload.fontsets)) return null;
+          const byId = Object.create(null);
+          for (const f of payload.fontsets) {
+            if (f && typeof f.id === "string") byId[f.id] = f;
+          }
+          loadedCatalog = payload;
+          loadedById = byId;
+          return payload;
+        })
+        .catch(() => null);
+    }
+    return fontsetsCatalogPromise;
+  }
+
+  function applyFontset(id, persist) {
+    const meta = loadedById[id];
+    if (!meta || (meta.status !== "cached" && meta.status !== "stale" && meta.status !== "system")) {
+      return false;
+    }
+    const root = document.documentElement;
+    const previousFont = root.getAttribute("data-app-font");
+    root.setAttribute("data-app-font", id);
+    if (persist) {
+      try { localStorage.setItem(FONTSET_STORAGE_KEY, id); } catch (_e) {}
+    }
+    const nextHref =
+      meta.cssUrl ||
+      (window.__VIZZ_LIVE_API__ + "/fonts/fontsets/" + encodeURIComponent(id) + ".css");
+    const cssSwap = updateStylesheet(nextHref);
+    const changed = previousFont !== id || cssSwap.changed;
+    const epoch = changed ? bumpFontEpoch() : (window.__metabrowserFontEpoch || 0);
+    if (changed) {
+      const seq = ++switchSequence;
+      notifyFontsetChange(id, epoch, cssSwap.promise, seq);
+    }
+    return changed;
+  }
+
+  window.VizzLiveFonts = {
+    storageKey: FONTSET_STORAGE_KEY,
+    load: loadFontsetsCatalog,
+    getCatalog: () => loadedCatalog,
+    getCurrent: () =>
+      document.documentElement.getAttribute("data-app-font") ||
+      (loadedCatalog && (loadedCatalog.active || loadedCatalog.default)) ||
+      "public",
+    apply: (id, persist) => applyFontset(id, persist !== false),
+  };
+
   function mountLiveFontsetControl() {
     if (!document.getElementById("vizz-fontset-css")) return;
-    fetch(window.__VIZZ_LIVE_API__ + "/fonts/fontsets", { credentials: "same-origin" })
-      .then((res) => (res.ok ? res.json() : null))
+    loadFontsetsCatalog()
       .then((payload) => {
         if (!payload || !Array.isArray(payload.fontsets)) return;
         const usable = payload.fontsets.filter(
           (f) => f && (f.status === "cached" || f.status === "stale" || f.status === "system")
         );
         if (usable.length < 2) return;
-        const byId = Object.create(null);
-        for (const f of payload.fontsets) {
-          if (f && typeof f.id === "string") byId[f.id] = f;
-        }
-        const applyFontset = (id, persist) => {
-          const meta = byId[id];
-          if (!meta || (meta.status !== "cached" && meta.status !== "stale" && meta.status !== "system")) {
-            return;
-          }
-          const root = document.documentElement;
-          const previousFont = root.getAttribute("data-app-font");
-          root.setAttribute("data-app-font", id);
-          if (persist) {
-            try { localStorage.setItem(FONTSET_STORAGE_KEY, id); } catch (_e) {}
-          }
-          const nextHref =
-            meta.cssUrl ||
-            (window.__VIZZ_LIVE_API__ + "/fonts/fontsets/" + encodeURIComponent(id) + ".css");
-          const cssSwap = updateStylesheet(nextHref);
-          const changed = previousFont !== id || cssSwap.changed;
-          const epoch = changed ? bumpFontEpoch() : (window.__metabrowserFontEpoch || 0);
-          if (changed) {
-            const seq = ++switchSequence;
-            notifyFontsetChange(id, epoch, cssSwap.promise, seq);
-          }
-        };
-
         const targetHost = document.querySelector(".deck .ctl-group") || document.querySelector(".deck-row");
         if (targetHost && !document.getElementById("sel-fontset")) {
           const lbl = document.createElement("span");
@@ -371,7 +417,7 @@ _LIVE_API_BRIDGE_JS = """window.__VIZZ_LIVE_API__ = "/api";
           }
           try {
             const saved = localStorage.getItem(FONTSET_STORAGE_KEY);
-            if (saved && byId[saved] && saved !== current) {
+            if (saved && loadedById[saved] && saved !== current) {
               let savedOpt = null;
               const opts = sel.options || [];
               for (let i = 0; i < opts.length; i += 1) {
@@ -675,6 +721,24 @@ def _canonicalize_indexed_path(raw: str) -> str | None:
     except _HttpError:
         return None
     return canonical
+
+
+def _collect_dossier_allowed(dossier: dict[str, Any]) -> frozenset[str]:
+    """Extract canonical, non-secret allowed repo paths from a vizz.dossier/2 payload."""
+    allowed: set[str] = set()
+    raw_files = dossier.get("files")
+    if not isinstance(raw_files, list):
+        return frozenset()
+    for raw_entry in cast(list[Any], raw_files):
+        if not isinstance(raw_entry, dict):
+            continue
+        entry = cast(dict[str, Any], raw_entry)
+        raw_path = entry.get("path")
+        if isinstance(raw_path, str):
+            canonical = _canonicalize_indexed_path(raw_path)
+            if canonical is not None and not _is_secret_path(canonical):
+                allowed.add(canonical)
+    return frozenset(allowed)
 
 
 def _collect_atlas_allowed_and_synthetic(
@@ -1246,6 +1310,8 @@ class _ServerState:
         repo_root: Path,
         mode: ServeMode,
         data_json: Path | None,
+        overlay_path: Path | None = None,
+        query_github: bool = False,
         use_fdu: bool,
         fontset: str | Path | None = None,
         font_cache: Path | None = None,
@@ -1255,6 +1321,8 @@ class _ServerState:
         self.repo_root = repo_root
         self.mode: ServeMode = mode
         self.data_json = data_json
+        self.overlay_path = overlay_path
+        self.query_github = query_github
         self.use_fdu = use_fdu
         self.fontset = fontset
         self.font_cache = font_cache
@@ -1267,7 +1335,33 @@ class _ServerState:
 
     def _build_snapshot(self) -> _DatasetSnapshot:
         fdu_version = str(getattr(fdu, "__version__", "unknown"))
-        if self.mode == "atlas":
+        if self.mode == "dossier":
+            dataset = extract_dossier(
+                self.repo_root,
+                overlay_path=self.overlay_path,
+                include_github=self.query_github,
+                content_mode="none",
+            )
+            html = render_live_dossier_html(
+                dataset,
+                fontset=self.fontset,
+                font_cache=self.font_cache,
+                fonts_dir=self.fonts_dir,
+                script_urls=[
+                    f"/assets/{LIVE_BRIDGE_ASSET_NAME}",
+                    *(f"/assets/{fn}" for fn in DOSSIER_JS_FILES),
+                ],
+            )
+            datasets_list = ["dossier"]
+            raw_dossier_files = dataset.get("files")
+            dossier_files: list[Any] = (
+                cast(list[Any], raw_dossier_files) if isinstance(raw_dossier_files, list) else []
+            )
+            file_count = len(dossier_files)
+            allowed_files = _collect_dossier_allowed(dataset)
+            empty_dossier_synthetic: dict[str, bytes] = {}
+            synthetic_files: Mapping[str, bytes] = MappingProxyType(empty_dossier_synthetic)
+        elif self.mode == "atlas":
             with tempfile.TemporaryDirectory(prefix="vizz-serve-") as tmp:
                 fixtures_dir = Path(tmp)
                 extract_fdu_graph.extract_all(
@@ -1348,8 +1442,8 @@ class _ServerState:
             )
             datasets_list = ["mathlib4"]
             allowed_files = _collect_mathlib_allowed(files_list)
-            empty_synthetic: dict[str, bytes] = {}
-            synthetic_files: Mapping[str, bytes] = MappingProxyType(empty_synthetic)
+            empty_mathlib_synthetic: dict[str, bytes] = {}
+            synthetic_files = MappingProxyType(empty_mathlib_synthetic)
 
         meta: dict[str, Any] = {
             "name": self.repo_root.name or "Repository",
@@ -2028,8 +2122,10 @@ def create_server(
     *,
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
-    mode: str = "atlas",
+    mode: str = "dossier",
     data_json: Path | None = None,
+    overlay_path: Path | None = None,
+    query_github: bool = False,
     use_fdu: bool = True,
     fontset: str | Path | None = None,
     font_cache: Path | None = None,
@@ -2037,8 +2133,8 @@ def create_server(
     quiet: bool = True,
 ) -> VizzServer:
     """Create and bind a local VizzServer without blocking or calling sys.exit."""
-    if mode not in ("atlas", "mathlib"):
-        raise ValueError(f"Invalid mode {mode!r}; expected 'atlas' or 'mathlib'")
+    if mode not in ("dossier", "atlas", "mathlib"):
+        raise ValueError(f"Invalid mode {mode!r}; expected 'dossier', 'atlas', or 'mathlib'")
     if not (0 <= port <= 65535):
         raise ValueError(f"Invalid port {port}; expected 0..65535")
 
@@ -2060,11 +2156,21 @@ def create_server(
         if not resolved_data_json.is_file():
             raise FileNotFoundError(f"Data JSON file not found: {resolved_data_json}")
 
+    resolved_overlay_path: Path | None = None
+    if overlay_path is not None:
+        if mode != "dossier":
+            raise ValueError("overlay_path is only supported when mode='dossier'")
+        resolved_overlay_path = Path(overlay_path).resolve()
+        if not resolved_overlay_path.is_file():
+            raise FileNotFoundError(f"Overlay JSON file not found: {resolved_overlay_path}")
+
     web_root = web_dir().resolve(strict=True)
     state = _ServerState(
         repo_root=resolved_root,
         mode=mode,
         data_json=resolved_data_json,
+        overlay_path=resolved_overlay_path,
+        query_github=query_github,
         use_fdu=use_fdu,
         fontset=fontset,
         font_cache=font_cache,
@@ -2096,13 +2202,15 @@ def create_server(
     return VizzServer(httpd, display_host=display_host)
 
 
-def serve_forever(
+def serve_repository(
     repo_root: Path,
     *,
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
-    mode: str = "atlas",
+    mode: str = "dossier",
     data_json: Path | None = None,
+    overlay_path: Path | None = None,
+    query_github: bool = False,
     use_fdu: bool = True,
     fontset: str | Path | None = None,
     font_cache: Path | None = None,
@@ -2117,6 +2225,8 @@ def serve_forever(
         port=port,
         mode=mode,
         data_json=data_json,
+        overlay_path=overlay_path,
+        query_github=query_github,
         use_fdu=use_fdu,
         fontset=fontset,
         font_cache=font_cache,
@@ -2136,3 +2246,6 @@ def serve_forever(
     finally:
         server.close()
     return 0
+
+
+serve_forever = serve_repository

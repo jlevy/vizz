@@ -59,7 +59,7 @@ demo:
 	$(UV) run --project $(PYTHON_DIR) --locked vizz atlas . --out $(DIST_DIR)/vizz-atlas.html
 
 dossier:
-	$(UV) run --project $(PYTHON_DIR) --locked python -m vizz.build_dossier . --overlay explorations/repo-dossier/vizz_overlay.json --out $(DIST_DIR)/vizz-dossier.html
+	$(UV) run --project $(PYTHON_DIR) --locked vizz build . --overlay explorations/repo-dossier/vizz_overlay.json --out $(DIST_DIR)/vizz-dossier.html
 
 fonts-pull:
 	@if [ "$(FONTSET)" = "all" ]; then \
