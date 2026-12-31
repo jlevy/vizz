@@ -387,8 +387,12 @@
   }
 
   function formatInlineMd(raw) {
-    const codeSpans = [];
-    let s = esc(raw).replace(/`([^`\n]+)`/g, (_, inner) => { codeSpans.push(`<code>${inner}</code>`); return `\u0000CODE${codeSpans.length - 1}\u0000`; });
+    const tokens = [];
+    const stash = (html) => { tokens.push(html); return `\u0000TOK${tokens.length - 1}\u0000`; };
+    let s = String(raw == null ? "" : raw).replace(/\u0000/g, "");
+    s = s.replace(/`([^`\n]+)`/g, (_, inner) => stash(`<code>${esc(inner)}</code>`));
+    s = s.replace(/<kbd>([^<>]{1,40})<\/kbd>/gi, (_, inner) => stash(`<kbd>${esc(inner)}</kbd>`));
+    s = esc(s);
     s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, dest) => {
       const rawUrl = dest.replace(/&amp;/g, "&").trim();
       if (/^(?:javascript|data|vbscript):/i.test(rawUrl)) return label;
@@ -396,23 +400,76 @@
     });
     s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>").replace(/__([^_\n]+)__/g, "<strong>$1</strong>")
       .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>").replace(/(^|[^\w])_([^_\n]+)_(?=[^\w]|$)/g, "$1<em>$2</em>");
-    return s.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeSpans[Number(idx)] || "");
+    return s.replace(/\u0000TOK(\d+)\u0000/g, (_, idx) => tokens[Number(idx)] || "");
+  }
+
+  function stripHtmlCommentsOutsideFences(rawLines, startIdx) {
+    const out = rawLines.slice();
+    let inFence = false, fenceChar = "", fenceLen = 0, inComment = false;
+    for (let idx = startIdx; idx < out.length; idx++) {
+      const line = out[idx], trim = line.trim();
+      if (inFence) {
+        const cm = /^(`{3,}|~{3,})\s*$/.exec(trim);
+        if (cm && cm[1][0] === fenceChar && cm[1].length >= fenceLen) { inFence = false; fenceChar = ""; fenceLen = 0; }
+        continue;
+      }
+      if (!inComment) {
+        const om = /^(`{3,}|~{3,})/.exec(trim);
+        if (om) { inFence = true; fenceChar = om[1][0]; fenceLen = om[1].length; continue; }
+      }
+      if (!inComment && !line.includes("<!--")) continue;
+      let res = "", pos = 0;
+      const len = line.length;
+      while (pos < len) {
+        if (inComment) {
+          const endIdx = line.indexOf("-->", pos);
+          if (endIdx < 0) { pos = len; break; }
+          inComment = false;
+          pos = endIdx + 3;
+          continue;
+        }
+        if (line[pos] === "`") {
+          const closeBt = line.indexOf("`", pos + 1);
+          if (closeBt > pos) { res += line.slice(pos, closeBt + 1); pos = closeBt + 1; continue; }
+        }
+        if (line.startsWith("<!--", pos)) {
+          const endIdx = line.indexOf("-->", pos + 4);
+          if (endIdx < 0) { inComment = true; pos = len; break; }
+          pos = endIdx + 3;
+          continue;
+        }
+        res += line[pos++];
+      }
+      out[idx] = res;
+    }
+    return out;
+  }
+
+  function isSafeStandaloneMediaHtmlLine(trim) {
+    if (!trim || trim[0] !== "<" || trim[trim.length - 1] !== ">") return false;
+    if (/\bon[a-z]+\s*=/i.test(trim) || /(?:javascript|vbscript|data)\s*:/i.test(trim)) return false;
+    if (/<(?:script|iframe|object|embed|style|svg|math|form|input)\b/i.test(trim)) return false;
+    const remainder = trim.replace(/<(?:\/?(?:p|div|picture|a)|source|img|br)(?:\s+[^<>]*)?\/?>/gi, "").trim();
+    return remainder === "";
   }
 
   function renderMarkdownHtml(text, opts) {
     const ro = opts && typeof opts === "object" ? opts : {};
     const idPrefix = typeof ro.headingIdPrefix === "string" && ro.headingIdPrefix ? ro.headingIdPrefix : "";
     const hideLineTags = !!ro.hideLineTags;
-    const lines = String(text == null ? "" : text).replace(/\r\n?/g, "\n").split("\n"), out = [];
+    const rawLines = String(text == null ? "" : text).replace(/\r\n?/g, "\n").split("\n"), out = [];
     let i = 0;
-    if (lines[0] && lines[0].trim() === "---") {
-      const endFm = lines.findIndex((l, k) => k > 0 && k < 45 && l.trim() === "---");
-      if (endFm > 0) { out.push(`<details class="md-fm" data-line="1"><summary>Frontmatter</summary><pre>${esc(lines.slice(1, endFm).join("\n"))}</pre></details>`); i = endFm + 1; }
+    if (rawLines[0] && rawLines[0].trim() === "---") {
+      const endFm = rawLines.findIndex((l, k) => k > 0 && k < 45 && l.trim() === "---");
+      if (endFm > 0) { out.push(`<details class="md-fm" data-line="1"><summary>Frontmatter</summary><pre>${esc(rawLines.slice(1, endFm).join("\n"))}</pre></details>`); i = endFm + 1; }
     }
+    const lines = stripHtmlCommentsOutsideFences(rawLines, i);
     const splitCells = (ln) => ln.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
     const isTableSep = (ln) => /^\|?[\s:|-]+\|[\s:|-]*$/.test(ln.trim());
     const RE_LIST_ITEM = /^([ \t]*)(?:([-*+])|(\d+)\.)\s+(.*)$/;
     const RE_BLOCK_START = /^(?:```|~~~|#{1,6}\s|>\s?|(?:-{3,}|\*{3,}|_{3,})$)/;
+    const RE_HTML_HEADING_INLINE = /^<h([1-4])(?:\s+[^<>]*)?>([\s\S]*?)<\/h\1>\s*$/i;
+    const RE_HTML_HEADING_OPEN = /^<h([1-4])(?:\s+[^<>]*)?>$/i;
     const indentWidth = (ws) => String(ws || "").replace(/\t/g, "  ").length;
 
     function parseList(startIdx, baseIndent) {
@@ -471,6 +528,33 @@
         if (i < lines.length) i++;
         out.push(`<pre data-line="${ln}"><code>${esc(buf.join("\n"))}</code></pre>`); continue;
       }
+      const htmlHm = RE_HTML_HEADING_INLINE.exec(trim);
+      if (htmlHm) {
+        const lv = Math.min(4, Math.max(1, Number(htmlHm[1]) || 1));
+        const idAttr = idPrefix ? ` id="${esc(idPrefix)}${ln}"` : "";
+        const lnTag = hideLineTags ? "" : `<span class="md-ln-tag">L${ln}</span>`;
+        out.push(`<h${lv}${idAttr} data-line="${ln}">${formatInlineMd(htmlHm[2].trim())}${lnTag}</h${lv}>`);
+        i++;
+        continue;
+      }
+      const htmlHOpen = RE_HTML_HEADING_OPEN.exec(trim);
+      if (htmlHOpen) {
+        const lv = Math.min(4, Math.max(1, Number(htmlHOpen[1]) || 1));
+        const closeRe = new RegExp(`^<\\/h${lv}>$`, "i");
+        let endH = -1;
+        for (let k = i + 1; k < Math.min(lines.length, i + 7); k++) {
+          if (closeRe.test(lines[k].trim())) { endH = k; break; }
+        }
+        if (endH > i) {
+          const innerTxt = lines.slice(i + 1, endH).map((s) => s.trim()).filter(Boolean).join(" ");
+          const idAttr = idPrefix ? ` id="${esc(idPrefix)}${ln}"` : "";
+          const lnTag = hideLineTags ? "" : `<span class="md-ln-tag">L${ln}</span>`;
+          out.push(`<h${lv}${idAttr} data-line="${ln}">${formatInlineMd(innerTxt)}${lnTag}</h${lv}>`);
+          i = endH + 1;
+          continue;
+        }
+      }
+      if (isSafeStandaloneMediaHtmlLine(trim)) { i++; continue; }
       const hm = /^(#{1,6})\s+(.+?)\s*#*$/.exec(trim);
       if (hm) {
         const lv = Math.min(4, hm[1].length);
@@ -495,7 +579,17 @@
         continue;
       }
       const plLines = [];
-      while (i < lines.length && lines[i].trim() && !/^(?:```|~~~|#{1,6}\s|>\s?|(?:[-*+]|\d+\.)\s|(?:-{3,}|\*{3,}|_{3,})$)/.test(lines[i].trim())) { if (lines[i].includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) break; plLines.push(lines[i++].trim()); }
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        !/^(?:```|~~~|#{1,6}\s|>\s?|(?:[-*+]|\d+\.)\s|(?:-{3,}|\*{3,}|_{3,})$)/.test(lines[i].trim()) &&
+        !RE_HTML_HEADING_INLINE.test(lines[i].trim()) &&
+        !RE_HTML_HEADING_OPEN.test(lines[i].trim()) &&
+        !isSafeStandaloneMediaHtmlLine(lines[i].trim())
+      ) {
+        if (lines[i].includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) break;
+        plLines.push(lines[i++].trim());
+      }
       out.push(`<p data-line="${ln}">${formatInlineMd(plLines.join(" "))}</p>`);
     }
     let bodyHtml;
@@ -715,8 +809,9 @@
     function createStagePainter(canvasEl) {
       const comp = canMotion && canvasEl ? CM.createStageCompositor(canvasEl) : null;
       if (comp) stageCompositors.push(comp);
-      let lastTw = 0, lastTh = 0;
-      return (w, h, transition, drawFn) => {
+      let lastTw = 0, lastTh = 0, destroyed = false;
+      const paint = (w, h, transition, drawFn) => {
+        if (destroyed) return null;
         const dpr = clamp(typeof window !== "undefined" && Number.isFinite(window.devicePixelRatio) ? window.devicePixelRatio : 1, 1, 3);
         const tw = Math.max(1, Math.round(w * dpr)), th = Math.max(1, Math.round(h * dpr)), resized = lastTw !== tw || lastTh !== th;
         lastTw = tw; lastTh = th;
@@ -726,6 +821,16 @@
         if (typeof setup.ctx.clearRect === "function") setup.ctx.clearRect(0, 0, setup.w, setup.h);
         return drawFn(setup.ctx, setup.w, setup.h, setup.dpr);
       };
+      paint.destroy = () => {
+        if (destroyed) return;
+        destroyed = true;
+        if (comp) {
+          if (typeof comp.destroy === "function") comp.destroy();
+          const idx = stageCompositors.indexOf(comp);
+          if (idx >= 0) stageCompositors.splice(idx, 1);
+        }
+      };
+      return paint;
     }
 
     // ── Level 2: Calm 2-Slot Anchored Hover Preview Card ────────────────────
@@ -794,7 +899,10 @@
       if (hoverPanel) hoverPanel.classList.remove("is-vis");
       clearExternalHoverHighlights();
       if (snapTimer != null) { clearTimeout(snapTimer); snapTimer = null; }
-      const releaseSnap = () => { snapTimer = null; if (hoverPanel) hoverPanel.classList.remove("is-snap"); };
+      const releaseSnap = () => {
+        if (snapTimer != null) { clearTimeout(snapTimer); snapTimer = null; }
+        if (hoverPanel) hoverPanel.classList.remove("is-snap");
+      };
       if (typeof requestAnimationFrame === "function") {
         const rafId = requestAnimationFrame(releaseSnap);
         snapTimer = setTimeout(() => { if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId); releaseSnap(); }, 20);
@@ -1065,6 +1173,7 @@
       }
       if (cached === null && contentLoader) {
         contentLoader.getText(f.path).then((txt) => {
+          if (disposed) return;
           if (txt != null) {
             contentWarmEpoch += 1;
             if (hoverFilePath === f.path) { lastThumbKey = null; renderHoverThumbnail(f); }
@@ -1136,16 +1245,19 @@
       const localTelem = vizRegistry && typeof vizRegistry.getTelemetry === "function" ? vizRegistry.getTelemetry() : null;
       const codePlates = (DP && typeof DP.getVizDocTelemetry === "function" ? DP : null) ||
         (global.VizzDossierPlatesCode && typeof global.VizzDossierPlatesCode.getVizDocTelemetry === "function" ? global.VizzDossierPlatesCode : null);
-      const atlasTelem = codePlates ? codePlates.getVizDocTelemetry() : null;
+      const atlasTelem = codePlates ? codePlates.getVizDocTelemetry(vizRegistry) : null;
       const ribTelem = tileRibbon && typeof tileRibbon.getTelemetry === "function" ? tileRibbon.getTelemetry() : null;
 
       const localBud = (localTelem && localTelem.budget) || {};
       const atlasBud = (atlasTelem && atlasTelem.budget) || {};
-      const usedBytes = Math.max(0, Number(localBud.totalBytes) || 0) + Math.max(0, Number(atlasBud.atlasBytes) || 0);
+      // Band 4 shares vizRegistry, so localBud.totalBytes already includes L1 CardAtlas bytes.
+      const usedBytes = vizRegistry
+        ? Math.max(0, Number(localBud.totalBytes) || 0)
+        : Math.max(0, Number(localBud.totalBytes) || 0) + Math.max(0, Number(atlasBud.atlasBytes) || 0);
       const caps = localBud.caps || atlasBud.caps || { atlas: 64 * 1024 * 1024, tile: 24 * 1024 * 1024, fit: 8 * 1024 * 1024 };
       const capBytes = (Number(caps.atlas) || 0) + (Number(caps.tile) || 0) + (Number(caps.fit) || 0) || (96 * 1024 * 1024);
-      const atlasPages = Number((atlasTelem && atlasTelem.atlas && atlasTelem.atlas.pages) || 0);
-      const atlasHits = Number((atlasTelem && atlasTelem.atlasHits) || 0);
+      const atlasPages = Number(((localTelem && localTelem.atlas && localTelem.atlas.pages) || (atlasTelem && atlasTelem.atlas && atlasTelem.atlas.pages)) || 0);
+      const atlasHits = Number(((localTelem && localTelem.atlasHits) || (atlasTelem && atlasTelem.atlasHits)) || 0);
       const cachedTiles = Number((ribTelem && ribTelem.cachedTiles) || 0);
       const tileHits = Number((localTelem && localTelem.tileHits) || 0);
       const dlCount = Number((localTelem && localTelem.displayListCount) || 0);
@@ -1162,7 +1274,7 @@
         const val = clamp(Number(rule.textPhysPx) || 4.0, 1.5, 14);
         return `<div class="lod-slider-row"><label for="lod-sl-${sp.key}">${esc(sp.label)}</label><input type="range" id="lod-sl-${sp.key}" data-lod-key="${sp.key}" min="1.5" max="14" step="0.2" value="${val.toFixed(1)}"><output class="lod-slider-val" id="lod-val-${sp.key}">${val.toFixed(1)}px</output></div>`;
       }).join("");
-      lodDrawerEl.innerHTML = `<div class="lod-drawer-head"><span class="lod-drawer-title">Physical-Pixel LOD Thresholds &amp; SurfaceBudget Telemetry</span><div class="seg-group" role="group" aria-label="LOD preset">${presetBtns}</div></div><div class="lod-sliders-grid">${slidersHtml}</div><div class="lod-telemetry-grid" id="lod-telemetry-grid"></div>`;
+      lodDrawerEl.innerHTML = `<div class="lod-drawer-head"><span class="lod-drawer-title">Physical-Pixel LOD Thresholds &amp; Surface Budget Telemetry</span><div class="seg-group" role="group" aria-label="LOD preset">${presetBtns}</div></div><div class="lod-sliders-grid">${slidersHtml}</div><div class="lod-telemetry-grid" id="lod-telemetry-grid"></div>`;
       refreshLodTelemetry();
     }
 
@@ -1211,12 +1323,15 @@
     }
 
     function setReaderRailMode(nextMode) {
-      const m = nextMode === "fit" ? "fit" : "ribbon";
+      const m = (nextMode === "fit" || nextMode === "fitstrip") ? "fit" : "ribbon";
       state.readerRailMode = m;
       if (readerBody) readerBody.classList.toggle("is-ribbon", m === "ribbon");
       if (readerRibbonHost) readerRibbonHost.hidden = m !== "ribbon";
       if (readerFitHostEl) readerFitHostEl.hidden = m !== "fit";
-      if (readerZoomGrpEl) readerZoomGrpEl.hidden = m !== "ribbon";
+      if (readerZoomGrpEl) {
+        readerZoomGrpEl.hidden = m !== "ribbon";
+        if (readerZoomGrpEl.style) readerZoomGrpEl.style.display = m === "ribbon" ? "" : "none";
+      }
       const toggleHost = readerRailToggleEl || $("reader-rail-toggle");
       if (toggleHost && typeof toggleHost.querySelectorAll === "function") {
         toggleHost.querySelectorAll("[data-reader-rail]").forEach((b) => {
@@ -1278,6 +1393,8 @@
         const grp = document.createElement("div");
         grp.className = "rail-zoom-group";
         grp.innerHTML = `<button type="button" id="reader-zoom-out" aria-label="Zoom out minimap">&minus;</button><span id="reader-zoom-pct">${Math.round(readerZoom * 100)}%</span><button type="button" id="reader-zoom-in" aria-label="Zoom in minimap">+</button>`;
+        grp.hidden = state.readerRailMode !== "ribbon";
+        if (grp.style) grp.style.display = state.readerRailMode === "ribbon" ? "" : "none";
         bar.appendChild(grp);
         readerZoomGrpEl = grp;
         readerZoomPctEl = $("reader-zoom-pct") || (typeof grp.querySelector === "function" && grp.querySelector("#reader-zoom-pct")) || null;
@@ -1318,6 +1435,13 @@
     function scrollReaderToLine(line) {
       if (!readerMain || !line) return;
       const target = Math.max(1, Math.round(Number(line) || 1));
+      const largePre = typeof readerMain.querySelector === "function" ? readerMain.querySelector(".src-large-pre") : null;
+      if (largePre || (readerSourceState && readerSourceState.isLarge)) {
+        const frac = clamp((target - 1) / Math.max(1, readerTotalLines - 1), 0, 1);
+        readerMain.scrollTop = Math.round(frac * Math.max(0, (readerMain.scrollHeight || 0) - (readerMain.clientHeight || 0)));
+        syncRibbonWindow();
+        return;
+      }
       if (readerSourceState && readerSourceState.totalLines > CODE_PAGE_LINES && (target < readerSourceState.startLine || target > readerSourceState.endLine)) {
         readerSourceState.targetLine = target;
         readerSourceState.startLine = Math.max(1, target - 150);
@@ -1333,7 +1457,7 @@
       syncRibbonWindow();
     }
 
-    const closeReader = () => { readerOpen = false; if (readerBg) readerBg.classList.remove("is-open"); };
+    const closeReader = () => { readerOpen = false; readerFile = null; if (readerBg) readerBg.classList.remove("is-open"); };
 
     function getFileEdges(f) {
       const allEdges = [...((dossier.edges && dossier.edges.code) || []), ...((dossier.edges && dossier.edges.doc) || [])];
@@ -1407,7 +1531,7 @@
       renderReaderSidebar(f, edgesPair);
       readerMain.innerHTML = `<div style="padding:18px;font-size:12.5px;color:var(--text-muted)">Loading ${esc(f.path)}…</div>`;
       const rawText = contentLoader ? await contentLoader.getText(f.path) : null;
-      if (readerFile !== f) return;
+      if (disposed || !readerOpen || readerFile !== f) return;
       const text = rawText != null ? rawText : `// Content not embedded for ${f.path}\n`;
       const normText = trimTrailingNl(text);
       const textLines = normText.split("\n");
@@ -1418,8 +1542,9 @@
         readerMain.innerHTML = `${readerBannerHtml}${renderMarkdownHtml(text)}`;
       } else {
         const total = textLines.length;
+        const isLarge = text.length > LARGE_SOURCE_BYTES;
         let startLine = 1, endLine = total;
-        if (text.length <= LARGE_SOURCE_BYTES && total > CODE_PAGE_LINES) {
+        if (!isLarge && total > CODE_PAGE_LINES) {
           if (lineNum > CODE_PAGE_LINES - 50) {
             startLine = Math.max(1, lineNum - Math.floor(CODE_PAGE_LINES * 0.3));
             endLine = Math.min(total, startLine + CODE_PAGE_LINES - 1);
@@ -1428,7 +1553,7 @@
             endLine = Math.min(total, CODE_PAGE_LINES);
           }
         }
-        readerSourceState = { text, family: f.family, targetLine: lineNum, startLine, endLine, totalLines: total };
+        readerSourceState = { text, family: f.family, targetLine: lineNum, startLine, endLine, totalLines: total, isLarge };
         paintCurrentSourceWindow();
       }
       if (VZ && (VZ.mountTileRibbon || VZ.renderFitStrip)) {
@@ -1528,6 +1653,8 @@
             return `<button type="button" class="cmdk-item${idx === cmdkSel ? " is-selected" : ""}" data-cmdk-idx="${idx}" role="option" aria-selected="${idx === cmdkSel}"><span class="cmdk-item-left"><span class="cmdk-kind-pill ${kindCls}">${esc(kindLbl)}</span><span class="cmdk-item-main"><span class="cmdk-item-title">${esc(it.name)}</span><span class="cmdk-item-sub">${esc(it.path)}</span></span></span><span class="cmdk-item-right">${rightLbl}</span></button>`;
           }).join("")
         : `<div class="cmdk-empty">No matching files, symbols, doc headings, commits, or PRs.</div>`;
+      const activeEl = typeof cmdkResults.querySelector === "function" ? cmdkResults.querySelector(".cmdk-item.is-selected") : null;
+      if (activeEl && typeof activeEl.scrollIntoView === "function") activeEl.scrollIntoView({ block: "nearest" });
     }
     const openCmdk = () => { if (!cmdkBg || !cmdkInput) return; cmdkOpen = true; cmdkSel = 0; cmdkBg.classList.add("is-open"); renderCmdk(); cmdkInput.focus(); cmdkInput.select(); };
     const closeCmdk = () => { cmdkOpen = false; if (cmdkBg) cmdkBg.classList.remove("is-open"); };
@@ -1566,6 +1693,36 @@
       return `${Math.round(t * 100)}%`;
     }
 
+    const PLAYBACK_BAND_SECTIONS = {
+      band2: "band-architecture",
+      band3: "band-complexity",
+      band4: "band-anatomy",
+      band5: "band-dependencies",
+      band6: "band-evolution",
+    };
+    const deferredPlaybackBands = new Set();
+
+    function isBandNearViewport(bandId) {
+      const secId = PLAYBACK_BAND_SECTIONS[bandId];
+      const el = secId ? $(secId) : null;
+      if (!el || typeof el.getBoundingClientRect !== "function") return true;
+      const rect = el.getBoundingClientRect();
+      if (!rect || (rect.width === 0 && rect.height === 0)) return true;
+      const vh = (typeof window !== "undefined" && Number.isFinite(window.innerHeight) && window.innerHeight > 0) ? window.innerHeight : 900;
+      const pad = 180;
+      return rect.bottom >= -pad && rect.top <= vh + pad;
+    }
+
+    function flushDeferredPlaybackBands(onlyVisible) {
+      if (!deferredPlaybackBands.size) return;
+      for (const bid of Array.from(deferredPlaybackBands)) {
+        if (onlyVisible && !isBandNearViewport(bid)) continue;
+        deferredPlaybackBands.delete(bid);
+        if (bid === "band6") paintBand6("none");
+        else paintBand(bid, "none");
+      }
+    }
+
     function syncPlaybackUi(isPlaying) {
       state.timePlaying = !!isPlaying;
       if (playheadToggleBtn) {
@@ -1573,6 +1730,7 @@
         playheadToggleBtn.setAttribute("aria-pressed", String(state.timePlaying));
         playheadToggleBtn.textContent = state.timePlaying ? "⏸ Pause" : "▶ Play";
       }
+      if (!state.timePlaying) flushDeferredPlaybackBands(false);
     }
 
     function setTimePlayhead(nextT, playOpts) {
@@ -1581,15 +1739,34 @@
       let t = Number.isFinite(raw) ? clamp(raw, 0.06, 1) : 1;
       if (t >= 0.995) t = 1;
       state.timePlayheadT = t;
-      state.timeCutoffTs = t >= 0.999 ? null : (timeMaxTs > timeMinTs ? Math.round(timeMinTs + t * (timeMaxTs - timeMinTs)) : null);
+      const rivLabels = (dossier.gitHistory && dossier.gitHistory.river && Array.isArray(dossier.gitHistory.river.labels)) ? dossier.gitHistory.river.labels : [];
+      let effT = t;
+      if (po.fromPlayback && t < 0.999 && rivLabels.length >= 2) {
+        const steps = rivLabels.length - 1;
+        effT = clamp(Math.round(t * steps) / steps, 0, 1);
+      }
+      const nextCutoffTs = t >= 0.999 ? null : (timeMaxTs > timeMinTs ? Math.round(timeMinTs + effT * (timeMaxTs - timeMinTs)) : null);
+      const cutoffChanged = state.timeCutoffTs !== nextCutoffTs;
+      state.timeCutoffTs = nextCutoffTs;
       if (playheadSliderEl) playheadSliderEl.value = String(Math.round(t * 100));
       if (playheadReadoutEl) {
         playheadReadoutEl.textContent = formatPlayheadLabel(t);
         playheadReadoutEl.classList.toggle("is-active", t < 0.999);
       }
       if (playheadResetBtn) playheadResetBtn.hidden = t >= 0.999;
-      const tr = po.fromPlayback ? "none" : "layout";
-      paintBands2To6(tr);
+      if (po.fromPlayback) {
+        for (const bid of ["band2", "band3", "band4", "band5"]) {
+          if (!cutoffChanged) continue;
+          if (!isBandNearViewport(bid)) { deferredPlaybackBands.add(bid); continue; }
+          deferredPlaybackBands.delete(bid);
+          paintBand(bid, "none");
+        }
+        if (!isBandNearViewport("band6")) deferredPlaybackBands.add("band6");
+        else { deferredPlaybackBands.delete("band6"); paintBand6("none"); }
+      } else {
+        deferredPlaybackBands.clear();
+        paintBands2To6("layout");
+      }
       if (modalOpen) paintModal("none");
     }
 
@@ -1673,7 +1850,7 @@
     if (deckEl) {
       const mark = String(repo.name || "D").trim().charAt(0).toUpperCase() || "D";
       const axisOptsHtml = GLOBAL_COLOR_AXES.map((a) => `<option value="${a.id}"${state.colorAxis === a.id ? " selected" : ""}>${esc(a.label)}</option>`).join("");
-      deckEl.innerHTML = `<div class="dossier-deck-inner"><div class="dossier-identity"><span class="dossier-mark" aria-hidden="true">${esc(mark)}</span><span class="dossier-repo-name">${esc(repo.fullName || repo.name || "Repository")}</span>${repo.headSha ? `<span class="dossier-sha-tag">${esc(repo.headSha)}</span>` : ""}</div><nav class="dossier-nav" aria-label="Dossier sections"><a class="dossier-nav-link is-active" href="#band-overview">Overview</a><a class="dossier-nav-link" href="#band-architecture">Boundaries</a><a class="dossier-nav-link" href="#band-complexity">Complexity</a><a class="dossier-nav-link" href="#band-anatomy">Contact Sheet</a><a class="dossier-nav-link" href="#band-dependencies">Gravity Well</a><a class="dossier-nav-link" href="#band-evolution">Evolution</a><a class="dossier-nav-link" href="#band-docs">Docs &amp; README</a></nav><div class="dossier-deck-actions"><button type="button" class="lens-toggle is-on" id="lens-toggle-btn" aria-pressed="true">Review Lens: On</button><button type="button" class="cmdk-trigger" id="cmdk-open-btn">Search <span class="kbd-hint">⌘K</span></button><button type="button" class="btn" id="theme-toggle-btn">☾ Dark</button></div></div><div class="global-deck-bar" id="global-deck-bar"><div class="global-deck-inner"><label class="deck-control" for="global-color-axis"><span class="deck-control-label">Color Axis</span><select class="deck-select" id="global-color-axis" aria-label="Global color axis">${axisOptsHtml}</select></label><span class="deck-divider" aria-hidden="true"></span><div class="deck-control playhead-wrap" id="playhead-wrap"><span class="deck-control-label">Timeline</span><button type="button" class="playhead-btn" id="playhead-toggle-btn" aria-pressed="false" aria-label="Play repository timeline">▶ Play</button><input type="range" class="playhead-slider" id="playhead-slider" min="6" max="100" value="100" aria-label="Repository timeline playhead"><span class="playhead-readout" id="playhead-readout">HEAD</span><button type="button" class="playhead-btn" id="playhead-reset-btn" hidden>Reset</button></div><span class="deck-kbd-hint"><span class="kbd-hint">⌘K</span> Search · <span class="kbd-hint">Shift+Click</span> Pin preview</span></div></div>`;
+      deckEl.innerHTML = `<div class="dossier-deck-inner"><div class="dossier-identity"><span class="dossier-mark" aria-hidden="true">${esc(mark)}</span><span class="dossier-repo-name">${esc(repo.fullName || repo.name || "Repository")}</span>${repo.headSha ? `<span class="dossier-sha-tag">${esc(repo.headSha)}</span>` : ""}</div><nav class="dossier-nav" aria-label="Dossier sections"><a class="dossier-nav-link is-active" href="#band-overview">Overview</a><a class="dossier-nav-link" href="#band-architecture">Boundaries</a><a class="dossier-nav-link" href="#band-complexity">Complexity</a><a class="dossier-nav-link" href="#band-anatomy">Contact Sheet</a><a class="dossier-nav-link" href="#band-dependencies">Gravity Well</a><a class="dossier-nav-link" href="#band-evolution">Evolution</a><a class="dossier-nav-link" href="#band-docs">Docs &amp; README</a></nav><div class="dossier-deck-actions"><button type="button" class="lens-toggle is-on" id="lens-toggle-btn" aria-pressed="true">Review Lens: On</button><button type="button" class="cmdk-trigger" id="cmdk-open-btn">Search <span class="kbd-hint">⌘K</span></button><button type="button" class="btn" id="theme-toggle-btn" aria-label="Switch to Dark theme">☾ Dark</button></div></div><div class="global-deck-bar" id="global-deck-bar"><div class="global-deck-inner"><label class="deck-control" for="global-color-axis"><span class="deck-control-label">Color Axis</span><select class="deck-select" id="global-color-axis" aria-label="Global color axis">${axisOptsHtml}</select></label><span class="deck-divider" aria-hidden="true"></span><div class="deck-control playhead-wrap" id="playhead-wrap"><span class="deck-control-label">Timeline</span><button type="button" class="playhead-btn" id="playhead-toggle-btn" aria-pressed="false" aria-label="Play repository timeline">▶ Play</button><input type="range" class="playhead-slider" id="playhead-slider" min="6" max="100" value="100" aria-label="Repository timeline playhead"><span class="playhead-readout" id="playhead-readout">HEAD</span><button type="button" class="playhead-btn" id="playhead-reset-btn" hidden>Reset</button></div><span class="deck-kbd-hint"><span class="kbd-hint">⌘K</span> Search · <span class="kbd-hint">Shift+Click</span> Pin preview</span></div></div>`;
       lensToggleBtn = $("lens-toggle-btn");
       globalColorAxisEl = $("global-color-axis");
       playheadToggleBtn = $("playhead-toggle-btn");
@@ -1682,9 +1859,18 @@
       playheadResetBtn = $("playhead-reset-btn");
       if (lensToggleBtn) addListener(lensToggleBtn, "click", () => setReviewLens(!state.showReviewLens));
       if ($("cmdk-open-btn")) addListener($("cmdk-open-btn"), "click", openCmdk);
-      if ($("theme-toggle-btn") && themeCtrl) {
-        const unbindTheme = themeCtrl.bindToggleButton($("theme-toggle-btn"), { lightLabel: "☀ Light", darkLabel: "☾ Dark" });
+      const themeBtnEl = $("theme-toggle-btn");
+      if (themeBtnEl && themeCtrl) {
+        const syncThemeAria = () => {
+          themeBtnEl.setAttribute("aria-label", themeCtrl.isDark() ? "Switch to Light theme" : "Switch to Dark theme");
+        };
+        const unbindTheme = themeCtrl.bindToggleButton(themeBtnEl, { lightLabel: "☀ Light", darkLabel: "☾ Dark" });
         if (typeof unbindTheme === "function") cleanups.push(unbindTheme);
+        syncThemeAria();
+        if (typeof themeCtrl.subscribe === "function") {
+          const unsubThemeAria = themeCtrl.subscribe(syncThemeAria);
+          if (typeof unsubThemeAria === "function") cleanups.push(unsubThemeAria);
+        }
       }
       if (globalColorAxisEl) {
         globalColorAxisEl.value = state.colorAxis;
@@ -1807,13 +1993,15 @@
         const fallbackH = Number(h.fallbackHeight) || 420;
         lastCw = Math.max(240, Math.round(rect.width || canvasEl.clientWidth || 800));
         lastCh = Math.max(180, Math.round(rect.height || canvasEl.clientHeight || fallbackH));
-        const hasExtHover = state.hoveredPackageId != null || state.hoveredAnnotationId != null || state.hoveredNoteY != null || state.hoveredFamilyId != null;
+        const isMiniRivers = activePlateId === "subsystem_mini_rivers";
+        const hasExtHover = state.hoveredPackageId != null || state.hoveredAnnotationId != null || state.hoveredNoteY != null || state.hoveredFamilyId != null || isMiniRivers;
         const stageHover = (hoverHit || hasExtHover)
           ? Object.assign({}, hoverHit || {}, {
               hoveredPackageId: state.hoveredPackageId,
               hoveredAnnotationId: state.hoveredAnnotationId,
               noteY: state.hoveredNoteY,
               hoveredFamilyId: state.hoveredFamilyId,
+              ...(isMiniRivers ? { timePlayheadT: state.timePlayheadT } : {}),
             })
           : null;
         const plateData = typeof getData === "function" ? getData(activePlateId) : dossier;
@@ -1944,9 +2132,13 @@
           for (let i = localCleanups.length - 1; i >= 0; i--) localCleanups[i]();
           localCleanups.length = 0;
         },
+        destroy: () => {
+          host.teardownListeners();
+          if (renderStage && typeof renderStage.destroy === "function") renderStage.destroy();
+        },
       };
       if (!rendererPool) {
-        cleanups.push(() => host.teardownListeners());
+        cleanups.push(() => host.destroy());
         if (bandId) bandHosts.set(bandId, host);
         else mountedPlates.set(initialPlateId, { plateId: initialPlateId, paint, get renderer() { return localRenderers.get(initialPlateId) || null; } });
       }
@@ -1976,6 +2168,25 @@
       paintBand6(tr);
     }
 
+    const onBand4AtlasDirty = () => {
+      if (disposed) return;
+      const mp = mountedPlates.get("mnemonic_wall");
+      if (mp && mp.renderer && typeof mp.renderer.invalidate === "function") mp.renderer.invalidate("base");
+      paintBand("band4", "none");
+      if (modalOpen && state.modalBand === "band4") {
+        const mr = modalRenderers.get("mnemonic_wall");
+        if (mr && typeof mr.invalidate === "function") mr.invalidate("base");
+        paintModal("none");
+      }
+    };
+    const getBand4Data = () => ({
+      dossier,
+      contentCache: contentCacheView,
+      vizDocBudget: vizRegistry ? vizRegistry.budget : null,
+      vizDocRegistry: vizRegistry,
+      onAtlasDirty: onBand4AtlasDirty,
+    });
+
     const BAND_TITLES = {
       band1: "Full Repository Treemap",
       band2: "Band 2 · Boundaries & Coupling",
@@ -1985,23 +2196,37 @@
       band6: "Band 6 · Temporal Evolution & Subsystems",
     };
     const plateModalEl = $("plate-modal");
-    let modalHost = null, modalRiverPainter = null, modalRiverCanvas = null, modalCleanups = [];
+    let modalHost = null, modalRiverPainter = null, modalRiverCanvas = null, lastModalRiverRes = null, modalCleanups = [], lastModalTriggerEl = null;
 
     function teardownModal() {
-      if (modalHost) { modalHost.teardownListeners(); modalHost = null; }
-      for (let i = modalCleanups.length - 1; i >= 0; i--) modalCleanups[i]();
-      modalCleanups = [];
+      if (modalHost) {
+        if (typeof modalHost.destroy === "function") modalHost.destroy();
+        else modalHost.teardownListeners();
+        modalHost = null;
+      }
+      if (modalRiverPainter && typeof modalRiverPainter.destroy === "function") modalRiverPainter.destroy();
       modalRiverPainter = null;
       modalRiverCanvas = null;
+      lastModalRiverRes = null;
+      for (let i = modalCleanups.length - 1; i >= 0; i--) modalCleanups[i]();
+      modalCleanups = [];
+      modalRenderers.forEach((r) => { if (r && typeof r.dispose === "function") r.dispose(); });
+      modalRenderers.clear();
     }
 
     function closePlateModal() {
       teardownModal();
       modalOpen = false;
       state.modalBand = null;
+      if (dockCtrl) dockCtrl.hide();
       if (plateModalEl) {
         plateModalEl.classList.remove("is-open");
         plateModalEl.setAttribute("aria-hidden", "true");
+      }
+      const prevTrig = lastModalTriggerEl;
+      lastModalTriggerEl = null;
+      if (prevTrig && typeof prevTrig.focus === "function") {
+        try { prevTrig.focus(); } catch (_err) { /* ignore detached focus */ }
       }
     }
 
@@ -2009,7 +2234,7 @@
       if (!modalOpen) return;
       if (modalHost) { modalHost.paint(transition || "none"); return; }
       if (state.modalBand === "band6" && state.band6Lens === "code_river" && modalRiverCanvas && modalRiverPainter) {
-        paintRiverInto(modalRiverCanvas, modalRiverPainter, transition || "none");
+        lastModalRiverRes = paintRiverInto(modalRiverCanvas, modalRiverPainter, transition || "none");
       }
     }
 
@@ -2017,7 +2242,7 @@
       if (bandId === "band1") return { plateId: "treemap_full", isRiver: false, getData: () => dossier, getState: () => ({ measure: state.measure, showIgnored: state.showIgnored, treemapPath: state.treemapPath, selectedPackageId: state.selectedPackageId }) };
       if (bandId === "band2") return { plateId: state.band2Lens, isRiver: false, getData: () => dossier, getState: () => ({ selectedPackageId: state.selectedPackageId, showReviewLens: state.showReviewLens, colorAxis: state.colorAxis, timeCutoffTs: state.timeCutoffTs }) };
       if (bandId === "band3") return { plateId: state.band3Lens, isRiver: false, getData: () => dossier, getState: () => ({ showReviewLens: state.showReviewLens, includeAllRoles: state.includeAllRoles, selectedPackageId: state.selectedPackageId, terrainYAxis: state.terrainYAxis, colorAxis: state.colorAxis, timeCutoffTs: state.timeCutoffTs }) };
-      if (bandId === "band4") return { plateId: state.band4Lens, isRiver: false, getData: () => ({ dossier, contentCache: contentCacheView, vizDocBudget: vizRegistry ? vizRegistry.budget : null }), getState: () => ({ colorAxis: state.colorAxis, lodMode: state.lodMode, focusedBayId: state.focusedBayId || "", includeHarness: state.includeHarness, includeFixtures: state.includeFixtures, packageFilter: state.selectedPackageId || "", selectedPackageId: state.selectedPackageId || "", showReviewLens: state.showReviewLens, timeCutoffTs: state.timeCutoffTs }) };
+      if (bandId === "band4") return { plateId: state.band4Lens, isRiver: false, getData: getBand4Data, getState: () => ({ colorAxis: state.colorAxis, lodMode: state.lodMode, focusedBayId: state.focusedBayId || "", includeHarness: state.includeHarness, includeFixtures: state.includeFixtures, packageFilter: state.selectedPackageId || "", selectedPackageId: state.selectedPackageId || "", showReviewLens: state.showReviewLens, timeCutoffTs: state.timeCutoffTs }) };
       if (bandId === "band5") return { plateId: state.band5Lens, isRiver: false, getData: () => dossier, getState: () => ({ layers: { ...state.edgeLayers }, packageFilter: state.selectedPackageId || "", selectedPackageId: state.selectedPackageId || "", focusedFileIdx: state.focusedFileIdx, showReviewLens: state.showReviewLens, colorAxis: state.colorAxis, timeCutoffTs: state.timeCutoffTs }) };
       if (bandId === "band6") {
         if (state.band6Lens === "subsystem_mini_rivers") {
@@ -2028,11 +2253,16 @@
       return null;
     }
 
-    function openPlateModal(bandId) {
+    function openPlateModal(bandId, triggerEl) {
       if (!plateModalEl) return;
       const cfg = resolveBandConfig(bandId);
       if (!cfg) return;
+      if (!modalOpen) {
+        const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+        lastModalTriggerEl = triggerEl || (activeEl && activeEl !== document.body && activeEl !== document.documentElement ? activeEl : null);
+      }
       teardownModal();
+      if (dockCtrl) dockCtrl.hide();
       modalOpen = true;
       state.modalBand = bandId;
       const plateDef = !cfg.isRiver && plateReg ? plateReg.get(cfg.plateId) : null;
@@ -2046,14 +2276,18 @@
         el.addEventListener(ev, fn, opt);
         modalCleanups.push(() => { if (typeof el.removeEventListener === "function") el.removeEventListener(ev, fn, opt); });
       };
+      const modalCloseBtn = $("plate-modal-close");
       bindModal($("plate-modal-backdrop"), "click", closePlateModal);
-      bindModal($("plate-modal-close"), "click", closePlateModal);
+      bindModal(modalCloseBtn, "click", closePlateModal);
+      if (modalCloseBtn && typeof modalCloseBtn.focus === "function") {
+        try { modalCloseBtn.focus(); } catch (_err) { /* ignore */ }
+      }
 
       const modalCanvas = $("canvas-plate-modal"), modalStage = $("plate-modal-stage"), modalZoomPct = $("modal-zoom-pct");
       if (cfg.isRiver) {
         modalRiverCanvas = modalCanvas;
         modalRiverPainter = modalCanvas ? createStagePainter(modalCanvas) : null;
-        let lastModalRiverRes = paintRiverInto(modalRiverCanvas, modalRiverPainter, "none");
+        lastModalRiverRes = paintRiverInto(modalRiverCanvas, modalRiverPainter, "none");
         if (modalCanvas) {
           bindModal(modalCanvas, "mousemove", (ev) => {
             if (!lastModalRiverRes) return;
@@ -2104,9 +2338,8 @@
                 paintBand6("layout");
                 return;
               }
-              if (hit.type === "treemap-cell" && hit.isDir) {
-                setTreemapPath(hit.path || "");
-                paintModal("layout");
+              if (hit.type === "treemap-cell") {
+                handleTreemapFullClick(hit, true);
                 return;
               }
               if (hit.type === "bay") { setFocusedBay(hit.bayId, hit.bayLabel, hit.fileCount); paintModal("layout"); return; }
@@ -2123,11 +2356,7 @@
         paintModal("none");
       }
     }
-    cleanups.push(() => {
-      teardownModal();
-      modalRenderers.forEach((r) => { if (r && typeof r.dispose === "function") r.dispose(); });
-      modalRenderers.clear();
-    });
+    cleanups.push(() => { teardownModal(); });
 
     function setBandLens(bandId, nextLens) {
       if (bandId === "band2") {
@@ -2162,6 +2391,7 @@
         if (!BAND6_LENSES.some((l) => l.id === nextLens)) return;
         state.band6Lens = nextLens;
         syncBand6LensUi();
+        updateRiverReadout(null);
         paintBand6("layout");
       }
       if (modalOpen && state.modalBand === bandId) openPlateModal(bandId);
@@ -2192,6 +2422,34 @@
     // ── Band 1: Editorial Masthead, MetaBrowser File Overview & Reading Rail ─
     const overviewEl = $("band-overview");
     let setMeasure = () => {}, setShowIgnored = () => {}, setBand1Lens = () => {}, setTreemapPath = () => {}, setDetailsOpen = () => {};
+    function handleTreemapFullClick(hit, inModal) {
+      if (!hit) return;
+      const curPath = String(state.treemapPath || "").replace(/^\/+|\/+$/g, "");
+      const cleanHitPath = String(hit.path || "").replace(/^\/+|\/+$/g, "");
+      const cleanParentPath = String(hit.parentPath || "").replace(/^\/+|\/+$/g, "");
+      if (hit.isDir && cleanHitPath && cleanHitPath !== curPath) {
+        setTreemapPath(cleanHitPath);
+        if (inModal) paintModal("layout");
+        return;
+      }
+      const f = resolveHitFile(hit);
+      if (f) {
+        openReader(f.path, 1);
+        return;
+      }
+      if (cleanParentPath && cleanParentPath !== curPath) {
+        setTreemapPath(cleanParentPath);
+        if (inModal) paintModal("layout");
+        return;
+      }
+      if (cleanHitPath && cleanHitPath.includes("/")) {
+        const dirOfHit = cleanHitPath.slice(0, cleanHitPath.lastIndexOf("/"));
+        if (dirOfHit && dirOfHit !== curPath) {
+          setTreemapPath(dirOfHit);
+          if (inModal) paintModal("layout");
+        }
+      }
+    }
     if (overviewEl) {
       const deliveryEntries = buildDeliveryEntries(packages);
       const deliveryHtml = deliveryEntries.map((row) => `<div><strong>${esc(row.label)}:</strong> ${esc(row.value)}</div>`).join("") || `<div><strong>Source:</strong> Standalone repository</div>`;
@@ -2663,7 +2921,8 @@
             if (mBtn) return setMeasure(mBtn.getAttribute("data-pop-measure"));
             const lBtn = ev.target.closest("[data-band1-lens]");
             if (lBtn) return setBand1Lens(lBtn.getAttribute("data-band1-lens"));
-            if (ev.target.closest("#band1-expand-btn")) return openPlateModal("band1");
+            const b1Exp = ev.target.closest("#band1-expand-btn");
+            if (b1Exp) return openPlateModal("band1", b1Exp);
             if (ev.target.closest("#ft-details-toggle")) return setDetailsOpen(!state.detailsOpen);
             const fBtn = ev.target.closest("[data-ft-family-toggle]") || ev.target.closest(".ft-family-row");
             if (fBtn) {
@@ -2733,9 +2992,10 @@
             onClick: (hit) => {
               if (!hit) return;
               if (hit.isDir) { setTreemapPath(hit.path || ""); setBand1Lens("treemap"); return; }
-              if (hit.isRest && hit.parentPath != null) { setTreemapPath(hit.parentPath); setBand1Lens("treemap"); return; }
               const f = resolveHitFile(hit);
-              if (f) openReader(f.path, 1);
+              if (f) return openReader(f.path, 1);
+              if (hit.parentPath) { setTreemapPath(hit.parentPath); setBand1Lens("treemap"); return; }
+              if (hit.isRest && hit.parentPath != null) { setTreemapPath(hit.parentPath); setBand1Lens("treemap"); }
             },
           }
         );
@@ -2749,16 +3009,7 @@
             fallbackHeight: 460,
             isVisible: () => state.band1Lens === "treemap",
             onHoverChange: (hit) => setHoveredFamily(hit && !hit.isRest && hit.family ? hit.family : null, { skipPlate: "treemap_full" }),
-            onClick: (hit) => {
-              if (!hit) return;
-              if (hit.isDir) {
-                const target = String(hit.path || "").replace(/^\/+|\/+$/g, "");
-                if (target !== state.treemapPath) setTreemapPath(target);
-                return;
-              }
-              const f = resolveHitFile(hit);
-              if (f) openReader(f.path, 1);
-            },
+            onClick: (hit) => handleTreemapFullClick(hit, false),
           }
         );
 
@@ -2857,7 +3108,8 @@
         if (ev.target.closest("#band2-zoom-in")) return band2Host && band2Host.setZoom(band2Host.getZoom() + 0.35, "layout");
         if (ev.target.closest("#band2-zoom-out")) return band2Host && band2Host.setZoom(band2Host.getZoom() - 0.35, "layout");
         if (ev.target.closest("#band2-zoom-reset")) return band2Host && band2Host.resetZoom("layout");
-        if (ev.target.closest('[data-expand-band="band2"]')) return openPlateModal("band2");
+        const exp2 = ev.target.closest('[data-expand-band="band2"]');
+        if (exp2) return openPlateModal("band2", exp2);
         const chip = ev.target.closest(".pkg-chip");
         if (chip) setSelectedPackage(chip.getAttribute("data-pkg-id"));
       });
@@ -2923,7 +3175,8 @@
         if (ev.target.closest("#band3-zoom-in")) return band3Host && band3Host.setZoom(band3Host.getZoom() + 0.35, "layout");
         if (ev.target.closest("#band3-zoom-out")) return band3Host && band3Host.setZoom(band3Host.getZoom() - 0.35, "layout");
         if (ev.target.closest("#band3-zoom-reset")) return band3Host && band3Host.resetZoom("layout");
-        if (ev.target.closest('[data-expand-band="band3"]')) return openPlateModal("band3");
+        const exp3 = ev.target.closest('[data-expand-band="band3"]');
+        if (exp3) return openPlateModal("band3", exp3);
         const rBtn = ev.target.closest("[data-terrain-roles]"); if (rBtn) { state.includeAllRoles = rBtn.getAttribute("data-terrain-roles") === "all"; complexityEl.querySelectorAll("[data-terrain-roles]").forEach((b) => b.classList.toggle("is-active", b === rBtn)); return paintBand("band3", "layout"); }
         const pBtn = ev.target.closest("[data-posture]"); if (pBtn) { state.postureFilter = pBtn.getAttribute("data-posture"); renderMarginalia(); }
       });
@@ -2938,7 +3191,7 @@
       if (lodSel) addListener(lodSel, "change", () => { state.lodMode = lodSel.value; paintBand("band4", "layout"); });
       const band4Host = createLensStageHost({
         bandId: "band4", stageEl: $("stage-wall"), canvasEl: $("canvas-wall"), zoomPctEl: $("wall-zoom-pct"), initialPlateId: state.band4Lens,
-        getData: () => ({ dossier, contentCache: contentCacheView, vizDocBudget: vizRegistry ? vizRegistry.budget : null }),
+        getData: getBand4Data,
         getState: () => ({ colorAxis: state.colorAxis, lodMode: state.lodMode, focusedBayId: state.focusedBayId || "", includeHarness: state.includeHarness, includeFixtures: state.includeFixtures, packageFilter: state.selectedPackageId || "", selectedPackageId: state.selectedPackageId || "", showReviewLens: state.showReviewLens, timeCutoffTs: state.timeCutoffTs }),
         handlers: {
           fallbackHeight: 560,
@@ -2959,7 +3212,8 @@
         if (ev.target.closest("#wall-zoom-in")) return band4Host && band4Host.setZoom(band4Host.getZoom() + 0.35, "layout");
         if (ev.target.closest("#wall-zoom-out")) return band4Host && band4Host.setZoom(band4Host.getZoom() - 0.35, "layout");
         if (ev.target.closest("#wall-zoom-reset")) return band4Host && band4Host.resetZoom("layout");
-        if (ev.target.closest('[data-expand-band="band4"]')) return openPlateModal("band4");
+        const exp4 = ev.target.closest('[data-expand-band="band4"]');
+        if (exp4) return openPlateModal("band4", exp4);
       });
     }
 
@@ -3007,7 +3261,8 @@
         if (ev.target.closest("#band5-zoom-in")) return band5Host && band5Host.setZoom(band5Host.getZoom() + 0.35, "layout");
         if (ev.target.closest("#band5-zoom-out")) return band5Host && band5Host.setZoom(band5Host.getZoom() - 0.35, "layout");
         if (ev.target.closest("#band5-zoom-reset")) return band5Host && band5Host.resetZoom("layout");
-        if (ev.target.closest('[data-expand-band="band5"]')) return openPlateModal("band5");
+        const exp5 = ev.target.closest('[data-expand-band="band5"]');
+        if (exp5) return openPlateModal("band5", exp5);
         const lBtn = ev.target.closest("[data-edge-layer]"); if (!lBtn) return;
         const id = lBtn.getAttribute("data-edge-layer"); state.edgeLayers[id] = !state.edgeLayers[id];
         lBtn.classList.toggle(id === "doc-link" ? "is-warn-active" : "is-active", state.edgeLayers[id]); lBtn.classList.toggle("is-off", !state.edgeLayers[id]);
@@ -3159,7 +3414,7 @@
               return `<div class="commit-diff-file"><span class="commit-diff-status ${stCls}">${esc(st)}</span><button type="button" class="commit-diff-path" data-preview-path="${esc(fp)}" data-open-path="${esc(fp)}" title="${esc(fp)}">${esc(fp)}</button><span class="commit-diff-stat"><span class="diff-add">+${fmtNum(tf.add || 0)}</span><span class="diff-del">&minus;${fmtNum(tf.del || 0)}</span></span></div>`;
             }).join("")
           : `<div class="activity-empty" style="padding:4px 0">No file-level diff stats captured.</div>`;
-        return `<div class="commit-row" data-commit-id="${esc(cid)}"><div class="commit-row-main"><span class="commit-sha">${esc(cid)}</span><div class="commit-body"><div class="commit-subject-line">${refsHtml}<span class="commit-subject" title="${esc(c.subject || "")}">${formatCommitSubjectHtml(c.subject, c.prefix)}</span></div><div class="commit-meta"><span class="commit-author">${esc(c.author || "Unknown")}</span><span>&middot;</span><span class="commit-age">${esc(fmtRelativeAge(ageSec))}</span></div></div><button type="button" class="commit-diff-toggle" data-commit-toggle="${esc(cid)}" aria-expanded="${isOpen}"><span class="diff-add">+${fmtNum(c.insertions || 0)}</span><span class="diff-del">&minus;${fmtNum(c.deletions || 0)}</span><span>${fmtNum(fc)} file${pl(fc)} ${isOpen ? "▾" : "▸"}</span></button></div><div class="commit-diff-files"${isOpen ? "" : " hidden"}>${filesHtml}</div></div>`;
+        return `<div class="commit-row" data-commit-id="${esc(cid)}"><div class="commit-row-main"><span class="commit-sha">${esc(cid)}</span><div class="commit-body"><div class="commit-subject-line">${refsHtml}<span class="commit-subject" title="${esc(c.subject || "")}">${formatCommitSubjectHtml(c.subject, c.prefix)}</span></div><div class="commit-meta"><span class="commit-author">${esc(c.author || "Unknown")}</span><span>&middot;</span><span class="commit-age">${esc(fmtRelativeAge(ageSec))}</span></div></div><button type="button" class="commit-diff-toggle" data-commit-toggle="${esc(cid)}" aria-expanded="${isOpen}"><span class="commit-stats"><span class="diff-add">+${fmtNum(c.insertions || 0)}</span><span class="diff-del">&minus;${fmtNum(c.deletions || 0)}</span></span><span>${fmtNum(fc)} file${pl(fc)} ${isOpen ? "▾" : "▸"}</span></button></div><div class="commit-diff-files"${isOpen ? "" : " hidden"}>${filesHtml}</div></div>`;
       }).join("");
       const moreHtml = commits.length > COMMITS_INITIAL_CAP
         ? `<div style="padding:8px 14px;border-top:1px solid var(--border-subtle)"><button type="button" class="docs-show-all-btn" id="commits-show-all-btn">${state.commitsShowAll ? `Show latest ${COMMITS_INITIAL_CAP}` : `Show all ${fmtNum(commits.length)} commits`}</button></div>`
@@ -3175,7 +3430,7 @@
         : `<span class="pr-title" title="${esc(pr.title || "")}">${esc(pr.title || "")}</span>`;
       const branchTxt = pr.headRefName && pr.baseRefName ? `${pr.headRefName} → ${pr.baseRefName}` : (pr.headRefName || pr.baseRefName || "");
       const stateTxt = pr.isDraft ? "Draft" : (pr.state || "OPEN");
-      return `<div class="pr-row" data-pr-num="${esc(pr.number)}"><span class="pr-num">#${esc(pr.number)}</span><div class="pr-main">${titleHtml}<div class="pr-meta"><span>${esc(stateTxt)}</span><span>&middot;</span><span>${esc(pr.author || "unknown")}</span>${branchTxt ? `<span>&middot;</span><span>${esc(branchTxt)}</span>` : ""}<span>&middot;</span><span class="diff-add">+${fmtNum(pr.additions || 0)}</span><span class="diff-del">&minus;${fmtNum(pr.deletions || 0)}</span></div></div><div class="pr-right"><span class="readiness-chip tone-${tone}">${esc(pr.label || pr.verdict || stateTxt)}</span></div></div>`;
+      return `<div class="pr-row" data-pr-num="${esc(pr.number)}"><span class="pr-num">#${esc(pr.number)}</span><div class="pr-main">${titleHtml}<div class="pr-meta"><span>${esc(stateTxt)}</span><span>&middot;</span><span>${esc(pr.author || "unknown")}</span>${branchTxt ? `<span>&middot;</span><span>${esc(branchTxt)}</span>` : ""}<span>&middot;</span><span class="pr-stats"><span class="diff-add">+${fmtNum(pr.additions || 0)}</span><span class="diff-del">&minus;${fmtNum(pr.deletions || 0)}</span></span></div></div><div class="pr-right"><span class="readiness-chip tone-${tone}">${esc(pr.label || pr.verdict || stateTxt)}</span></div></div>`;
     }
 
     function renderPullsPanelHtml() {
@@ -3230,6 +3485,9 @@
 
       syncBand6LensUi = () => {
         const isMini = state.band6Lens === "subsystem_mini_rivers";
+        if (isMini && (state.riverMetric === "prkinds" || state.riverMetric === "depth")) {
+          state.riverMetric = "cumulative";
+        }
         if (stageRiverEl) stageRiverEl.hidden = isMini;
         if (stageMiniEl) stageMiniEl.hidden = !isMini;
         if (modeRowEl) modeRowEl.hidden = isMini;
@@ -3241,8 +3499,10 @@
           });
           evolutionEl.querySelectorAll("[data-river-metric]").forEach((b) => {
             const mid = b.getAttribute("data-river-metric");
-            if (isMini && (mid === "prkinds" || mid === "depth")) b.hidden = true;
-            else b.hidden = false;
+            b.hidden = isMini && (mid === "prkinds" || mid === "depth");
+            const on = mid === state.riverMetric;
+            b.classList.toggle("is-active", on);
+            b.setAttribute("aria-pressed", String(on));
           });
         }
       };
@@ -3273,16 +3533,24 @@
 
       jumpToCommit = (sha) => {
         if (!sha) return;
-        const targetIdx = recentList.findIndex((c) => c && (c.shortId === sha || c.id === sha));
+        const shaStr = String(sha);
+        const targetIdx = recentList.findIndex((c) => c && (c.shortId === shaStr || c.id === shaStr));
         if (targetIdx >= COMMITS_INITIAL_CAP) state.commitsShowAll = true;
-        state.expandedCommitIds.add(String(sha));
+        state.expandedCommitIds.add(shaStr);
         refreshCommitsList();
-        const row = (commitsListEl && typeof commitsListEl.querySelector === "function" && commitsListEl.querySelector(`[data-commit-id="${sha}"]`)) || evolutionEl;
+        const matchedRow = commitsListEl && typeof commitsListEl.querySelectorAll === "function"
+          ? Array.from(commitsListEl.querySelectorAll("[data-commit-id]")).find((el) => el.getAttribute("data-commit-id") === shaStr)
+          : null;
+        const row = matchedRow || evolutionEl;
         if (row && typeof row.scrollIntoView === "function") row.scrollIntoView({ behavior: "smooth", block: "center" });
       };
       jumpToPull = (prNum) => {
         const panel = $("pulls-panel") || evolutionEl;
-        const row = (panel && typeof panel.querySelector === "function" && panel.querySelector(`[data-pr-num="${prNum}"]`)) || panel;
+        const prStr = String(prNum);
+        const matchedRow = panel && typeof panel.querySelectorAll === "function"
+          ? Array.from(panel.querySelectorAll("[data-pr-num]")).find((el) => el.getAttribute("data-pr-num") === prStr)
+          : null;
+        const row = matchedRow || panel;
         if (row && typeof row.scrollIntoView === "function") row.scrollIntoView({ behavior: "smooth", block: "center" });
       };
 
@@ -3291,7 +3559,8 @@
         if (!ev.target || typeof ev.target.closest !== "function") return;
         const b6Btn = ev.target.closest("[data-band6-lens]");
         if (b6Btn) return setBandLens("band6", b6Btn.getAttribute("data-band6-lens"));
-        if (ev.target.closest('[data-expand-band="band6"]')) return openPlateModal("band6");
+        const exp6 = ev.target.closest('[data-expand-band="band6"]');
+        if (exp6) return openPlateModal("band6", exp6);
         const modeBtn = ev.target.closest("[data-river-mode]");
         if (modeBtn) {
           state.riverMode = modeBtn.getAttribute("data-river-mode");
@@ -3509,7 +3778,7 @@
           const s = Math.sqrt(clamp(maxP > minP ? (prom - minP) / (maxP - minP) : 0.5, 0, 1)), cw = Math.round(96 + s * 52), ch = Math.round(132 + s * 72);
           const dStale = (d.staleFindings && d.staleFindings.length) || 0, isStale = dStale > 0;
           const driftHtml = isStale ? ` <span class="doc-drift-badge" title="${esc(`${dStale} stale claim${pl(dStale)}`)}">&middot; ${dStale} drift</span>` : "";
-          return `<button type="button" class="doc-thumb-card${isStale ? " is-stale" : ""}" data-preview-path="${esc(d.path)}" data-open-path="${esc(d.path)}"><canvas class="doc-thumb-canvas" data-doc-path="${esc(d.path)}" data-cw="${cw}" data-ch="${ch}" width="${cw}" height="${ch}" style="width:${cw}px;height:${ch}px"></canvas><span class="doc-thumb-meta" style="max-width:${Math.max(cw, 118)}px"><strong>${esc(d.title || d.path.split("/").pop())}</strong><span>${fmtNum(displayLines(d))}L &middot; ${d.inLinks || 0} in${driftHtml}</span></span></button>`;
+          return `<button type="button" class="doc-thumb-card${isStale ? " is-stale" : ""}" data-preview-path="${esc(d.path)}" data-open-path="${esc(d.path)}"><canvas class="doc-thumb-canvas" data-doc-path="${esc(d.path)}" data-cw="${cw}" data-ch="${ch}" width="${cw}" height="${ch}" style="width:${cw}px;height:${ch}px"></canvas><span class="doc-thumb-meta" style="max-width:${Math.max(cw, 118)}px"><strong>${esc(d.title || d.path.split("/").pop())}</strong><span>${fmtNum(displayLines(d))}L &middot; ${fmtNum(d.inLinks || 0)} in${driftHtml}</span></span></button>`;
         }).join("");
         const moreBtn = !docsExpanded && rankedDocs.length > DOC_THUMB_INITIAL_CAP
           ? `<button type="button" class="docs-show-all-btn" id="docs-show-all-btn">Show all ${fmtNum(rankedDocs.length)} documents</button>`
@@ -3788,6 +4057,7 @@
 
     addListener(window, "resize", scheduleResizeRepaint);
     addListener(window, "scroll", () => {
+      flushDeferredPlaybackBands(true);
       const pinned = !!(dockCtrl && dockCtrl.isPinned());
       if (!pinned && ((dockCtrl && dockCtrl.isVisible()) || state.hoveredPackageId || state.hoveredAnnotationId || state.hoveredFamilyId)) {
         snapHideHover();
@@ -3818,6 +4088,18 @@
         if (comp && typeof comp.destroy === "function") comp.destroy();
       }
       stageCompositors.length = 0;
+      let localCodeMod = null;
+      if (typeof require === "function") {
+        try { localCodeMod = require("./dossier_plates_code.js"); } catch (_err) { localCodeMod = null; }
+      }
+      const codeMods = [o.dossierPlatesCode, DP, localCodeMod, global && global.VizzDossierPlatesCode, typeof window !== "undefined" ? window.VizzDossierPlatesCode : null];
+      const releasedMods = new Set();
+      for (const mod of codeMods) {
+        if (mod && !releasedMods.has(mod) && typeof mod.releaseThumbSurface === "function") {
+          releasedMods.add(mod);
+          try { mod.releaseThumbSurface(); } catch (_err) { /* ignore */ }
+        }
+      }
       bandHosts.clear();
       mountedPlates.clear();
     }

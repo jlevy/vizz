@@ -47,8 +47,9 @@ WEB_KIT_SCRIPTS: tuple[str, ...] = (
 
 
 def _safe_inline_script(source: str) -> str:
-    """Guard literal closing script tags inside inlined JS source files."""
-    return re.sub(r"</(script)", r"<\/\1", source, flags=re.IGNORECASE)
+    """Guard literal closing script tags and HTML comment openers inside inlined JS."""
+    guarded = re.sub(r"</(script)", r"<\/\1", source, flags=re.IGNORECASE)
+    return guarded.replace("<!--", r"<\!--")
 
 
 def _safe_inline_style(source: str) -> str:
@@ -171,7 +172,7 @@ def render_dossier_html(
 </div>
 
 <!-- Full-Screen Plate Focus Modal (z-index 190, beneath TooltipDock 220 & Reader 260) -->
-<div class="plate-modal" id="plate-modal" role="dialog" aria-modal="true" aria-hidden="true"></div>
+<div class="plate-modal" id="plate-modal" role="dialog" aria-modal="true" aria-labelledby="plate-modal-title" aria-hidden="true"></div>
 
 <!-- Level 3: Continuous Full-Height VizDoc Document & Code Reader -->
 <div class="reader-bg" id="reader-bg" role="dialog" aria-modal="true" aria-label="Full file reader">

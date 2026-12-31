@@ -93,11 +93,21 @@
   }
 
   function resolveVizRegistry(data, VZ) {
-    if (data && data.vizDocBudget) _lastVizBudget = data.vizDocBudget;
     if (data && data.vizDocRegistry && typeof data.vizDocRegistry.getAtlas === "function") {
+      if (data.vizDocRegistry.budget) _lastVizBudget = data.vizDocRegistry.budget;
+      else if (data.vizDocBudget) _lastVizBudget = data.vizDocBudget;
       _lastVizRegistry = data.vizDocRegistry;
-      return canUseCardAtlas(VZ) ? data.vizDocRegistry : null;
+      if (_sharedVizRegistry && _sharedVizRegistry !== data.vizDocRegistry) {
+        try {
+          if (typeof _sharedVizRegistry.dispose === "function") _sharedVizRegistry.dispose();
+        } catch (_err) {
+          // Ignore fallback disposal error
+        }
+        _sharedVizRegistry = null;
+      }
+      return data.vizDocRegistry;
     }
+    if (data && data.vizDocBudget) _lastVizBudget = data.vizDocBudget;
     if (!canUseCardAtlas(VZ)) return null;
     if (!_sharedVizRegistry) {
       try {
@@ -108,6 +118,27 @@
     }
     if (_sharedVizRegistry) _lastVizRegistry = _sharedVizRegistry;
     return _sharedVizRegistry;
+  }
+
+  function releaseThumbSurface() {
+    if (_thumbSurface) {
+      try {
+        _thumbSurface.width = 0;
+        _thumbSurface.height = 0;
+      } catch (_err) {
+        // Ignore read-only surface dimensions in mocks
+      }
+      _thumbSurface = null;
+    }
+    if (_sharedVizRegistry) {
+      try {
+        if (typeof _sharedVizRegistry.dispose === "function") _sharedVizRegistry.dispose();
+      } catch (_err) {
+        // Ignore disposal error
+      }
+      if (_lastVizRegistry === _sharedVizRegistry) _lastVizRegistry = null;
+      _sharedVizRegistry = null;
+    }
   }
 
   function getVizDocTelemetry(registryOverride) {
@@ -340,7 +371,7 @@
     return _thumbSurface;
   }
 
-  function renderVizDocBody(ctx, file, kind, box, data, pal, VD, col, lodMode, viewZoom, docMeta) {
+  function renderVizDocBody(ctx, file, kind, box, data, pal, VD, col, lodMode, viewZoom, docMeta, onAtlasDirty) {
     const { x, y, w, h } = box;
     if (w < 24 || h < 18 || !VD || typeof VD.buildDisplayList !== "function" || typeof VD.renderFitStrip !== "function" || typeof ctx.drawImage !== "function") return false;
     try {
@@ -412,23 +443,33 @@
         return true;
       };
 
-      // Use bounded shared VizDoc L1 CardAtlas when running on a real offscreen/DOM canvas
-      const atlas = reg && typeof reg.getAtlas === "function" ? reg.getAtlas() : null;
+      // Use bounded shared VizDoc L1 CardAtlas (prioritizing caller's unified data.vizDocRegistry)
+      const onDirtyCb = typeof onAtlasDirty === "function"
+        ? onAtlasDirty
+        : (data && typeof data.onAtlasDirty === "function" ? data.onAtlasDirty : undefined);
+      const atlas = reg && typeof reg.getAtlas === "function"
+        ? reg.getAtlas(onDirtyCb ? { onDirty: onDirtyCb } : undefined)
+        : null;
       if (atlas && typeof atlas.drawCard === "function") {
         const mipStep = typeof VD.selectMipStep === "function" ? VD.selectMipStep(viewZoom) : (viewZoom >= 2 ? 2 : 1);
         const docKey = `${docDesc.id}:${kind}`;
         const cacheKey = `${docKey}|${stamp}|${pal.isDark ? "d" : "l"}|${col}|${lodMode || "retina"}|m${mipStep}|${Math.round(w)}x${Math.round(h)}`;
+        let calledDrawBase = false;
+        let stripDrew = true;
         ctx.save();
         try {
           ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
           atlas.drawCard(
             ctx, x, y, w, h,
             docKey, mipStep, cacheKey, effDpr,
-            (sCtx, cw, ch) => { drawStripInto(sCtx, 0, 0, cw, ch); },
-            data && typeof data.onAtlasDirty === "function" ? data.onAtlasDirty : undefined
+            (sCtx, cw, ch) => {
+              calledDrawBase = true;
+              stripDrew = drawStripInto(sCtx, 0, 0, cw, ch);
+            },
+            onDirtyCb
           );
         } finally { ctx.restore(); }
-        return true;
+        return !calledDrawBase || stripDrew;
       }
 
       // Transparent fallback to single-surface helper in headless Node mock environments
@@ -508,7 +549,13 @@
   }
 
   function makeMnemonicWallPlate(VC, VD) {
-    const unwrap = (raw) => (raw && raw.dossier ? raw : { dossier: raw && typeof raw === "object" ? raw : {}, contentCache: null, vizDocBudget: null });
+    let atlasDirtyEpoch = 0;
+    let activeOnAtlasDirty = null;
+    const sharedOnAtlasDirty = () => {
+      atlasDirtyEpoch += 1;
+      if (typeof activeOnAtlasDirty === "function") activeOnAtlasDirty();
+    };
+    const unwrap = (raw) => (raw && raw.dossier ? raw : { dossier: raw && typeof raw === "object" ? raw : {}, contentCache: null, vizDocBudget: null, vizDocRegistry: null, onAtlasDirty: null });
     const resolveCam = (L, st) => {
       const vz = st && st.viewZoom != null ? clamp(fin(st.viewZoom, L.viewZoom), 1, 3.5) : (L.viewZoom || 1);
       const px = vz <= 1.01 ? 0 : (st && st.panX != null ? fin(st.panX, L.panX) : L.panX);
@@ -552,7 +599,7 @@
       ctx.restore();
 
       const bx = x + railW + 2.5, bw = Math.max(8, w - railW - 2.5);
-      if (useLive && renderVizDocBody(ctx, f, "code", { x: bx, y, w: bw, h }, L.data, pal, VD, col, L.lodMode, L.viewZoom, null)) return;
+      if (useLive && renderVizDocBody(ctx, f, "code", { x: bx, y, w: bw, h }, L.data, pal, VD, col, L.lodMode, L.viewZoom, null, L._onAtlasDirty)) return;
       if (syms.length > 0 && h >= 10) {
         const top = syms.slice().sort((a, b) =>
           ((RE_TYPE.test(a.k || "") ? 0 : RE_FN.test(a.k || "") ? 1 : 2) + (String(a.n || "").startsWith("_") ? 4 : 0)) -
@@ -592,7 +639,7 @@
         ctx.fillStyle = col; ctx.fillRect(x + 1, y + 1, Math.min(20, Math.max(8, w - fold - 4)), 2.2);
         ctx.restore();
         const box = { x: x + 4, y: y + 5, w: Math.max(8, w - 8), h: Math.max(8, h - footH - 7) };
-        if (!renderVizDocBody(ctx, f, "doc", box, L.data, pal, VD, col, L.lodMode, L.viewZoom, docMeta) && box.h >= 12) {
+        if (!renderVizDocBody(ctx, f, "doc", box, L.data, pal, VD, col, L.lodMode, L.viewZoom, docMeta, L._onAtlasDirty) && box.h >= 12) {
           drawTxt(VC, ctx, (docMeta && docMeta.title) || f.lead || f.name, box.x + 2, box.y + 1, Math.max(8, box.w - fold), `700 7.5px ${pal.fontSerif}`, pal.text);
           ctx.fillStyle = pal.isDark ? "rgba(226,232,240,0.20)" : "rgba(28,36,48,0.14)";
           for (let r = 0, ly = box.y + 11; r < 6 && ly + 2 < box.y + box.h; r++, ly += r % 3 === 0 ? 4.2 : 3) {
@@ -841,13 +888,14 @@
       id: "mnemonic_wall", title: "Whole-Repo Object-Mnemonic Contact Sheet & Symbol-DNA Wall",
       category: "anatomy", maturity: "core", badge: "Band 4", surface: "dossier", order: 3,
       getVizDocTelemetry,
+      releaseThumbSurface,
       layoutKey(raw, st, dims) {
         const data = unwrap(raw), s = st || {}, cc = data.contentCache;
         const ccLen = cc ? (typeof cc.size === "number" ? cc.size : Object.keys(cc).length) : 0;
         const vz = clamp(fin(s.viewZoom, 1), 1, 3.5);
         const panPart = vz > 1.01 ? `${Math.round(fin(s.panX, 0))},${Math.round(fin(s.panY, 0))}` : "0,0";
         const cutoff = normCutoff(s.timeCutoffTs);
-        return `mnem|${objId(data.dossier)}|${s.colorAxis || s.lens || "family"}|${s.lodMode || "retina"}|${vz.toFixed(2)}|${panPart}|${s.includeHarness ? 1 : 0}${s.includeFixtures ? 1 : 0}|${s.packageFilter || ""}|${s.focusedBayId || ""}|${s.showReviewLens === false ? 0 : 1}|${cutoff ?? ""}|${ccLen}|${dims.w}x${dims.h}`;
+        return `mnem|${objId(data.dossier)}|${s.colorAxis || s.lens || "family"}|${s.lodMode || "retina"}|${vz.toFixed(2)}|${panPart}|${s.includeHarness ? 1 : 0}${s.includeFixtures ? 1 : 0}|${s.packageFilter || ""}|${s.focusedBayId || ""}|${s.showReviewLens === false ? 0 : 1}|${cutoff ?? ""}|${ccLen}|a${atlasDirtyEpoch}|${dims.w}x${dims.h}`;
       },
       computeLayout(raw, st, dims) {
         const data = unwrap(raw), dossier = data.dossier || {}, s = st || {}, idx = getDossierIdx(dossier);
@@ -872,8 +920,12 @@
       },
       paintBase(ctx, L, rawPal) {
         const pal = normPal(rawPal), mode = pal.isDark ? "dark" : "light";
+        activeOnAtlasDirty = L.data && typeof L.data.onAtlasDirty === "function" ? L.data.onAtlasDirty : null;
+        L._onAtlasDirty = sharedOnAtlasDirty;
         const reg = resolveVizRegistry(L.data, VD);
-        const atlas = reg && typeof reg.getAtlas === "function" ? reg.getAtlas() : null;
+        const atlas = reg && typeof reg.getAtlas === "function"
+          ? reg.getAtlas(activeOnAtlasDirty ? { onDirty: sharedOnAtlasDirty } : undefined)
+          : null;
         if (atlas && typeof atlas.beginFrame === "function") {
           const mipStep = VD && typeof VD.selectMipStep === "function" ? VD.selectMipStep(L.viewZoom || 1) : ((L.viewZoom || 1) >= 2 ? 2 : 1);
           atlas.beginFrame(mipStep, "mnemonic_wall");
@@ -1511,7 +1563,7 @@
     };
   }
 
-  const VizzDossierPlatesCode = Object.freeze({ makeMnemonicWallPlate, makeBowTieLoomPlate, resolveFileColor, getVizDocTelemetry });
+  const VizzDossierPlatesCode = Object.freeze({ makeMnemonicWallPlate, makeBowTieLoomPlate, resolveFileColor, getVizDocTelemetry, releaseThumbSurface });
   if (typeof module !== "undefined" && module.exports) module.exports = VizzDossierPlatesCode;
   if (typeof window !== "undefined") window.VizzDossierPlatesCode = VizzDossierPlatesCode;
 })();

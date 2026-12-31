@@ -1496,3 +1496,515 @@ def test_v2_github_pulls_readiness_and_native_stacks(
     assert (by_num[12]["stackGroup"], by_num[12]["stackIndex"]) == ("stack-10", 3)
     assert by_num[13]["stackGroup"] is None
     assert by_num[13]["stackIndex"] is None
+
+
+def test_parse_remote_url_sanitizes_credentials_paths_and_gates_gh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # HTTP(S) remotes strip userinfo, password, query, fragment, and trailing .git
+    assert ed._parse_remote_url("https://ghp_secret123@github.com/org/repo.git") == (
+        "org/repo",
+        "https://github.com/org/repo",
+    )
+    assert ed._parse_remote_url(
+        "https://x-access-token:ghs_topsecret@github.com/org/repo.git?token=1#frag"
+    ) == ("org/repo", "https://github.com/org/repo")
+    assert ed._parse_remote_url("http://user:pass@gitlab.example.com:8443/team/app.git") == (
+        "team/app",
+        "https://gitlab.example.com/team/app",
+    )
+
+    # SSH remotes (both SCP-style and ssh:// URLs) normalize cleanly without credentials
+    assert ed._parse_remote_url("git@github.com:org/repo.git") == (
+        "org/repo",
+        "https://github.com/org/repo",
+    )
+    assert ed._parse_remote_url("ssh://git@github.com:22/org/repo.git") == (
+        "org/repo",
+        "https://github.com/org/repo",
+    )
+    assert ed._parse_remote_url("git@gitlab.com:team/proj") == (
+        "team/proj",
+        "https://gitlab.com/team/proj",
+    )
+
+    # Local filesystem paths, file:// URLs, and malformed/invalid slugs return ("", "")
+    fake_home = "/".join(["", "Users", "alice"])
+    for bad in (
+        "",
+        f"{fake_home}/private/repo",
+        f"{fake_home}/foo@bar:baz/qux",
+        "./local/repo",
+        "../sibling/repo",
+        f"file://{fake_home}/private/repo",
+        "file://github.com/org/repo",
+        "https://github.com/only-owner",
+        "https://github.com/a/b/c",
+        "https://github.com/../evil",
+        "https://github.com/org/..",
+        "https://github.com/org/.git",
+        "https://github.com:badport/org/repo",
+        "git@github.com@evil.com:org/repo.git",
+        "not a remote",
+    ):
+        assert ed._parse_remote_url(bad) == ("", ""), f"expected rejection for {bad!r}"
+
+    # Host spoofing via userinfo (`github.com@evil.com`) resolves to evil.com, NOT github.com
+    assert ed._parse_remote_url("https://github.com@evil.com/org/repo.git") == (
+        "org/repo",
+        "https://evil.com/org/repo",
+    )
+
+    # Verify gh invocation is strictly gated on github.com + valid slug
+    called_cmds: list[list[str]] = []
+    real_run = subprocess.run
+
+    def _spy_run(cmd: Any, *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if isinstance(cmd, list) and cmd and cmd[0] == "gh":
+            called_cmds.append([str(x) for x in cmd])
+            if len(cmd) >= 2 and cmd[1] == "pr":
+                return subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"visibility":"PUBLIC"}', stderr="")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(ed.shutil, "which", lambda name: "/usr/bin/gh" if name == "gh" else None)
+    monkeypatch.setattr(ed.subprocess, "run", _spy_run)
+
+    # Non-github.com hosts and invalid targets must NEVER execute `gh`
+    for slug, remote in (
+        ("org/repo", "https://gitlab.com/org/repo"),
+        ("org/repo", "https://github.com.evil.com/org/repo"),
+        ("org/repo", "https://github.com@evil.com/org/repo"),
+        ("org/repo", "file://github.com/org/repo"),
+        ("org/repo", ""),
+        ("bad/slug/extra", "https://github.com/bad/slug/extra"),
+        ("../evil", "https://github.com/../evil"),
+    ):
+        assert ed._fetch_github_meta(tmp_path, slug, remote) is None
+        assert ed._fetch_github_pulls(tmp_path, slug, remote) == {
+            "available": False,
+            "pulls": [],
+            "stacks": [],
+        }
+    assert called_cmds == []
+
+    # Valid github.com target invokes `gh repo view --json ... -- <slug>` and `gh pr list -R <slug>`
+    meta = ed._fetch_github_meta(tmp_path, "org/repo", "https://github.com/org/repo")
+    assert meta == {"visibility": "PUBLIC"}
+    pulls = ed._fetch_github_pulls(tmp_path, "org/repo", "https://github.com/org/repo")
+    assert pulls["available"] is True
+    assert len(called_cmds) == 2
+
+    repo_view_cmd, pr_list_cmd = called_cmds
+    assert repo_view_cmd[:3] == ["gh", "repo", "view"]
+    assert repo_view_cmd[-2:] == ["--", "org/repo"]
+    assert "--json" in repo_view_cmd
+    assert repo_view_cmd.index("--json") < repo_view_cmd.index("--")
+
+    assert pr_list_cmd[:5] == ["gh", "pr", "list", "-R", "org/repo"]
+    json_fields = pr_list_cmd[pr_list_cmd.index("--json") + 1]
+    assert "isCrossRepository" in json_fields.split(",")
+    assert "headRepositoryOwner" in json_fields.split(",")
+
+    # Local git remote path must NEVER leak into dossier["repo"]["url"]
+    local_repo = tmp_path / "local_origin_repo"
+    local_repo.mkdir()
+    (local_repo / "README.md").write_text("# Local\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=local_repo, check=True)
+    subprocess.run(["git", "config", "user.email", "dev@example.com"], cwd=local_repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Dev"], cwd=local_repo, check=True)
+    subprocess.run(
+        ["git", "remote", "add", "origin", f"{fake_home}/secret-workspace/upstream"],
+        cwd=local_repo,
+        check=True,
+    )
+    subprocess.run(["git", "add", "."], cwd=local_repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "feat: init"], cwd=local_repo, check=True)
+
+    d_local = ed.extract_dossier(local_repo, include_github=False)
+    assert d_local["repo"]["url"] == ""
+    assert fake_home not in json.dumps(d_local)
+
+
+def test_attach_pr_stacks_excludes_forks_and_default_branch_heads() -> None:
+    raw_items = [
+        # Fork PR whose headRefName is `main` targeting `main` — must NEVER capture unrelated PRs!
+        {
+            "number": 100,
+            "title": "docs: fork main to main",
+            "author": {"login": "contributor"},
+            "headRefName": "main",
+            "baseRefName": "main",
+            "isCrossRepository": True,
+            "headRepositoryOwner": {"login": "contributor"},
+        },
+        # Fork PR with non-default head branch — still excluded as cross-repository parent
+        {
+            "number": 101,
+            "title": "feat: fork feature branch",
+            "author": {"login": "contributor"},
+            "headRefName": "feat/fork-only",
+            "baseRefName": "main",
+            "isCrossRepository": True,
+            "headRepositoryOwner": {"login": "contributor"},
+        },
+        # Fork PR inferred via differing headRepositoryOwner even if isCrossRepository omitted
+        {
+            "number": 102,
+            "title": "fix: fork inferred by owner",
+            "author": {"login": "otheruser"},
+            "headRefName": "fix/inferred-fork",
+            "baseRefName": "main",
+            "headRepositoryOwner": {"login": "otheruser"},
+        },
+        # Unrelated same-repo PR targeting main
+        {
+            "number": 103,
+            "title": "fix: unrelated bug",
+            "author": {"login": "alice"},
+            "headRefName": "fix/unrelated",
+            "baseRefName": "main",
+            "isCrossRepository": False,
+            "headRepositoryOwner": {"login": "upstream"},
+        },
+        # Same-repo PR whose base matches a fork's headRefName (must not attach to fork PR #101)
+        {
+            "number": 104,
+            "title": "chore: coincidental branch name",
+            "author": {"login": "bob"},
+            "headRefName": "chore/follow",
+            "baseRefName": "feat/fork-only",
+            "isCrossRepository": False,
+            "headRepositoryOwner": {"login": "upstream"},
+        },
+        # Legitimate same-repo 2-PR stack
+        {
+            "number": 200,
+            "title": "feat: stack base",
+            "author": {"login": "alice"},
+            "headRefName": "feat/stack-1",
+            "baseRefName": "main",
+            "isCrossRepository": False,
+            "headRepositoryOwner": {"login": "upstream"},
+        },
+        {
+            "number": 201,
+            "title": "feat: stack top",
+            "author": {"login": "alice"},
+            "headRefName": "feat/stack-2",
+            "baseRefName": "feat/stack-1",
+            "isCrossRepository": False,
+            "headRepositoryOwner": {"login": "upstream"},
+        },
+    ]
+
+    parsed = ed._parse_github_pulls_payload(raw_items, default_branch="main", repo_owner="upstream")
+    by_num = {p["number"]: p for p in parsed["pulls"]}
+
+    assert parsed["stacks"] == [
+        {"id": "stack-200", "baseRef": "main", "pulls": [200, 201], "count": 2}
+    ]
+    for non_stack_num in (100, 101, 102, 103, 104):
+        assert by_num[non_stack_num]["stackGroup"] is None
+        assert by_num[non_stack_num]["stackIndex"] is None
+    assert by_num[102]["isCrossRepository"] is True
+    assert (by_num[200]["stackGroup"], by_num[200]["stackIndex"]) == ("stack-200", 1)
+    assert (by_num[201]["stackGroup"], by_num[201]["stackIndex"]) == ("stack-200", 2)
+
+    # Custom default_branch (`develop`) and same-branch `head == base` also excluded from parent map
+    custom_pulls: list[dict[str, Any]] = [
+        {
+            "number": 1,
+            "headRefName": "develop",
+            "baseRefName": "release",
+            "isCrossRepository": False,
+            "stackGroup": None,
+            "stackIndex": None,
+        },
+        {
+            "number": 2,
+            "headRefName": "feat/a",
+            "baseRefName": "develop",
+            "isCrossRepository": False,
+            "stackGroup": None,
+            "stackIndex": None,
+        },
+        {
+            "number": 3,
+            "headRefName": "same",
+            "baseRefName": "same",
+            "isCrossRepository": False,
+            "stackGroup": None,
+            "stackIndex": None,
+        },
+        {
+            "number": 4,
+            "headRefName": "feat/b",
+            "baseRefName": "same",
+            "isCrossRepository": False,
+            "stackGroup": None,
+            "stackIndex": None,
+        },
+    ]
+    assert ed._attach_pr_stacks(custom_pulls, default_branch="develop") == []
+    assert all(p["stackGroup"] is None for p in custom_pulls)
+
+
+def test_scan_ignored_files_incremental_budget_and_non_utf8_dirs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _FakeStat:
+        def __init__(self, size: int, mtime: float) -> None:
+            self.st_size = size
+            self.st_mtime = mtime
+
+    class _FakeEntry:
+        def __init__(
+            self,
+            name: str,
+            path: str,
+            *,
+            is_dir: bool = False,
+            size: int = 16,
+            mtime: float = 1_700_000_000.0,
+        ) -> None:
+            self.name = name
+            self.path = path
+            self._is_dir = is_dir
+            self._stat = _FakeStat(size, mtime)
+
+        def is_symlink(self) -> bool:
+            return False
+
+        def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+            return self._is_dir
+
+        def is_file(self, *, follow_symlinks: bool = True) -> bool:
+            return not self._is_dir
+
+        def stat(self, *, follow_symlinks: bool = True) -> _FakeStat:
+            return self._stat
+
+    # 1. Incremental cap: a 1,000-entry directory must stop iterating immediately at max_entries
+    yielded = 0
+
+    class _CountingScandir:
+        def __enter__(self) -> _CountingScandir:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+        def __iter__(self) -> Any:
+            nonlocal yielded
+            for idx in range(1000):
+                yielded += 1
+                yield _FakeEntry(f"item_{idx:04d}.bin", str(tmp_path / f"item_{idx:04d}.bin"))
+
+    monkeypatch.setattr(ed.os, "scandir", lambda _p: _CountingScandir())
+    ignored, trunc, scanned = ed._scan_ignored_files(
+        tmp_path, frozenset(), max_entries=5, budget_sec=5.0
+    )
+    assert trunc is True
+    assert scanned == 5
+    assert len(ignored) == 5
+    assert yielded == 6  # 5 kept + 1 triggering cap; never materialized all 1,000 entries
+
+    # 2. Non-UTF-8 (PEP 383 surrogateescape) directory path must be reopened via raw OS path
+    raw_dir_name = "bad\udcffdir"
+    raw_dir_path = os.path.join(os.fspath(tmp_path), raw_dir_name)
+    opened_paths: list[str] = []
+
+    class _ListScandir:
+        def __init__(self, items: list[_FakeEntry]) -> None:
+            self._items = items
+
+        def __enter__(self) -> _ListScandir:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+        def __iter__(self) -> Any:
+            return iter(self._items)
+
+    def _fake_scandir(path: str | os.PathLike[str]) -> _ListScandir:
+        p = os.fspath(path)
+        opened_paths.append(p)
+        if p == os.fspath(tmp_path):
+            return _ListScandir([_FakeEntry(raw_dir_name, raw_dir_path, is_dir=True)])
+        if p == raw_dir_path:
+            return _ListScandir(
+                [_FakeEntry("artifact.bin", os.path.join(raw_dir_path, "artifact.bin"), size=42)]
+            )
+        raise FileNotFoundError(p)
+
+    monkeypatch.setattr(ed.os, "scandir", _fake_scandir)
+    ignored_u, trunc_u, scanned_u = ed._scan_ignored_files(tmp_path, frozenset())
+    assert trunc_u is False
+    assert scanned_u == 2
+    assert raw_dir_path in opened_paths
+    assert ignored_u == [("bad\ufffddir/artifact.bin", 42, 1_700_000_000)]
+    # Decoded metadata must serialize cleanly as valid UTF-8 JSON
+    json.dumps(ignored_u, ensure_ascii=False).encode("utf-8")
+
+
+def test_build_recency_ignores_future_mtime_on_ignored_artifact() -> None:
+    now_ts = 1_770_000_000
+    future_2099 = 4_102_444_800  # 2099-12-31T00:00:00Z
+    files = [
+        {
+            "i": 0,
+            "path": "src/live.py",
+            "name": "live.py",
+            "dir": "src",
+            "bytes": 100,
+            "loc": 5,
+            "family": "python",
+            "colorLight": "#0285d5",
+            "colorDark": "#5caef3",
+        },
+        {
+            "i": 1,
+            "path": "src/hour.py",
+            "name": "hour.py",
+            "dir": "src",
+            "bytes": 200,
+            "loc": 10,
+            "family": "python",
+            "colorLight": "#0285d5",
+            "colorDark": "#5caef3",
+        },
+        {
+            "i": 2,
+            "path": "src/day.py",
+            "name": "day.py",
+            "dir": "src",
+            "bytes": 300,
+            "loc": 15,
+            "family": "python",
+            "colorLight": "#0285d5",
+            "colorDark": "#5caef3",
+        },
+    ]
+    tracked_mtimes = {
+        "src/live.py": now_ts - 20,
+        "src/hour.py": now_ts - 1_200,
+        "src/day.py": now_ts - 7_200,
+    }
+    ignored_files = [("build/bogus_future.bin", 999, future_2099)]
+
+    rec = ed._build_recency(files, tracked_mtimes, ignored_files, now_ts)
+    assert rec["nowTs"] == now_ts
+    by_id = {t["id"]: t for t in rec["tiers"]}
+    assert by_id["live"]["trackedFiles"] == 1
+    assert by_id["live"]["totalFiles"] == 2  # tracked live.py + clamped ignored artifact (age 0)
+    assert by_id["hour"]["trackedFiles"] == 1
+    assert by_id["day"]["trackedFiles"] == 1
+    assert by_id["older"]["trackedFiles"] == 0
+    assert rec["recentFiles"][0]["path"] == "src/live.py"
+    assert rec["recentFiles"][0]["ageSec"] == 20
+
+
+def test_safe_inline_script_neutralizes_html_comments_and_modal_aria(
+    vizz_dossier: dict[str, Any],
+) -> None:
+    sample = 'function f(t) { if (t.startsWith("<!--")) { return "<script>x</ScRiPt></script>"; } return ""; }'
+    guarded = bd._safe_inline_script(sample)
+    assert "<!--" not in guarded
+    assert "</script" not in guarded.lower()
+    assert r"<\!--" in guarded
+    assert r"<\/ScRiPt>" in guarded
+    assert r"<\/script>" in guarded
+
+    # Verify rendered dossier HTML has zero raw `<!--` inside inline <script> blocks
+    # and wires `aria-labelledby="plate-modal-title"` on `#plate-modal`.
+    rendered = bd.render_dossier_html(vizz_dossier)
+    assert (
+        '<div class="plate-modal" id="plate-modal" role="dialog" aria-modal="true" '
+        'aria-labelledby="plate-modal-title" aria-hidden="true"></div>'
+    ) in rendered
+
+    script_bodies = re.findall(r"<script>([\s\S]*?)</script>", rendered)
+    assert len(script_bodies) == 3
+    for body in script_bodies:
+        assert "<!--" not in body
+        assert "</script" not in body.lower()
+
+    # If Node.js is available, confirm the neutralized JS still parses and evaluates identically
+    if ed.shutil.which("node"):
+        check_js = (
+            guarded
+            + "\n"
+            + 'if (f("<" + "!-- ok") !== "<script>x<" + "/ScRiPt><" + "/script>") { process.exit(2); }\n'
+        )
+        proc = subprocess.run(
+            ["node", "-e", check_js],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        # Also syntax-check the full combined inline JS bundle
+        bundle_proc = subprocess.run(
+            ["node", "--check"],
+            input=script_bodies[1],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert bundle_proc.returncode == 0, bundle_proc.stderr
+
+
+def test_extension_family_alignment_across_population_files_and_dir_tree(tmp_path: Path) -> None:
+    repo = tmp_path / "ext_align"
+    (repo / "docs").mkdir(parents=True)
+    (repo / "include").mkdir()
+    (repo / "scripts").mkdir()
+    (repo / "archives").mkdir()
+    (repo / ".gitignore").write_text("ignored.whl\n", encoding="utf-8")
+
+    (repo / "docs" / "intro.mdx").write_text("# MDX Intro\n\nHello.\n", encoding="utf-8")
+    (repo / "docs" / "notes.markdown").write_text("# Notes\n\nBody.\n", encoding="utf-8")
+    (repo / "include" / "api.hxx").write_text("inline int f() { return 1; }\n", encoding="utf-8")
+    (repo / "scripts" / "gui.pyw").write_text("def run():\n    return 1\n", encoding="utf-8")
+    (repo / "archives" / "demo.whl").write_bytes(b"PK\x03\x04" + b"\x00" * 32)
+    (repo / "ignored.whl").write_bytes(b"PK\x03\x04" + b"\x00" * 32)
+
+    d = ed.extract_dossier(repo, include_github=False)
+    expected = {
+        "docs/intro.mdx": "markdown",
+        "docs/notes.markdown": "markdown",
+        "include/api.hxx": "c-cpp",
+        "scripts/gui.pyw": "python",
+        "archives/demo.whl": "archives",
+    }
+
+    # 1. `files` classifies every extended suffix identically to `_POPULATION_EXT_TO_FAM`
+    files_by_path = {f["path"]: f for f in d["files"]}
+    for rel, exp_fam in expected.items():
+        assert files_by_path[rel]["family"] == exp_fam, f"files mismatch for {rel}"
+
+    # 2. `population` breakdown records those exact extensions under the same families
+    pop_ext_to_fam: dict[str, str] = {}
+    for grp in d["population"]["breakdown"]["groups"]:
+        for fam in grp["families"]:
+            for ext_entry in fam["extensions"]:
+                pop_ext_to_fam[ext_entry["ext"]] = fam["id"]
+    for rel, exp_fam in expected.items():
+        ext = "." + rel.rsplit(".", 1)[1]
+        assert pop_ext_to_fam[ext] == exp_fam, f"population mismatch for {rel}"
+
+    # 3. `dirTree` classifies both tracked and ignored files identically
+    tree_fams: dict[str, str] = {}
+
+    def _collect_tree(node: dict[str, Any]) -> None:
+        for tf in node["topFiles"]:
+            tree_fams[str(tf["path"])] = str(tf["family"])
+        for child in node["children"]:
+            _collect_tree(child)
+
+    _collect_tree(d["dirTree"])
+    for rel, exp_fam in expected.items():
+        assert tree_fams[rel] == exp_fam, f"dirTree mismatch for {rel}"
+    assert tree_fams["ignored.whl"] == "archives"
