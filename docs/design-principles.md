@@ -29,8 +29,10 @@ architecture**, and **Typography and visual craft**.
 | [**IV. Speed and Boundaries**](#part-iv-speed-scale-and-honest-boundaries) | 11 | [Speed by Architecture, Bounded by Measurement](#11-speed-by-architecture-bounded-by-measurement) | Eliminate quadratic paths, retain live surfaces across navigations, and gate every optimization on paired measurements. |
 |  | 12 | [Offline-First Delivery and Mechanical Enforcement](#12-offline-first-delivery-and-mechanical-enforcement) | Never silently phone home, enforce strict filesystem and trust boundaries, and back every rule with automated checks. |
 
-See also the [Review Checklist](#review-checklist-for-new-views-and-components) for
-pre-ship verification and the
+See also the [Vizz Design System](design-system.md) for normative CSS tokens, control
+families, and host plugin contracts, the
+[Review Checklist](#review-checklist-for-new-views-and-components) for pre-ship
+verification, and the
 [Reference Implementation in `vizz`](#reference-implementation-in-vizz) for concrete
 modules, tokens, and files.
 

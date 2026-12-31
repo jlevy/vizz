@@ -1858,3 +1858,101 @@ test("metabrowser-atlas MutationObserver watches both data-app-font and data-the
   );
   assert.ok(!/aria-label.*VizDoc/i.test(vizdocPluginSrc), "metabrowser-vizdoc must not put VizDoc in aria-label");
 });
+
+test("plugin stylesheets obey MetaBrowser Dark-Mode Host Token Contract with zero raw #hex fallbacks and joined pill switcher", () => {
+  const atlasCss = fs.readFileSync(
+    new URL("../../plugins/metabrowser-atlas/styles.css", import.meta.url),
+    "utf8"
+  );
+  const vizdocCss = fs.readFileSync(
+    new URL("../../plugins/metabrowser-vizdoc/styles.css", import.meta.url),
+    "utf8"
+  );
+
+  for (const [name, raw] of [
+    ["plugins/metabrowser-atlas/styles.css", atlasCss],
+    ["plugins/metabrowser-vizdoc/styles.css", vizdocCss],
+  ]) {
+    const clean = raw.replace(/\/\*[\s\S]*?\*\//g, "");
+
+    // Zero raw #hex fallbacks (prevents light-mode #fff/#f8fafc/#f1f5f9 bleed in MetaBrowser dark mode)
+    const hexHits = clean.match(/#[0-9a-fA-F]{3,8}\b/g) || [];
+    assert.deepEqual(hexHits, [], `${name} must not contain raw #hex literals: ${hexHits.join(", ")}`);
+
+    // Must not read Vizz-only tokens that MetaBrowser does not define
+    for (const vizzOnly of [
+      "var(--surface,",
+      "var(--surface)",
+      "var(--surface-raised,",
+      "var(--surface-raised)",
+      "var(--bg-subtle,",
+      "var(--bg-subtle)",
+      "var(--border-subtle,",
+      "var(--border-strong,",
+      "var(--text-sec,",
+      "var(--text-muted,",
+      "var(--accent,",
+      "var(--accent-soft,",
+      "var(--accent-border,",
+      "var(--danger,",
+      "var(--warn,",
+      "var(--ok,",
+    ]) {
+      assert.ok(!clean.includes(vizzOnly), `${name} must not read Vizz-only token ${vizzOnly}`);
+    }
+
+    // Must read real MetaBrowser host tokens
+    for (const hostTok of ["--viz-surface", "--bg", "--viz-surface-raised", "--sidebar-bg", "--viz-border", "--border", "--viz-text", "--text"]) {
+      assert.ok(clean.includes(hostTok), `${name} must bind MetaBrowser host token ${hostTok}`);
+    }
+  }
+
+  // metabrowser-atlas joined pill switcher, square swatch, focus ring, highlight-bg, link, and status tokens
+  const atlasClean = atlasCss.replace(/\/\*[\s\S]*?\*\//g, "");
+  for (const tok of ["--highlight-bg", "--link", "--status-error-text", "--status-warning-text", "--focus-ring-width", "--focus-ring-offset"]) {
+    assert.ok(atlasClean.includes(tok), `metabrowser-atlas/styles.css missing ${tok}`);
+  }
+  assert.match(atlasClean, /\.mb-vizz-atlas-switcher\s*\{[^}]*gap:\s*0;[^}]*padding:\s*0;[^}]*border-radius:\s*var\(--radius-pill,\s*999px\)/);
+  assert.ok(atlasClean.includes(".mb-vizz-atlas-switcher > .mb-vizz-atlas-tab:not([hidden]) ~ .mb-vizz-atlas-tab:not([hidden])"));
+  assert.ok(atlasClean.includes(".mb-vizz-atlas-switcher > .mb-vizz-atlas-tab:first-child"));
+  assert.match(atlasClean, /\.mb-vizz-atlas-swatch\s*\{[^}]*border-radius:\s*var\(--swatch-radius,\s*0\)/);
+  assert.ok(atlasClean.includes("@media (forced-colors: active)"));
+});
+
+test("readHostTheme resolves MetaBrowser-only dark host tokens without any Vizz-only aliases present", () => {
+  const mbDarkTokens = {
+    dark: {
+      "--bg": "oklch(20.6% 0.014 270.6)",
+      "--viz-surface": "oklch(20.6% 0.014 270.6)",
+      "--sidebar-bg": "oklch(25.8% 0.019 266.8)",
+      "--viz-surface-raised": "oklch(25.8% 0.019 266.8)",
+      "--header-bg": "oklch(23.7% 0.018 269.4)",
+      "--viz-surface-sunken": "oklch(22.7% 0.017 268.1)",
+      "--hover-bg": "oklch(32.72% 0.0235 266.85)",
+      "--border": "oklch(35.9% 0.021 264.3)",
+      "--viz-border": "oklch(35.9% 0.021 264.3)",
+      "--viz-border-strong": "oklch(43.4% 0.025 261.4)",
+      "--viz-border-subtle": "oklch(35.1% 0.019 261.4)",
+      "--text": "oklch(93.7% 0.007 247.9)",
+      "--viz-text": "oklch(93.7% 0.007 247.9)",
+      "--viz-text-meta": "oklch(80.5% 0.018 259.9)",
+      "--muted": "oklch(74.1% 0.019 256.7)",
+      "--link": "oklch(75% 0.1241 246.71)",
+      "--status-info-bg": "oklch(32% 0.07 255.11)",
+      "--status-error-text": "oklch(72% 0.18 27.2)",
+      "--status-warning-text": "oklch(78% 0.15 50)",
+      "--status-success-text": "oklch(72% 0.16 149.18)",
+    },
+  };
+  const doc = createFakeDoc("dark", mbDarkTokens);
+  const pal = readHostTheme(doc);
+  assert.equal(pal.isDark, true);
+  assert.equal(pal.surface, VizCanvas.oklchToHex(0.206, 0.014, 270.6));
+  assert.equal(pal.surfaceRaised, VizCanvas.oklchToHex(0.258, 0.019, 266.8));
+  assert.equal(pal.text, VizCanvas.oklchToHex(0.937, 0.007, 247.9));
+  assert.equal(pal.textMuted, VizCanvas.oklchToHex(0.741, 0.019, 256.7));
+  assert.equal(pal.accent, VizCanvas.oklchToHex(0.75, 0.1241, 246.71));
+  assert.equal(pal.statusError, VizCanvas.oklchToHex(0.72, 0.18, 27.2));
+  assert.equal(pal.statusWarn, VizCanvas.oklchToHex(0.78, 0.15, 50));
+  assert.equal(pal.statusOk, VizCanvas.oklchToHex(0.72, 0.16, 149.18));
+});
