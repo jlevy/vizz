@@ -687,7 +687,7 @@
           if (Math.hypot(mx - sh.x, my - sh.y) <= 8) {
             const rawFiles = Number(sh.sw.files != null ? sh.sw.files : sh.sw.mag != null ? sh.sw.mag : 0);
             const filesCnt = Number.isFinite(rawFiles) ? rawFiles : 0;
-            const swTitle = String(sh.sw.title || sh.sw.detail || sh.sw.label || "Major refactoring PR");
+            const swTitle = String(sh.sw.title || sh.sw.detail || sh.sw.label || "Major refactoring commit");
             const swMonth = String(sh.sw.month || labels[sh.sw.idx] || "");
             const hasExplicitSwCol = sh.sw.color != null && String(sh.sw.color).trim() !== "";
             const swCol = hasExplicitSwCol ? safeCssColor(String(sh.sw.color), "#dc2626") : "";
@@ -695,7 +695,20 @@
             const swPrVal = swPrRaw !== null ? (Number.isFinite(swPrRaw) ? swPrRaw : 0) : null;
             const vc = getVizCanvas();
             const swTipTitle = `Refactoring Shockwave · ${swMonth}`;
-            const swTipPath = `${filesCnt.toLocaleString()} .lean files touched in a single PR`;
+            const swUnit =
+              sh.sw.unit != null && String(sh.sw.unit).trim() !== ""
+                ? String(sh.sw.unit).trim()
+                : filesCnt === 1
+                  ? "file"
+                  : "files";
+            const swEvent =
+              sh.sw.event != null && String(sh.sw.event).trim() !== ""
+                ? String(sh.sw.event).trim()
+                : "commit";
+            const swTipPath =
+              sh.sw.subtitle != null && String(sh.sw.subtitle).trim() !== ""
+                ? String(sh.sw.subtitle).trim()
+                : `${filesCnt.toLocaleString()} ${swUnit} touched in a single ${swEvent}`;
             let swTip;
             if (vc && typeof vc.renderTooltipSpec === "function") {
               const badge = hasExplicitSwCol

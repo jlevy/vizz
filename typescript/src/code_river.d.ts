@@ -71,6 +71,9 @@ export interface RiverShockwave {
   label?: string;
   month?: string;
   color?: string;
+  unit?: string;
+  event?: string;
+  subtitle?: string;
 }
 
 export interface RiverCurrent {
