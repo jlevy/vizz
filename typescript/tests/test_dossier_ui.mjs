@@ -5600,7 +5600,11 @@ test("Band 08 Supply Chain end-to-end integration with real VizzDepsApp + VizzDe
     const mountEl = doc.getElementById("supply-chain-deps-mount");
     assert.ok(mountEl, "expected #supply-chain-deps-mount inside Band 08");
     assert.ok(mountEl.innerHTML.includes("deps-workbench is-embedded"), "real deps_app must mount in embedded mode");
+    assert.ok(mountEl.innerHTML.includes("deps-hero-section"), "embedded Band 08 mounts Hero Flow Graph section");
+    assert.ok(mountEl.innerHTML.includes("deps-lenses-section"), "embedded Band 08 mounts Analytical Lenses switcher");
     assert.equal(mountEl.innerHTML.includes("deps-deck-inner"), false, "embedded mode must not render standalone deps header deck");
+    const bandEl = doc.getElementById("band-supply-chain");
+    assert.ok(bandEl && bandEl.innerHTML.includes("Transitive Flow Graph &amp; Release-Age Lens"), "Band 08 header includes Hero subtitle");
 
     const depsHandle = app.getDepsHandle();
     assert.ok(depsHandle && typeof depsHandle.selectPackage === "function");
@@ -5616,7 +5620,7 @@ test("Band 08 Supply Chain end-to-end integration with real VizzDepsApp + VizzDe
       "pkg:github/leanprover-community/batteries@0123456789abcdef0123456789abcdef01234567"
     );
 
-    // Theme toggle repaints all 6 embedded dependency plates without error
+    // Theme toggle repaints embedded Hero Flow Graph and active secondary lens without error
     doc.getElementById("theme-toggle-btn").dispatchEvent({ type: "click" });
     assert.equal(doc.documentElement.getAttribute("data-theme"), "dark");
 

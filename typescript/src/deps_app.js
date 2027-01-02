@@ -1,6 +1,8 @@
-// Cross-Ecosystem Dependency Workbench Runtime — Interactive Transitive Tree,
-// Reverse Root-Path Inspector, Six PlateRegistry Plates, TooltipDock Cards,
-// Cycle Inspector, ⌘K Search, and Standalone + Embeddable (Dossier Band 08) Mount API.
+// Cross-Ecosystem Dependency Workbench Runtime — Hero Transitive Flow Graph,
+// Unified Filter Bar, Integrated Reverse Root-Path Inspector, Single Active
+// Secondary Lens Switcher (Treemap, Matrix, Terrain, Radial, Tree & Paths),
+// TooltipDock Cards, Cycle Inspector, ⌘K Search, and Standalone + Embeddable
+// (Dossier Band 08) Mount API.
 // Zero-dependency ES2020 UMD/CJS module (`window.VizzDepsApp` / `module.exports`).
 (function () {
   "use strict";
@@ -766,12 +768,19 @@
     if (node.customBuild) badges.push({ label: "build.rs", tone: "warn" });
     if (node.hasInstallScript) badges.push({ label: "install-script", tone: "warn" });
 
-    for (let i = 0; i < advs.length; i++) {
+    const MAX_HOVER_ADVISORIES = 2;
+    for (let i = 0; i < Math.min(advs.length, MAX_HOVER_ADVISORIES); i++) {
       const a = advs[i];
       const sev = String(a.severity || "UNKNOWN").toUpperCase();
       badges.push({
         label: `${a.id} (${sev})`,
         tone: sev === "CRITICAL" || sev === "HIGH" ? "danger" : "warn",
+      });
+    }
+    if (advs.length > MAX_HOVER_ADVISORIES) {
+      badges.push({
+        label: `+${advs.length - MAX_HOVER_ADVISORIES} more CVEs`,
+        tone: "danger",
       });
     }
 
@@ -835,16 +844,25 @@
         value: `${"█".repeat(filled)}${"░".repeat(10 - filled)} ${node.scorecardScore.toFixed(1)}`,
       });
     }
-    for (let i = 0; i < advs.length; i++) {
+    for (let i = 0; i < Math.min(advs.length, MAX_HOVER_ADVISORIES); i++) {
       const a = advs[i];
       const fixStr =
         Array.isArray(a.fixedVersions) && a.fixedVersions.length > 0
           ? `Fix: ${a.fixedVersions.join(", ")}`
           : "No fixed version";
+      const rawSummary = typeof a.summary === "string" ? a.summary.trim() : "";
+      const shortSummary =
+        rawSummary.length > 96 ? `${rawSummary.slice(0, 95)}…` : rawSummary;
       rows.push({
         label: `${a.id} [${String(a.severity || "UNKNOWN").toUpperCase()}]`,
         value: fixStr,
-        detail: a.summary || "",
+        detail: shortSummary,
+      });
+    }
+    if (advs.length > MAX_HOVER_ADVISORIES) {
+      rows.push({
+        label: "Additional Advisories",
+        value: `+${advs.length - MAX_HOVER_ADVISORIES} more (click node to inspect all ${advs.length})`,
       });
     }
     const safeRepoUrl = safeExternalUrl(node.sourceRepo);
@@ -1048,60 +1066,159 @@
     );
   }
 
-  // ── Plate Metadata Definitions ───────────────────────────────────────────
+  // ── Plate Metadata & Secondary Lens Definitions ──────────────────────────
+
+  const ALL_SCOPE_IDS = Object.freeze(["runtime", "optional", "peer", "build", "dev"]);
 
   const PLATE_CARDS = Object.freeze([
     {
+      id: "deps_flow",
+      num: "00",
+      kicker: "Transitive Dependency Graph",
+      title: "Left-to-Right Flow (Root → Leaves)",
+      hero: true,
+      controls: "flow",
+      legend: "Hover for root→leaf cone · Click to pin",
+    },
+    {
       id: "deps_treemap",
       num: "01",
-      title: "Dependency Treemap",
-      wide: true,
+      kicker: "Analytical Lens · Mass",
+      title: "Mass Treemap",
       controls: "treemap",
       legend: "Click ecosystem or owner headers to drill · Hatched tiles = dev-only · Red dot = CVE",
     },
     {
-      id: "deps_bowtie",
-      num: "02",
-      title: "Bow-Tie Gravity Well & Blast Radius",
-      wide: true,
-      controls: "bowtie",
-      legend: "Hover any package to preview exclusive drop-savings & shortest CVE path",
-    },
-    {
-      id: "deps_radial",
-      num: "03",
-      title: "5-Ring Radial Dependency Tree",
-      wide: false,
-      controls: "radial",
-      legend: (coolDays) =>
-        `Rings: Ecosystem · Scope · License · Age/<${coolDays}d · CVE/Scorecard · Chords = duplicate versions`,
-    },
-    {
-      id: "deps_watershed",
-      num: "04",
-      title: "Watershed Basins & 4-Axis Hive Plot",
-      wide: false,
-      controls: "watershed",
-      legend: "Toggle Watershed chokepoint channels vs 4-Axis Hive topology",
-    },
-    {
       id: "deps_matrix",
-      num: "05",
+      num: "02",
+      kicker: "Analytical Lens · Coupling",
       title: "Direct × Shared-Hub Coupling Matrix",
-      wide: false,
       controls: "matrix",
       legend: "Log-intensity OKLCH cells · Brackets highlight multi-version splits · Crimson = vulnerable hub",
     },
     {
       id: "deps_terrain",
-      num: "06",
-      title: "Supply-Chain Risk Contour Terrain",
-      wide: false,
+      num: "03",
+      kicker: "Analytical Lens · Age & Risk",
+      title: "Supply-Chain Age & Risk Terrain",
       controls: "terrain",
       legend: (coolDays) =>
         `KDE density contours · Diamond = CVE · Triangle = <${coolDays}d cool-off · Circle = healthy`,
     },
+    {
+      id: "deps_radial",
+      num: "04",
+      kicker: "Analytical Lens · Radial",
+      title: "5-Ring Radial Dependency Tree",
+      controls: "radial",
+      legend: (coolDays) =>
+        `Rings: Ecosystem · Scope · License · Age/<${coolDays}d · CVE/Scorecard · Chords = duplicate versions`,
+    },
+    {
+      id: "deps_bowtie",
+      num: "05",
+      kicker: "Analytical Lens · Gravity",
+      title: "Bow-Tie Gravity Well & Blast Radius",
+      controls: "bowtie",
+      legend: "Hover any package to preview exclusive drop-savings & shortest CVE path",
+    },
+    {
+      id: "deps_watershed",
+      num: "06",
+      kicker: "Analytical Lens · Watershed",
+      title: "Watershed Basins & 4-Axis Hive Plot",
+      controls: "watershed",
+      legend: "Toggle Watershed chokepoint channels vs 4-Axis Hive topology",
+    },
   ]);
+
+  const PLATE_META_BY_ID = Object.freeze(
+    Object.fromEntries(PLATE_CARDS.map((card) => [card.id, card]))
+  );
+
+  const SECONDARY_LENSES = Object.freeze([
+    { id: "deps_treemap", label: "Mass Treemap", kind: "plate" },
+    { id: "deps_matrix", label: "Coupling Matrix", kind: "plate" },
+    { id: "deps_terrain", label: "Age & Risk Terrain", kind: "plate" },
+    { id: "deps_radial", label: "Radial Rings", kind: "plate" },
+    { id: "deps_tree", label: "Tree & Paths", kind: "tree" },
+  ]);
+
+  function getNoLockfileWarning(payload) {
+    const m = (payload && payload.metrics) || {};
+    const extNodes = Number(m.externalNodes) || 0;
+    const rawNodes = payload && payload.nodes && typeof payload.nodes === "object" ? payload.nodes : null;
+    const nodeCount = rawNodes ? Object.keys(rawNodes).length : 0;
+    const lockCount = Array.isArray(payload && payload.lockfiles) ? payload.lockfiles.length : 0;
+    if (extNodes === 0 && nodeCount === 0 && lockCount === 0) {
+      if (Array.isArray(payload && payload.warnings) && payload.warnings.length > 0 && payload.warnings[0]) {
+        return String(payload.warnings[0]);
+      }
+      return "No supported lockfiles (Cargo.lock, uv.lock, poetry.lock, pdm.lock, pnpm-lock.yaml, package-lock.json, bun.lock, yarn.lock, lake-manifest.json) were found in this repository.";
+    }
+    return null;
+  }
+
+  function computeKpiStats(payload) {
+    const m = (payload && payload.metrics) || {};
+    const rawNodes = payload && payload.nodes && typeof payload.nodes === "object" ? payload.nodes : {};
+    const rawEdges = Array.isArray(payload && payload.edges) ? payload.edges : [];
+    const directPurls = new Set();
+    const ages = [];
+    let countedCoolOff = 0;
+
+    for (let i = 0; i < rawEdges.length; i++) {
+      const e = rawEdges[i];
+      if (!e || !hasOwn(rawNodes, e.source) || !hasOwn(rawNodes, e.target)) continue;
+      const src = rawNodes[e.source];
+      const dst = rawNodes[e.target];
+      if (src && (src.isRoot || src.isWorkspace) && dst && !dst.isRoot && !dst.isWorkspace) {
+        directPurls.add(dst.purl || e.target);
+      }
+    }
+
+    const keys = Object.keys(rawNodes);
+    for (let i = 0; i < keys.length; i++) {
+      const n = rawNodes[keys[i]];
+      if (!n || typeof n !== "object" || n.isRoot || n.isWorkspace) continue;
+      const purl = n.purl || keys[i];
+      if (n.depth === 1) directPurls.add(purl);
+      if (typeof n.releaseAgeDays === "number" && Number.isFinite(n.releaseAgeDays)) {
+        ages.push(n.releaseAgeDays < 0 ? 0 : n.releaseAgeDays);
+      }
+      if (isNodeCoolOff(n, payload)) countedCoolOff += 1;
+    }
+
+    ages.sort((a, b) => a - b);
+    let medianAgeDays = null;
+    if (ages.length > 0) {
+      const mid = ages.length >> 1;
+      medianAgeDays = ages.length % 2 === 1 ? ages[mid] : (ages[mid - 1] + ages[mid]) * 0.5;
+    }
+
+    const directCount =
+      typeof m.directNodes === "number" && Number.isFinite(m.directNodes)
+        ? m.directNodes
+        : directPurls.size;
+    const coolOffCount =
+      typeof m.coolOffViolationsCount === "number" && Number.isFinite(m.coolOffViolationsCount)
+        ? m.coolOffViolationsCount
+        : countedCoolOff;
+    const cyclesCount =
+      typeof m.cyclesCount === "number" && Number.isFinite(m.cyclesCount)
+        ? m.cyclesCount
+        : Array.isArray(m.cycles)
+          ? m.cycles.length
+          : 0;
+
+    return {
+      directCount,
+      medianAgeDays,
+      agedCount: ages.length,
+      coolOffCount,
+      cyclesCount,
+    };
+  }
 
   // ── Interactive Workbench Mount API (Standalone + Dossier Band 08) ───────
 
@@ -1171,9 +1288,13 @@
     // Workbench reactive state
     const state = {
       ecosystem: "all",
-      scopes: new Set(["runtime", "optional", "peer", "build", "dev"]),
+      scopes: new Set(ALL_SCOPE_IDS),
       risk: "all",
       query: "",
+      flowDensity: "fit",
+      flowColorAxis: "age",
+      flowEdgeMode: "reduced",
+      secondaryLens: "deps_treemap",
       collapsedBands: new Set(),
       expandedRows: new Set(),
       collapsedRows: new Set(),
@@ -1212,28 +1333,24 @@
     const uid = `deps_${Math.random().toString(36).slice(2, 8)}`;
     const standalone = o.standalone !== false;
 
-    // Register 6 Canvas2D plates into a private PlateRegistry (separate card & modal pools)
+    // Register all 7 Canvas2D plates into a private PlateRegistry, lazily instantiating
+    // PlateRenderers strictly for the Hero Flow Graph, active secondary lens, and active modal.
     const registry = PR && typeof PR.createPlateRegistry === "function" ? PR.createPlateRegistry() : null;
     const renderers = new Map();
     const modalRenderers = new Map();
+    let lastFlowLayout = null;
     if (registry && DP && typeof DP.registerDepsPlates === "function" && VC) {
       DP.registerDepsPlates(registry, { VizCanvas: VC });
-      for (let i = 0; i < PLATE_CARDS.length; i++) {
-        const def = registry.get(PLATE_CARDS[i].id);
-        if (def && typeof PR.createPlateRenderer === "function") {
-          renderers.set(PLATE_CARDS[i].id, PR.createPlateRenderer(def));
-        }
-      }
     }
 
     function getRenderer(plateId, isModal) {
-      if (!isModal) return renderers.get(plateId) || null;
-      let rend = modalRenderers.get(plateId) || null;
+      const pool = isModal ? modalRenderers : renderers;
+      let rend = pool.get(plateId) || null;
       if (!rend && registry && PR && typeof PR.createPlateRenderer === "function") {
         const def = registry.get(plateId);
         if (def) {
           rend = PR.createPlateRenderer(def);
-          modalRenderers.set(plateId, rend);
+          pool.set(plateId, rend);
         }
       }
       return rend;
@@ -1248,6 +1365,9 @@
     }
 
     function plateIdForControlKey(key) {
+      if (key === "flowDensity" || key === "flowColorAxis" || key === "flowEdgeMode") {
+        return "deps_flow";
+      }
       if (key === "treemapMeasure" || key === "treemapColorAxis") return "deps_treemap";
       if (key === "watershedMode" || key === "watershedMeasure") return "deps_watershed";
       if (key === "matrixMetric") return "deps_matrix";
@@ -1257,6 +1377,15 @@
 
     function cardLegendText(card, coolDays) {
       return typeof card.legend === "function" ? card.legend(coolDays) : card.legend;
+    }
+
+    function hasActiveFilters() {
+      return (
+        state.ecosystem !== "all" ||
+        state.scopes.size < ALL_SCOPE_IDS.length ||
+        state.risk !== "all" ||
+        state.query.trim() !== ""
+      );
     }
 
     // Build initial DOM shell (reusing standalone build_deps.py shell elements when present)
@@ -1294,30 +1423,18 @@
       `<div class="deps-status-banner" id="${uid}-banner" hidden role="status"></div>` +
       `<div class="deps-workbench${standalone ? "" : " is-embedded"}" id="${uid}-wb">` +
       `  <section class="deps-kpi-strip" id="${uid}-kpis" aria-label="Dependency executive metrics"></section>` +
-      `  <section aria-label="Interactive Transitive Dependency Tree">` +
-      `    <div class="deps-section-head">` +
+      `  <div class="deps-filter-bar is-unified" id="${uid}-filter-bar" role="region" aria-label="Dependency graph filters"></div>` +
+      `  <section class="deps-hero-section" id="${uid}-hero-host" aria-label="Transitive Dependency Flow Graph"></section>` +
+      `  <aside class="deps-reverse-drawer is-integrated" id="${uid}-drawer" hidden aria-label="Pinned package and reverse root paths"></aside>` +
+      `  <section class="deps-lenses-section" aria-label="Analytical Lenses">` +
+      `    <div class="deps-lenses-head">` +
       `      <div>` +
-      `        <p class="deps-section-kicker">Supply Chain Explorer</p>` +
-      `        <h2 class="deps-section-title">Interactive Transitive Dependency Tree</h2>` +
-      `        <p class="deps-section-sub">DAG-aware scope bands with exclusive drop-savings, release-age cool-off, diamond deduplication, and reverse root-path inspection.</p>` +
+      `        <p class="deps-section-kicker">Secondary Views</p>` +
+      `        <h2 class="deps-section-title">Analytical Lenses</h2>` +
       `      </div>` +
+      `      <div class="seg-group" id="${uid}-lens-switcher" role="radiogroup" aria-label="Analytical lenses"></div>` +
       `    </div>` +
-      `    <div class="deps-tree-panel" id="${uid}-tree-panel">` +
-      `      <div class="deps-filter-bar" id="${uid}-filter-bar"></div>` +
-      `      <div class="deps-tree-workspace" id="${uid}-tree-ws">` +
-      `        <div class="deps-tree-scroll" id="${uid}-tree-scroll"></div>` +
-      `        <aside class="deps-reverse-drawer" id="${uid}-drawer" hidden aria-label="Why is this package here?"></aside>` +
-      `      </div>` +
-      `    </div>` +
-      `  </section>` +
-      `  <section aria-label="Dependency Visualization Plates">` +
-      `    <div class="deps-section-head">` +
-      `      <div>` +
-      `        <p class="deps-section-kicker">Six Canvas2D Analytical Lenses</p>` +
-      `        <h2 class="deps-section-title">Dependency Topology &amp; Risk Plates</h2>` +
-      `      </div>` +
-      `    </div>` +
-      `    <div class="deps-plates-grid" id="${uid}-plates-grid"></div>` +
+      `    <div class="deps-secondary-host" id="${uid}-secondary-host"></div>` +
       `  </section>` +
       `</div>` +
       `${modalMarkup}` +
@@ -1339,10 +1456,10 @@
     const bannerEl = byId(`${uid}-banner`);
     const kpiEl = byId(`${uid}-kpis`);
     const filterBarEl = byId(`${uid}-filter-bar`);
-    const treeWsEl = byId(`${uid}-tree-ws`);
-    const treeScrollEl = byId(`${uid}-tree-scroll`);
+    const heroHostEl = byId(`${uid}-hero-host`);
     const drawerEl = byId(`${uid}-drawer`);
-    const platesGridEl = byId(`${uid}-plates-grid`);
+    const lensSwitcherEl = byId(`${uid}-lens-switcher`);
+    const secondaryHostEl = byId(`${uid}-secondary-host`);
     const modalEl = externalModal || byId(`${uid}-modal`);
     const cyclesEl = byId(`${uid}-cycles`);
     const cmdkEl = externalCmdk || byId(`${uid}-cmdk`);
@@ -1437,8 +1554,9 @@
     const sectionCleanups = {
       deck: [],
       filter: [],
+      hero: [],
       drawer: [],
-      plates: [],
+      secondary: [],
       modal: [],
       cycles: [],
     };
@@ -1518,10 +1636,17 @@
         (leanToolchains.length > 4
           ? `<span class="deps-meta-chip deps-toolchain-chip">+${leanToolchains.length - 4} toolchains</span>`
           : "");
-      const lockChips = locks
-        .slice(0, 4)
-        .map((lf) => `<span class="deps-meta-chip is-lockfile">${esc(lf)}</span>`)
-        .join("");
+      const lockChips =
+        locks
+          .slice(0, 2)
+          .map((lf) => {
+            const label = lf.length > 24 && lf.includes("/") ? `…/${lf.split("/").pop()}` : lf;
+            return `<span class="deps-meta-chip is-lockfile">${esc(label)}</span>`;
+          })
+          .join("") +
+        (locks.length > 2
+          ? `<span class="deps-meta-chip is-lockfile">+${locks.length - 2} lockfiles</span>`
+          : "");
       const refreshBtnHtml = liveApiBase
         ? `<button type="button" class="deps-btn is-accent" id="${uid}-refresh-btn"${state.refreshingAdvisories ? " disabled" : ""}>${state.refreshingAdvisories ? "Refreshing CVEs..." : "Refresh Advisories"}</button>`
         : "";
@@ -1568,33 +1693,114 @@
       const m = payload.metrics || {};
       const cve = m.cveSummary || {};
       const coolDays = getCoolOffWindow(payload);
-      const uniqueCves = Number(cve.uniqueAdvisories) || 0;
-      const rtCves = Number(cve.affectedPackagesRuntime) || 0;
-      const coolCnt = Number(m.coolOffViolationsCount) || 0;
-      const dupCnt = Number(m.duplicateVersionsCount) || 0;
+      const stats = computeKpiStats(payload);
+      const extCount = Number(m.externalNodes) || 0;
+      const rtCount = Number(m.runtimeNodes) || 0;
+      const devCount = Number(m.devOnlyNodes) || 0;
+      const buildCount = Number(m.buildOnlyNodes) || 0;
       const activeBytes = Number(m.totalActivePlatformBytes) || 0;
       const lockBytes = Number(m.totalLockfileBytes) || 0;
+      const dupCnt = Number(m.duplicateVersionsCount) || 0;
+      const uniqueCves = Number(cve.uniqueAdvisories) || 0;
+      const rtCves = Number(cve.affectedPackagesRuntime) || 0;
+      const rtPct = extCount > 0 ? Math.round((rtCount / extCount) * 100) : 0;
 
       const cards = [
-        { label: "External Pkgs", val: fmtNum(m.externalNodes || 0), sub: `${fmtNum(m.workspaceNodes || 0)} workspace`, tone: "" },
-        { label: "Runtime", val: fmtNum(m.runtimeNodes || 0), sub: "reachable", tone: "is-accent" },
-        { label: "Dev-Only", val: fmtNum(m.devOnlyNodes || 0), sub: "non-prod", tone: "" },
-        { label: "Build-Only", val: fmtNum(m.buildOnlyNodes || 0), sub: "build / macro", tone: "" },
-        { label: "Dup Versions", val: fmtNum(dupCnt), sub: `${fmtNum(m.peerSplitsCount || 0)} peer splits`, tone: dupCnt > 0 ? "is-warn" : "is-ok" },
-        { label: `Cool-Off <${coolDays}d`, val: fmtNum(coolCnt), sub: "supply chain", tone: coolCnt > 0 ? "is-warn" : "is-ok" },
-        { label: "CVEs", val: fmtNum(uniqueCves), sub: `${fmtNum(rtCves)} runtime pkgs`, tone: uniqueCves > 0 ? "is-danger" : "is-ok" },
-        { label: "Active Footprint", val: activeBytes > 0 ? fmtBytes(activeBytes) : "—", sub: lockBytes > activeBytes ? `${fmtBytes(lockBytes)} lock` : "host platform", tone: "is-size" },
+        {
+          label: "External Pkgs",
+          val: fmtNum(extCount),
+          sub: `${fmtNum(stats.directCount)} direct`,
+          tone: "",
+        },
+        {
+          label: "Runtime",
+          val: fmtNum(rtCount),
+          sub: extCount > 0 ? `${rtPct}% of external` : "reachable",
+          tone: "is-accent",
+        },
+        {
+          label: "Dev / Build",
+          val: fmtNum(devCount + buildCount),
+          sub: `${fmtNum(devCount)} dev · ${fmtNum(buildCount)} build`,
+          tone: "",
+        },
+        {
+          label: "Active Size",
+          val: activeBytes > 0 ? fmtBytes(activeBytes) : "—",
+          sub: lockBytes > activeBytes ? `${fmtBytes(lockBytes)} lockfile` : activeBytes > 0 ? "host platform" : "size unenriched",
+          tone: "is-size",
+        },
+        {
+          label: "Release Age",
+          val: stats.medianAgeDays != null ? fmtAge(stats.medianAgeDays) : "—",
+          sub:
+            stats.agedCount > 0 || stats.coolOffCount > 0
+              ? `${fmtNum(stats.coolOffCount)} <${fmtNum(coolDays)}d cool-off`
+              : "age unenriched",
+          subTone: stats.coolOffCount > 0 ? "is-warn" : "",
+          tone: stats.coolOffCount > 0 ? "is-warn" : stats.medianAgeDays != null ? "is-ok" : "",
+          action: "risk-cooloff",
+          actionLabel: state.risk === "cooloff" ? "Filtered" : "Filter",
+          active: state.risk === "cooloff",
+          activeCls: "is-warn-filter",
+        },
+        {
+          label: "Duplicates",
+          val: fmtNum(dupCnt),
+          sub: `${fmtNum(m.peerSplitsCount || 0)} peer splits`,
+          tone: dupCnt > 0 ? "is-warn" : "is-ok",
+          action: "risk-duplicates",
+          actionLabel: state.risk === "duplicates" ? "Filtered" : "Filter",
+          active: state.risk === "duplicates",
+          activeCls: "is-warn-filter",
+        },
+        {
+          label: "CVEs",
+          val: fmtNum(uniqueCves),
+          sub: `${fmtNum(rtCves)} runtime affected`,
+          subTone: rtCves > 0 ? "is-danger" : "",
+          tone: uniqueCves > 0 ? "is-danger" : "is-ok",
+          action: "risk-cve",
+          actionLabel: state.risk === "cve" ? "Filtered" : "Filter",
+          active: state.risk === "cve",
+          activeCls: "is-danger-filter",
+        },
+        {
+          label: "Cycles",
+          val: fmtNum(stats.cyclesCount),
+          sub: stats.cyclesCount > 0 ? "SCC cycles" : "acyclic DAG",
+          tone: stats.cyclesCount > 0 ? "is-danger" : "is-ok",
+          action: "open-cycles",
+          actionLabel: "Inspect",
+          active: false,
+          activeCls: "",
+        },
       ];
 
       kpiEl.innerHTML = cards
-        .map(
-          (c) =>
-            `<div class="deps-kpi-cell">` +
-            `<span class="deps-kpi-label">${esc(c.label)}</span>` +
-            `<span class="deps-kpi-val ${c.tone}">${esc(c.val)}</span>` +
-            `<span class="deps-kpi-sub">${esc(c.sub)}</span>` +
+        .map((c) => {
+          const cellCls = [
+            "deps-kpi-cell",
+            c.action ? "is-interactive" : "",
+            c.active ? `is-filter-active ${c.activeCls || ""}` : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+          const actionAttr = c.action ? ` data-kpi-action="${esc(c.action)}"` : "";
+          const headHtml = c.action
+            ? `<div class="deps-kpi-head">` +
+              `  <span class="deps-kpi-label">${esc(c.label)}</span>` +
+              `  <button type="button" class="deps-kpi-trigger" data-kpi-action="${esc(c.action)}"${c.action === "open-cycles" ? ` aria-label="Inspect dependency cycles"` : ` aria-pressed="${c.active}"`}>${esc(c.actionLabel)}</button>` +
+              `</div>`
+            : `<span class="deps-kpi-label">${esc(c.label)}</span>`;
+          return (
+            `<div class="${cellCls}"${actionAttr}>` +
+            `${headHtml}` +
+            `<span class="deps-kpi-val${c.tone ? ` ${c.tone}` : ""}">${esc(c.val)}</span>` +
+            `<span class="deps-kpi-sub${c.subTone ? ` ${c.subTone}` : ""}">${esc(c.sub)}</span>` +
             `</div>`
-        )
+          );
+        })
         .join("");
     }
 
@@ -1613,6 +1819,14 @@
         })
         .join("");
 
+      const isAllScopes = state.scopes.size === ALL_SCOPE_IDS.length;
+      const isRuntimeOnly = state.scopes.size === 1 && state.scopes.has("runtime");
+      const scopePresetHtml =
+        `<div class="seg-group" role="radiogroup" aria-label="Scope preset">` +
+        `  <button type="button" class="seg-btn${isAllScopes ? " is-active" : ""}" role="radio" data-scope-preset="all" aria-checked="${isAllScopes}">All Scopes</button>` +
+        `  <button type="button" class="seg-btn${isRuntimeOnly ? " is-active" : ""}" role="radio" data-scope-preset="runtime" aria-checked="${isRuntimeOnly}">Runtime Only</button>` +
+        `</div>`;
+
       const scopeDefs = [
         { id: "runtime", label: "Runtime" },
         { id: "optional", label: "Optional" },
@@ -1627,12 +1841,15 @@
         })
         .join("");
 
+      const coolDays = getCoolOffWindow(payload);
       const riskDefs = [
-        { id: "all", label: "All Risk", cls: "is-active" },
+        { id: "all", label: "All", cls: "is-active" },
         { id: "cve", label: "CVEs", cls: "is-danger-active" },
-        { id: "cooloff", label: `<${getCoolOffWindow(payload)}d Cool-Off`, cls: "is-warn-active" },
+        { id: "cooloff", label: `<${coolDays}d Cool-Off`, cls: "is-warn-active" },
         { id: "duplicates", label: "Duplicates", cls: "is-warn-active" },
         { id: "compile", label: "Compile-Time", cls: "is-warn-active" },
+        { id: "yanked", label: "Yanked/Depr", cls: "is-danger-active" },
+        { id: "outdated", label: "Outdated", cls: "is-warn-active" },
       ];
       const riskPills = riskDefs
         .map((rk) => {
@@ -1641,28 +1858,33 @@
         })
         .join("");
 
+      const showReset = hasActiveFilters();
+
       filterBarEl.innerHTML =
         `<div class="deps-filter-group"><span class="deps-filter-label">Ecosystem</span>${ecoPills}</div>` +
-        `<div class="deps-filter-group"><span class="deps-filter-label">Scopes</span>${scopePills}</div>` +
+        `<div class="deps-filter-group"><span class="deps-filter-label">Scope</span>${scopePresetHtml}${scopePills}</div>` +
         `<div class="deps-filter-group"><span class="deps-filter-label">Risk</span>${riskPills}</div>` +
-        `<div class="deps-filter-group">` +
-        `  <input type="search" class="deps-search-input" id="${uid}-tree-query" value="${esc(state.query)}" placeholder="Filter packages, licenses, CVEs..." aria-label="Filter dependency tree">` +
-        `  <button type="button" class="deps-btn" data-tree-action="expand-all">Expand</button>` +
-        `  <button type="button" class="deps-btn" data-tree-action="collapse-all">Collapse</button>` +
+        `<div class="deps-filter-search-group">` +
+        `  <input type="search" class="deps-search-input" id="${uid}-search-input" value="${esc(state.query)}" placeholder="Filter packages, CVEs, licenses..." aria-label="Filter packages, CVEs, and licenses">` +
+        `  <button type="button" class="deps-btn" id="${uid}-filter-reset" data-reset-filters="1"${showReset ? "" : " hidden"}>Reset</button>` +
         `</div>`;
 
       clearSectionCleanups("filter");
-      const queryEl = byId(`${uid}-tree-query`);
-      if (queryEl) {
-        onScoped("filter", queryEl, "input", () => {
-          state.query = queryEl.value || "";
+      const searchEl = byId(`${uid}-search-input`);
+      if (searchEl) {
+        onScoped("filter", searchEl, "input", () => {
+          state.query = searchEl.value || "";
           state.collapsedRows.clear();
-          renderTree();
+          const resetBtn = byId(`${uid}-filter-reset`);
+          if (resetBtn) resetBtn.hidden = !hasActiveFilters();
+          repaintPlate("deps_flow", "layout");
+          if (state.secondaryLens === "deps_tree") renderTree();
         });
       }
     }
 
     function renderTree() {
+      const treeScrollEl = byId(`${uid}-tree-scroll`);
       if (!treeScrollEl) return;
       const model = buildTreeModel(payload, {
         ecosystem: state.ecosystem,
@@ -1670,6 +1892,14 @@
         risk: state.risk,
         query: state.query,
       });
+
+      const summaryEl = byId(`${uid}-tree-summary`);
+      if (summaryEl) {
+        const noLockWarn = getNoLockfileWarning(payload);
+        summaryEl.textContent = noLockWarn
+          ? "0 external packages · no lockfiles detected"
+          : `${fmtNum(model.totalMatchedNodes)} of ${fmtNum(model.totalExternalNodes)} external packages · click any row to pin on Flow Graph`;
+      }
 
       let maxExcl = 1;
       for (const n of Object.values(payload.nodes || {})) {
@@ -1816,14 +2046,9 @@
       if (sectionsHtml) {
         treeScrollEl.innerHTML = sectionsHtml;
       } else {
-        const hasAnyNodes = payload.nodes && Object.keys(payload.nodes).length > 0;
-        const hasAnyLockfiles = Array.isArray(payload.lockfiles) && payload.lockfiles.length > 0;
-        if (!hasAnyNodes && !hasAnyLockfiles) {
-          const firstWarn =
-            Array.isArray(payload.warnings) && payload.warnings.length > 0
-              ? String(payload.warnings[0])
-              : "No supported lockfiles (Cargo.lock, uv.lock, poetry.lock, pdm.lock, pnpm-lock.yaml, package-lock.json, bun.lock, yarn.lock, lake-manifest.json) were found in this repository.";
-          treeScrollEl.innerHTML = `<div class="deps-empty-state">${esc(firstWarn)}</div>`;
+        const noLockWarn = getNoLockfileWarning(payload);
+        if (noLockWarn) {
+          treeScrollEl.innerHTML = `<div class="deps-empty-state">${esc(noLockWarn)}</div>`;
         } else {
           treeScrollEl.innerHTML = `<div class="deps-empty-state">No dependencies match the active filters.</div>`;
         }
@@ -1831,23 +2056,26 @@
     }
 
     function renderReverseDrawer() {
-      if (!drawerEl || !treeWsEl) return;
+      if (!drawerEl) return;
       const purl = state.selectedPurl;
       const node = purl && hasOwn(payload.nodes, purl) ? payload.nodes[purl] : null;
       if (!node) {
         drawerEl.hidden = true;
         drawerEl.innerHTML = "";
-        treeWsEl.classList.remove("has-drawer");
+        clearSectionCleanups("drawer");
         return;
       }
 
-      treeWsEl.classList.add("has-drawer");
       drawerEl.hidden = false;
       const paths = findReversePathsToRoots(payload, purl, 6);
       const advs = resolveAdvisories(node, payload);
       const repoUrl = safeExternalUrl(node.sourceRepo);
       const dropNodes = Math.max(0, Number(node.exclusiveSubtreeNodes) || 0);
       const dropBytes = Math.max(0, Number(node.exclusiveSubtreeBytes) || effectiveBytes(node));
+      const activeBytes = effectiveBytes(node);
+      const coolDays = getCoolOffWindow(payload);
+      const coolOff = isNodeCoolOff(node, payload);
+      const scopes = Array.isArray(node.scopes) ? node.scopes : [];
 
       const pathsHtml =
         paths.length > 0
@@ -1892,58 +2120,127 @@
         })
         .join("");
 
+      const badgeParts = [
+        `<span class="deps-meta-chip"><span class="deps-eco-swatch is-${esc(node.ecosystem)}"></span>${esc(node.ecosystem || "unknown")}</span>`,
+      ];
+      for (let i = 0; i < scopes.length; i++) {
+        badgeParts.push(`<span class="deps-meta-chip">${esc(scopes[i])}</span>`);
+      }
+      if (coolOff) {
+        badgeParts.push(`<span class="deps-risk-badge is-compile">&lt;${fmtNum(coolDays)}d cool-off</span>`);
+      }
+      if (node.yanked) badgeParts.push(`<span class="deps-risk-badge is-yanked">yanked</span>`);
+      if (node.deprecated) badgeParts.push(`<span class="deps-risk-badge is-deprecated">deprecated</span>`);
+      if (node.procMacro) badgeParts.push(`<span class="deps-risk-badge is-compile">proc-macro</span>`);
+      if (node.customBuild) badgeParts.push(`<span class="deps-risk-badge is-compile">build.rs</span>`);
+      if (node.hasInstallScript) badgeParts.push(`<span class="deps-risk-badge is-compile">install-script</span>`);
+
+      const drawerToolchain =
+        typeof node.leanToolchain === "string" && node.leanToolchain.trim() !== ""
+          ? node.leanToolchain.trim()
+          : "";
+      if (drawerToolchain) {
+        badgeParts.push(
+          `<span class="deps-meta-chip deps-toolchain-chip"><span class="deps-eco-swatch is-lean"></span>${esc(drawerToolchain)}</span>`
+        );
+      }
+
       const repoLinkHtml = repoUrl
-        ? `<a class="deps-repo-link" href="${esc(repoUrl)}" target="_blank" rel="noopener noreferrer">Source repository &rarr;</a>`
+        ? `<div><a class="deps-repo-link" href="${esc(repoUrl)}" target="_blank" rel="noopener noreferrer">Open source repository &rarr;</a></div>`
         : "";
       const drawerVerDisp = formatDepVersion(node.version);
       const drawerVerIsSha = isGitCommitSha(node.version);
       const drawerCommitStatHtml = drawerVerIsSha
         ? `<div class="deps-reverse-stat"><strong class="deps-purl-code">${esc(node.version)}</strong><span>Git Commit SHA</span></div>`
         : "";
-      const drawerToolchain =
-        typeof node.leanToolchain === "string" && node.leanToolchain.trim() !== ""
-          ? node.leanToolchain.trim()
-          : "";
       const drawerToolchainStatHtml = drawerToolchain
         ? `<div class="deps-reverse-stat"><strong>${esc(drawerToolchain)}</strong><span>Lean Toolchain</span></div>`
         : "";
+      const ageDisp = fmtAge(node.releaseAgeDays);
 
       drawerEl.innerHTML =
         `<div class="deps-reverse-head">` +
         `  <div>` +
-        `    <div class="deps-reverse-kicker">Why Is This Here?</div>` +
-        `    <div class="deps-reverse-title">${esc(node.name)}@${esc(drawerVerDisp)}</div>` +
+        `    <div class="deps-reverse-kicker">Pinned Package Inspector · Why Is This Here?</div>` +
+        `    <div class="deps-inspector-title-row">` +
+        `      <span class="deps-eco-swatch is-${esc(node.ecosystem)}"></span>` +
+        `      <div class="deps-reverse-title">${esc(node.name)}@${esc(drawerVerDisp)}</div>` +
+        `    </div>` +
         `    <div class="deps-purl-code">${esc(node.purl)}</div>` +
+        `    <div class="deps-inspector-badges">${badgeParts.join("")}</div>` +
         `  </div>` +
-        `  <button type="button" class="deps-icon-btn" id="${uid}-drawer-close" aria-label="Close package inspector">&times;</button>` +
+        `  <button type="button" class="deps-btn" id="${uid}-drawer-close" data-clear-pin="1" aria-label="Clear pin and close package inspector">Clear Pin &times;</button>` +
         `</div>` +
-        `<div class="deps-reverse-body">` +
-        `  <div class="deps-reverse-summary">` +
-        `    <div class="deps-reverse-stat"><strong>-${fmtNum(dropNodes)} pkgs</strong><span>Exclusive drop savings${dropBytes > 0 ? ` (${fmtBytes(dropBytes)})` : ""}</span></div>` +
-        `    <div class="deps-reverse-stat"><strong>×${fmtNum(node.inDegree || 0)}</strong><span>Direct dependents · depth ${node.depth >= 0 ? node.depth : "—"}</span></div>` +
-        `    <div class="deps-reverse-stat"><strong>${esc((node.licenses || ["UNKNOWN"]).join(", "))}</strong><span>SPDX License</span></div>` +
-        `    <div class="deps-reverse-stat"><strong>${typeof node.scorecardScore === "number" ? `${node.scorecardScore.toFixed(1)}/10` : "—"}</strong><span>OpenSSF Scorecard</span></div>` +
-        `    ${drawerCommitStatHtml}` +
-        `    ${drawerToolchainStatHtml}` +
+        `<div class="deps-inspector-grid">` +
+        `  <div class="deps-inspector-col">` +
+        `    <div class="deps-reverse-summary">` +
+        `      <div class="deps-reverse-stat"><strong>-${fmtNum(dropNodes)} pkgs</strong><span>Drop savings${dropBytes > 0 ? ` (${fmtBytes(dropBytes)})` : ""}</span></div>` +
+        `      <div class="deps-reverse-stat"><strong>${activeBytes > 0 ? fmtBytes(activeBytes) : "—"}</strong><span>Active size · depth ${node.depth >= 0 ? node.depth : "—"}</span></div>` +
+        `      <div class="deps-reverse-stat"><strong>×${fmtNum(node.inDegree || 0)}</strong><span>Fan-in dependents</span></div>` +
+        `      <div class="deps-reverse-stat"><strong>${esc(ageDisp)}</strong><span>${coolOff ? `Release age (<${fmtNum(coolDays)}d cool-off)` : "Release age"}</span></div>` +
+        `      <div class="deps-reverse-stat"><strong>${esc((node.licenses || ["UNKNOWN"]).join(", "))}</strong><span>SPDX License</span></div>` +
+        `      <div class="deps-reverse-stat"><strong>${typeof node.scorecardScore === "number" ? `${node.scorecardScore.toFixed(1)}/10` : "—"}</strong><span>OpenSSF Scorecard</span></div>` +
+        `      ${drawerCommitStatHtml}` +
+        `      ${drawerToolchainStatHtml}` +
+        `    </div>` +
+        `    ${advHtml}` +
+        `    ${repoLinkHtml}` +
         `  </div>` +
-        `  ${repoLinkHtml}` +
-        `  ${advHtml}` +
-        `  <div><div class="deps-reverse-kicker" style="margin-bottom:6px">Shortest Paths From Roots (${paths.length})</div><div class="deps-reverse-paths">${pathsHtml}</div></div>` +
+        `  <div class="deps-inspector-col">` +
+        `    <div class="deps-reverse-kicker">Shortest Paths From Workspace Roots (${paths.length})</div>` +
+        `    <div class="deps-inspector-paths-scroll">${pathsHtml}</div>` +
+        `  </div>` +
         `</div>`;
 
       clearSectionCleanups("drawer");
       const closeBtn = byId(`${uid}-drawer-close`);
       if (closeBtn) {
-        onScoped("drawer", closeBtn, "click", () => {
-          state.selectedPurl = null;
-          renderReverseDrawer();
-          renderTree();
-          repaintAllPlates();
+        onScoped("drawer", closeBtn, "click", (ev) => {
+          if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+          clearSelection();
         });
       }
     }
 
     function plateControlsHtml(card) {
+      if (!card) return "";
+      if (card.controls === "flow") {
+        const dBtns = [
+          ["fit", "Fit"],
+          ["expanded", "Expanded"],
+        ]
+          .map(
+            ([id, lbl]) =>
+              `<button type="button" class="seg-btn${state.flowDensity === id ? " is-active" : ""}" role="radio" data-plate-ctl="flowDensity" data-val="${id}" aria-checked="${state.flowDensity === id}">${lbl}</button>`
+          )
+          .join("");
+        const cBtns = [
+          ["age", "Age"],
+          ["scope", "Scope"],
+          ["risk", "Risk"],
+          ["license", "License"],
+          ["ecosystem", "Eco"],
+        ]
+          .map(
+            ([id, lbl]) =>
+              `<button type="button" class="seg-btn${state.flowColorAxis === id ? " is-active" : ""}" role="radio" data-plate-ctl="flowColorAxis" data-val="${id}" aria-checked="${state.flowColorAxis === id}">${lbl}</button>`
+          )
+          .join("");
+        const eBtns = [
+          ["reduced", "Reduced"],
+          ["all", "All Edges"],
+        ]
+          .map(
+            ([id, lbl]) =>
+              `<button type="button" class="seg-btn${state.flowEdgeMode === id ? " is-active" : ""}" role="radio" data-plate-ctl="flowEdgeMode" data-val="${id}" aria-checked="${state.flowEdgeMode === id}">${lbl}</button>`
+          )
+          .join("");
+        return (
+          `<div class="seg-group" role="radiogroup" aria-label="Flow graph density">${dBtns}</div>` +
+          `<div class="seg-group" role="radiogroup" aria-label="Flow graph color axis">${cBtns}</div>` +
+          `<div class="seg-group" role="radiogroup" aria-label="Flow graph edge mode">${eBtns}</div>`
+        );
+      }
       if (card.controls === "treemap") {
         const mBtns = [
           ["exclusiveNodes", "Nodes"],
@@ -1952,7 +2249,7 @@
         ]
           .map(
             ([id, lbl]) =>
-              `<button type="button" class="seg-btn${state.treemapMeasure === id ? " is-active" : ""}" data-plate-ctl="treemapMeasure" data-val="${id}" aria-pressed="${state.treemapMeasure === id}">${lbl}</button>`
+              `<button type="button" class="seg-btn${state.treemapMeasure === id ? " is-active" : ""}" role="radio" data-plate-ctl="treemapMeasure" data-val="${id}" aria-checked="${state.treemapMeasure === id}">${lbl}</button>`
           )
           .join("");
         const cBtns = [
@@ -1964,12 +2261,12 @@
         ]
           .map(
             ([id, lbl]) =>
-              `<button type="button" class="seg-btn${state.treemapColorAxis === id ? " is-active" : ""}" data-plate-ctl="treemapColorAxis" data-val="${id}" aria-pressed="${state.treemapColorAxis === id}">${lbl}</button>`
+              `<button type="button" class="seg-btn${state.treemapColorAxis === id ? " is-active" : ""}" role="radio" data-plate-ctl="treemapColorAxis" data-val="${id}" aria-checked="${state.treemapColorAxis === id}">${lbl}</button>`
           )
           .join("");
         return (
-          `<div class="seg-group" role="group" aria-label="Treemap measure">${mBtns}</div>` +
-          `<div class="seg-group" role="group" aria-label="Treemap color axis">${cBtns}</div>`
+          `<div class="seg-group" role="radiogroup" aria-label="Treemap measure">${mBtns}</div>` +
+          `<div class="seg-group" role="radiogroup" aria-label="Treemap color axis">${cBtns}</div>`
         );
       }
       if (card.controls === "watershed") {
@@ -1979,7 +2276,7 @@
         ]
           .map(
             ([id, lbl]) =>
-              `<button type="button" class="seg-btn${state.watershedMode === id ? " is-active" : ""}" data-plate-ctl="watershedMode" data-val="${id}" aria-pressed="${state.watershedMode === id}">${lbl}</button>`
+              `<button type="button" class="seg-btn${state.watershedMode === id ? " is-active" : ""}" role="radio" data-plate-ctl="watershedMode" data-val="${id}" aria-checked="${state.watershedMode === id}">${lbl}</button>`
           )
           .join("");
         const mBtns = [
@@ -1988,12 +2285,12 @@
         ]
           .map(
             ([id, lbl]) =>
-              `<button type="button" class="seg-btn${state.watershedMeasure === id ? " is-active" : ""}" data-plate-ctl="watershedMeasure" data-val="${id}" aria-pressed="${state.watershedMeasure === id}">${lbl}</button>`
+              `<button type="button" class="seg-btn${state.watershedMeasure === id ? " is-active" : ""}" role="radio" data-plate-ctl="watershedMeasure" data-val="${id}" aria-checked="${state.watershedMeasure === id}">${lbl}</button>`
           )
           .join("");
         return (
-          `<div class="seg-group" role="group" aria-label="Watershed layout mode">${modeBtns}</div>` +
-          `<div class="seg-group" role="group" aria-label="Watershed measure">${mBtns}</div>`
+          `<div class="seg-group" role="radiogroup" aria-label="Watershed layout mode">${modeBtns}</div>` +
+          `<div class="seg-group" role="radiogroup" aria-label="Watershed measure">${mBtns}</div>`
         );
       }
       if (card.controls === "matrix") {
@@ -2003,10 +2300,10 @@
         ]
           .map(
             ([id, lbl]) =>
-              `<button type="button" class="seg-btn${state.matrixMetric === id ? " is-active" : ""}" data-plate-ctl="matrixMetric" data-val="${id}" aria-pressed="${state.matrixMetric === id}">${lbl}</button>`
+              `<button type="button" class="seg-btn${state.matrixMetric === id ? " is-active" : ""}" role="radio" data-plate-ctl="matrixMetric" data-val="${id}" aria-checked="${state.matrixMetric === id}">${lbl}</button>`
           )
           .join("");
-        return `<div class="seg-group" role="group" aria-label="Matrix metric">${btns}</div>`;
+        return `<div class="seg-group" role="radiogroup" aria-label="Matrix metric">${btns}</div>`;
       }
       if (card.controls === "terrain") {
         const xBtns = [
@@ -2015,7 +2312,7 @@
         ]
           .map(
             ([id, lbl]) =>
-              `<button type="button" class="seg-btn${state.terrainXAxis === id ? " is-active" : ""}" data-plate-ctl="terrainXAxis" data-val="${id}" aria-pressed="${state.terrainXAxis === id}">${lbl}</button>`
+              `<button type="button" class="seg-btn${state.terrainXAxis === id ? " is-active" : ""}" role="radio" data-plate-ctl="terrainXAxis" data-val="${id}" aria-checked="${state.terrainXAxis === id}">${lbl}</button>`
           )
           .join("");
         const yBtns = [
@@ -2025,12 +2322,12 @@
         ]
           .map(
             ([id, lbl]) =>
-              `<button type="button" class="seg-btn${state.terrainYAxis === id ? " is-active" : ""}" data-plate-ctl="terrainYAxis" data-val="${id}" aria-pressed="${state.terrainYAxis === id}">${lbl}</button>`
+              `<button type="button" class="seg-btn${state.terrainYAxis === id ? " is-active" : ""}" role="radio" data-plate-ctl="terrainYAxis" data-val="${id}" aria-checked="${state.terrainYAxis === id}">${lbl}</button>`
           )
           .join("");
         return (
-          `<div class="seg-group" role="group" aria-label="Terrain X axis">${xBtns}</div>` +
-          `<div class="seg-group" role="group" aria-label="Terrain Y axis">${yBtns}</div>`
+          `<div class="seg-group" role="radiogroup" aria-label="Terrain X axis">${xBtns}</div>` +
+          `<div class="seg-group" role="radiogroup" aria-label="Terrain Y axis">${yBtns}</div>`
         );
       }
       return "";
@@ -2038,6 +2335,16 @@
 
     function buildPlateState(plateId) {
       const common = { ecosystem: state.ecosystem, scopes: state.scopes };
+      if (plateId === "deps_flow") {
+        return {
+          ...common,
+          risk: state.risk,
+          query: state.query,
+          density: state.flowDensity,
+          colorAxis: state.flowColorAxis,
+          edgeMode: state.flowEdgeMode,
+        };
+      }
       if (plateId === "deps_treemap") {
         return {
           ...common,
@@ -2059,73 +2366,281 @@
       return common;
     }
 
-    function renderPlatesShell() {
-      if (!platesGridEl) return;
+    function renderFlowLegend() {
+      const el = byId(`${uid}-flow-legend`);
+      if (!el) return;
       const coolDays = getCoolOffWindow(payload);
-      platesGridEl.innerHTML = PLATE_CARDS.map((card) => {
-        const zoomPct = Math.round((state.zoom[card.id] || 1) * 100);
-        const crumbBar =
-          card.id === "deps_treemap"
-            ? `<div class="deps-plate-subbar"><div class="deps-breadcrumb" id="${uid}-treemap-crumb">All Ecosystems</div></div>`
-            : "";
-        return (
-          `<article class="deps-plate-card${card.wide ? " is-wide" : ""}" data-plate-card="${card.id}">` +
+      const axis = state.flowColorAxis || "age";
+
+      let swatchesHtml = "";
+      if (axis === "age") {
+        const stops = [
+          ["is-cooloff", `<${coolDays}d`],
+          ["is-recent", `${coolDays}–90d`],
+          ["is-mature", "3mo–2y"],
+          ["is-aging", "2–5y"],
+          ["is-legacy", ">5y"],
+          ["is-unknown", "Unknown"],
+        ];
+        swatchesHtml = stops
+          .map(
+            ([cls, lbl]) =>
+              `<span class="deps-legend-item"><span class="deps-age-swatch ${cls}"></span>${esc(lbl)}</span>`
+          )
+          .join("");
+      } else if (axis === "scope") {
+        const stops = [
+          ["is-runtime", "Runtime"],
+          ["is-optional", "Optional"],
+          ["is-peer", "Peer"],
+          ["is-build", "Build"],
+          ["is-dev", "Dev"],
+        ];
+        swatchesHtml = stops
+          .map(
+            ([cls, lbl]) =>
+              `<span class="deps-legend-item"><span class="deps-scope-swatch ${cls}"></span>${esc(lbl)}</span>`
+          )
+          .join("");
+      } else if (axis === "risk") {
+        const stops = [
+          ["is-danger", "Critical / High"],
+          ["is-warn", "Moderate / Cool-Off"],
+          ["is-low", "Compile-Time"],
+          ["is-ok", "Clean"],
+        ];
+        swatchesHtml = stops
+          .map(
+            ([cls, lbl]) =>
+              `<span class="deps-legend-item"><span class="deps-risk-swatch ${cls}"></span>${esc(lbl)}</span>`
+          )
+          .join("");
+      } else if (axis === "license") {
+        const stops = [
+          ["is-permissive", "Permissive"],
+          ["is-weak", "Weak Copyleft"],
+          ["is-strong", "Strong Copyleft"],
+          ["is-unknown", "Unknown"],
+        ];
+        swatchesHtml = stops
+          .map(
+            ([cls, lbl]) =>
+              `<span class="deps-legend-item"><span class="deps-lic-swatch ${cls}"></span>${esc(lbl)}</span>`
+          )
+          .join("");
+      } else {
+        const ecos = collectPayloadEcosystems(payload);
+        const list = ecos.length > 0 ? ecos : ["cargo", "pypi", "npm", "lean"];
+        swatchesHtml = list
+          .map(
+            (eco) =>
+              `<span class="deps-legend-item"><span class="deps-eco-swatch is-${esc(eco)}"></span>${esc(eco)}</span>`
+          )
+          .join("");
+      }
+
+      let metaParts = [];
+      const noLockWarn = getNoLockfileWarning(payload);
+      if (noLockWarn) {
+        metaParts.push("0 nodes · 0 edges");
+      } else if (lastFlowLayout && Array.isArray(lastFlowLayout.items) && lastFlowLayout.items.length > 0) {
+        const nodeCount = lastFlowLayout.items.length;
+        const edgeCount = Array.isArray(lastFlowLayout.baseEdges) ? lastFlowLayout.baseEdges.length : 0;
+        const hiddenCount = Math.max(0, Number(lastFlowLayout.hiddenShortcutCount) || 0);
+        metaParts.push(`${fmtNum(nodeCount)} node${nodeCount === 1 ? "" : "s"}`);
+        metaParts.push(`${fmtNum(edgeCount)} edge${edgeCount === 1 ? "" : "s"}`);
+        if (hiddenCount > 0) {
+          metaParts.push(`${fmtNum(hiddenCount)} shortcut${hiddenCount === 1 ? "" : "s"} hidden`);
+        }
+        if (lastFlowLayout.hasNarrowFilter && typeof lastFlowLayout.matchedCount === "number") {
+          metaParts.push(`${fmtNum(lastFlowLayout.matchedCount)} matched`);
+        }
+        metaParts.push("Hover for root→leaf cone · Click to pin");
+      } else {
+        metaParts.push("0 matching nodes");
+      }
+
+      const selNode =
+        state.selectedPurl && hasOwn(payload.nodes, state.selectedPurl)
+          ? payload.nodes[state.selectedPurl]
+          : null;
+      const pinChipHtml = selNode
+        ? `<span class="deps-pin-chip">` +
+          `  <span class="deps-pin-dot" aria-hidden="true"></span>` +
+          `  <span class="deps-pin-label">Pinned: <strong>${esc(selNode.name)}@${esc(formatDepVersion(selNode.version))}</strong></span>` +
+          `  <button type="button" class="deps-pin-clear-btn" data-clear-pin="1">Clear Pin</button>` +
+          `</span>`
+        : "";
+
+      el.innerHTML =
+        `<div class="deps-legend-items">${swatchesHtml}</div>` +
+        `<div class="deps-flow-meta"><span>${esc(metaParts.join(" · "))}</span>${pinChipHtml}</div>`;
+    }
+
+    function renderHeroShell() {
+      if (!heroHostEl) return;
+      const card = PLATE_META_BY_ID.deps_flow;
+      const zoomPct = Math.round((state.zoom.deps_flow || 1) * 100);
+      heroHostEl.innerHTML =
+        `<article class="deps-plate-card is-hero" data-plate-card="deps_flow">` +
+        `  <div class="deps-plate-head">` +
+        `    <div class="deps-plate-title-wrap">` +
+        `      <div class="deps-plate-kicker">${esc(card.kicker)}</div>` +
+        `      <h2 class="deps-plate-title">${esc(card.title)}</h2>` +
+        `    </div>` +
+        `    <div class="deps-plate-controls">` +
+        `      ${plateControlsHtml(card)}` +
+        `      <div class="deps-zoom-group" role="group" aria-label="Zoom Transitive Dependency Flow Graph">` +
+        `        <button type="button" data-zoom-plate="deps_flow" data-zoom-dir="-1" aria-label="Zoom out">&minus;</button>` +
+        `        <button type="button" class="deps-zoom-reset-btn" id="${uid}-zpct-deps_flow" data-zoom-plate="deps_flow" data-zoom-dir="0" aria-label="Reset zoom to 100%">${zoomPct}%</button>` +
+        `        <button type="button" data-zoom-plate="deps_flow" data-zoom-dir="1" aria-label="Zoom in">+</button>` +
+        `      </div>` +
+        `      <button type="button" class="deps-icon-btn" data-expand-plate="deps_flow" aria-label="Expand Transitive Dependency Flow Graph fullscreen">&#x26F6;</button>` +
+        `    </div>` +
+        `  </div>` +
+        `  <div class="deps-stage is-hero" id="${uid}-stage-deps_flow">` +
+        `    <div class="deps-empty-state deps-hero-empty" id="${uid}-hero-empty" hidden></div>` +
+        `    <canvas id="${uid}-canvas-deps_flow" width="960" height="540"></canvas>` +
+        `  </div>` +
+        `  <div class="deps-plate-legend deps-flow-legend-bar" id="${uid}-flow-legend"></div>` +
+        `</article>`;
+
+      clearSectionCleanups("hero");
+      bindCanvasInteraction(
+        "deps_flow",
+        byId(`${uid}-canvas-deps_flow`),
+        byId(`${uid}-stage-deps_flow`),
+        "hero",
+        false
+      );
+      renderFlowLegend();
+    }
+
+    function renderLensSwitcher() {
+      if (!lensSwitcherEl) return;
+      lensSwitcherEl.innerHTML = SECONDARY_LENSES.map((lens) => {
+        const active = state.secondaryLens === lens.id;
+        return `<button type="button" class="seg-btn${active ? " is-active" : ""}" role="radio" data-secondary-lens="${esc(lens.id)}" aria-checked="${active}">${esc(lens.label)}</button>`;
+      }).join("");
+    }
+
+    function renderSecondaryLens() {
+      if (!secondaryHostEl) return;
+      clearSectionCleanups("secondary");
+
+      const lensId = state.secondaryLens;
+      if (lensId === "deps_tree") {
+        secondaryHostEl.innerHTML =
+          `<article class="deps-plate-card is-secondary deps-tree-panel" id="${uid}-tree-panel" data-plate-card="deps_tree">` +
           `  <div class="deps-plate-head">` +
           `    <div class="deps-plate-title-wrap">` +
-          `      <div class="deps-plate-kicker">Plate ${card.num}</div>` +
-          `      <h3 class="deps-plate-title">${esc(card.title)}</h3>` +
+          `      <div class="deps-plate-kicker">Analytical Lens · Tabular</div>` +
+          `      <h3 class="deps-plate-title">Interactive Dependency Tree &amp; Scope Bands</h3>` +
           `    </div>` +
           `    <div class="deps-plate-controls">` +
-          `      ${plateControlsHtml(card)}` +
-          `      <div class="deps-zoom-group" role="group" aria-label="Zoom ${esc(card.title)}">` +
-          `        <button type="button" data-zoom-plate="${card.id}" data-zoom-dir="-1" aria-label="Zoom out">&minus;</button>` +
-          `        <span id="${uid}-zpct-${card.id}">${zoomPct}%</span>` +
-          `        <button type="button" data-zoom-plate="${card.id}" data-zoom-dir="1" aria-label="Zoom in">+</button>` +
-          `      </div>` +
-          `      <button type="button" class="deps-icon-btn" data-expand-plate="${card.id}" aria-label="Expand ${esc(card.title)} fullscreen">&#x26F6;</button>` +
+          `      <span class="deps-tree-summary" id="${uid}-tree-summary"></span>` +
+          `      <button type="button" class="deps-btn" data-tree-action="expand-all">Expand All</button>` +
+          `      <button type="button" class="deps-btn" data-tree-action="collapse-all">Collapse All</button>` +
           `    </div>` +
           `  </div>` +
-          `  ${crumbBar}` +
-          `  <div class="deps-stage${card.wide ? " is-tall" : ""}" id="${uid}-stage-${card.id}">` +
-          `    <canvas id="${uid}-canvas-${card.id}" width="720" height="${card.wide ? 420 : 380}"></canvas>` +
-          `  </div>` +
-          `  <div class="deps-plate-legend"><span id="${uid}-legend-${card.id}">${esc(cardLegendText(card, coolDays))}</span></div>` +
-          `</article>`
-        );
-      }).join("");
-
-      clearSectionCleanups("plates");
-      for (let i = 0; i < PLATE_CARDS.length; i++) {
-        bindCanvasInteraction(
-          PLATE_CARDS[i].id,
-          byId(`${uid}-canvas-${PLATE_CARDS[i].id}`),
-          byId(`${uid}-stage-${PLATE_CARDS[i].id}`),
-          "plates",
-          false
-        );
+          `  <div class="deps-tree-scroll" id="${uid}-tree-scroll"></div>` +
+          `</article>`;
+        renderTree();
+        return;
       }
+
+      const card = PLATE_META_BY_ID[lensId];
+      if (!card) return;
+      const coolDays = getCoolOffWindow(payload);
+      const zoomPct = Math.round((state.zoom[card.id] || 1) * 100);
+      const crumbBar =
+        card.id === "deps_treemap"
+          ? `<div class="deps-plate-subbar"><div class="deps-breadcrumb" id="${uid}-treemap-crumb">All Ecosystems</div></div>`
+          : "";
+
+      secondaryHostEl.innerHTML =
+        `<article class="deps-plate-card is-secondary" data-plate-card="${card.id}">` +
+        `  <div class="deps-plate-head">` +
+        `    <div class="deps-plate-title-wrap">` +
+        `      <div class="deps-plate-kicker">${esc(card.kicker)}</div>` +
+        `      <h3 class="deps-plate-title">${esc(card.title)}</h3>` +
+        `    </div>` +
+        `    <div class="deps-plate-controls">` +
+        `      ${plateControlsHtml(card)}` +
+        `      <div class="deps-zoom-group" role="group" aria-label="Zoom ${esc(card.title)}">` +
+        `        <button type="button" data-zoom-plate="${card.id}" data-zoom-dir="-1" aria-label="Zoom out">&minus;</button>` +
+        `        <button type="button" class="deps-zoom-reset-btn" id="${uid}-zpct-${card.id}" data-zoom-plate="${card.id}" data-zoom-dir="0" aria-label="Reset zoom to 100%">${zoomPct}%</button>` +
+        `        <button type="button" data-zoom-plate="${card.id}" data-zoom-dir="1" aria-label="Zoom in">+</button>` +
+        `      </div>` +
+        `      <button type="button" class="deps-icon-btn" data-expand-plate="${card.id}" aria-label="Expand ${esc(card.title)} fullscreen">&#x26F6;</button>` +
+        `    </div>` +
+        `  </div>` +
+        `  ${crumbBar}` +
+        `  <div class="deps-stage is-tall" id="${uid}-stage-${card.id}">` +
+        `    <canvas id="${uid}-canvas-${card.id}" width="720" height="440"></canvas>` +
+        `  </div>` +
+        `  <div class="deps-plate-legend"><span id="${uid}-legend-${card.id}">${esc(cardLegendText(card, coolDays))}</span></div>` +
+        `</article>`;
+
+      bindCanvasInteraction(
+        card.id,
+        byId(`${uid}-canvas-${card.id}`),
+        byId(`${uid}-stage-${card.id}`),
+        "secondary",
+        false
+      );
+      paintPlate(card.id);
+    }
+
+    function setSecondaryLens(lensId) {
+      if (disposed || !SECONDARY_LENSES.some((l) => l.id === lensId)) return;
+      const prevLens = state.secondaryLens;
+      if (prevLens === lensId && secondaryHostEl && secondaryHostEl.innerHTML) return;
+
+      if (prevLens && prevLens !== "deps_tree" && prevLens !== "deps_flow") {
+        if (state.hoveredPlate === prevLens && !state.hoveredIsModal) {
+          state.hoveredPlate = null;
+          state.hoveredHit = null;
+          state.hoveredPurl = null;
+        }
+        const prevRend = renderers.get(prevLens);
+        if (prevRend && typeof prevRend.dispose === "function") prevRend.dispose();
+        renderers.delete(prevLens);
+      }
+
+      state.secondaryLens = lensId;
+      renderLensSwitcher();
+      renderSecondaryLens();
     }
 
     function syncPlateLegends() {
-      const coolDays = getCoolOffWindow(payload);
-      for (let i = 0; i < PLATE_CARDS.length; i++) {
-        const card = PLATE_CARDS[i];
-        const legEl = byId(`${uid}-legend-${card.id}`);
-        if (legEl) legEl.textContent = cardLegendText(card, coolDays);
-      }
+      renderFlowLegend();
+      if (state.secondaryLens === "deps_tree") return;
+      const card = PLATE_META_BY_ID[state.secondaryLens];
+      if (!card) return;
+      const legEl = byId(`${uid}-legend-${card.id}`);
+      if (legEl) legEl.textContent = cardLegendText(card, getCoolOffWindow(payload));
     }
 
     function syncPlateControlButtons(key, val) {
-      if (!platesGridEl || typeof platesGridEl.querySelectorAll !== "function") return;
-      const btns = platesGridEl.querySelectorAll(`[data-plate-ctl="${key}"]`);
-      for (let i = 0; i < btns.length; i++) {
-        const b = btns[i];
-        const active = b.getAttribute("data-val") === val;
-        if (b.classList && typeof b.classList.toggle === "function") {
-          b.classList.toggle("is-active", active);
-        }
-        if (typeof b.setAttribute === "function") {
-          b.setAttribute("aria-pressed", String(active));
+      const roots = [container, modalEl].filter(Boolean);
+      for (let r = 0; r < roots.length; r++) {
+        const root = roots[r];
+        if (typeof root.querySelectorAll !== "function") continue;
+        const btns = root.querySelectorAll(`[data-plate-ctl="${key}"]`);
+        for (let i = 0; i < btns.length; i++) {
+          const b = btns[i];
+          const active = b.getAttribute("data-val") === val;
+          if (b.classList && typeof b.classList.toggle === "function") {
+            b.classList.toggle("is-active", active);
+          }
+          if (typeof b.setAttribute === "function") {
+            if (b.getAttribute("role") === "radio") {
+              b.setAttribute("aria-checked", String(active));
+            } else {
+              b.setAttribute("aria-pressed", String(active));
+            }
+          }
         }
       }
     }
@@ -2133,11 +2648,11 @@
     function bindCanvasInteraction(plateId, canvasEl, stageEl, scopeKey, isModal) {
       if (!canvasEl) return;
       const modalFlag = !!isModal;
-      const bind = (el, type, fn) => onScoped(scopeKey || "plates", el, type, fn);
+      const bind = (el, type, fn) => onScoped(scopeKey || "secondary", el, type, fn);
       const toCoords = (clientX, clientY) => {
         const rect = typeof canvasEl.getBoundingClientRect === "function"
           ? canvasEl.getBoundingClientRect()
-          : { left: 0, top: 0, width: canvasEl.clientWidth || 720, height: canvasEl.clientHeight || 380 };
+          : { left: 0, top: 0, width: canvasEl.clientWidth || 720, height: canvasEl.clientHeight || 400 };
         // Canvas CSS dimensions match layout logical dimensions 1:1 at native DPR (no ctx.scale zoom).
         const x = (clientX || 0) - rect.left;
         const y = (clientY || 0) - rect.top;
@@ -2197,18 +2712,27 @@
         const { x, y, pointer } = toCoords((ev && ev.clientX) || 0, (ev && ev.clientY) || 0);
         const pState = buildPlateState(plateId);
         const hit = rend.hitTest(x, y, pState);
-        if (!hit) return;
+        if (!hit) {
+          if (plateId === "deps_flow" && state.selectedPurl !== null) {
+            clearSelection();
+          }
+          return;
+        }
         const res = rend.onClick(hit, pState);
         if (res && res.action === "drill") {
           state.treemapDrillEco = res.drillEcosystem || null;
           state.treemapDrillOwner = res.drillOwner || null;
-          paintPlate("deps_treemap");
+          if (state.secondaryLens === "deps_treemap") paintPlate("deps_treemap");
           if (state.activeModalPlate === "deps_treemap") {
             paintPlate("deps_treemap", byId(`${uid}-modal-canvas`), byId(`${uid}-modal-body`), true);
           }
           return;
         }
         if (res && res.purl) {
+          if (plateId === "deps_flow" && res.purl === state.selectedPurl) {
+            clearSelection();
+            return;
+          }
           selectPackage(res.purl);
           if (ev && ev.shiftKey && res.node) {
             showPackagePreview(res.node, pointer, stageEl, plateId, true);
@@ -2235,19 +2759,87 @@
       const stageEl = customStage || byId(`${uid}-stage-${plateId}`);
       if (!rend || !canvasEl) return;
 
-      const cardMeta = PLATE_CARDS.find((c) => c.id === plateId);
-      const fallbackW = modalFlag ? 1280 : 720;
-      const fallbackH = modalFlag ? 720 : cardMeta && cardMeta.wide ? 420 : 380;
+      const pState = buildPlateState(plateId);
+      const isFlow = plateId === "deps_flow";
+
+      if (isFlow && !modalFlag) {
+        const noLockWarn = getNoLockfileWarning(payload);
+        const heroEmptyEl = byId(`${uid}-hero-empty`);
+        if (noLockWarn) {
+          if (heroEmptyEl) {
+            heroEmptyEl.innerHTML = esc(noLockWarn);
+            heroEmptyEl.hidden = false;
+          }
+          canvasEl.hidden = true;
+          if (stageEl && stageEl.classList) stageEl.classList.remove("is-hero-expanded");
+          if (stageEl && stageEl.style) stageEl.style.height = "auto";
+          lastFlowLayout = null;
+          renderFlowLegend();
+          return;
+        }
+        if (heroEmptyEl) {
+          heroEmptyEl.hidden = true;
+          heroEmptyEl.innerHTML = "";
+        }
+        canvasEl.hidden = false;
+      }
+
+      const fallbackW = modalFlag ? 1280 : isFlow ? 960 : 720;
+      const fallbackH = modalFlag ? 720 : isFlow ? 540 : 440;
       const cssW = Math.max(240, (stageEl && stageEl.clientWidth) || fallbackW);
-      const cssH = Math.max(200, (stageEl && stageEl.clientHeight) || fallbackH);
       const z = modalFlag ? 1 : state.zoom[plateId] || 1;
-      const targetW = Math.max(240, Math.round(cssW * z));
-      const targetH = Math.max(200, Math.round(cssH * z));
       const dpr = (win && Number.isFinite(win.devicePixelRatio) && win.devicePixelRatio) || 1;
 
-      if (canvasEl.style) {
-        canvasEl.style.width = z === 1 ? "100%" : `${targetW}px`;
-        canvasEl.style.height = z === 1 ? "100%" : `${targetH}px`;
+      let targetW;
+      let targetH;
+      if (isFlow) {
+        const isExpanded = state.flowDensity === "expanded";
+        if (!modalFlag) {
+          const desiredH =
+            DP && typeof DP.computeFlowDesiredHeight === "function"
+              ? DP.computeFlowDesiredHeight(
+                  payload,
+                  pState,
+                  isExpanded ? { w: cssW } : { w: cssW, maxFitHeight: standalone ? 660 : 580 }
+                )
+              : isExpanded
+                ? 960
+                : standalone
+                  ? 560
+                  : 500;
+          if (stageEl && stageEl.classList) {
+            stageEl.classList.toggle("is-hero-expanded", isExpanded);
+          }
+          if (stageEl && stageEl.style) {
+            stageEl.style.height = isExpanded ? "" : `${desiredH}px`;
+          }
+          targetW = Math.max(240, Math.round(cssW * z));
+          targetH = Math.max(200, Math.round(desiredH * z));
+          if (canvasEl.style) {
+            canvasEl.style.width = z === 1 ? "100%" : `${targetW}px`;
+            canvasEl.style.height = isExpanded || z !== 1 ? `${targetH}px` : "100%";
+          }
+        } else {
+          const modalCssH = Math.max(240, (stageEl && stageEl.clientHeight) || fallbackH);
+          const expandedH =
+            isExpanded && DP && typeof DP.computeFlowDesiredHeight === "function"
+              ? DP.computeFlowDesiredHeight(payload, pState, { w: cssW })
+              : modalCssH;
+          targetW = Math.max(240, Math.round(cssW));
+          targetH = Math.max(240, Math.round(isExpanded ? Math.max(modalCssH, expandedH) : modalCssH));
+          if (canvasEl.style) {
+            canvasEl.style.width = "100%";
+            canvasEl.style.height = isExpanded ? `${targetH}px` : "100%";
+          }
+        }
+      } else {
+        const cssH = Math.max(200, (stageEl && stageEl.clientHeight) || fallbackH);
+        targetW = Math.max(240, Math.round(cssW * z));
+        targetH = Math.max(200, Math.round(cssH * z));
+        if (canvasEl.style) {
+          canvasEl.style.width = z === 1 ? "100%" : `${targetW}px`;
+          canvasEl.style.height = z === 1 ? "100%" : `${targetH}px`;
+        }
       }
 
       let ctx = null;
@@ -2268,17 +2860,40 @@
           ? { selectedPurl: state.selectedPurl }
           : null;
 
-      const rendered = rend.render(ctx, payload, buildPlateState(plateId), { w: targetW, h: targetH, dpr }, pal, hoverState);
+      const rendered = rend.render(ctx, payload, pState, { w: targetW, h: targetH, dpr }, pal, hoverState);
+      if (isFlow && !modalFlag) {
+        lastFlowLayout = rendered && rendered.layout ? rendered.layout : null;
+        renderFlowLegend();
+      }
       if (plateId === "deps_treemap" && rendered && rendered.layout) {
         updateTreemapBreadcrumb(rendered.layout);
       }
     }
 
+    function repaintPlate(plateId, invalidateScope) {
+      if (disposed) return;
+      const rend = renderers.get(plateId);
+      if (rend && invalidateScope) rend.invalidate(invalidateScope);
+      if (plateId === "deps_flow" || state.secondaryLens === plateId) {
+        paintPlate(plateId);
+      }
+      if (state.activeModalPlate === plateId) {
+        const mRend = modalRenderers.get(plateId);
+        if (mRend && invalidateScope) mRend.invalidate(invalidateScope);
+        paintPlate(plateId, byId(`${uid}-modal-canvas`), byId(`${uid}-modal-body`), true);
+      }
+    }
+
     function repaintAllPlates(invalidateScope) {
       if (disposed) return;
-      for (const [plateId, rend] of renderers.entries()) {
-        if (invalidateScope) rend.invalidate(invalidateScope);
-        paintPlate(plateId);
+      const flowRend = renderers.get("deps_flow");
+      if (flowRend && invalidateScope) flowRend.invalidate(invalidateScope);
+      paintPlate("deps_flow");
+
+      if (state.secondaryLens && state.secondaryLens !== "deps_tree") {
+        const secRend = renderers.get(state.secondaryLens);
+        if (secRend && invalidateScope) secRend.invalidate(invalidateScope);
+        paintPlate(state.secondaryLens);
       }
       if (invalidateScope) {
         for (const mRend of modalRenderers.values()) {
@@ -2294,14 +2909,14 @@
 
     function openPlateModal(plateId) {
       if (!modalEl) return;
-      const card = PLATE_CARDS.find((c) => c.id === plateId);
+      const card = PLATE_META_BY_ID[plateId];
       if (!card) return;
       state.activeModalPlate = plateId;
       modalEl.innerHTML =
         `<div class="deps-plate-modal-card">` +
         `  <div class="deps-plate-head">` +
-        `    <div class="deps-plate-title-wrap"><div class="deps-plate-kicker">Plate ${card.num} · Expanded</div><h3 class="deps-plate-title">${esc(card.title)}</h3></div>` +
-        `    <div class="deps-plate-controls"><button type="button" class="deps-btn" id="${uid}-modal-close">Close (ESC)</button></div>` +
+        `    <div class="deps-plate-title-wrap"><div class="deps-plate-kicker">${esc(card.kicker)} · Expanded</div><h3 class="deps-plate-title">${esc(card.title)}</h3></div>` +
+        `    <div class="deps-plate-controls">${plateControlsHtml(card)}<button type="button" class="deps-btn" id="${uid}-modal-close">Close (ESC)</button></div>` +
         `  </div>` +
         `  <div class="deps-plate-modal-body" id="${uid}-modal-body"><canvas id="${uid}-modal-canvas" width="1280" height="720"></canvas></div>` +
         `</div>`;
@@ -2403,7 +3018,17 @@
       if (!purl || !hasOwn(payload.nodes, purl)) return;
       state.selectedPurl = purl;
       renderReverseDrawer();
-      renderTree();
+      renderFlowLegend();
+      if (state.secondaryLens === "deps_tree") renderTree();
+      repaintAllPlates();
+    }
+
+    function clearSelection() {
+      if (state.selectedPurl === null) return;
+      state.selectedPurl = null;
+      renderReverseDrawer();
+      renderFlowLegend();
+      if (state.secondaryLens === "deps_tree") renderTree();
       repaintAllPlates();
     }
 
@@ -2476,6 +3101,57 @@
       }
       if (typeof t.closest !== "function") return;
 
+      const kpiAct = t.closest("[data-kpi-action]");
+      if (kpiAct) {
+        const act = kpiAct.getAttribute("data-kpi-action");
+        const isTriggerBtn = !!t.closest(".deps-kpi-trigger");
+        if (!isTriggerBtn && win && typeof win.getSelection === "function") {
+          const selText = String(win.getSelection() || "").trim();
+          if (selText) return;
+        }
+        if (act === "open-cycles") {
+          openCycles();
+          return;
+        }
+        if (act === "risk-cooloff" || act === "risk-duplicates" || act === "risk-cve") {
+          const targetRisk = act.slice(5);
+          state.risk = state.risk === targetRisk ? "all" : targetRisk;
+          state.collapsedRows.clear();
+          renderKpis();
+          renderFilterBar();
+          repaintPlate("deps_flow", "layout");
+          if (state.secondaryLens === "deps_tree") renderTree();
+          return;
+        }
+      }
+
+      const clearPinBtn = t.closest("[data-clear-pin]");
+      if (clearPinBtn) {
+        clearSelection();
+        return;
+      }
+
+      const resetBtn = t.closest("[data-reset-filters]");
+      if (resetBtn) {
+        state.ecosystem = "all";
+        state.scopes = new Set(ALL_SCOPE_IDS);
+        state.risk = "all";
+        state.query = "";
+        state.collapsedRows.clear();
+        renderKpis();
+        renderFilterBar();
+        if (state.secondaryLens === "deps_tree") renderTree();
+        repaintAllPlates("layout");
+        return;
+      }
+
+      const lensBtn = t.closest("[data-secondary-lens]");
+      if (lensBtn) {
+        const nextLens = lensBtn.getAttribute("data-secondary-lens");
+        if (nextLens) setSecondaryLens(nextLens);
+        return;
+      }
+
       const ecoBtn = t.closest("[data-filter-eco]");
       if (ecoBtn) {
         const nextEco = ecoBtn.getAttribute("data-filter-eco") || "all";
@@ -2485,7 +3161,21 @@
           state.treemapDrillOwner = null;
         }
         renderFilterBar();
-        renderTree();
+        if (state.secondaryLens === "deps_tree") renderTree();
+        repaintAllPlates("layout");
+        return;
+      }
+
+      const presetBtn = t.closest("[data-scope-preset]");
+      if (presetBtn) {
+        const preset = presetBtn.getAttribute("data-scope-preset");
+        if (preset === "runtime") {
+          state.scopes = new Set(["runtime"]);
+        } else {
+          state.scopes = new Set(ALL_SCOPE_IDS);
+        }
+        renderFilterBar();
+        if (state.secondaryLens === "deps_tree") renderTree();
         repaintAllPlates("layout");
         return;
       }
@@ -2499,7 +3189,7 @@
           state.scopes.add(sc);
         }
         renderFilterBar();
-        renderTree();
+        if (state.secondaryLens === "deps_tree") renderTree();
         repaintAllPlates("layout");
         return;
       }
@@ -2508,8 +3198,10 @@
       if (rkBtn) {
         state.risk = rkBtn.getAttribute("data-filter-risk") || "all";
         state.collapsedRows.clear();
+        renderKpis();
         renderFilterBar();
-        renderTree();
+        repaintPlate("deps_flow", "layout");
+        if (state.secondaryLens === "deps_tree") renderTree();
         return;
       }
 
@@ -2601,14 +3293,7 @@
           syncPlateControlButtons(key, val);
           const targetPlateId = plateIdForControlKey(key);
           if (targetPlateId) {
-            const rend = renderers.get(targetPlateId);
-            if (rend) rend.invalidate("layout");
-            paintPlate(targetPlateId);
-            if (state.activeModalPlate === targetPlateId) {
-              const mRend = modalRenderers.get(targetPlateId);
-              if (mRend) mRend.invalidate("layout");
-              paintPlate(targetPlateId, byId(`${uid}-modal-canvas`), byId(`${uid}-modal-body`), true);
-            }
+            repaintPlate(targetPlateId, "layout");
           } else {
             repaintAllPlates("layout");
           }
@@ -2622,7 +3307,7 @@
         const dw = crumbBtn.getAttribute("data-drill-owner") || null;
         state.treemapDrillEco = de;
         state.treemapDrillOwner = dw;
-        paintPlate("deps_treemap");
+        if (state.secondaryLens === "deps_treemap") paintPlate("deps_treemap");
         if (state.activeModalPlate === "deps_treemap") {
           paintPlate("deps_treemap", byId(`${uid}-modal-canvas`), byId(`${uid}-modal-body`), true);
         }
@@ -2632,9 +3317,13 @@
       const zBtn = t.closest("[data-zoom-plate]");
       if (zBtn) {
         const pid = zBtn.getAttribute("data-zoom-plate");
-        const dir = Number(zBtn.getAttribute("data-zoom-dir")) || 0;
+        const rawDir = zBtn.getAttribute("data-zoom-dir");
+        const dir = rawDir === "0" ? 0 : Number(rawDir) || 0;
         const cur = state.zoom[pid] || 1;
-        const next = Math.max(0.5, Math.min(2.5, Math.round((cur + dir * 0.25) * 100) / 100));
+        const next =
+          dir === 0
+            ? 1
+            : Math.max(0.5, Math.min(2.5, Math.round((cur + dir * 0.25) * 100) / 100));
         state.zoom[pid] = next;
         const pctEl = byId(`${uid}-zpct-${pid}`);
         if (pctEl) pctEl.textContent = `${Math.round(next * 100)}%`;
@@ -2659,15 +3348,19 @@
           state.risk = "cve";
           state.query = cId;
           state.collapsedRows.clear();
+          renderKpis();
           renderFilterBar();
-          renderTree();
+          repaintPlate("deps_flow", "layout");
+          if (state.secondaryLens === "deps_tree") renderTree();
           const hit = searchIndex.find((x) => x.type === "advisory" && x.id === cId);
           if (hit && hit.affectedPurls && hit.affectedPurls[0]) selectPackage(hit.affectedPurls[0]);
         } else if (cType === "license") {
           state.query = String(cId || "").replace(/^license:/, "");
           state.collapsedRows.clear();
+          renderKpis();
           renderFilterBar();
-          renderTree();
+          repaintPlate("deps_flow", "layout");
+          if (state.secondaryLens === "deps_tree") renderTree();
         }
       }
     }
@@ -2761,21 +3454,22 @@
       renderBanner();
       renderKpis();
       renderFilterBar();
-      renderTree();
       renderReverseDrawer();
+      if (state.secondaryLens === "deps_tree") renderTree();
       syncPlateLegends();
       repaintAllPlates("all");
     }
 
-    // Initial render
+    // Initial render (Hero Flow Graph + Single Active Secondary Lens = 2 canvases total!)
     renderDeck();
     renderBanner();
     renderKpis();
     renderFilterBar();
-    renderTree();
+    renderHeroShell();
     renderReverseDrawer();
-    renderPlatesShell();
-    repaintAllPlates("all");
+    renderLensSwitcher();
+    renderSecondaryLens();
+    paintPlate("deps_flow");
 
     function dispose() {
       if (disposed) return;
@@ -2812,14 +3506,22 @@
       updatePayload,
       repaint: () => repaintAllPlates("all"),
       selectPackage,
+      clearSelection,
+      setSecondaryLens,
       openSearch,
       openCycles,
+      closeModals,
+      refreshAdvisories: triggerLiveAdvisoryRefresh,
       getState: () => ({
         ecosystem: state.ecosystem,
         scopes: Array.from(state.scopes),
         risk: state.risk,
         query: state.query,
         selectedPurl: state.selectedPurl,
+        flowDensity: state.flowDensity,
+        flowColorAxis: state.flowColorAxis,
+        flowEdgeMode: state.flowEdgeMode,
+        secondaryLens: state.secondaryLens,
         watershedMode: state.watershedMode,
         treemapMeasure: state.treemapMeasure,
         treemapDrillEco: state.treemapDrillEco,
@@ -3054,6 +3756,7 @@
   const VizzDepsApp = Object.freeze({
     safeExternalUrl,
     formatDepVersion,
+    isGitCommitSha,
     buildTreeModel,
     findReversePathsToRoots,
     buildPackageTooltipSpec,

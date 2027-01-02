@@ -21,9 +21,11 @@ const DepsApp = require(path.join(SRC_DIR, "deps_app.js"));
 
 function createMockCtx() {
   const ops = [];
+  const styledOps = [];
   let saveDepth = 0;
-  return {
+  const ctx = {
     ops,
+    styledOps,
     globalAlpha: 1,
     fillStyle: "",
     strokeStyle: "",
@@ -49,8 +51,14 @@ function createMockCtx() {
     translate(x, y) { ops.push(["translate", x, y]); },
     rotate(a) { ops.push(["rotate", a]); },
     clearRect(x, y, w, h) { ops.push(["clearRect", x, y, w, h]); },
-    fillRect(x, y, w, h) { ops.push(["fillRect", x, y, w, h]); },
-    strokeRect(x, y, w, h) { ops.push(["strokeRect", x, y, w, h]); },
+    fillRect(x, y, w, h) {
+      ops.push(["fillRect", x, y, w, h]);
+      styledOps.push({ kind: "fillRect", x, y, w, h, fillStyle: ctx.fillStyle, alpha: ctx.globalAlpha });
+    },
+    strokeRect(x, y, w, h) {
+      ops.push(["strokeRect", x, y, w, h]);
+      styledOps.push({ kind: "strokeRect", x, y, w, h, strokeStyle: ctx.strokeStyle, lineWidth: ctx.lineWidth, alpha: ctx.globalAlpha });
+    },
     beginPath() { ops.push("beginPath"); },
     closePath() { ops.push("closePath"); },
     moveTo(x, y) { ops.push(["moveTo", x, y]); },
@@ -60,14 +68,24 @@ function createMockCtx() {
     arc(x, y, r, s, e) { ops.push(["arc", x, y, r, s, e]); },
     rect(x, y, w, h) { ops.push(["rect", x, y, w, h]); },
     clip() { ops.push("clip"); },
-    fill() { ops.push("fill"); },
-    stroke() { ops.push("stroke"); },
+    fill() {
+      ops.push("fill");
+      styledOps.push({ kind: "fill", fillStyle: ctx.fillStyle, alpha: ctx.globalAlpha });
+    },
+    stroke() {
+      ops.push("stroke");
+      styledOps.push({ kind: "stroke", strokeStyle: ctx.strokeStyle, lineWidth: ctx.lineWidth, alpha: ctx.globalAlpha });
+    },
     setLineDash(d) { ops.push(["setLineDash", d]); },
-    fillText(t, x, y) { ops.push(["fillText", t, x, y]); },
+    fillText(t, x, y) {
+      ops.push(["fillText", t, x, y]);
+      styledOps.push({ kind: "fillText", text: String(t), x, y, fillStyle: ctx.fillStyle, alpha: ctx.globalAlpha });
+    },
     strokeText(t, x, y) { ops.push(["strokeText", t, x, y]); },
     measureText(t) { return { width: String(t || "").length * 6.2 }; },
     drawImage(src, x, y, w, h) { ops.push(["drawImage", !!src, x, y, w, h]); },
   };
+  return ctx;
 }
 
 function createMockSurface(w, h) {
@@ -80,11 +98,24 @@ function createMockElement(tag, id, doc) {
   const attrs = new Map();
   const classes = new Set();
   const children = [];
+  const parsedIds = [];
   let inner = "";
   let text = "";
+  function unregisterParsed(target) {
+    if (!target || !Array.isArray(target._parsedIds)) return;
+    for (const oldId of target._parsedIds) {
+      const existing = doc._byId.get(oldId);
+      if (existing) {
+        unregisterParsed(existing);
+        doc._byId.delete(oldId);
+      }
+    }
+    target._parsedIds.length = 0;
+  }
   const el = {
     tagName: tag.toUpperCase(),
     id: id || "",
+    _parsedIds: parsedIds,
     value: "",
     disabled: false,
     selected: false,
@@ -114,14 +145,22 @@ function createMockElement(tag, id, doc) {
     },
     get innerHTML() { return inner; },
     set innerHTML(v) {
+      unregisterParsed(el);
       inner = String(v == null ? "" : v);
-      const idRe = /<([a-z0-9-]+)\b[^>]*\bid="([^"]+)"/gi;
+      const tagRe = /<([a-z0-9-]+)\b([^>]*)>/gi;
       let m;
-      while ((m = idRe.exec(inner)) !== null) {
+      while ((m = tagRe.exec(inner)) !== null) {
+        const attrStr = m[2] || "";
+        const idMatch = /\bid="([^"]+)"/i.exec(attrStr);
+        if (!idMatch) continue;
         const nestedTag = m[1].toLowerCase();
-        const nestedId = m[2];
+        const nestedId = idMatch[1];
         const nested = createMockElement(nestedTag, nestedId, doc);
+        if (/\bhidden(?:\s*=|\s|$)/i.test(attrStr)) {
+          nested.hidden = true;
+        }
         doc._byId.set(nestedId, nested);
+        parsedIds.push(nestedId);
       }
     },
     get textContent() { return text; },
@@ -748,6 +787,12 @@ test("deps.css satisfies strict design-system invariants (zero #hex, zero numeri
     false,
     "embedded KPI >=1560px should inherit base 8-column strip cleanly without specificity battle"
   );
+
+  // Hero Flow Graph, 6-stop age swatches, and two-column pinned inspector rules
+  assert.match(clean, /\.deps-stage\.is-hero-expanded\s*\{/);
+  assert.match(clean, /\.deps-inspector-grid\s*\{/);
+  assert.match(clean, /\.deps-age-swatch\b/);
+  assert.match(clean, /\.deps-pin-chip\s*\{/);
 });
 
 test("deps_plates.js and deps_app.js satisfy Canvas2D typography, hygiene, and no-native-title contracts", () => {
@@ -769,7 +814,7 @@ test("deps_plates.js and deps_app.js satisfy Canvas2D typography, hygiene, and n
   assert.equal(/\stitle="/.test(appSrc), false, "deps_app.js must omit native HTML title attributes");
 });
 
-// ── 2. Color Resolvers & Six PlateRegistry Plates Lifecycle ──────────────
+// ── 2. Color Resolvers, 6-Stop OKLCH Age Scale & 7-Plate Lifecycle ───────
 
 test("resolveDepNodeColor resolves all 6 axes in light and dark themes cleanly", () => {
   const fx = buildPolyglotFixture();
@@ -793,12 +838,89 @@ test("resolveDepNodeColor resolves all 6 axes in light and dark themes cleanly",
   assert.equal(DepsPlates.classifyLicenseFamily([]), "unknown");
 });
 
-test("registerDepsPlates registers all 6 plates and executes full PlateRegistry lifecycle on polyglot fixture", () => {
+test("AGE_BUCKETS, AGE_RAMPS, and classifyReleaseAge define a 6-stop perceptual OKLCH scale with distinct unknown vs legacy and clock-skew clamping", () => {
+  assert.equal(Array.isArray(DepsPlates.AGE_BUCKETS), true);
+  assert.equal(DepsPlates.AGE_BUCKETS.length, 6);
+  assert.deepEqual(
+    DepsPlates.AGE_BUCKETS.map((b) => b.id),
+    ["cooloff", "recent", "mature", "aging", "legacy", "unknown"]
+  );
+  for (let i = 0; i < 6; i++) {
+    assert.equal(DepsPlates.AGE_BUCKETS[i].index, i);
+    assert.ok(DepsPlates.AGE_BUCKETS[i].label.length > 0);
+    assert.ok(DepsPlates.AGE_BUCKETS[i].shortLabel.length > 0);
+  }
+
+  for (const mode of ["light", "dark"]) {
+    const ramp = DepsPlates.AGE_RAMPS[mode];
+    assert.equal(ramp.length, 6, `${mode} AGE_RAMPS has 6 stops`);
+    for (const hex of ramp) {
+      assert.match(hex, /^#[0-9a-fA-F]{6}$/, `${mode} stop ${hex} is hex`);
+    }
+    assert.equal(new Set(ramp).size, 6, `all 6 ${mode} AGE_RAMPS stops must be distinct`);
+    assert.notEqual(ramp[5], ramp[4], `${mode} unknown stop must be distinct from legacy`);
+  }
+
+  // Default 14d cool-off boundaries + negative clock skew clamping
+  assert.equal(DepsPlates.classifyReleaseAge(-10).id, "cooloff");
+  assert.equal(DepsPlates.classifyReleaseAge(-0.01).id, "cooloff");
+  assert.equal(DepsPlates.classifyReleaseAge(0).id, "cooloff");
+  assert.equal(DepsPlates.classifyReleaseAge(13.99).id, "cooloff");
+  assert.equal(DepsPlates.classifyReleaseAge(14).id, "recent");
+  assert.equal(DepsPlates.classifyReleaseAge(45).id, "recent");
+  assert.equal(DepsPlates.classifyReleaseAge(89.99).id, "recent");
+  assert.equal(DepsPlates.classifyReleaseAge(90).id, "mature");
+  assert.equal(DepsPlates.classifyReleaseAge(365).id, "mature");
+  assert.equal(DepsPlates.classifyReleaseAge(729.99).id, "mature");
+  assert.equal(DepsPlates.classifyReleaseAge(730).id, "aging");
+  assert.equal(DepsPlates.classifyReleaseAge(1200).id, "aging");
+  assert.equal(DepsPlates.classifyReleaseAge(1824.99).id, "aging");
+  assert.equal(DepsPlates.classifyReleaseAge(1825).id, "legacy");
+  assert.equal(DepsPlates.classifyReleaseAge(3650).id, "legacy");
+
+  // Unknown ages
+  for (const bad of [null, undefined, Number.NaN, Infinity, -Infinity, "30"]) {
+    assert.equal(DepsPlates.classifyReleaseAge(bad).id, "unknown");
+    assert.equal(DepsPlates.classifyReleaseAge(bad).index, 5);
+  }
+
+  // Custom coolOffDays & invalid coolOffDays fallback to 14
+  assert.equal(DepsPlates.classifyReleaseAge(20, 30).id, "cooloff");
+  assert.equal(DepsPlates.classifyReleaseAge(30, 30).id, "recent");
+  assert.equal(DepsPlates.classifyReleaseAge(10, 0).id, "cooloff");
+  assert.equal(DepsPlates.classifyReleaseAge(15, -5).id, "recent");
+  assert.equal(DepsPlates.classifyReleaseAge(10, Number.NaN).id, "cooloff");
+
+  // resolveDepNodeColor("age") uses exact AGE_RAMPS stops including distinct legacy vs unknown
+  const ageCases = [
+    [5, 0],
+    [45, 1],
+    [365, 2],
+    [1000, 3],
+    [2200, 4],
+    [null, 5],
+  ];
+  for (const isDark of [false, true]) {
+    const mode = isDark ? "dark" : "light";
+    for (const [days, idx] of ageCases) {
+      const col = DepsPlates.resolveDepNodeColor(
+        { ecosystem: "cargo", releaseAgeDays: days, scopes: ["runtime"], runtimeReachable: true },
+        "age",
+        isDark,
+        { metrics: { coolOffWindowDays: 14 } }
+      );
+      assert.equal(col, DepsPlates.AGE_RAMPS[mode][idx]);
+    }
+  }
+});
+
+test("registerDepsPlates registers all 7 plates and executes full PlateRegistry lifecycle on polyglot fixture", () => {
   const fx = buildPolyglotFixture();
   const registry = PlateRegistry.createPlateRegistry();
   const registered = DepsPlates.registerDepsPlates(registry, { VizCanvas });
 
   const expectedIds = [
+    "deps_flow",
     "deps_treemap",
     "deps_bowtie",
     "deps_radial",
@@ -813,6 +935,9 @@ test("registerDepsPlates registers all 6 plates and executes full PlateRegistry 
   const palDark = AtlasShell.DEFAULT_PALETTES.dark;
 
   const variants = [
+    { id: "deps_flow", state: { density: "fit", colorAxis: "age", edgeMode: "reduced" } },
+    { id: "deps_flow", state: { density: "expanded", colorAxis: "risk", edgeMode: "all" } },
+    { id: "deps_flow", state: { density: "fit", colorAxis: "scope", edgeMode: "reduced", risk: "cve" } },
     { id: "deps_treemap", state: { measure: "exclusiveNodes", colorAxis: "ecosystem" } },
     { id: "deps_treemap", state: { measure: "activeBytes", colorAxis: "risk", drillEcosystem: "cargo" } },
     { id: "deps_treemap", state: { measure: "lockfileBytes", colorAxis: "license", drillEcosystem: "cargo", drillOwner: "__shared__" } },
@@ -844,7 +969,10 @@ test("registerDepsPlates registers all 6 plates and executes full PlateRegistry 
 
     // Pick a real hit point from layout and verify hitTest -> paintOverlay -> onClick
     let probePt = null;
-    if (v.id === "deps_treemap" && resLight.layout.cells.length > 0) {
+    if (v.id === "deps_flow" && resLight.layout.items.length > 0) {
+      const it = resLight.layout.items.find((i) => i.purl === "pkg:cargo/serde@1.0.210") || resLight.layout.items[0];
+      probePt = { x: it.cx, y: it.cy };
+    } else if (v.id === "deps_treemap" && resLight.layout.cells.length > 0) {
       const c = resLight.layout.cells[0];
       probePt = { x: c.x + c.w * 0.5, y: c.y + c.h * 0.5 };
     } else if (v.id === "deps_bowtie" && resLight.layout.items.length > 0) {
@@ -885,6 +1013,16 @@ test("registerDepsPlates registers all 6 plates and executes full PlateRegistry 
     assert.equal(ctxDark.getSaveDepth(), 0, `${v.id} balanced save/restore in dark mode overlay`);
 
     // Specific structural assertions per plate
+    if (v.id === "deps_flow" && !v.state.risk) {
+      assert.equal(resLight.layout.lanes.length, 3, "flow renders 3 ecosystem swimlanes");
+      assert.equal(resLight.layout.columns[0].label, "Workspace");
+      assert.equal(resLight.layout.columns[1].label, "Direct");
+      if (v.state.edgeMode === "reduced") {
+        assert.ok(resLight.layout.hiddenShortcutCount >= 1, "reduced mode hides transitive shortcut serde -> vuln-leaf");
+      } else {
+        assert.equal(resLight.layout.hiddenShortcutCount, 0, "all mode draws every edge");
+      }
+    }
     if (v.id === "deps_radial") {
       assert.ok(resLight.layout.sectors.length >= 10, "radial sectors populated");
       assert.ok(resLight.layout.dupChords.length >= 2, "radial duplicate-version chords populated (syn + commander)");
@@ -904,7 +1042,7 @@ test("registerDepsPlates registers all 6 plates and executes full PlateRegistry 
   }
 });
 
-test("all 6 plates handle empty dependency graphs gracefully without throwing", () => {
+test("all 7 plates handle empty dependency graphs gracefully without throwing", () => {
   const empty = { schema: "vizz.deps/1", nodes: {}, edges: [], roots: [], advisories: {}, metrics: {} };
   const registry = PlateRegistry.createPlateRegistry();
   DepsPlates.registerDepsPlates(registry, { VizCanvas });
@@ -912,6 +1050,8 @@ test("all 6 plates handle empty dependency graphs gracefully without throwing", 
   const pal = AtlasShell.DEFAULT_PALETTES.light;
 
   const modes = [
+    ["deps_flow", {}],
+    ["deps_flow", { density: "expanded", edgeMode: "all" }],
     ["deps_treemap", {}],
     ["deps_bowtie", {}],
     ["deps_radial", {}],
@@ -1136,15 +1276,30 @@ test("mountDepsWorkbench supports mount, selectPackage, updatePayload, live advi
   });
 
   assert.equal(handle.getState().disposed, false);
-  assert.ok(container.innerHTML.includes("Interactive Transitive Dependency Tree"));
+  const heroHost = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-hero-host"));
+  assert.ok(heroHost && heroHost.innerHTML.includes("Transitive Dependency Graph"));
+  assert.ok(heroHost.innerHTML.includes("Left-to-Right Flow (Root → Leaves)"));
+  assert.equal(handle.getState().secondaryLens, "deps_treemap");
 
-  // Check KPIs, Tree, and Reverse Path Drawer on selectPackage
+  // Check KPIs, Hero Flow, and integrated Reverse Path Drawer on selectPackage
   handle.selectPackage("pkg:cargo/vuln-leaf@0.4.1");
   assert.equal(handle.getState().selectedPurl, "pkg:cargo/vuln-leaf@0.4.1");
   const drawer = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-drawer"));
   assert.ok(drawer && drawer.hidden === false, "reverse drawer opened");
+  assert.ok(drawer.innerHTML.includes("deps-inspector-grid"), "drawer uses two-column inspector grid");
   assert.ok(drawer.innerHTML.includes("RUSTSEC-2026-0042"), "drawer displays advisory");
   assert.ok(drawer.innerHTML.includes("app-core@0.1.0"), "drawer displays shortest root path");
+  const flowLegend = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-flow-legend"));
+  assert.ok(flowLegend && flowLegend.innerHTML.includes("Pinned:") && flowLegend.innerHTML.includes("Clear Pin"));
+
+  // Switch secondary lens to Tree & Paths and verify tree mounts cleanly
+  handle.setSecondaryLens("deps_tree");
+  const treeScroll = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-tree-scroll"));
+  assert.ok(treeScroll && treeScroll.innerHTML.includes("serde"), "Tree & Paths secondary lens mounted with direct rows");
+  const expandAllBtn = createMockElement("button", "", doc);
+  expandAllBtn.setAttribute("data-tree-action", "expand-all");
+  container.dispatchEvent({ type: "click", target: expandAllBtn });
+  assert.ok(treeScroll.innerHTML.includes("vuln-leaf"), "Expand All reveals transitive leaf in Tree & Paths");
 
   // Search and Cycle Inspector modals
   handle.openSearch();
@@ -1311,19 +1466,39 @@ test("mountDepsWorkbench renders an honest escaped empty state when no lockfiles
     DepsPlates,
   });
 
+  const heroEmpty = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-hero-empty"));
+  const heroCanvas = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_flow"));
+  assert.ok(heroEmpty && heroEmpty.hidden === false, "hero empty state revealed when no lockfiles exist");
+  assert.ok(heroCanvas && heroCanvas.hidden === true, "hero canvas hidden when no lockfiles exist");
+  assert.ok(
+    heroEmpty.innerHTML.includes("No supported lockfiles found"),
+    "no-lockfile warning shown inside Hero stage instead of filter-empty copy"
+  );
+  assert.ok(
+    !heroEmpty.innerHTML.includes("No dependencies match the active filters"),
+    "hero must not blame active filters when repo has no lockfiles"
+  );
+  assert.ok(
+    !heroEmpty.innerHTML.includes("<img onerror"),
+    "hero warning text must be HTML-escaped"
+  );
+  assert.ok(heroEmpty.innerHTML.includes("&lt;img onerror=x&gt;"), "angle brackets escaped in hero empty state");
+
+  // Switching to Tree & Paths secondary lens also renders the honest escaped empty state
+  handle.setSecondaryLens("deps_tree");
   const treeScroll = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-tree-scroll"));
   assert.ok(treeScroll, "tree scroll element mounted");
   assert.ok(
     treeScroll.innerHTML.includes("No supported lockfiles found"),
-    "no-lockfile warning shown instead of filter-empty copy"
+    "no-lockfile warning shown in Tree & Paths instead of filter-empty copy"
   );
   assert.ok(
     !treeScroll.innerHTML.includes("No dependencies match the active filters"),
-    "must not blame active filters when repo has no lockfiles"
+    "tree must not blame active filters when repo has no lockfiles"
   );
   assert.ok(
     !treeScroll.innerHTML.includes("<img onerror"),
-    "warning text must be HTML-escaped"
+    "tree warning text must be HTML-escaped"
   );
 
   handle.dispose();
@@ -1355,15 +1530,18 @@ test("A1: TooltipDock pin preserves card DOM on subsequent hover, skips redundan
     DepsPlates,
   });
 
-  // Compute exact bowtie node coordinates at card size (720×400)
+  // Compute exact Hero deps_flow node coordinates at rendered size (stage clientWidth=720 × desiredH)
   const reg = PlateRegistry.createPlateRegistry();
   DepsPlates.registerDepsPlates(reg, { VizCanvas });
-  const btLayout = reg.get("deps_bowtie").computeLayout(fx, {}, { w: 720, h: 400, dpr: 2 });
-  const itemA = btLayout.items.find((i) => i.purl === "pkg:cargo/serde@1.0.210");
-  const itemB = btLayout.items.find((i) => i.purl === "pkg:pypi/requests@2.32.3");
-  assert.ok(itemA && itemB, "bowtie layout contains both serde and requests");
+  const flowState = { ecosystem: "all", scopes: ["runtime", "optional", "peer", "build", "dev"], risk: "all", query: "", density: "fit", colorAxis: "age", edgeMode: "reduced" };
+  const desiredH = DepsPlates.computeFlowDesiredHeight(fx, flowState, { w: 720, maxFitHeight: 660 });
+  const flowLayout = reg.get("deps_flow").computeLayout(fx, flowState, { w: 720, h: desiredH, dpr: 2 });
+  const itemA = flowLayout.items.find((i) => i.purl === "pkg:cargo/serde@1.0.210");
+  const itemB = flowLayout.items.find((i) => i.purl === "pkg:pypi/requests@2.32.3");
+  assert.ok(itemA && itemB, "flow layout contains both serde and requests");
 
-  const canvas = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_bowtie"));
+  const canvas = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_flow"));
+  assert.ok(canvas, "Hero deps_flow canvas mounted");
   const titleEl = doc.getElementById("deps-ht-title");
   const pathEl = doc.getElementById("deps-ht-path");
   const pinBtn = doc.getElementById("deps-ht-pin-btn");
@@ -1491,31 +1669,83 @@ test("A3: Plate zoom resizes canvas to cssW*z x cssH*z at native DPR without ctx
     DepsPlates,
   });
 
-  const btCanvas = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_bowtie"));
-  const zoomInBtn = createMockElement("button", "", doc);
-  zoomInBtn.setAttribute("data-zoom-plate", "deps_bowtie");
-  zoomInBtn.setAttribute("data-zoom-dir", "1");
+  const reg = PlateRegistry.createPlateRegistry();
+  DepsPlates.registerDepsPlates(reg, { VizCanvas });
 
-  // Zoom to 1.5x (two +25% clicks)
-  btCanvas._ctx.ops.length = 0;
-  container.dispatchEvent({ type: "click", target: zoomInBtn });
-  container.dispatchEvent({ type: "click", target: zoomInBtn });
+  // 1. Zoom Hero deps_flow to 1.5x (two +25% clicks)
+  const flowCanvas = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_flow"));
+  assert.ok(flowCanvas, "Hero deps_flow canvas mounted");
+  const flowZoomInBtn = createMockElement("button", "", doc);
+  flowZoomInBtn.setAttribute("data-zoom-plate", "deps_flow");
+  flowZoomInBtn.setAttribute("data-zoom-dir", "1");
+
+  const flowState = { ecosystem: "all", scopes: ["runtime", "optional", "peer", "build", "dev"], risk: "all", query: "", density: "fit", colorAxis: "age", edgeMode: "reduced" };
+  const baseFlowH = DepsPlates.computeFlowDesiredHeight(fx, flowState, { w: 720, maxFitHeight: 580 });
+  flowCanvas._ctx.ops.length = 0;
+  container.dispatchEvent({ type: "click", target: flowZoomInBtn });
+  container.dispatchEvent({ type: "click", target: flowZoomInBtn });
+
+  const flowZoomW = Math.round(720 * 1.5);
+  const flowZoomH = Math.round(baseFlowH * 1.5);
+  assert.equal(flowCanvas.style.width, `${flowZoomW}px`);
+  assert.equal(flowCanvas.style.height, `${flowZoomH}px`);
+  assert.equal(flowCanvas.width, flowZoomW * win.devicePixelRatio);
+  assert.equal(flowCanvas.height, flowZoomH * win.devicePixelRatio);
+  assert.equal(
+    flowCanvas._ctx.ops.some((op) => Array.isArray(op) && op[0] === "scale" && op[1] === 1.5),
+    false,
+    "deps_flow must not blur bitmap with ctx.scale(z, z)"
+  );
+
+  const zoomedFlowLayout = reg.get("deps_flow").computeLayout(fx, flowState, { w: flowZoomW, h: flowZoomH, dpr: 2 });
+  const targetFlowItem = zoomedFlowLayout.items.find((i) => i.purl === "pkg:cargo/serde@1.0.210");
+  assert.ok(targetFlowItem);
+  flowCanvas.dispatchEvent({ type: "click", clientX: targetFlowItem.cx, clientY: targetFlowItem.cy });
+  assert.equal(handle.getState().selectedPurl, targetFlowItem.purl, "zoomed deps_flow 1:1 click hits exact package");
+
+  // Zoom reset button restores 100% cleanly
+  const flowZoomResetBtn = createMockElement("button", "", doc);
+  flowZoomResetBtn.setAttribute("data-zoom-plate", "deps_flow");
+  flowZoomResetBtn.setAttribute("data-zoom-dir", "0");
+  container.dispatchEvent({ type: "click", target: flowZoomResetBtn });
+  const zpctEl = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-zpct-deps_flow"));
+  assert.equal(zpctEl.textContent, "100%");
+  assert.equal(flowCanvas.width, 720 * win.devicePixelRatio);
+
+  // 2. Zoom active secondary lens (deps_treemap) to 1.5x at native DPR
+  const tmCanvas = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_treemap"));
+  assert.ok(tmCanvas, "default secondary deps_treemap canvas mounted");
+  const tmZoomInBtn = createMockElement("button", "", doc);
+  tmZoomInBtn.setAttribute("data-zoom-plate", "deps_treemap");
+  tmZoomInBtn.setAttribute("data-zoom-dir", "1");
+
+  tmCanvas._ctx.ops.length = 0;
+  container.dispatchEvent({ type: "click", target: tmZoomInBtn });
+  container.dispatchEvent({ type: "click", target: tmZoomInBtn });
 
   const expectedCssW = Math.round(720 * 1.5);
   const expectedCssH = Math.round(400 * 1.5);
-  assert.equal(btCanvas.style.width, `${expectedCssW}px`);
-  assert.equal(btCanvas.style.height, `${expectedCssH}px`);
-  assert.equal(btCanvas.width, expectedCssW * win.devicePixelRatio);
-  assert.equal(btCanvas.height, expectedCssH * win.devicePixelRatio);
+  assert.equal(tmCanvas.style.width, `${expectedCssW}px`);
+  assert.equal(tmCanvas.style.height, `${expectedCssH}px`);
+  assert.equal(tmCanvas.width, expectedCssW * win.devicePixelRatio);
+  assert.equal(tmCanvas.height, expectedCssH * win.devicePixelRatio);
   assert.equal(
-    btCanvas._ctx.ops.some((op) => Array.isArray(op) && op[0] === "scale" && op[1] === 1.5),
+    tmCanvas._ctx.ops.some((op) => Array.isArray(op) && op[0] === "scale" && op[1] === 1.5),
     false,
-    "must not blur bitmap with ctx.scale(z, z)"
+    "secondary plate must not blur bitmap with ctx.scale(z, z)"
   );
 
-  // Verify zero column overlap at 1.5x AND at narrow 360px widths, and verify 1:1 pointer click
-  const reg = PlateRegistry.createPlateRegistry();
-  DepsPlates.registerDepsPlates(reg, { VizCanvas });
+  const zoomedTmLayout = reg.get("deps_treemap").computeLayout(
+    fx,
+    { measure: "exclusiveNodes", colorAxis: "ecosystem" },
+    { w: expectedCssW, h: expectedCssH, dpr: 2 }
+  );
+  const tmCell = zoomedTmLayout.cells.find((c) => c.purl === "pkg:pypi/requests@2.32.3") || zoomedTmLayout.cells[0];
+  assert.ok(tmCell);
+  tmCanvas.dispatchEvent({ type: "click", clientX: tmCell.x + tmCell.w * 0.5, clientY: tmCell.y + tmCell.h * 0.5 });
+  assert.equal(handle.getState().selectedPurl, tmCell.purl, "zoomed secondary lens 1:1 click hits exact package");
+
+  // 3. Verify deps_bowtie zero column overlap at 1.5x AND at narrow 360px widths
   const zoomedLayout = reg.get("deps_bowtie").computeLayout(fx, {}, { w: expectedCssW, h: expectedCssH, dpr: 2 });
   assert.ok(zoomedLayout.colXs[0] + zoomedLayout.colW < zoomedLayout.colXs[1], "col 0 & col 1 do not overlap at 1.5x");
   assert.ok(zoomedLayout.colXs[1] + zoomedLayout.colW < zoomedLayout.colXs[2], "col 1 & col 2 do not overlap at 1.5x");
@@ -1523,11 +1753,6 @@ test("A3: Plate zoom resizes canvas to cssW*z x cssH*z at native DPR without ctx
   const narrowLayout = reg.get("deps_bowtie").computeLayout(fx, {}, { w: 360, h: 220, dpr: 2 });
   assert.ok(narrowLayout.colXs[0] + narrowLayout.colW < narrowLayout.colXs[1], "col 0 & col 1 do not overlap at narrow width");
   assert.ok(narrowLayout.colXs[1] + narrowLayout.colW < narrowLayout.colXs[2], "col 1 & col 2 do not overlap at narrow width");
-
-  const targetItem = zoomedLayout.items.find((i) => i.purl === "pkg:cargo/serde@1.0.210");
-  assert.ok(targetItem);
-  btCanvas.dispatchEvent({ type: "click", clientX: targetItem.cx, clientY: targetItem.cy });
-  assert.equal(handle.getState().selectedPurl, targetItem.purl, "zoomed 1:1 click hits exact package");
 
   handle.dispose();
 });
@@ -1668,12 +1893,15 @@ test("A6: bootStandaloneDepsApp disposes themeCtrl, repaints onFontsReady, resto
   assert.equal(doc.documentElement.getAttribute("data-app-font"), "plex");
   assert.equal(fontLink.getAttribute("href"), "/api/fonts/fontsets/plex.css");
 
-  // 2. onFontsReady triggers canvas repaint
+  // 2. onFontsReady triggers canvas repaint on both Hero Flow and active secondary lens
+  const flowCanvas = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_flow"));
   const tmCanvas = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_treemap"));
+  flowCanvas._ctx.ops.length = 0;
   tmCanvas._ctx.ops.length = 0;
   resolveFontsReady();
   await new Promise((r) => setTimeout(r, 10));
-  assert.ok(tmCanvas._ctx.ops.length > 0, "onFontsReady repainted plates");
+  assert.ok(flowCanvas._ctx.ops.length > 0, "onFontsReady repainted Hero deps_flow");
+  assert.ok(tmCanvas._ctx.ops.length > 0, "onFontsReady repainted active secondary plate");
 
   // 3. Trigger live advisory refresh, dispose before it rejects, then reject -> zero post-dispose mutation & zero leaks
   const refreshBtn = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-refresh-btn"));
@@ -1728,16 +1956,21 @@ test("A7, A11, A12, A13, B2: Treemap drill reset, explicit row collapse under fi
   const serdeSpec = DepsApp.buildPackageTooltipSpec(fx.nodes["pkg:cargo/serde@1.0.210"], fx);
   assert.ok(serdeSpec.badges.some((b) => b.label === "constructor (UNKNOWN)"), "prototype advisory id treated as missing, not Function");
 
-  // A11: Dynamic coolOffWindowDays (30d) interpolated into search badges, plate legends, Radial & Terrain
+  // A11: Dynamic coolOffWindowDays (30d) interpolated into search badges, Hero legend, Radial & Terrain
   const idx = DepsApp.buildDepsSearchIndex(fx);
   const ccItem = idx.find((it) => it.purl === "pkg:cargo/cc@1.1.30");
   assert.equal(ccItem.badge, "<30d");
-  const platesGrid = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-plates-grid"));
+  const flowLeg = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-flow-legend"));
+  assert.ok(flowLeg && flowLeg.innerHTML.includes("&lt;30d") && flowLeg.innerHTML.includes("30–90d"));
+
+  handle.setSecondaryLens("deps_radial");
+  const secondaryHost = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-secondary-host"));
   const radialLeg = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-legend-deps_radial"));
+  assert.ok(radialLeg && secondaryHost.innerHTML.includes("Age/&lt;30d"));
+
+  handle.setSecondaryLens("deps_terrain");
   const terrainLeg = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-legend-deps_terrain"));
-  assert.ok(platesGrid && platesGrid.innerHTML.includes("Age/&lt;30d"));
-  assert.ok(platesGrid && platesGrid.innerHTML.includes("&lt;30d cool-off"));
-  assert.ok(radialLeg && terrainLeg);
+  assert.ok(terrainLeg && secondaryHost.innerHTML.includes("&lt;30d cool-off"));
 
   const reg = PlateRegistry.createPlateRegistry();
   DepsPlates.registerDepsPlates(reg, { VizCanvas });
@@ -1775,6 +2008,7 @@ test("A7, A11, A12, A13, B2: Treemap drill reset, explicit row collapse under fi
   );
 
   // A7: Drilling into cargo then switching ecosystem filter to pypi clears stale treemapDrillEco
+  handle.setSecondaryLens("deps_treemap");
   const tmCardCanvas = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_treemap"));
   const tmLayout = reg.get("deps_treemap").computeLayout(fx, { measure: "exclusiveNodes", colorAxis: "ecosystem" }, { w: 720, h: 400, dpr: 2 });
   const cargoGrp = tmLayout.groups.find((g) => g.level === "ecosystem" && g.ecosystem === "cargo");
@@ -1804,7 +2038,8 @@ test("A7, A11, A12, A13, B2: Treemap drill reset, explicit row collapse under fi
   // Restore full fixture for tree collapse + A12 + A13 checks
   handle.updatePayload(fx);
 
-  // A11: Explicit row collapse works even when risk filter is active
+  // A11: Explicit row collapse works even when risk filter is active (Tree & Paths lens)
+  handle.setSecondaryLens("deps_tree");
   const riskBtn = createMockElement("button", "", doc);
   riskBtn.setAttribute("data-filter-risk", "cve");
   container.dispatchEvent({ type: "click", target: riskBtn });
@@ -1824,18 +2059,30 @@ test("A7, A11, A12, A13, B2: Treemap drill reset, explicit row collapse under fi
   );
 
   // A12: Single-plate control toggle repaints only targeted plate without rebuilding other canvases
+  handle.setSecondaryLens("deps_matrix");
+  const flowCanvasBefore = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_flow"));
   const matCanvasBefore = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_matrix"));
-  const terCanvasBefore = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_terrain"));
+  flowCanvasBefore._ctx.ops.length = 0;
   matCanvasBefore._ctx.ops.length = 0;
-  terCanvasBefore._ctx.ops.length = 0;
   const matCtl = createMockElement("button", "", doc);
   matCtl.setAttribute("data-plate-ctl", "matrixMetric");
   matCtl.setAttribute("data-val", "hops");
   container.dispatchEvent({ type: "click", target: matCtl });
   const matCanvasAfter = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_matrix"));
-  assert.equal(matCanvasAfter, matCanvasBefore, "single-plate toggle preserves existing canvas DOM node");
-  assert.ok(matCanvasAfter._ctx.ops.length > 0, "targeted plate repainted");
-  assert.equal(terCanvasBefore._ctx.ops.length, 0, "unrelated plates were not repainted");
+  assert.equal(matCanvasAfter, matCanvasBefore, "single-plate toggle preserves existing matrix canvas DOM node");
+  assert.ok(matCanvasAfter._ctx.ops.length > 0, "targeted matrix plate repainted");
+  assert.equal(flowCanvasBefore._ctx.ops.length, 0, "unrelated Hero flow canvas was not repainted");
+
+  matCanvasAfter._ctx.ops.length = 0;
+  flowCanvasBefore._ctx.ops.length = 0;
+  const flowCtl = createMockElement("button", "", doc);
+  flowCtl.setAttribute("data-plate-ctl", "flowEdgeMode");
+  flowCtl.setAttribute("data-val", "all");
+  container.dispatchEvent({ type: "click", target: flowCtl });
+  const flowCanvasAfter = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_flow"));
+  assert.equal(flowCanvasAfter, flowCanvasBefore, "Hero flow toggle preserves existing flow canvas DOM node");
+  assert.ok(flowCanvasAfter._ctx.ops.length > 0, "targeted Hero flow plate repainted");
+  assert.equal(matCanvasAfter._ctx.ops.length, 0, "unrelated active secondary lens was not repainted");
 
   // A13: 409 server error message surfaced in banner + embedded modal backdrop closes modal
   const refreshBtn = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-refresh-btn"));
@@ -2140,7 +2387,7 @@ test("formatDepVersion shortens 40-char hex git SHAs to 12 chars and leaves semv
   }
 });
 
-test("all 6 Canvas2D plates render a Lean 4 / Lake graph cleanly with compact 12-char commit SHAs", () => {
+test("all 7 Canvas2D plates render a Lean 4 / Lake graph cleanly with compact 12-char commit SHAs", () => {
   const fx = buildLean4Fixture();
   const { mathlibPurl, batteriesPurl, lintPurl, mathlibRev } = fx._refs;
   const shortMathlibRev = mathlibRev.slice(0, 12);
@@ -2153,6 +2400,8 @@ test("all 6 Canvas2D plates render a Lean 4 / Lake graph cleanly with compact 12
   const palDark = AtlasShell.DEFAULT_PALETTES.dark;
 
   const variants = [
+    { id: "deps_flow", state: { density: "fit", colorAxis: "age", edgeMode: "reduced", ecosystem: "lean" } },
+    { id: "deps_flow", state: { density: "expanded", colorAxis: "ecosystem", edgeMode: "all", ecosystem: "lean" } },
     { id: "deps_treemap", state: { measure: "exclusiveNodes", colorAxis: "ecosystem", ecosystem: "lean" } },
     { id: "deps_treemap", state: { measure: "activeBytes", colorAxis: "age", drillEcosystem: "lean" } },
     { id: "deps_bowtie", state: { scopes: ["runtime", "optional", "dev"], ecosystem: "lean" } },
@@ -2184,7 +2433,14 @@ test("all 6 Canvas2D plates render a Lean 4 / Lake graph cleanly with compact 12
 
     // Pick a real painted Lean target and exercise hitTest -> overlay -> onClick
     let probe = null;
-    if (v.id === "deps_treemap") {
+    if (v.id === "deps_flow") {
+      const it = res.layout.items.find((x) => x.purl === mathlibPurl) || res.layout.items[0];
+      probe = { x: it.cx, y: it.cy };
+      assert.equal(res.layout.lanes.length, 1);
+      assert.equal(res.layout.lanes[0].id, "lean");
+      const batItem = res.layout.items.find((x) => x.purl === batteriesPurl);
+      assert.ok(batItem && batItem.col === 2, "flow places transitive diamond batteries in Depth 2");
+    } else if (v.id === "deps_treemap") {
       const c = res.layout.cells.find((x) => x.purl === mathlibPurl) || res.layout.cells[0];
       probe = { x: c.x + c.w * 0.5, y: c.y + c.h * 0.5 };
       assert.ok(res.layout.cells.some((x) => x.purl === lintPurl && x.devOnly), "treemap hatches lintDriver dev node");
@@ -2234,7 +2490,13 @@ test("all 6 Canvas2D plates render a Lean 4 / Lake graph cleanly with compact 12
     for (const t of drawnTexts) {
       assert.equal(t.includes(mathlibRev), false, `${v.id} must format 40-char SHA compactly on canvas, got: ${t}`);
     }
-    if (
+    if (v.id === "deps_flow" && v.state.colorAxis === "ecosystem") {
+      // deps_flow pill chip width caps at 34px (truncated from the 12-char compact SHA, never 40-char rev)
+      assert.ok(
+        drawnTexts.some((t) => t.startsWith(shortMathlibRev.slice(0, 4))),
+        `deps_flow should render compact SHA prefix from ${shortMathlibRev}`
+      );
+    } else if (
       v.id === "deps_treemap" ||
       (v.id === "deps_watershed" && v.state.mode === "watershed") ||
       v.id === "deps_terrain"
@@ -2375,6 +2637,11 @@ test("Lean 4 / Lake graph integrates with buildTreeModel, findReversePathsToRoot
   const filterBar = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-filter-bar"));
   assert.ok(filterBar && filterBar.innerHTML.includes('data-filter-eco="lean"'), "filter bar displays lean ecosystem pill");
 
+  const flowCanvas = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_flow"));
+  assert.ok(flowCanvas && flowCanvas._ctx.ops.length > 0, "Hero deps_flow painted Lean 4 graph");
+
+  // Switch secondary lens to Tree & Paths to verify compact 12-char tree rows
+  handle.setSecondaryLens("deps_tree");
   const treeScroll = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-tree-scroll"));
   assert.ok(treeScroll && treeScroll.innerHTML.includes(`>${shortMathlib}<`), "tree row displays compact 12-char commit SHA");
   assert.ok(treeScroll.innerHTML.includes(`data-full-version="${mathlibRev}"`), "tree row preserves full 40-char rev metadata");
@@ -2421,5 +2688,873 @@ test("Lean 4 / Lake graph integrates with buildTreeModel, findReversePathsToRoot
   assert.equal(drawer.innerHTML.includes("<script"), false, "drawer escapes hostile leanToolchain");
   assert.equal(drawer.innerHTML.includes("javascript:"), false);
 
+  handle.dispose();
+});
+
+// ── 8. Flow Graph (deps_flow), Redesigned Workbench & Secondary Lens Contracts (vz-d3kp) ─
+
+function buildDenseFlowFixture(cargoD2Count = 48, pypiD2Count = 16) {
+  const nodes = {};
+  const edges = [];
+  const roots = [];
+
+  function addNode(eco, name, ver, extra = {}) {
+    const purl = `pkg:${eco}/${name}@${ver}`;
+    nodes[purl] = {
+      purl,
+      ecosystem: eco,
+      name,
+      version: ver,
+      isRoot: false,
+      isWorkspace: false,
+      depth: 1,
+      runtimeReachable: true,
+      scopes: ["runtime"],
+      inDegree: 1,
+      outDegree: 0,
+      exclusiveSubtreeNodes: 1,
+      exclusiveSubtreeBytes: 24000,
+      artifactBytes: 24000,
+      activePlatformBytes: 24000,
+      activePlatform: true,
+      releaseAgeDays: 180,
+      licenses: ["MIT"],
+      scorecardScore: 7.5,
+      advisoryIds: [],
+      ...extra,
+    };
+    return purl;
+  }
+
+  // Cargo lane: workspace root -> 6 direct deps -> cargoD2Count depth-2 deps -> 18 depth-3 -> 10 depth-4 -> 6 depth-5
+  const cRoot = addNode("cargo", "dense-app", "0.1.0", {
+    isRoot: true,
+    isWorkspace: true,
+    depth: 0,
+    scopes: [],
+    inDegree: 0,
+    outDegree: 6,
+    releaseAgeDays: null,
+  });
+  roots.push(cRoot);
+
+  const cDirect = [];
+  for (let i = 0; i < 6; i++) {
+    const p = addNode("cargo", `c-direct-${i}`, "1.0.0", {
+      depth: 1,
+      releaseAgeDays: i === 0 ? 5 : 45 + i * 35,
+      exclusiveSubtreeNodes: 8 + (6 - i),
+    });
+    cDirect.push(p);
+    edges.push({ source: cRoot, target: p, scope: "runtime" });
+  }
+  // Explicit Workspace -> Direct edge where target is ALSO reachable via c-direct-0 -> c-direct-1
+  // Transitive reduction MUST preserve col 0 -> col 1 (cRoot -> cDirect[1]).
+  edges.push({ source: cDirect[0], target: cDirect[1], scope: "runtime" });
+  edges.push({ source: cDirect[1], target: cDirect[2], scope: "runtime" });
+  // Transitive same-column shortcut: cDirect[0] -> cDirect[2] (reachable via cDirect[0] -> cDirect[1] -> cDirect[2])
+  edges.push({ source: cDirect[0], target: cDirect[2], scope: "runtime" });
+
+  const cD2 = [];
+  for (let i = 0; i < cargoD2Count; i++) {
+    const agePool = [4, 30, 200, 900, 2100, null];
+    const p = addNode("cargo", `c-mid-${String(i).padStart(2, "0")}`, "2.0.0", {
+      depth: 2,
+      releaseAgeDays: agePool[i % agePool.length],
+      advisoryIds: i === 3 ? ["RUSTSEC-2026-9999"] : [],
+      inDegree: i === 0 ? 5 : 1,
+      exclusiveSubtreeNodes: i < 4 ? 12 - i : 2,
+    });
+    cD2.push(p);
+    edges.push({ source: cDirect[i % cDirect.length], target: p, scope: "runtime" });
+  }
+  // Diamond hub & 2-hop transitive shortcuts preserving exact BFS depth 2:
+  // cDirect[0] -> cDirect[1] -> cD2[k] AND shortcut cDirect[0] -> cD2[k]
+  edges.push({ source: cDirect[1], target: cD2[0], scope: "runtime" });
+  edges.push({ source: cDirect[2], target: cD2[0], scope: "runtime" });
+  for (let i = 1; i < Math.min(20, cargoD2Count); i++) {
+    if (i % cDirect.length === 1) {
+      edges.push({ source: cDirect[0], target: cD2[i], scope: "runtime" });
+    }
+    if (i % cDirect.length === 2) {
+      edges.push({ source: cDirect[0], target: cD2[i], scope: "runtime" });
+      edges.push({ source: cDirect[1], target: cD2[i], scope: "runtime" });
+    }
+  }
+  // Same-column chain in depth 2 so depth-2 -> depth-3 shortcuts keep exact BFS depth 3
+  for (let i = 0; i < 12; i++) {
+    edges.push({ source: cD2[i], target: cD2[i + 1], scope: "runtime" });
+  }
+
+  const cD3 = [];
+  for (let i = 0; i < 18; i++) {
+    const p = addNode("cargo", `c-deep-${String(i).padStart(2, "0")}`, "3.0.0", {
+      depth: 3,
+      releaseAgeDays: i === 1 ? 8 : 300 + i * 40,
+      inDegree: 2,
+    });
+    cD3.push(p);
+    edges.push({ source: cD2[(i % 12) + 1], target: p, scope: "runtime" });
+    // Deliberate 2-hop transitive shortcut preserving depth 3: cD2[i%12] -> cD2[(i%12)+1] -> cD3[i]
+    edges.push({ source: cD2[i % 12], target: p, scope: "runtime" });
+  }
+
+  const cD4 = [];
+  for (let i = 0; i < 10; i++) {
+    const p = addNode("cargo", `c-leaf4-${i}`, "4.0.0", {
+      depth: 4,
+      releaseAgeDays: 800 + i * 120,
+    });
+    cD4.push(p);
+    edges.push({ source: cD3[i], target: p, scope: "runtime" });
+    if (i > 0) {
+      edges.push({ source: cD3[i - 1], target: cD3[i], scope: "runtime" });
+      // Deliberate 2-hop shortcut preserving depth 4: cD3[i-1] -> cD3[i] -> cD4[i]
+      edges.push({ source: cD3[i - 1], target: p, scope: "runtime" });
+    }
+  }
+
+  const cD5 = [];
+  for (let i = 0; i < 6; i++) {
+    const p = addNode("cargo", `c-bedrock-${i}`, "5.0.0", {
+      depth: 5,
+      releaseAgeDays: 2000 + i * 50,
+    });
+    cD5.push(p);
+    edges.push({ source: cD4[i], target: p, scope: "runtime" });
+  }
+
+  // PyPI second lane: root -> 4 direct -> pypiD2Count depth-2 -> 8 depth-3
+  const pRoot = addNode("pypi", "dense-py", "1.0.0", {
+    isRoot: true,
+    isWorkspace: true,
+    depth: 0,
+    scopes: [],
+    inDegree: 0,
+    outDegree: 4,
+    releaseAgeDays: null,
+  });
+  roots.push(pRoot);
+
+  const pDirect = [];
+  for (let i = 0; i < 4; i++) {
+    const p = addNode("pypi", `py-direct-${i}`, "1.0.0", { depth: 1, releaseAgeDays: 60 + i * 25 });
+    pDirect.push(p);
+    edges.push({ source: pRoot, target: p, scope: "runtime" });
+  }
+  edges.push({ source: pDirect[0], target: pDirect[1], scope: "runtime" });
+
+  const pD2 = [];
+  for (let i = 0; i < pypiD2Count; i++) {
+    const p = addNode("pypi", `py-mid-${i}`, "2.0.0", { depth: 2, releaseAgeDays: 140 + i * 30 });
+    pD2.push(p);
+    edges.push({ source: pDirect[i % pDirect.length], target: p, scope: "runtime" });
+    if (i % pDirect.length === 1) {
+      // Deliberate 2-hop shortcut in PyPI lane preserving depth 2: pDirect[0] -> pDirect[1] -> pD2[i]
+      edges.push({ source: pDirect[0], target: p, scope: "runtime" });
+    }
+  }
+  for (let i = 0; i < 8; i++) {
+    const p = addNode("pypi", `py-leaf-${i}`, "3.0.0", { depth: 3, releaseAgeDays: 400 + i * 50 });
+    edges.push({ source: pD2[i % pD2.length], target: p, scope: "runtime" });
+  }
+
+  const extCount = Object.values(nodes).filter((n) => !n.isRoot && !n.isWorkspace).length;
+  return {
+    schema: "vizz.deps/1",
+    repoName: "dense-polyglot-repo",
+    ecosystems: ["cargo", "pypi"],
+    lockfiles: ["Cargo.lock", "uv.lock"],
+    roots,
+    nodes,
+    edges,
+    advisories: {
+      "RUSTSEC-2026-9999": {
+        id: "RUSTSEC-2026-9999",
+        severity: "CRITICAL",
+        summary: "Critical panic in c-mid-03",
+        fixedVersions: ["2.0.1"],
+      },
+    },
+    metrics: {
+      totalNodes: Object.keys(nodes).length,
+      externalNodes: extCount,
+      workspaceNodes: 2,
+      totalEdges: edges.length,
+      runtimeNodes: extCount,
+      devOnlyNodes: 0,
+      buildOnlyNodes: 0,
+      duplicateVersionsCount: 0,
+      peerSplitsCount: 0,
+      coolOffWindowDays: 14,
+      coolOffViolationsCount: 10,
+      cyclesCount: 0,
+      cycles: [],
+      cveSummary: {
+        uniqueAdvisories: 1,
+        affectedPackagesTotal: 1,
+        affectedPackagesRuntime: 1,
+        affectedPackagesDevOnly: 0,
+        bySeverity: { CRITICAL: 1, HIGH: 0, MODERATE: 0, LOW: 0, UNKNOWN: 0 },
+      },
+    },
+    _refs: { cRoot, cDirect, cD2, cD3, cD4, cD5, pRoot, pDirect, pD2 },
+  };
+}
+
+test("computeFlowDesiredHeight returns compact fit heights for small repos and monotonic expanded heights for large repos", () => {
+  const empty = { schema: "vizz.deps/1", nodes: {}, edges: [], roots: [], advisories: {}, metrics: {} };
+  assert.equal(DepsPlates.computeFlowDesiredHeight(empty, {}, { w: 960 }), 320);
+
+  const smallFx = buildPolyglotFixture();
+  const medFx = buildDenseFlowFixture(24, 10);
+  const largeFx = buildDenseFlowFixture(64, 24);
+
+  const smallFit = DepsPlates.computeFlowDesiredHeight(smallFx, { density: "fit" }, { w: 960 });
+  const medFit = DepsPlates.computeFlowDesiredHeight(medFx, { density: "fit" }, { w: 960 });
+  const largeFit = DepsPlates.computeFlowDesiredHeight(largeFx, { density: "fit" }, { w: 960 });
+  const cappedFit = DepsPlates.computeFlowDesiredHeight(largeFx, { density: "fit" }, { w: 960, maxFitHeight: 580 });
+
+  assert.ok(smallFit >= 340 && smallFit <= 440, `small fit height should be compact (340..440), got ${smallFit}`);
+  assert.ok(largeFit >= smallFit && largeFit <= 720, `large fit height bounded <=720, got ${largeFit}`);
+  assert.ok(medFit >= smallFit && medFit <= largeFit, `fit height monotonic across repo sizes: ${smallFit} <= ${medFit} <= ${largeFit}`);
+  assert.equal(cappedFit, 580, "maxFitHeight caps fit height cleanly");
+
+  const smallExp = DepsPlates.computeFlowDesiredHeight(smallFx, { density: "expanded" }, { w: 960 });
+  const medExp = DepsPlates.computeFlowDesiredHeight(medFx, { density: "expanded" }, { w: 960 });
+  const largeExp = DepsPlates.computeFlowDesiredHeight(largeFx, { density: "expanded" }, { w: 960 });
+
+  assert.ok(smallExp >= smallFit, "expanded >= fit for small repo");
+  assert.ok(medExp > smallExp, `expanded height grows with peak column count: ${smallExp} < ${medExp}`);
+  assert.ok(largeExp > medExp, `expanded height grows monotonically for large repos: ${medExp} < ${largeExp}`);
+  assert.ok(largeExp <= 7600, "expanded height capped at FLOW_MAX_EXPANDED_H");
+});
+
+test("deps_flow computes topological depth columns, ecosystem swimlanes, 5-sweep barycenter untangling, and 100%-reachability-preserving transitive reduction", () => {
+  const reg = PlateRegistry.createPlateRegistry();
+  DepsPlates.registerDepsPlates(reg, { VizCanvas });
+  const flowDef = reg.get("deps_flow");
+
+  // 1. Barycenter 5-sweep crossing untangling & determinism
+  // Root ordering puts root-a (outDegree 2) above root-b (outDegree 1).
+  // Deliberately name root-a's chain z-mid -> z-leaf and root-b's chain a-mid -> a-leaf
+  // so naive alphabetical sorting in depth 1/2 would cross every edge; barycenter must untangle them!
+  const crossFx = {
+    schema: "vizz.deps/1",
+    ecosystems: ["cargo"],
+    roots: ["pkg:cargo/root-a@1.0.0", "pkg:cargo/root-b@1.0.0"],
+    nodes: {
+      "pkg:cargo/root-a@1.0.0": { purl: "pkg:cargo/root-a@1.0.0", ecosystem: "cargo", name: "root-a", version: "1.0.0", isRoot: true, isWorkspace: true, depth: 0, outDegree: 2, scopes: [] },
+      "pkg:cargo/root-b@1.0.0": { purl: "pkg:cargo/root-b@1.0.0", ecosystem: "cargo", name: "root-b", version: "1.0.0", isRoot: true, isWorkspace: true, depth: 0, outDegree: 1, scopes: [] },
+      "pkg:cargo/z-mid@1.0.0": { purl: "pkg:cargo/z-mid@1.0.0", ecosystem: "cargo", name: "z-mid", version: "1.0.0", depth: 1, scopes: ["runtime"], runtimeReachable: true },
+      "pkg:cargo/z-mid-2@1.0.0": { purl: "pkg:cargo/z-mid-2@1.0.0", ecosystem: "cargo", name: "z-mid-2", version: "1.0.0", depth: 1, scopes: ["runtime"], runtimeReachable: true },
+      "pkg:cargo/a-mid@1.0.0": { purl: "pkg:cargo/a-mid@1.0.0", ecosystem: "cargo", name: "a-mid", version: "1.0.0", depth: 1, scopes: ["runtime"], runtimeReachable: true },
+      "pkg:cargo/z-leaf@1.0.0": { purl: "pkg:cargo/z-leaf@1.0.0", ecosystem: "cargo", name: "z-leaf", version: "1.0.0", depth: 2, scopes: ["runtime"], runtimeReachable: true },
+      "pkg:cargo/a-leaf@1.0.0": { purl: "pkg:cargo/a-leaf@1.0.0", ecosystem: "cargo", name: "a-leaf", version: "1.0.0", depth: 2, scopes: ["runtime"], runtimeReachable: true },
+    },
+    edges: [
+      { source: "pkg:cargo/root-a@1.0.0", target: "pkg:cargo/z-mid@1.0.0", scope: "runtime" },
+      { source: "pkg:cargo/root-a@1.0.0", target: "pkg:cargo/z-mid-2@1.0.0", scope: "runtime" },
+      { source: "pkg:cargo/root-b@1.0.0", target: "pkg:cargo/a-mid@1.0.0", scope: "runtime" },
+      { source: "pkg:cargo/z-mid@1.0.0", target: "pkg:cargo/z-leaf@1.0.0", scope: "runtime" },
+      { source: "pkg:cargo/z-mid-2@1.0.0", target: "pkg:cargo/z-leaf@1.0.0", scope: "runtime" },
+      { source: "pkg:cargo/a-mid@1.0.0", target: "pkg:cargo/a-leaf@1.0.0", scope: "runtime" },
+    ],
+    advisories: {},
+    metrics: {},
+  };
+
+  const cLayout1 = flowDef.computeLayout(crossFx, { density: "fit", edgeMode: "reduced" }, { w: 800, h: 360, dpr: 2 });
+  const cLayout2 = flowDef.computeLayout(crossFx, { density: "fit", edgeMode: "reduced" }, { w: 800, h: 360, dpr: 2 });
+  const yOf = (layout, purl) => layout.itemByPurl.get(purl).cy;
+  assert.ok(yOf(cLayout1, "pkg:cargo/root-a@1.0.0") < yOf(cLayout1, "pkg:cargo/root-b@1.0.0"), "root-a placed above root-b");
+  assert.ok(yOf(cLayout1, "pkg:cargo/z-mid@1.0.0") < yOf(cLayout1, "pkg:cargo/a-mid@1.0.0"), "barycenter keeps z-mid aligned with root-a above a-mid");
+  assert.ok(yOf(cLayout1, "pkg:cargo/z-leaf@1.0.0") < yOf(cLayout1, "pkg:cargo/a-leaf@1.0.0"), "barycenter keeps z-leaf aligned above a-leaf with zero crossings");
+  assert.deepEqual(
+    cLayout1.items.map((it) => [it.purl, Math.round(it.cy * 10)]),
+    cLayout2.items.map((it) => [it.purl, Math.round(it.cy * 10)]),
+    "barycenter layout is strictly deterministic"
+  );
+
+  // 2. Dense 118-node polyglot graph: columns, swimlanes, and transitive reduction
+  const denseFx = buildDenseFlowFixture(48, 16);
+  const { cRoot, cDirect, cD2, cD3, cD4 } = denseFx._refs;
+  const reducedLayout = flowDef.computeLayout(denseFx, { density: "fit", edgeMode: "reduced" }, { w: 1024, h: 640, dpr: 2 });
+  const allLayout = flowDef.computeLayout(denseFx, { density: "fit", edgeMode: "all" }, { w: 1024, h: 640, dpr: 2 });
+
+  // Topological depth columns (0 = Workspace, 1 = Direct, 2..5 = Depth 2..5) with non-overlapping X bounds
+  assert.equal(reducedLayout.columns.length, 6);
+  assert.equal(reducedLayout.columns[0].label, "Workspace");
+  assert.equal(reducedLayout.columns[1].label, "Direct");
+  assert.equal(reducedLayout.columns[2].label, "Depth 2");
+  assert.equal(reducedLayout.columns[5].label, "Depth 5");
+  for (let c = 0; c < reducedLayout.columns.length - 1; c++) {
+    assert.ok(
+      reducedLayout.columns[c].x + reducedLayout.columns[c].w < reducedLayout.columns[c + 1].x,
+      `column ${c} and ${c + 1} must not overlap horizontally`
+    );
+  }
+  for (const it of reducedLayout.items) {
+    if (it.isRoot) assert.equal(it.col, 0);
+    else assert.ok(it.col >= 1 && it.col <= 5);
+  }
+
+  // Ecosystem horizontal swimlanes sorted by externalCount desc with non-overlapping vertical bounds
+  assert.equal(reducedLayout.lanes.length, 2);
+  assert.equal(reducedLayout.lanes[0].id, "cargo");
+  assert.equal(reducedLayout.lanes[1].id, "pypi");
+  assert.ok(reducedLayout.lanes[0].externalCount > reducedLayout.lanes[1].externalCount);
+  assert.ok(
+    reducedLayout.lanes[0].bodyY + reducedLayout.lanes[0].bodyH < reducedLayout.lanes[1].headerY,
+    "ecosystem swimlanes must not overlap vertically"
+  );
+  for (const it of reducedLayout.items) {
+    assert.ok(it.y >= it.laneBodyY - 0.5 && it.y + it.h <= it.laneBodyY + it.laneBodyH + 0.5, "node stays inside its swimlane body");
+  }
+
+  // Transitive edge reduction hides multi-hop shortcuts while preserving col 0 -> col 1 & 100% reachability!
+  assert.ok(reducedLayout.hiddenShortcutCount >= 30, `expected >=30 hidden shortcuts, got ${reducedLayout.hiddenShortcutCount}`);
+  assert.equal(allLayout.hiddenShortcutCount, 0, "all mode hides zero edges");
+  assert.equal(allLayout.baseEdges.length, allLayout.allEdges.length);
+
+  // Explicit Workspace -> Direct edge (cRoot -> cDirect[1]) MUST remain in baseEdges even though cRoot -> cDirect[0] -> cDirect[1] exists
+  assert.equal(
+    reducedLayout.baseEdges.some((e) => e.source === cRoot && e.target === cDirect[1]),
+    true,
+    "Workspace -> Direct (col 0 -> col 1) edge must never be dropped by transitive reduction"
+  );
+  // Deliberate shortcuts MUST be hidden in reduced mode
+  assert.equal(
+    reducedLayout.baseEdges.some((e) => e.source === cDirect[0] && e.target === cDirect[2]),
+    false,
+    "same-column 2-hop shortcut cDirect[0] -> cDirect[2] hidden in reduced mode"
+  );
+  assert.equal(
+    reducedLayout.baseEdges.some((e) => e.source === cD2[0] && e.target === cD3[0]),
+    false,
+    "2-hop forward shortcut cD2[0] -> cD3[0] hidden in reduced mode"
+  );
+  assert.equal(
+    reducedLayout.baseEdges.some((e) => e.source === cD3[0] && e.target === cD4[1]),
+    false,
+    "2-hop forward shortcut cD3[0] -> cD4[1] hidden in reduced mode"
+  );
+
+  // Exhaustive reachability proof: BFS from every node over baseEdges === BFS over allEdges
+  function reachMap(edgeList) {
+    const adj = new Map();
+    for (const e of edgeList) {
+      if (!adj.has(e.source)) adj.set(e.source, []);
+      adj.get(e.source).push(e.target);
+    }
+    const out = new Map();
+    for (const it of reducedLayout.items) {
+      const seen = new Set();
+      const q = [it.purl];
+      while (q.length > 0) {
+        const cur = q.shift();
+        for (const nxt of adj.get(cur) || []) {
+          if (!seen.has(nxt)) {
+            seen.add(nxt);
+            q.push(nxt);
+          }
+        }
+      }
+      out.set(it.purl, Array.from(seen).sort());
+    }
+    return out;
+  }
+  const reachAll = reachMap(reducedLayout.allEdges);
+  const reachReduced = reachMap(reducedLayout.baseEdges);
+  for (const it of reducedLayout.items) {
+    assert.deepEqual(
+      reachReduced.get(it.purl),
+      reachAll.get(it.purl),
+      `transitive reduction must preserve 100% reachability for ${it.purl}`
+    );
+  }
+});
+
+test("deps_flow supports fit (strata non-overlapping priority labels) vs expanded (full labelled pills), hover hourglass cones, and risk/query ancestor retention", () => {
+  const reg = PlateRegistry.createPlateRegistry();
+  DepsPlates.registerDepsPlates(reg, { VizCanvas });
+  const flowDef = reg.get("deps_flow");
+  const denseFx = buildDenseFlowFixture(52, 18);
+  const { cRoot, cDirect, cD2 } = denseFx._refs;
+
+  // 1. Fit mode on dense 120+ node graph: depth-2 cargo column renders as strata with non-overlapping priority labels
+  const fitH = DepsPlates.computeFlowDesiredHeight(denseFx, { density: "fit" }, { w: 1024, maxFitHeight: 640 });
+  const fitLayout = flowDef.computeLayout(denseFx, { density: "fit", colorAxis: "age", edgeMode: "reduced" }, { w: 1024, h: fitH, dpr: 2 });
+  const fitD2Cargo = fitLayout.items.filter((it) => it.laneId === "cargo" && it.col === 2);
+  assert.equal(fitD2Cargo.length, 52);
+  assert.ok(fitD2Cargo.every((it) => it.renderStyle === "strata"), "dense column uses strata mode in Fit");
+
+  const labeledStrata = fitD2Cargo.filter((it) => it.showRestLabel).sort((a, b) => a.cy - b.cy);
+  assert.ok(labeledStrata.length >= 4 && labeledStrata.length < fitD2Cargo.length, "strata selects priority subset of rest labels");
+  assert.ok(
+    labeledStrata.some((it) => it.purl === cD2[3]),
+    "CVE node c-mid-03 prioritized for strata callout label"
+  );
+  for (let i = 1; i < labeledStrata.length; i++) {
+    assert.ok(
+      labeledStrata[i].cy - labeledStrata[i - 1].cy >= 13.9,
+      `strata priority labels must never overlap vertically (${labeledStrata[i - 1].cy} vs ${labeledStrata[i].cy})`
+    );
+  }
+
+  // Paint base & overlay in both light & dark modes on dense graph with balanced save/restore
+  for (const pal of [AtlasShell.DEFAULT_PALETTES.light, AtlasShell.DEFAULT_PALETTES.dark]) {
+    const ctx = createMockCtx();
+    flowDef.paintBase(ctx, fitLayout, pal);
+    assert.equal(ctx.getSaveDepth(), 0, "dense fit paintBase balanced save/restore");
+    flowDef.paintOverlay(ctx, fitLayout, { purl: cD2[0], selectedPurl: cD2[3] }, pal);
+    assert.equal(ctx.getSaveDepth(), 0, "dense fit paintOverlay balanced save/restore");
+  }
+
+  // 2. Expanded mode on same dense graph: EVERY node renders as a full labelled pill
+  const expH = DepsPlates.computeFlowDesiredHeight(denseFx, { density: "expanded" }, { w: 1024 });
+  const expLayout = flowDef.computeLayout(denseFx, { density: "expanded", colorAxis: "age", edgeMode: "reduced" }, { w: 1024, h: expH, dpr: 2 });
+  const expD2Cargo = expLayout.items.filter((it) => it.laneId === "cargo" && it.col === 2);
+  assert.equal(expD2Cargo.length, 52);
+  assert.ok(expD2Cargo.every((it) => it.renderStyle === "pill" && it.showRestLabel === true), "Expanded renders every node as a full labelled pill");
+  const ctxExp = createMockCtx();
+  flowDef.paintBase(ctxExp, expLayout, AtlasShell.DEFAULT_PALETTES.light);
+  assert.equal(ctxExp.getSaveDepth(), 0);
+
+  // 3. Zero-click hover hourglass cone on polyglot fixture: exact upstream/downstream HUD summary
+  const polyFx = buildPolyglotFixture();
+  const polyLayout = flowDef.computeLayout(polyFx, { density: "fit", colorAxis: "age", edgeMode: "reduced" }, { w: 860, h: 420, dpr: 2 });
+  const ovCtx = createMockCtx();
+  // Hover serde: upstream ancestors = {app-core, insta} (1 root, 2 ancestors); downstream = {serde_derive, syn@2.0.79, vuln-leaf} (3 deps)
+  flowDef.paintOverlay(ovCtx, polyLayout, { purl: "pkg:cargo/serde@1.0.210" }, AtlasShell.DEFAULT_PALETTES.light);
+  assert.equal(ovCtx.getSaveDepth(), 0);
+  const ovTexts = ovCtx.ops.filter((op) => Array.isArray(op) && op[0] === "fillText").map((op) => String(op[1]));
+  const hud = ovTexts.find((t) => t.includes("↑") && t.includes("↓"));
+  assert.ok(hud, `expected top-right hover HUD summary, got texts: ${JSON.stringify(ovTexts)}`);
+  assert.ok(hud.includes("↑ 1 root · 2 ancestors"), `exact upstream counts in HUD: ${hud}`);
+  assert.ok(hud.includes("↓ 3 transitive deps"), `exact downstream counts in HUD: ${hud}`);
+  assert.ok(hud.includes("Age 42d"), `release age displayed in HUD: ${hud}`);
+
+  // Veil covers area strictly below rulerH (leaves top column ruler crisp!)
+  assert.ok(
+    ovCtx.ops.some((op) => Array.isArray(op) && op[0] === "fillRect" && op[1] === 0 && op[2] === polyLayout.rulerH && op[3] === polyLayout.w),
+    "hover cone paints dimming veil strictly below rulerH"
+  );
+
+  // Hover workspace root shows "Workspace root" HUD cleanly
+  const rootOvCtx = createMockCtx();
+  flowDef.paintOverlay(rootOvCtx, polyLayout, { purl: "pkg:pypi/web-app@1.0.0" }, AtlasShell.DEFAULT_PALETTES.dark);
+  assert.equal(rootOvCtx.getSaveDepth(), 0);
+  const rootTexts = rootOvCtx.ops.filter((op) => Array.isArray(op) && op[0] === "fillText").map((op) => String(op[1]));
+  assert.ok(rootTexts.some((t) => t.includes("Workspace root") && t.includes("↓ 3 transitive deps")));
+
+  // 4. Risk & query context ancestor retention
+  const cveLayout = flowDef.computeLayout(polyFx, { risk: "cve", density: "fit", edgeMode: "reduced" }, { w: 860, h: 420, dpr: 2 });
+  assert.equal(cveLayout.hasNarrowFilter, true);
+  assert.equal(cveLayout.matchedCount, 2);
+  assert.equal(cveLayout.lanes.some((l) => l.id === "npm"), false, "unmatched npm lane excluded under risk=cve");
+  assert.equal(cveLayout.itemByPurl.get("pkg:cargo/vuln-leaf@0.4.1").isFilterMatch, true);
+  assert.equal(cveLayout.itemByPurl.get("pkg:pypi/urllib3@2.2.2").isFilterMatch, true);
+  // Ancestor context chains retained with isFilterMatch === false
+  for (const anc of [
+    "pkg:cargo/app-core@0.1.0",
+    "pkg:cargo/serde@1.0.210",
+    "pkg:cargo/serde_derive@1.0.210",
+    "pkg:cargo/syn@2.0.79",
+    "pkg:cargo/cc@1.1.30",
+    "pkg:cargo/insta@1.40.0",
+    "pkg:pypi/web-app@1.0.0",
+    "pkg:pypi/requests@2.32.3",
+  ]) {
+    const it = cveLayout.itemByPurl.get(anc);
+    assert.ok(it, `ancestor ${anc} retained for CVE context`);
+    assert.equal(it.isFilterMatch, false, `ancestor ${anc} marked as dimmed context node`);
+  }
+  assert.equal(cveLayout.itemByPurl.has("pkg:pypi/pytest@8.3.2"), false, "unrelated dev leaf omitted under risk=cve");
+
+  const qLayout = flowDef.computeLayout(polyFx, { query: "urllib3", density: "fit", edgeMode: "reduced" }, { w: 860, h: 420, dpr: 2 });
+  assert.deepEqual(
+    Array.from(qLayout.itemByPurl.keys()).sort(),
+    ["pkg:pypi/requests@2.32.3", "pkg:pypi/urllib3@2.2.2", "pkg:pypi/web-app@1.0.0"]
+  );
+  assert.equal(qLayout.itemByPurl.get("pkg:pypi/urllib3@2.2.2").isFilterMatch, true);
+  assert.equal(qLayout.itemByPurl.get("pkg:pypi/requests@2.32.3").isFilterMatch, false);
+  assert.equal(qLayout.itemByPurl.get("pkg:pypi/web-app@1.0.0").isFilterMatch, false);
+
+  // Confirm dense graph root->leaf hover HUD works cleanly without crashing
+  const dOvCtx = createMockCtx();
+  flowDef.paintOverlay(dOvCtx, fitLayout, { purl: cRoot }, AtlasShell.DEFAULT_PALETTES.light);
+  assert.equal(dOvCtx.getSaveDepth(), 0);
+  const dHit = flowDef.hitTest(fitLayout, fitLayout.itemByPurl.get(cDirect[0]).cx, fitLayout.itemByPurl.get(cDirect[0]).cy);
+  assert.equal(dHit.purl, cDirect[0]);
+});
+
+test("Redesigned deps_app workbench: Hero deps_flow controls, Release Age KPI, scope presets, click-to-pin inspector, and single active secondary lens switcher", () => {
+  const fx = buildPolyglotFixture();
+  const { doc, win } = createMockDoc();
+  const container = createMockElement("div", "deps-hero-wb-test", doc);
+  doc.body.appendChild(container);
+
+  const handle = DepsApp.mountDepsWorkbench(container, fx, {
+    doc,
+    win,
+    standalone: true,
+    VizCanvas,
+    PlateRegistry,
+    TooltipDock,
+    AtlasShell,
+    DepsPlates,
+  });
+
+  const liveCanvases = () =>
+    Array.from(doc._byId.values()).filter((e) => e.tagName === "CANVAS" && !e.id.endsWith("-modal-canvas"));
+
+  // 1. Hero deps_flow mounted by default with controls + default secondary lens (2 canvases total)
+  const heroHost = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-hero-host"));
+  assert.ok(heroHost.innerHTML.includes('data-plate-ctl="flowDensity" data-val="fit"'));
+  assert.ok(heroHost.innerHTML.includes('data-plate-ctl="flowDensity" data-val="expanded"'));
+  for (const ax of ["age", "scope", "risk", "license", "ecosystem"]) {
+    assert.ok(heroHost.innerHTML.includes(`data-plate-ctl="flowColorAxis" data-val="${ax}"`), `flow color axis ${ax} rendered`);
+  }
+  assert.ok(heroHost.innerHTML.includes('data-plate-ctl="flowEdgeMode" data-val="reduced"'));
+  assert.ok(heroHost.innerHTML.includes('data-plate-ctl="flowEdgeMode" data-val="all"'));
+  assert.equal(liveCanvases().length, 2, "initial mount renders strictly 2 canvases (Hero + 1 secondary lens)");
+
+  // 2. Release Age median KPI (median of 15 external ages in polyglot fixture is 80d -> fmtAge(80) = "3mo", with 2 <14d cool-off)
+  const kpiEl = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-kpis"));
+  assert.ok(kpiEl.innerHTML.includes("Release Age"), "Release Age KPI present");
+  assert.ok(kpiEl.innerHTML.includes(">3mo<"), "median release age (80d formatted as 3mo) rendered accurately");
+  assert.ok(kpiEl.innerHTML.includes("2 &lt;14d cool-off"), "cool-off count subtitle rendered");
+
+  // Interactive KPI trigger toggles risk filter on and off
+  const kpiCoolBtn = createMockElement("button", "", doc);
+  kpiCoolBtn.className = "deps-kpi-trigger";
+  kpiCoolBtn.setAttribute("data-kpi-action", "risk-cooloff");
+  container.dispatchEvent({ type: "click", target: kpiCoolBtn });
+  assert.equal(handle.getState().risk, "cooloff");
+  container.dispatchEvent({ type: "click", target: kpiCoolBtn });
+  assert.equal(handle.getState().risk, "all");
+
+  // 3. Scope preset (All Scopes | Runtime Only) & Reset button
+  const filterBar = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-filter-bar"));
+  assert.ok(filterBar.innerHTML.includes('data-scope-preset="all"') && filterBar.innerHTML.includes("All Scopes"));
+  assert.ok(filterBar.innerHTML.includes('data-scope-preset="runtime"') && filterBar.innerHTML.includes("Runtime Only"));
+  const runtimePresetBtn = createMockElement("button", "", doc);
+  runtimePresetBtn.setAttribute("data-scope-preset", "runtime");
+  container.dispatchEvent({ type: "click", target: runtimePresetBtn });
+  assert.deepEqual(handle.getState().scopes, ["runtime"]);
+  const resetBtn = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-filter-reset"));
+  assert.equal(resetBtn.hidden, false, "Reset button revealed when filters active");
+  const allPresetBtn = createMockElement("button", "", doc);
+  allPresetBtn.setAttribute("data-scope-preset", "all");
+  container.dispatchEvent({ type: "click", target: allPresetBtn });
+  assert.equal(handle.getState().scopes.length, 5);
+
+  // 4. Hero Flow controls: density, colorAxis (all 5 legend states), edgeMode
+  const flowStage = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-stage-deps_flow"));
+  const flowLegend = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-flow-legend"));
+  assert.ok(flowLegend.innerHTML.includes("deps-age-swatch is-cooloff") && flowLegend.innerHTML.includes("shortcut"));
+
+  const clickPlateCtl = (key, val) => {
+    const b = createMockElement("button", "", doc);
+    b.setAttribute("data-plate-ctl", key);
+    b.setAttribute("data-val", val);
+    container.dispatchEvent({ type: "click", target: b });
+  };
+
+  clickPlateCtl("flowDensity", "expanded");
+  assert.equal(handle.getState().flowDensity, "expanded");
+  assert.equal(flowStage.classList.contains("is-hero-expanded"), true);
+  clickPlateCtl("flowDensity", "fit");
+  assert.equal(flowStage.classList.contains("is-hero-expanded"), false);
+
+  clickPlateCtl("flowColorAxis", "scope");
+  assert.ok(flowLegend.innerHTML.includes("deps-scope-swatch is-runtime"));
+  clickPlateCtl("flowColorAxis", "risk");
+  assert.ok(flowLegend.innerHTML.includes("deps-risk-swatch is-danger"));
+  clickPlateCtl("flowColorAxis", "license");
+  assert.ok(flowLegend.innerHTML.includes("deps-lic-swatch is-permissive"));
+  clickPlateCtl("flowColorAxis", "ecosystem");
+  assert.ok(flowLegend.innerHTML.includes("deps-eco-swatch is-cargo"));
+  clickPlateCtl("flowColorAxis", "age");
+  assert.ok(flowLegend.innerHTML.includes("deps-age-swatch is-legacy"));
+
+  clickPlateCtl("flowEdgeMode", "all");
+  assert.equal(handle.getState().flowEdgeMode, "all");
+  assert.equal(flowLegend.innerHTML.includes("shortcut"), false, "All Edges legend omits hidden shortcut count");
+  clickPlateCtl("flowEdgeMode", "reduced");
+  assert.ok(flowLegend.innerHTML.includes("shortcut"), "Reduced legend reports hidden shortcuts");
+
+  // 5. Click-to-pin on deps_flow canvas -> opens two-column inspector + inline Pinned chip; click again or background unpins!
+  const reg = PlateRegistry.createPlateRegistry();
+  DepsPlates.registerDepsPlates(reg, { VizCanvas });
+  const flowState = { ecosystem: "all", scopes: ["runtime", "optional", "peer", "build", "dev"], risk: "all", query: "", density: "fit", colorAxis: "age", edgeMode: "reduced" };
+  const desiredH = DepsPlates.computeFlowDesiredHeight(fx, flowState, { w: 720, maxFitHeight: 660 });
+  const flowLayout = reg.get("deps_flow").computeLayout(fx, flowState, { w: 720, h: desiredH, dpr: 2 });
+  const vulnItem = flowLayout.items.find((i) => i.purl === "pkg:cargo/vuln-leaf@0.4.1");
+  const flowCanvas = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_flow"));
+  const drawer = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-drawer"));
+
+  flowCanvas.dispatchEvent({ type: "click", clientX: vulnItem.cx, clientY: vulnItem.cy });
+  assert.equal(handle.getState().selectedPurl, "pkg:cargo/vuln-leaf@0.4.1");
+  assert.equal(drawer.hidden, false, "click-to-pin opens #drawer");
+  assert.equal((drawer.innerHTML.match(/class="deps-inspector-col"/g) || []).length, 2, "inspector renders two-column layout");
+  assert.ok(drawer.innerHTML.includes("RUSTSEC-2026-0042"));
+  assert.ok(flowLegend.innerHTML.includes("deps-pin-chip") && flowLegend.innerHTML.includes("Pinned:") && flowLegend.innerHTML.includes("Clear Pin"));
+
+  // Clicking the same pinned node again unpins cleanly
+  flowCanvas.dispatchEvent({ type: "click", clientX: vulnItem.cx, clientY: vulnItem.cy });
+  assert.equal(handle.getState().selectedPurl, null, "clicking pinned node again unpins");
+  assert.equal(drawer.hidden, true, "drawer closes on unpin");
+  assert.equal(flowLegend.innerHTML.includes("deps-pin-chip"), false, "inline pin chip removed on unpin");
+
+  // Re-pin, then click empty canvas background (between columns, below ruler) -> unpins cleanly!
+  flowCanvas.dispatchEvent({ type: "click", clientX: vulnItem.cx, clientY: vulnItem.cy });
+  assert.equal(handle.getState().selectedPurl, "pkg:cargo/vuln-leaf@0.4.1");
+  const emptyBgX = flowLayout.columns[0].x + flowLayout.columns[0].w + 2;
+  const emptyBgY = flowLayout.rulerH + 10;
+  assert.equal(reg.get("deps_flow").hitTest(flowLayout, emptyBgX, emptyBgY), null, "probe is empty canvas background");
+  flowCanvas.dispatchEvent({ type: "click", clientX: emptyBgX, clientY: emptyBgY });
+  assert.equal(handle.getState().selectedPurl, null, "clicking empty canvas background unpins cleanly");
+  assert.equal(drawer.hidden, true);
+
+  // Re-pin, then click inline Clear Pin button -> unpins cleanly!
+  flowCanvas.dispatchEvent({ type: "click", clientX: vulnItem.cx, clientY: vulnItem.cy });
+  assert.equal(handle.getState().selectedPurl, "pkg:cargo/vuln-leaf@0.4.1");
+  const clearPinBtn = createMockElement("button", "", doc);
+  clearPinBtn.setAttribute("data-clear-pin", "1");
+  container.dispatchEvent({ type: "click", target: clearPinBtn });
+  assert.equal(handle.getState().selectedPurl, null, "Clear Pin button unpins cleanly");
+  assert.equal(drawer.hidden, true);
+
+  // 6. Single active secondary lens switcher: strictly 1 secondary lens mounted at a time (2 canvases for plate lenses, 1 canvas for Tree & Paths!)
+  const switcher = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-lens-switcher"));
+  for (const label of ["Mass Treemap", "Coupling Matrix", "Age &amp; Risk Terrain", "Radial Rings", "Tree &amp; Paths"]) {
+    assert.ok(switcher.innerHTML.includes(label), `lens switcher lists ${label}`);
+  }
+
+  const clickLens = (lensId) => {
+    const b = createMockElement("button", "", doc);
+    b.setAttribute("data-secondary-lens", lensId);
+    container.dispatchEvent({ type: "click", target: b });
+  };
+
+  for (const plateLens of ["deps_matrix", "deps_terrain", "deps_radial", "deps_treemap"]) {
+    clickLens(plateLens);
+    assert.equal(handle.getState().secondaryLens, plateLens);
+    const canvases = liveCanvases();
+    assert.equal(canvases.length, 2, `exactly 2 canvases mounted when ${plateLens} is active`);
+    assert.ok(canvases.some((c) => c.id.endsWith("-canvas-deps_flow")));
+    assert.ok(canvases.some((c) => c.id.endsWith(`-canvas-${plateLens}`)));
+  }
+
+  // Tree & Paths lens: strictly 1 canvas (Hero deps_flow only!)
+  clickLens("deps_tree");
+  assert.equal(handle.getState().secondaryLens, "deps_tree");
+  const treeCanvases = liveCanvases();
+  assert.equal(treeCanvases.length, 1, "strictly 1 canvas mounted when Tree & Paths is active");
+  assert.ok(treeCanvases[0].id.endsWith("-canvas-deps_flow"));
+  assert.ok(Array.from(doc._byId.values()).some((e) => e.id.endsWith("-tree-scroll")));
+
+  // Programmatic setSecondaryLens switches back cleanly
+  handle.setSecondaryLens("deps_matrix");
+  assert.equal(handle.getState().secondaryLens, "deps_matrix");
+  assert.equal(liveCanvases().length, 2);
+  assert.equal(Array.from(doc._byId.values()).some((e) => e.id.endsWith("-tree-scroll")), false);
+
+  // Fullscreen modal expands Hero deps_flow cleanly and closes cleanly
+  const expFlowBtn = createMockElement("button", "", doc);
+  expFlowBtn.setAttribute("data-expand-plate", "deps_flow");
+  container.dispatchEvent({ type: "click", target: expFlowBtn });
+  const modalEl = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-modal"));
+  const modalCanvas = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-modal-canvas"));
+  assert.ok(modalEl && modalEl.classList.contains("is-open"), "Hero deps_flow fullscreen modal opened");
+  assert.ok(modalCanvas && modalCanvas._ctx.ops.length > 0, "Hero deps_flow modal canvas painted");
+  handle.closeModals();
+  assert.equal(modalEl.classList.contains("is-open"), false);
+
+  handle.dispose();
+});
+
+test("Secondary plate upgrades: deps_terrain quadrant guides & formatted ticks, deps_matrix crosshair highlight, and deps_radial 6-stop age ring & legend strip", () => {
+  const reg = PlateRegistry.createPlateRegistry();
+  DepsPlates.registerDepsPlates(reg, { VizCanvas });
+  const fx = buildPolyglotFixture();
+
+  // 1. deps_terrain: quadrant midpoint crosshairs, 4 corner guide labels at 0.45 alpha, and formatted ticks
+  const terrainDef = reg.get("deps_terrain");
+  for (const [xAxis, yAxis, tickCheck] of [
+    ["fanIn", "riskScore", (texts) => texts.includes("0") && texts.includes("50") && texts.includes("100")],
+    ["depth", "exclusiveBytes", (texts) => texts.some((t) => /\b\d+(?:\.\d+)?\s*(?:KB|MB|B)\b/.test(t))],
+    ["fanIn", "releaseAge", (texts) => texts.some((t) => /^\d+(?:d|mo|y)$/.test(t))],
+  ]) {
+    const layout = terrainDef.computeLayout(fx, { xAxis, yAxis }, { w: 680, h: 400, dpr: 2 });
+    const ctx = createMockCtx();
+    terrainDef.paintBase(ctx, layout, AtlasShell.DEFAULT_PALETTES.light);
+    assert.equal(ctx.getSaveDepth(), 0, `terrain (${xAxis}, ${yAxis}) balanced save/restore`);
+
+    assert.ok(
+      ctx.ops.some((op) => Array.isArray(op) && op[0] === "setLineDash" && Array.isArray(op[1]) && op[1][0] === 4 && op[1][1] === 4),
+      "terrain draws dashed quadrant midpoint crosshairs"
+    );
+    const texts = ctx.ops.filter((op) => Array.isArray(op) && op[0] === "fillText").map((op) => String(op[1]));
+    for (const qLabel of ["Watchlist", "Critical Hotspots", "Quiet Bedrock", "Shared Hubs"]) {
+      const styled = ctx.styledOps.find((op) => op.kind === "fillText" && op.text === qLabel);
+      assert.ok(styled, `terrain draws quadrant guide "${qLabel}"`);
+      assert.equal(styled.alpha, 0.45, `quadrant guide "${qLabel}" painted at 0.45 opacity`);
+    }
+    assert.equal(tickCheck(texts), true, `terrain (${xAxis}, ${yAxis}) formats axis ticks cleanly: ${JSON.stringify(texts)}`);
+  }
+
+  // 2. deps_matrix: crosshair row + column band highlight on cell hover, plus single-band row/col hover
+  const matDef = reg.get("deps_matrix");
+  const matLayout = matDef.computeLayout(fx, { metric: "reach" }, { w: 680, h: 400, dpr: 2 });
+  assert.ok(matLayout.cells.length > 0 && matLayout.rows.length > 0 && matLayout.cols.length > 0);
+  const cellHit = matLayout.cells[0];
+  const cellCtx = createMockCtx();
+  matDef.paintOverlay(cellCtx, matLayout, { hit: cellHit }, AtlasShell.DEFAULT_PALETTES.light);
+  assert.equal(cellCtx.getSaveDepth(), 0, "matrix cell overlay balanced save/restore");
+  const gridW = matLayout.cols.length * matLayout.cellW;
+  const gridH = matLayout.rows.length * matLayout.cellH;
+  const rowObj = matLayout.rows[cellHit.row];
+  const colObj = matLayout.cols[cellHit.col];
+  assert.ok(
+    cellCtx.styledOps.some((op) => op.kind === "fillRect" && op.x === rowObj.x && op.y === rowObj.y && op.w >= gridW && op.h === rowObj.h),
+    "matrix cell overlay highlights full horizontal row band"
+  );
+  assert.ok(
+    cellCtx.styledOps.some((op) => op.kind === "fillRect" && op.x === colObj.x && op.y === colObj.y && op.w === colObj.w && op.h >= gridH),
+    "matrix cell overlay highlights full vertical column band"
+  );
+
+  const rowCtx = createMockCtx();
+  matDef.paintOverlay(rowCtx, matLayout, { hit: rowObj }, AtlasShell.DEFAULT_PALETTES.dark);
+  assert.equal(rowCtx.getSaveDepth(), 0);
+  assert.ok(rowCtx.styledOps.some((op) => op.kind === "fillRect" && op.x === rowObj.x && op.w >= gridW));
+
+  const colCtx = createMockCtx();
+  matDef.paintOverlay(colCtx, matLayout, { hit: colObj }, AtlasShell.DEFAULT_PALETTES.dark);
+  assert.equal(colCtx.getSaveDepth(), 0);
+  assert.ok(colCtx.styledOps.some((op) => op.kind === "fillRect" && op.x === colObj.x && op.h >= gridH));
+
+  // 3. deps_radial: 6-stop AGE_RAMPS on R4 age ring AND 6-stop inline legend strip
+  const sixAgeFx = {
+    schema: "vizz.deps/1",
+    ecosystems: ["cargo"],
+    roots: ["pkg:cargo/age-root@0.1.0"],
+    nodes: {
+      "pkg:cargo/age-root@0.1.0": { purl: "pkg:cargo/age-root@0.1.0", ecosystem: "cargo", name: "age-root", version: "0.1.0", isRoot: true, isWorkspace: true, depth: 0, scopes: [] },
+      "pkg:cargo/age-cool@1.0.0": { purl: "pkg:cargo/age-cool@1.0.0", ecosystem: "cargo", name: "age-cool", version: "1.0.0", depth: 1, scopes: ["runtime"], runtimeReachable: true, releaseAgeDays: 4 },
+      "pkg:cargo/age-recent@1.0.0": { purl: "pkg:cargo/age-recent@1.0.0", ecosystem: "cargo", name: "age-recent", version: "1.0.0", depth: 1, scopes: ["runtime"], runtimeReachable: true, releaseAgeDays: 45 },
+      "pkg:cargo/age-mature@1.0.0": { purl: "pkg:cargo/age-mature@1.0.0", ecosystem: "cargo", name: "age-mature", version: "1.0.0", depth: 1, scopes: ["runtime"], runtimeReachable: true, releaseAgeDays: 365 },
+      "pkg:cargo/age-aging@1.0.0": { purl: "pkg:cargo/age-aging@1.0.0", ecosystem: "cargo", name: "age-aging", version: "1.0.0", depth: 1, scopes: ["runtime"], runtimeReachable: true, releaseAgeDays: 1000 },
+      "pkg:cargo/age-legacy@1.0.0": { purl: "pkg:cargo/age-legacy@1.0.0", ecosystem: "cargo", name: "age-legacy", version: "1.0.0", depth: 1, scopes: ["runtime"], runtimeReachable: true, releaseAgeDays: 2200 },
+      "pkg:cargo/age-unknown@1.0.0": { purl: "pkg:cargo/age-unknown@1.0.0", ecosystem: "cargo", name: "age-unknown", version: "1.0.0", depth: 1, scopes: ["runtime"], runtimeReachable: true, releaseAgeDays: null },
+    },
+    edges: [
+      { source: "pkg:cargo/age-root@0.1.0", target: "pkg:cargo/age-cool@1.0.0", scope: "runtime" },
+      { source: "pkg:cargo/age-root@0.1.0", target: "pkg:cargo/age-recent@1.0.0", scope: "runtime" },
+      { source: "pkg:cargo/age-root@0.1.0", target: "pkg:cargo/age-mature@1.0.0", scope: "runtime" },
+      { source: "pkg:cargo/age-root@0.1.0", target: "pkg:cargo/age-aging@1.0.0", scope: "runtime" },
+      { source: "pkg:cargo/age-root@0.1.0", target: "pkg:cargo/age-legacy@1.0.0", scope: "runtime" },
+      { source: "pkg:cargo/age-root@0.1.0", target: "pkg:cargo/age-unknown@1.0.0", scope: "runtime" },
+    ],
+    advisories: {},
+    metrics: { coolOffWindowDays: 14 },
+  };
+  const radDef = reg.get("deps_radial");
+  const radLayout = radDef.computeLayout(sixAgeFx, {}, { w: 560, h: 400, dpr: 2 });
+
+  for (const [mode, pal] of [
+    ["light", AtlasShell.DEFAULT_PALETTES.light],
+    ["dark", AtlasShell.DEFAULT_PALETTES.dark],
+  ]) {
+    const rCtx = createMockCtx();
+    radDef.paintBase(rCtx, radLayout, pal);
+    assert.equal(rCtx.getSaveDepth(), 0, `radial ${mode} balanced save/restore`);
+
+    const ringStrokes = new Set(rCtx.styledOps.filter((op) => op.kind === "stroke").map((op) => op.strokeStyle));
+    for (let i = 0; i < 6; i++) {
+      const stopHex = DepsPlates.AGE_RAMPS[mode][i];
+      assert.equal(ringStrokes.has(stopHex), true, `radial ${mode} R4 ring strokes stop ${i} (${stopHex})`);
+    }
+
+    // Inline 6-stop legend strip: 6 contiguous 3×6 fillRect swatches at x = 10 + i*3
+    const stripRects = rCtx.styledOps.filter((op) => op.kind === "fillRect" && op.w === 3 && op.h === 6);
+    assert.equal(stripRects.length, 6, `radial ${mode} renders 6-stop inline age strip`);
+    assert.deepEqual(
+      stripRects.map((r) => r.fillStyle),
+      Array.from(DepsPlates.AGE_RAMPS[mode]),
+      `radial ${mode} inline age legend strip matches AGE_RAMPS`
+    );
+  }
+});
+
+test("Browser visual polish regressions: back_hub vs true SCC cycle edges, 2-advisory tooltip cap, compact lockfile deck chips, and Tree & Paths h3 header", () => {
+  // 1. Acyclic edge from deeper node back to a shallower direct hub is back_hub (NOT dashed cycle)
+  const acyclicHubFx = {
+    schema: "vizz.deps/1",
+    repoName: "acyclic-hub-test",
+    ecosystems: ["cargo"],
+    lockfiles: ["Cargo.lock", "crates/sub/uv.lock", "explorations/benchmarks/package-lock.json", "extra/uv.lock"],
+    roots: ["pkg:cargo/app@0.1.0"],
+    nodes: {
+      "pkg:cargo/app@0.1.0": { purl: "pkg:cargo/app@0.1.0", ecosystem: "cargo", name: "app", version: "0.1.0", isRoot: true, isWorkspace: true, depth: 0, runtimeReachable: true, scopes: [], inDegree: 0, outDegree: 2, activePlatform: true, licenses: ["MIT"], advisoryIds: [] },
+      "pkg:cargo/syn@2.0.0": { purl: "pkg:cargo/syn@2.0.0", ecosystem: "cargo", name: "syn", version: "2.0.0", depth: 1, runtimeReachable: true, scopes: ["runtime"], inDegree: 2, outDegree: 0, activePlatform: true, releaseAgeDays: 120, licenses: ["MIT"], advisoryIds: [] },
+      "pkg:cargo/mid@1.0.0": { purl: "pkg:cargo/mid@1.0.0", ecosystem: "cargo", name: "mid", version: "1.0.0", depth: 1, runtimeReachable: true, scopes: ["runtime"], inDegree: 1, outDegree: 1, activePlatform: true, releaseAgeDays: 90, licenses: ["MIT"], advisoryIds: [] },
+      "pkg:cargo/deep@1.0.0": { purl: "pkg:cargo/deep@1.0.0", ecosystem: "cargo", name: "deep", version: "1.0.0", depth: 2, runtimeReachable: true, scopes: ["runtime"], inDegree: 1, outDegree: 1, activePlatform: true, releaseAgeDays: 60, licenses: ["MIT"], advisoryIds: ["GHSA-1", "GHSA-2", "GHSA-3", "GHSA-4"] },
+    },
+    edges: [
+      { source: "pkg:cargo/app@0.1.0", target: "pkg:cargo/syn@2.0.0", scope: "runtime" },
+      { source: "pkg:cargo/app@0.1.0", target: "pkg:cargo/mid@1.0.0", scope: "runtime" },
+      { source: "pkg:cargo/mid@1.0.0", target: "pkg:cargo/deep@1.0.0", scope: "runtime" },
+      // Acyclic backward-column reuse edge: deep (col 2) -> syn (col 1); metrics.cycles is empty!
+      { source: "pkg:cargo/deep@1.0.0", target: "pkg:cargo/syn@2.0.0", scope: "runtime" },
+    ],
+    advisories: {
+      "GHSA-1": { id: "GHSA-1", severity: "HIGH", summary: "A".repeat(140), fixedVersions: ["1.0.1"] },
+      "GHSA-2": { id: "GHSA-2", severity: "MODERATE", summary: "Moderate issue", fixedVersions: ["1.0.2"] },
+      "GHSA-3": { id: "GHSA-3", severity: "LOW", summary: "Low issue 3", fixedVersions: ["1.0.3"] },
+      "GHSA-4": { id: "GHSA-4", severity: "LOW", summary: "Low issue 4", fixedVersions: ["1.0.4"] },
+    },
+    metrics: { externalNodes: 3, runtimeNodes: 3, cyclesCount: 0, cycles: [], coolOffWindowDays: 14 },
+  };
+
+  const reg = PlateRegistry.createPlateRegistry();
+  DepsPlates.registerDepsPlates(reg, { VizCanvas });
+  const flowDef = reg.get("deps_flow");
+  const flowLayout = flowDef.computeLayout(acyclicHubFx, { density: "fit", edgeMode: "all" }, { w: 900, h: 380, dpr: 2 });
+  const backEdge = flowLayout.allEdges.find((e) => e.source === "pkg:cargo/deep@1.0.0" && e.target === "pkg:cargo/syn@2.0.0");
+  assert.ok(backEdge, "deep -> syn edge exists");
+  assert.equal(backEdge.kind, "back_hub", "acyclic edge to shallower direct hub must be back_hub, not cycle");
+  assert.equal(flowLayout.allEdges.some((e) => e.kind === "cycle"), false, "acyclic graph must contain zero cycle-styled edges");
+
+  // 2. Multi-advisory tooltip caps preview badges and rows at 2 with +N more summary
+  const spec = DepsApp.buildPackageTooltipSpec(acyclicHubFx.nodes["pkg:cargo/deep@1.0.0"], acyclicHubFx);
+  assert.ok(spec.badges.some((b) => b.label === "+2 more CVEs"), "caps advisory badges to 2 plus +N more badge");
+  assert.ok(spec.rows.some((r) => r.label === "Additional Advisories" && r.value.includes("+2 more")), "caps advisory rows to 2 plus inspect hint");
+  const firstAdvRow = spec.rows.find((r) => r.label.startsWith("GHSA-1"));
+  assert.ok(firstAdvRow && firstAdvRow.detail.length <= 96, "long advisory summary truncated cleanly");
+
+  // 3. Compact deck lockfile chips (+2 lockfiles) and consistent h3 header on Tree & Paths lens
+  const { doc, win } = createMockDoc();
+  const root = createMockElement("div", "polish-root", doc);
+  doc.body.appendChild(root);
+  const handle = DepsApp.mountDepsWorkbench(root, acyclicHubFx, {
+    standalone: true,
+    doc,
+    win,
+    VizCanvas,
+    PlateRegistry,
+    TooltipDock,
+    AtlasShell,
+    DepsPlates,
+  });
+  const deck = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-deck"));
+  assert.ok(deck.innerHTML.includes("+2 lockfiles"), "deck compacts >2 lockfiles into +N lockfiles chip");
+  handle.setSecondaryLens("deps_tree");
+  const secondaryHost = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-secondary-host"));
+  const treePanel = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-tree-panel"));
+  assert.ok(treePanel && secondaryHost && secondaryHost.innerHTML.includes('<h3 class="deps-plate-title">Interactive Dependency Tree &amp; Scope Bands</h3>'), "Tree & Paths secondary lens renders consistent h3 title");
   handle.dispose();
 });
