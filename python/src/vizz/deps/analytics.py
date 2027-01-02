@@ -57,6 +57,17 @@ _LOCKFILE_MAP: dict[str, tuple[Ecosystem, str]] = {
     "package-lock.json": ("npm", "npm"),
 }
 
+_UNLOCKED_MANIFEST_NAMES: frozenset[str] = frozenset(
+    {
+        "Cargo.toml",
+        "pyproject.toml",
+        "requirements.txt",
+        "package.json",
+        "lakefile.toml",
+        "lakefile.lean",
+    }
+)
+
 _SEVERITY_ORDER: tuple[SeverityLevel, ...] = (
     "CRITICAL",
     "HIGH",
@@ -103,6 +114,28 @@ def discover_lockfiles(
 
     found.sort(key=lambda item: (item[0], item[1], item[2]))
     return [(eco, kind, path) for _, eco, kind, path in found]
+
+
+def discover_unlocked_manifests(
+    root: Path,
+    *,
+    max_depth: int = 4,
+) -> list[str]:
+    """Return sorted relative POSIX paths of unlocked package manifests under ``root``."""
+    resolved_root = root.resolve()
+    if not resolved_root.exists() or not resolved_root.is_dir():
+        return []
+    found: list[str] = []
+    for cur, filenames in walk_non_ignored_repo(
+        resolved_root,
+        max_depth=max_depth,
+        skip_dirs=SKIP_DISCOVERY_DIRS,
+    ):
+        for fname in filenames:
+            if fname in _UNLOCKED_MANIFEST_NAMES:
+                found.append((cur / fname).relative_to(resolved_root).as_posix())
+    found.sort()
+    return found
 
 
 def _effective_active_bytes(node: DepNode) -> int:

@@ -11,7 +11,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-from vizz.deps.analytics import SKIP_DISCOVERY_DIRS, compute_graph_analytics, discover_lockfiles
+from vizz.deps.analytics import (
+    SKIP_DISCOVERY_DIRS,
+    compute_graph_analytics,
+    discover_lockfiles,
+    discover_unlocked_manifests,
+)
 from vizz.deps.cache import CacheEntry, DepsCache, default_cache_dir
 from vizz.deps.enrich import EnrichStats, enrich_graph_tier1
 from vizz.deps.export import export_cyclonedx, export_spdx
@@ -202,8 +207,23 @@ def extract_deps(
 
     graph.ecosystems = sorted(seen_ecosystems)
 
+    if not discovered:
+        unlocked = discover_unlocked_manifests(root)
+        if unlocked:
+            shown = ", ".join(unlocked[:8])
+            if len(unlocked) > 8:
+                shown += f" (+{len(unlocked) - 8} more)"
+            graph.warnings.append(
+                f"No supported lockfiles found (found unlocked manifest(s): {shown}); "
+                "generate a lockfile to inspect external dependencies."
+            )
+        else:
+            graph.warnings.append(
+                "No supported lockfiles found; returning an empty dependency graph."
+            )
+
     cache = DepsCache(opts.cache_dir)
-    owns_pool = pool is None and not opts.offline
+    owns_pool = pool is None and not opts.offline and bool(graph.nodes)
     active_pool = pool if pool is not None else (RateLimitedHttpPool() if owns_pool else None)
     try:
         stats: EnrichStats = enrich_graph_tier1(

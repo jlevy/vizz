@@ -356,3 +356,65 @@ def test_evaluate_audit_unit() -> None:
     ok_mod, rep_mod = deps.evaluate_audit(g, fail_on="moderate")
     assert ok_mod is False
     assert rep_mod["matchingVulnerabilitiesCount"] == 1
+
+
+def test_graceful_fallback_without_lockfiles(tmp_path: Path) -> None:
+    empty_repo = tmp_path / "empty-repo"
+    empty_repo.mkdir()
+    unlocked_repo = tmp_path / "unlocked-repo"
+    unlocked_repo.mkdir()
+    (unlocked_repo / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = ["requests"]\n',
+        encoding="utf-8",
+    )
+    (unlocked_repo / "package.json").write_text(
+        '{"name": "demo", "dependencies": {"lodash": "^4.17.21"}}\n',
+        encoding="utf-8",
+    )
+    cache_dir = tmp_path / "cache"
+
+    # Empty repository returns a valid empty graph with zero HTTP calls
+    g_empty = deps.extract_deps(empty_repo, options=DepsOptions(cache_dir=cache_dir))
+    assert g_empty.lockfiles == []
+    assert g_empty.nodes == {}
+    assert g_empty.metrics["enrichmentStats"]["httpRequests"] == 0
+    assert any("No supported lockfiles found" in w for w in g_empty.warnings)
+
+    # Unlocked-manifest repository emits a clear non-fatal warning naming the manifests
+    g_unlocked = deps.extract_deps(unlocked_repo, options=DepsOptions(cache_dir=cache_dir))
+    assert g_unlocked.lockfiles == []
+    assert g_unlocked.nodes == {}
+    assert g_unlocked.metrics["enrichmentStats"]["httpRequests"] == 0
+    assert any(
+        "unlocked manifest(s)" in w and "package.json" in w and "pyproject.toml" in w
+        for w in g_unlocked.warnings
+    )
+
+    # CLI extract and audit both succeed cleanly on an unlocked repo
+    buf_ext = io.StringIO()
+    with redirect_stdout(buf_ext):
+        rc = cli.main(["deps", "extract", str(unlocked_repo), "--cache-dir", str(cache_dir)])
+    assert rc == 0
+    payload = json.loads(buf_ext.getvalue())
+    assert payload["schema"] == "vizz.deps/1"
+    assert payload["lockfiles"] == []
+    assert payload["nodes"] == {}
+    assert payload["warnings"]
+
+    buf_aud = io.StringIO()
+    with redirect_stdout(buf_aud):
+        rc = cli.main(
+            [
+                "deps",
+                "audit",
+                str(unlocked_repo),
+                "--fail-on",
+                "low",
+                "--fail-on-cool-off",
+                "--cache-dir",
+                str(cache_dir),
+                "--json",
+            ]
+        )
+    assert rc == 0
+    assert json.loads(buf_aud.getvalue())["passed"] is True
