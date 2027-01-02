@@ -3489,3 +3489,72 @@ test("Secondary plate upgrades: deps_terrain quadrant guides & formatted ticks, 
     );
   }
 });
+
+test("Browser visual polish regressions: back_hub vs true SCC cycle edges, 2-advisory tooltip cap, compact lockfile deck chips, and Tree & Paths h3 header", () => {
+  // 1. Acyclic edge from deeper node back to a shallower direct hub is back_hub (NOT dashed cycle)
+  const acyclicHubFx = {
+    schema: "vizz.deps/1",
+    repoName: "acyclic-hub-test",
+    ecosystems: ["cargo"],
+    lockfiles: ["Cargo.lock", "crates/sub/uv.lock", "explorations/benchmarks/package-lock.json", "extra/uv.lock"],
+    roots: ["pkg:cargo/app@0.1.0"],
+    nodes: {
+      "pkg:cargo/app@0.1.0": { purl: "pkg:cargo/app@0.1.0", ecosystem: "cargo", name: "app", version: "0.1.0", isRoot: true, isWorkspace: true, depth: 0, runtimeReachable: true, scopes: [], inDegree: 0, outDegree: 2, activePlatform: true, licenses: ["MIT"], advisoryIds: [] },
+      "pkg:cargo/syn@2.0.0": { purl: "pkg:cargo/syn@2.0.0", ecosystem: "cargo", name: "syn", version: "2.0.0", depth: 1, runtimeReachable: true, scopes: ["runtime"], inDegree: 2, outDegree: 0, activePlatform: true, releaseAgeDays: 120, licenses: ["MIT"], advisoryIds: [] },
+      "pkg:cargo/mid@1.0.0": { purl: "pkg:cargo/mid@1.0.0", ecosystem: "cargo", name: "mid", version: "1.0.0", depth: 1, runtimeReachable: true, scopes: ["runtime"], inDegree: 1, outDegree: 1, activePlatform: true, releaseAgeDays: 90, licenses: ["MIT"], advisoryIds: [] },
+      "pkg:cargo/deep@1.0.0": { purl: "pkg:cargo/deep@1.0.0", ecosystem: "cargo", name: "deep", version: "1.0.0", depth: 2, runtimeReachable: true, scopes: ["runtime"], inDegree: 1, outDegree: 1, activePlatform: true, releaseAgeDays: 60, licenses: ["MIT"], advisoryIds: ["GHSA-1", "GHSA-2", "GHSA-3", "GHSA-4"] },
+    },
+    edges: [
+      { source: "pkg:cargo/app@0.1.0", target: "pkg:cargo/syn@2.0.0", scope: "runtime" },
+      { source: "pkg:cargo/app@0.1.0", target: "pkg:cargo/mid@1.0.0", scope: "runtime" },
+      { source: "pkg:cargo/mid@1.0.0", target: "pkg:cargo/deep@1.0.0", scope: "runtime" },
+      // Acyclic backward-column reuse edge: deep (col 2) -> syn (col 1); metrics.cycles is empty!
+      { source: "pkg:cargo/deep@1.0.0", target: "pkg:cargo/syn@2.0.0", scope: "runtime" },
+    ],
+    advisories: {
+      "GHSA-1": { id: "GHSA-1", severity: "HIGH", summary: "A".repeat(140), fixedVersions: ["1.0.1"] },
+      "GHSA-2": { id: "GHSA-2", severity: "MODERATE", summary: "Moderate issue", fixedVersions: ["1.0.2"] },
+      "GHSA-3": { id: "GHSA-3", severity: "LOW", summary: "Low issue 3", fixedVersions: ["1.0.3"] },
+      "GHSA-4": { id: "GHSA-4", severity: "LOW", summary: "Low issue 4", fixedVersions: ["1.0.4"] },
+    },
+    metrics: { externalNodes: 3, runtimeNodes: 3, cyclesCount: 0, cycles: [], coolOffWindowDays: 14 },
+  };
+
+  const reg = PlateRegistry.createPlateRegistry();
+  DepsPlates.registerDepsPlates(reg, { VizCanvas });
+  const flowDef = reg.get("deps_flow");
+  const flowLayout = flowDef.computeLayout(acyclicHubFx, { density: "fit", edgeMode: "all" }, { w: 900, h: 380, dpr: 2 });
+  const backEdge = flowLayout.allEdges.find((e) => e.source === "pkg:cargo/deep@1.0.0" && e.target === "pkg:cargo/syn@2.0.0");
+  assert.ok(backEdge, "deep -> syn edge exists");
+  assert.equal(backEdge.kind, "back_hub", "acyclic edge to shallower direct hub must be back_hub, not cycle");
+  assert.equal(flowLayout.allEdges.some((e) => e.kind === "cycle"), false, "acyclic graph must contain zero cycle-styled edges");
+
+  // 2. Multi-advisory tooltip caps preview badges and rows at 2 with +N more summary
+  const spec = DepsApp.buildPackageTooltipSpec(acyclicHubFx.nodes["pkg:cargo/deep@1.0.0"], acyclicHubFx);
+  assert.ok(spec.badges.some((b) => b.label === "+2 more CVEs"), "caps advisory badges to 2 plus +N more badge");
+  assert.ok(spec.rows.some((r) => r.label === "Additional Advisories" && r.value.includes("+2 more")), "caps advisory rows to 2 plus inspect hint");
+  const firstAdvRow = spec.rows.find((r) => r.label.startsWith("GHSA-1"));
+  assert.ok(firstAdvRow && firstAdvRow.detail.length <= 96, "long advisory summary truncated cleanly");
+
+  // 3. Compact deck lockfile chips (+2 lockfiles) and consistent h3 header on Tree & Paths lens
+  const { doc, win } = createMockDoc();
+  const root = createMockElement("div", "polish-root", doc);
+  doc.body.appendChild(root);
+  const handle = DepsApp.mountDepsWorkbench(root, acyclicHubFx, {
+    standalone: true,
+    doc,
+    win,
+    VizCanvas,
+    PlateRegistry,
+    TooltipDock,
+    AtlasShell,
+    DepsPlates,
+  });
+  const deck = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-deck"));
+  assert.ok(deck.innerHTML.includes("+2 lockfiles"), "deck compacts >2 lockfiles into +N lockfiles chip");
+  handle.setSecondaryLens("deps_tree");
+  const secondaryHost = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-secondary-host"));
+  const treePanel = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-tree-panel"));
+  assert.ok(treePanel && secondaryHost && secondaryHost.innerHTML.includes('<h3 class="deps-plate-title">Interactive Dependency Tree &amp; Scope Bands</h3>'), "Tree & Paths secondary lens renders consistent h3 title");
+  handle.dispose();
+});

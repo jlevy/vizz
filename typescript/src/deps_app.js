@@ -768,12 +768,19 @@
     if (node.customBuild) badges.push({ label: "build.rs", tone: "warn" });
     if (node.hasInstallScript) badges.push({ label: "install-script", tone: "warn" });
 
-    for (let i = 0; i < advs.length; i++) {
+    const MAX_HOVER_ADVISORIES = 2;
+    for (let i = 0; i < Math.min(advs.length, MAX_HOVER_ADVISORIES); i++) {
       const a = advs[i];
       const sev = String(a.severity || "UNKNOWN").toUpperCase();
       badges.push({
         label: `${a.id} (${sev})`,
         tone: sev === "CRITICAL" || sev === "HIGH" ? "danger" : "warn",
+      });
+    }
+    if (advs.length > MAX_HOVER_ADVISORIES) {
+      badges.push({
+        label: `+${advs.length - MAX_HOVER_ADVISORIES} more CVEs`,
+        tone: "danger",
       });
     }
 
@@ -837,16 +844,25 @@
         value: `${"█".repeat(filled)}${"░".repeat(10 - filled)} ${node.scorecardScore.toFixed(1)}`,
       });
     }
-    for (let i = 0; i < advs.length; i++) {
+    for (let i = 0; i < Math.min(advs.length, MAX_HOVER_ADVISORIES); i++) {
       const a = advs[i];
       const fixStr =
         Array.isArray(a.fixedVersions) && a.fixedVersions.length > 0
           ? `Fix: ${a.fixedVersions.join(", ")}`
           : "No fixed version";
+      const rawSummary = typeof a.summary === "string" ? a.summary.trim() : "";
+      const shortSummary =
+        rawSummary.length > 96 ? `${rawSummary.slice(0, 95)}…` : rawSummary;
       rows.push({
         label: `${a.id} [${String(a.severity || "UNKNOWN").toUpperCase()}]`,
         value: fixStr,
-        detail: a.summary || "",
+        detail: shortSummary,
+      });
+    }
+    if (advs.length > MAX_HOVER_ADVISORIES) {
+      rows.push({
+        label: "Additional Advisories",
+        value: `+${advs.length - MAX_HOVER_ADVISORIES} more (click node to inspect all ${advs.length})`,
       });
     }
     const safeRepoUrl = safeExternalUrl(node.sourceRepo);
@@ -1620,10 +1636,17 @@
         (leanToolchains.length > 4
           ? `<span class="deps-meta-chip deps-toolchain-chip">+${leanToolchains.length - 4} toolchains</span>`
           : "");
-      const lockChips = locks
-        .slice(0, 4)
-        .map((lf) => `<span class="deps-meta-chip is-lockfile">${esc(lf)}</span>`)
-        .join("");
+      const lockChips =
+        locks
+          .slice(0, 2)
+          .map((lf) => {
+            const label = lf.length > 24 && lf.includes("/") ? `…/${lf.split("/").pop()}` : lf;
+            return `<span class="deps-meta-chip is-lockfile">${esc(label)}</span>`;
+          })
+          .join("") +
+        (locks.length > 2
+          ? `<span class="deps-meta-chip is-lockfile">+${locks.length - 2} lockfiles</span>`
+          : "");
       const refreshBtnHtml = liveApiBase
         ? `<button type="button" class="deps-btn is-accent" id="${uid}-refresh-btn"${state.refreshingAdvisories ? " disabled" : ""}>${state.refreshingAdvisories ? "Refreshing CVEs..." : "Refresh Advisories"}</button>`
         : "";
@@ -2508,16 +2531,20 @@
       const lensId = state.secondaryLens;
       if (lensId === "deps_tree") {
         secondaryHostEl.innerHTML =
-          `<div class="deps-tree-panel" id="${uid}-tree-panel">` +
-          `  <div class="deps-tree-head">` +
-          `    <span class="deps-tree-summary" id="${uid}-tree-summary"></span>` +
-          `    <div class="deps-tree-actions">` +
+          `<article class="deps-plate-card is-secondary deps-tree-panel" id="${uid}-tree-panel" data-plate-card="deps_tree">` +
+          `  <div class="deps-plate-head">` +
+          `    <div class="deps-plate-title-wrap">` +
+          `      <div class="deps-plate-kicker">Analytical Lens · Tabular</div>` +
+          `      <h3 class="deps-plate-title">Interactive Dependency Tree &amp; Scope Bands</h3>` +
+          `    </div>` +
+          `    <div class="deps-plate-controls">` +
+          `      <span class="deps-tree-summary" id="${uid}-tree-summary"></span>` +
           `      <button type="button" class="deps-btn" data-tree-action="expand-all">Expand All</button>` +
           `      <button type="button" class="deps-btn" data-tree-action="collapse-all">Collapse All</button>` +
           `    </div>` +
           `  </div>` +
           `  <div class="deps-tree-scroll" id="${uid}-tree-scroll"></div>` +
-          `</div>`;
+          `</article>`;
         renderTree();
         return;
       }

@@ -333,6 +333,16 @@
   font-family: var(--font-mono);
   font-size: calc(var(--inline-code-scale) * 11.5px);
   font-weight: var(--mb-mono-body-weight);
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Bound hover preview cards so multi-advisory packages never overflow the viewport */
+#deps-hover-panel,
+.deps-workbench .hover-panel {
+  max-height: min(440px, 60vh);
+  overflow-y: auto;
 }
 
 .deps-meta-chip.deps-toolchain-chip {

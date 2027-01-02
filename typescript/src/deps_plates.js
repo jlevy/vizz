@@ -1187,14 +1187,14 @@
   function makeDepsFlowPlate(VC) {
     if (!VC) throw new Error("makeDepsFlowPlate requires VizCanvas");
 
-    function computeLaneTransitiveReduction(lane) {
+    function computeLaneTransitiveReduction(lane, cycleGroupByPurl) {
       const nodes = lane.nodes;
       const N = nodes.length;
       const colMap = lane.colMap;
       const nodeIdxMap = new Map();
       for (let i = 0; i < N; i++) nodeIdxMap.set(nodes[i].purl, i);
 
-      // Classify edges: forward, same_col, cycle
+      // Classify edges: forward, same_col, back_hub (acyclic shared-hub reuse), cycle (true SCC)
       const classified = [];
       const sameColOut = new Array(N);
       const sameColInDeg = new Int32Array(N);
@@ -1207,14 +1207,18 @@
         const ui = nodeIdxMap.get(e.source);
         const vi = nodeIdxMap.get(e.target);
         if (ui === undefined || vi === undefined) continue;
+        const srcCyc = cycleGroupByPurl ? cycleGroupByPurl.get(e.source) : undefined;
+        const isTrueCycle = srcCyc !== undefined && srcCyc === cycleGroupByPurl.get(e.target);
         let kind;
         if (cv > cu) kind = "forward";
         else if (cv === cu) {
-          kind = "same_col";
-          sameColOut[ui].push(vi);
-          sameColInDeg[vi] += 1;
+          kind = isTrueCycle ? "cycle" : "same_col";
+          if (!isTrueCycle) {
+            sameColOut[ui].push(vi);
+            sameColInDeg[vi] += 1;
+          }
         } else {
-          kind = "cycle";
+          kind = isTrueCycle ? "cycle" : "back_hub";
         }
         classified.push({
           source: e.source,
@@ -1850,6 +1854,17 @@
         const adjInMap = new Map();
         let redundantEdgeCount = 0;
 
+        const cycleGroupByPurl = new Map();
+        const rawCycles =
+          data && data.metrics && Array.isArray(data.metrics.cycles) ? data.metrics.cycles : [];
+        for (let ci = 0; ci < rawCycles.length; ci++) {
+          const cyc = rawCycles[ci];
+          if (!Array.isArray(cyc) || cyc.length < 2) continue;
+          for (let k = 0; k < cyc.length; k++) {
+            if (typeof cyc[k] === "string") cycleGroupByPurl.set(cyc[k], ci);
+          }
+        }
+
         let yCursor = FLOW_RULER_H + FLOW_PAD_TOP;
 
         for (let li = 0; li < nLanes; li++) {
@@ -1858,7 +1873,7 @@
           const bodyY = headerY + FLOW_LANE_HDR_H + FLOW_LANE_BODY_PAD_Y;
           const bodyH = Math.max(20, laneBodyHeights[li]);
 
-          const classifiedEdges = computeLaneTransitiveReduction(lane);
+          const classifiedEdges = computeLaneTransitiveReduction(lane, cycleGroupByPurl);
           const colNodes = orderLaneColumnsBarycenter(lane, classifiedEdges);
 
           let laneRedundant = 0;
@@ -2177,13 +2192,14 @@
           }
           const matchedPair =
             !layout.hasNarrowFilter || (ed.srcItem.isFilterMatch && ed.dstItem.isFilterMatch);
-          const a = matchedPair ? baseAlpha : baseAlpha * 0.65;
+          const edgeBaseAlpha = ed.kind === "back_hub" ? baseAlpha * 0.55 : baseAlpha;
+          const a = matchedPair ? edgeBaseAlpha : edgeBaseAlpha * 0.65;
           drawFlowEdgeCurve(
             ctx,
             ed,
             layout.colGap,
             pal.textMuted,
-            ed.kind === "same_col" ? 0.7 : 0.75,
+            ed.kind === "same_col" || ed.kind === "back_hub" ? 0.65 : 0.75,
             a,
             0
           );
@@ -2471,7 +2487,7 @@
           }
         }
 
-        // 7. Compact top-right HUD summary badge inside ruler strip
+        // 7. Compact bottom-left HUD summary badge (stays clear of top-right/top-left TooltipDock)
         const upText = focusItem.isRoot
           ? "Workspace root"
           : `↑ ${rootCount} root${rootCount === 1 ? "" : "s"} · ${ancestors.size} ancestor${ancestors.size === 1 ? "" : "s"}`;
@@ -2486,7 +2502,9 @@
         ctx.font = hudFont;
         const measured = ctx.measureText(hudLabel).width;
         const pillW = Math.min(layout.w - 20, Math.max(160, Math.ceil(measured) + 18));
-        VC.drawPill(ctx, layout.w - pillW - 10, 3, pillW, layout.rulerH - 6, {
+        const pillH = Math.max(18, layout.rulerH - 6);
+        const pillY = Math.max(layout.rulerH + 4, layout.h - pillH - 6);
+        VC.drawPill(ctx, FLOW_PAD_L, pillY, pillW, pillH, {
           radius: 3,
           fillStyle: pal.surface,
           strokeStyle: focusItem.isCve || focusItem.node.yanked ? pal.statusError : pal.accent,
