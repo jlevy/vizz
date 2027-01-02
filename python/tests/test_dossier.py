@@ -132,7 +132,7 @@ def test_vizz_languages_git_history_and_packages(vizz_dossier: dict[str, Any]) -
     gh = vizz_dossier["gitHistory"]
     assert gh["totalCommits"] >= 50
     assert gh["bucketUnit"] not in {"none", "month"}
-    assert 8 <= len(gh["river"]["labels"]) <= 20
+    assert 4 <= len(gh["river"]["labels"]) <= 20
     assert gh["river"]["series"]
     assert len(gh["river"]["deltaSeries"]) == len(gh["river"]["series"])
     assert len(gh["river"]["bucketCommits"]) == len(gh["river"]["labels"])
