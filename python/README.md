@@ -24,7 +24,7 @@ cache with zero network requests.
 
 `vizz deps` extracts, enriches, caches, audits, exports, and visualizes dependency
 graphs across Rust (Cargo), Python (`uv`, Poetry, PDM), Node (`pnpm`, `npm`, Yarn, Bun),
-and Lean 4 (Lake, Reservoir):
+and Lean 4 (Lake, Reservoir) without executing untrusted install or build scripts:
 
 ```shell
 vizz deps extract . --out deps.json --export vizz         # vizz.deps/1, cyclonedx, or spdx JSON
@@ -34,6 +34,15 @@ vizz deps explore cargo:clap                              # inspect remote cargo
 vizz deps audit . --fail-on high --fail-on-cool-off       # advisory and release cool-off policy gate
 vizz deps cache status                                    # inspect, prune, or clear local deps cache
 ```
+
+Local extraction reads committed lockfiles (`Cargo.lock`, `uv.lock`, `poetry.lock`,
+`pdm.lock`, `pnpm-lock.yaml`, `package-lock.json`, `bun.lock`, `yarn.lock`,
+`lake-manifest.json`) while pruning `.gitignore`-excluded directories up to depth 4.
+If a directory has no supported lockfiles, `vizz` falls back cleanly to an empty graph
+with a non-fatal warning (listing any unlocked manifests such as `pyproject.toml`,
+`requirements.txt`, or `package.json`) and makes zero network requests.
+When `cargo` or a warm `$CARGO_HOME` is unavailable, Rust falls back to static
+`Cargo.lock` parsing; private registries remain unauthenticated topology-only nodes.
 
 ## Local Development
 

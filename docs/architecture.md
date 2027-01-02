@@ -93,6 +93,91 @@ vizz/
    forcing premature abstractions. Once a prototype proves its value, it graduates into
    `typescript/` or `python/` with contract tests and design-system compliance.
 
+## Dependency Extraction, Fallbacks, and Limitations
+
+The dependency subsystem (`python/src/vizz/deps/`) inspects repositories without
+executing untrusted code (`setup.py`, `postinstall`, `build.rs`, or `lakefile.lean`
+scripts never run).
+
+### Extraction Pipeline
+
+1. **Discovery:** `walk.py` walks non-symlinked directories up to `max_depth=4` with
+   zero subprocesses, precompiling root and nested `.gitignore` files plus
+   `.git/info/exclude` to prune ignored trees (such as `attic/`, `target/`,
+   `node_modules/`, `.venv/`, and `.lake/`) before descending.
+2. **Lockfile and manifest parsing:** Lockfiles provide the resolved graph topology,
+   paired with sibling manifests for exact scope separation (`runtime`, `dev`, `build`,
+   `optional`, `peer`).
+   Supported lockfiles are `Cargo.lock` (using `cargo metadata --locked --offline` when
+   available), `uv.lock`, `poetry.lock`, `pdm.lock`, `pnpm-lock.yaml` (v6, v9, and v10
+   multi-document YAML via stdlib `yaml_subset.py`), `package-lock.json` (v2 and v3),
+   `bun.lock`, `yarn.lock` (v1 Classic and Berry), and `lake-manifest.json` (v5–v7 and
+   semver `1.0.0`–`1.3.0`, paired with `lakefile.toml`, `lakefile.lean`, and
+   `lean-toolchain`).
+   Nodes from multiple lockfiles merge by canonical PURL (`pkg:cargo/…`, `pkg:pypi/…`,
+   `pkg:npm/…`, `pkg:github/<owner>/<repo>@<rev>[#<subDir>]`).
+3. **Cache and two-tier enrichment:** Metadata and advisories cache atomically under
+   `~/.cache/vizz/deps` (override with `VIZZ_DEPS_CACHE_DIR` or `--cache-dir`).
+   Default Tier-1 enrichment queries batched `api.deps.dev` (`versionbatch` and
+   `projectbatch`), `api.osv.dev` (`querybatch` by PURL, or by commit SHA for Lean 4),
+   and Reservoir static `/index/` JSON through a per-host token-bucket TLS keep-alive
+   pool that blocks `https` downgrades, blocks non-public redirect targets, and strips
+   `Authorization` and `Cookie` headers on cross-origin redirects.
+   Opt-in Tier-2 flags (`--sizes`, `--check-updates`, `--check-yanked`) use conditional
+   `ETag` requests (`304 Not Modified`) against Cargo Sparse Index, npm, Reservoir, and
+   PyPI wheel metadata (with a 4 MiB-capped HTTP `Range` ZIP fallback).
+4. **Local graph analytics:** Computes five-scope reachability, BFS depth,
+   dominator-based exclusive drop subtrees, duplicate versions, peer-dependency splits,
+   Tarjan SCC cycles, license summaries, and 14-day release cool-off audits (including
+   auto-discovered exemptions from `uv.toml`, `pyproject.toml`, `deny.toml`, and
+   `pnpm-workspace.yaml`).
+
+### Graceful Fallbacks
+
+- **No lockfiles present:** When no supported lockfiles exist, `extract_deps` skips
+  network calls, emits a non-fatal warning (listing any unlocked manifests such as
+  `pyproject.toml`, `requirements.txt`, `package.json`, `Cargo.toml`, or `lakefile.*`),
+  and returns an empty `vizz.deps/1` graph.
+  `vizz deps audit` exits cleanly, and the standalone workbench and Dossier Band 08
+  render that fallback message instead of failing.
+- **Offline or missing toolchains:** Passing `--offline` (or `--deps-offline` on
+  `vizz serve` and `vizz build`) reads lockfiles and the local cache with zero network
+  requests.
+  When `cargo` is missing or `$CARGO_HOME` is cold, Rust automatically falls back to
+  static `Cargo.lock` and `Cargo.toml` parsing with a non-fatal warning.
+  When `.lake/packages/` is absent, Lean 4 falls back to pinned 40-hex-SHA
+  `raw.githubusercontent.com` manifest fetches (or flat manifest nodes offline).
+- **Parse or lookup errors:** A malformed lockfile records a warning and skips that
+  file without aborting sibling ecosystems; unindexed or private packages stay in the
+  graph topology without public metadata.
+
+### Scope and Limitations
+
+- **Lockfiles required for local repos:** Unlocked manifests (`requirements.txt`, bare
+  `pyproject.toml`, or bare `package.json` without a lockfile) are intentionally not
+  auto-resolved locally.
+  Use `vizz deps explore <cargo|pypi|npm|lean>:<pkg>` to inspect a single remote
+  package without a local lockfile.
+- **Rust static fallback precision:** Without a warm `$CARGO_HOME` for
+  `cargo metadata --offline`, static `Cargo.lock` parsing preserves the crate graph and
+  direct scopes but cannot recover transitive `build`, `proc-macro`, or `cfg(...)` edge
+  metadata for external crates.
+- **Lean 4 private repositories:** Without a local `.lake/packages/` checkout,
+  transitive manifest fetches only reach public GitHub repositories.
+- **Private registries:** Requests are intentionally unauthenticated; private packages
+  appear in dependency trees and topology plates without public `deps.dev` or OSV
+  enrichment.
+- **Discovery depth and submodules:** Lockfile discovery stops at `max_depth=4` and
+  includes tracked Git submodules unless excluded by `.gitignore`.
+- **Upstream metadata lag:** `deps.dev` can lag brand-new PyPI or Cargo releases by
+  hours to days; release cool-off checks use lockfile upload timestamps when present
+  (as in `uv.lock`) and otherwise rely on `deps.dev` timestamps once indexed.
+- **Parser maturity:** `Cargo.lock`, `uv.lock`, `pnpm-lock.yaml`, `package-lock.json`,
+  and `lake-manifest.json` are verified against live multi-package repositories;
+  `bun.lock`, `yarn.lock`, `poetry.lock`, `pdm.lock`, Tier-2 registry flags, and
+  `vizz deps explore` are verified by unit and contract fixtures with narrower field
+  exposure so far.
+
 ## Architecture Highlights
 
 - **Modular JS and native `fdu` graph:** Shared Canvas2D primitives (`VizCanvas`), OKLCH

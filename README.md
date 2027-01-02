@@ -78,6 +78,12 @@ Passing opt-in `--deps` to `vizz serve` or `vizz build` adds **Band 08 · Supply
 (interactive transitive dependency tree, six Canvas2D dependency plates, license and
 cool-off summaries, and OSV advisory inspection; pass `--deps-offline` to read only
 lockfiles and the local cache without network calls).
+Dependency extraction is lockfile-first and executes no untrusted install or build
+scripts: if supported lockfiles exist, `vizz` parses them and enriches cached metadata
+from `deps.dev`, `osv.dev`, and Reservoir; if no lockfiles exist, `vizz` falls back to
+an empty graph with a non-fatal warning naming any unlocked manifests found.
+See [Dependency Extraction, Fallbacks, and Limitations](docs/architecture.md#dependency-extraction-fallbacks-and-limitations)
+for parser coverage, offline fallbacks, and ecosystem constraints.
 
 ## Multi-Language Repository Layout
 

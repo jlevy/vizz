@@ -896,3 +896,63 @@ def test_serve_dossier_with_deps_refresh_advisories_security_atomic_update_and_s
                 "advisories"
             ]
         )
+
+
+def test_dossier_deps_and_build_gracefully_fallback_when_no_lockfiles_exist(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "unlocked-only"
+    repo.mkdir()
+    (repo / "app.py").write_text("def greet() -> str:\n    return 'hello'\n", encoding="utf-8")
+    (repo / "pyproject.toml").write_text(
+        '[project]\nname = "unlocked-only"\nversion = "0.1.0"\ndependencies = ["requests"]\n',
+        encoding="utf-8",
+    )
+    (repo / "requirements.txt").write_text("requests>=2.31\n", encoding="utf-8")
+    deps_cache = tmp_path / "deps-cache"
+    font_cache = tmp_path / "font-cache"
+    out_dossier = tmp_path / "dist" / "unlocked-dossier.html"
+    out_deps = tmp_path / "dist" / "unlocked-deps.html"
+
+    # Dossier extraction and static build succeed with zero network calls and an honest warning
+    opts = DepsOptions(offline=False, cache_dir=deps_cache)
+    dossier = extract_dossier(
+        repo,
+        content_mode="none",
+        include_deps=True,
+        deps_options=opts,
+    )
+    ext = build_deps.validate_deps_payload(dossier["externalDeps"], source="externalDeps")
+    assert ext["lockfiles"] == []
+    assert ext["nodes"] == {}
+    assert ext["metrics"]["enrichmentStats"]["httpRequests"] == 0
+    assert any(
+        "unlocked manifest(s)" in w and "pyproject.toml" in w and "requirements.txt" in w
+        for w in ext.get("warnings", [])
+    )
+
+    built_dossier = build_dossier_html(
+        repo,
+        out_dossier,
+        content_mode="none",
+        include_deps=True,
+        deps_options=opts,
+        fontset="system",
+        font_cache=font_cache,
+    )
+    assert built_dossier["externalDeps"]["lockfiles"] == []
+    dossier_html = out_dossier.read_text(encoding="utf-8")
+    assert 'id="band-supply-chain"' in dossier_html
+    assert "unlocked manifest(s)" in dossier_html
+
+    # Standalone deps HTML build also falls back cleanly
+    built_deps = build_deps.build_deps_html(
+        repo,
+        out_deps,
+        options=opts,
+        fontset="system",
+        font_cache=font_cache,
+    )
+    assert built_deps["lockfiles"] == []
+    deps_html = out_deps.read_text(encoding="utf-8")
+    assert "unlocked manifest(s)" in deps_html
