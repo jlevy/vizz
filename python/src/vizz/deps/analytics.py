@@ -9,7 +9,6 @@ versions, peer splits, Tarjan SCC cycles, license distribution, and CVE summarie
 
 from __future__ import annotations
 
-import os
 from collections import Counter, defaultdict, deque
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,6 +28,7 @@ from vizz.deps.models import (
     normalize_pypi_name,
     parse_iso_timestamp,
 )
+from vizz.deps.walk import walk_non_ignored_repo
 
 SKIP_DISCOVERY_DIRS: frozenset[str] = frozenset(
     {
@@ -88,15 +88,12 @@ def discover_lockfiles(
         return []
 
     found: list[tuple[str, Ecosystem, str, Path]] = []
-    for dirpath, dirnames, filenames in os.walk(resolved_root, followlinks=False):
-        cur = Path(dirpath)
-        rel_parts = cur.relative_to(resolved_root).parts
-        depth = len(rel_parts)
-        if depth >= max_depth:
-            dirnames[:] = []
-        else:
-            dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DISCOVERY_DIRS)
-        for fname in sorted(filenames):
+    for cur, filenames in walk_non_ignored_repo(
+        resolved_root,
+        max_depth=max_depth,
+        skip_dirs=SKIP_DISCOVERY_DIRS,
+    ):
+        for fname in filenames:
             spec = _LOCKFILE_MAP.get(fname)
             if spec is None or spec[0] not in allowed:
                 continue

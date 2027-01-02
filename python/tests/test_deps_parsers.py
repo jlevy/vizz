@@ -1481,6 +1481,47 @@ def test_discover_lockfiles_skips_ignored_dirs_and_filters_ecosystems(tmp_path: 
     assert only_py[0][:2] == ("pypi", "uv")
 
 
+def test_discover_lockfiles_respects_gitignore_and_exclude(tmp_path: Path) -> None:
+    (tmp_path / ".gitignore").write_text(
+        "# Ignore scratch and archived checkouts\n"
+        "attic/\n"
+        "scratch/**/package-lock.json\n"
+        "*.ignored.lock\n"
+        "ignored-dir/\n"
+        "keep-me/\n"
+        "!keep-me/\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".git" / "info").mkdir(parents=True)
+    (tmp_path / ".git" / "info" / "exclude").write_text("local-only/\n", encoding="utf-8")
+
+    # Root and nested tracked lockfiles
+    (tmp_path / "Cargo.lock").write_text("version = 4\n", encoding="utf-8")
+    (tmp_path / "keep-me").mkdir()
+    (tmp_path / "keep-me" / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+
+    # Gitignored directories and files that must be pruned
+    (tmp_path / "attic" / "old-repo").mkdir(parents=True)
+    (tmp_path / "attic" / "old-repo" / "Cargo.lock").write_text("version = 4\n", encoding="utf-8")
+    (tmp_path / "attic" / "old-repo" / "pnpm-lock.yaml").write_text(
+        "lockfileVersion: '9.0'\n", encoding="utf-8"
+    )
+    (tmp_path / "scratch" / "nested").mkdir(parents=True)
+    (tmp_path / "scratch" / "nested" / "package-lock.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "local-only").mkdir()
+    (tmp_path / "local-only" / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+
+    # Nested .gitignore
+    (tmp_path / "sub" / "tmp_work").mkdir(parents=True)
+    (tmp_path / "sub" / ".gitignore").write_text("tmp_work/\n", encoding="utf-8")
+    (tmp_path / "sub" / "tmp_work" / "Cargo.lock").write_text("version = 4\n", encoding="utf-8")
+    (tmp_path / "sub" / "package-lock.json").write_text("{}", encoding="utf-8")
+
+    discovered = discover_lockfiles(tmp_path)
+    rels = [p.relative_to(tmp_path).as_posix() for _, _, p in discovered]
+    assert rels == ["Cargo.lock", "keep-me/uv.lock", "sub/package-lock.json"]
+
+
 # ---------------------------------------------------------------------------
 # 7. Real read-only self-test on vizz's own lockfiles
 # ---------------------------------------------------------------------------
