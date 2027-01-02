@@ -14,7 +14,7 @@
 
 `vizz` currently extracts and visualizes internal repository structure via `fdu >= 0.8.0`
 (files, symbols, import cycles, commit churn, and pull-request lineage), while
-third-party package dependencies across Rust, Python, and Node remain invisible.
+third-party package dependencies across Rust, Python, Node, and Lean 4 remain invisible.
 This plan specifies an end-to-end dependency extraction, rate-limited enrichment,
 idempotent file caching, and interactive visualization subsystem across **Rust (Cargo)**,
 **Python (`uv` and PyPI)**, **Node (`pnpm`, `npm`, Yarn, and Bun)**, and **Lean 4 (Lake
@@ -137,11 +137,11 @@ remote `vizz deps explore`, and Dossier `--deps` integration:
 
 ```mermaid
 flowchart LR
-    Input["Repo Path or<br/>eco:pkg@ver"] --> Stage1["Stage 1: Local Extractors<br/>Cargo / uv / pnpm / npm /<br/>Bun / Yarn / Poetry / PDM"]
+    Input["Repo Path or<br/>eco:pkg@ver"] --> Stage1["Stage 1: Local Extractors<br/>Cargo / uv / pnpm / npm /<br/>Bun / Yarn / Poetry / PDM / Lake"]
     Stage1 --> Analytics["Graph Analytics<br/>PURL DAG · 5 Scopes · Exclusive<br/>Subtree · Dups · Cool-Off · SCC"]
     Analytics --> Cache{"File Cache v1<br/>~/.cache/vizz/deps/v1"}
-    Cache -->|"Tier-1 Default"| T1["Token-Bucket Thread Pool<br/>deps.dev versionbatch + projectbatch<br/>osv.dev querybatch + vulns"]
-    Cache -->|"Tier-2 Opt-In"| T2["Direct Registry Fetchers<br/>index.crates.io (ETag 304)<br/>wheel.metadata / Range ZIP<br/>npm /enc_pkg/ver (immutable)"]
+    Cache -->|"Tier-1 Default"| T1["Token-Bucket Thread Pool<br/>deps.dev versionbatch + projectbatch<br/>osv.dev querybatch (PURL + commit)"]
+    Cache -->|"Tier-2 Opt-In"| T2["Direct Registry Fetchers<br/>index.crates.io / Reservoir (ETag 304)<br/>wheel.metadata / Range ZIP<br/>npm /enc_pkg/ver (immutable)"]
     T1 --> Cache
     T2 --> Cache
     Cache --> Output["vizz.deps/1 JSON<br/>CycloneDX 1.6 · SPDX 2.3<br/>Standalone HTML · Dossier Band 08"]
@@ -154,16 +154,17 @@ flowchart LR
 | Module | Responsibility |
 | --- | --- |
 | `models.py` | Strictly typed dataclasses for `DepNode`, `DepEdge`, `Advisory`, `DepsGraph`, `DepsOptions`; canonical `make_purl()`, `normalize_pypi_name()`, `normalize_iso_microseconds()`, and deterministic `vizz.deps/1` dict serialization. |
-| `yaml_subset.py` | Zero-dependency YAML-subset parser supporting multi-document `---` streams (`pnpm` v10 `configDependencies`), quoted/unquoted keys, nested mappings, sequences, inline flow maps/lists, and literal/folded block scalars (`|` / `>`), verified against real `pnpm-lock.yaml` v6/v9/v10 and `pnpm-workspace.yaml`. |
+| `yaml_subset.py` | Zero-dependency YAML-subset parser supporting multi-document `---` streams (`pnpm` v10 `configDependencies`), quoted/unquoted keys, nested mappings, sequences, inline flow maps/lists, and literal/folded block scalars (`\|` / `>`), verified against real `pnpm-lock.yaml` v6/v9/v10 and `pnpm-workspace.yaml`. |
 | `parsers_rust.py` | Primary extractor via `cargo metadata --format-version 1 --locked --offline` (with optional `--filter-platform <triple>`) capturing exact `normal`/`build`/`dev`, `cfg(...)`, renames, `procMacro`, `customBuild`, and local metadata; automatic fallback to stdlib `tomllib` over `Cargo.lock` v1–v4 and workspace `Cargo.toml`s when Cargo or `$CARGO_HOME` is cold; reads `deny.toml` cool-off exemptions. |
-| `parsers_python.py` | Primary extractor via stdlib `tomllib` over `uv.lock` (`v1 rev 5`) and `pyproject.toml`, handling missing `version` on editable dynamic roots, PEP 503 normalization, PEP 508 markers, exact `runtime` / `optional[extra]` / `dev[group]` split, and target-platform wheel size selection; reads `uv.toml` `[options.exclude-newer-package]`; Phase 3 adds `poetry.lock` and `pdm.lock`. |
+| `parsers_python.py` | Primary extractor via stdlib `tomllib` over `uv.lock` (`v1 rev 5`) and `pyproject.toml`, handling missing `version` on editable dynamic roots, PEP 503 normalization, PEP 508 markers, exact `runtime` / `optional[extra]` / `dev[group]` split, and target-platform wheel size selection; reads `uv.toml` (`[exclude-newer-package]`) and `pyproject.toml` (`[tool.uv.exclude-newer-package]`); Phase 3 adds `poetry.lock` and `pdm.lock`. |
 | `parsers_node.py` | Primary extractors for `pnpm-lock.yaml` (v6/v9/v10, nested peer-paren parsing, workspace `link:` dereferencing, importer BFS scope classification, peer-variant counting) and `package-lock.json` (v2/v3 upward `node_modules/` hoisting walk, alias handling, `os`/`cpu` active-platform filtering, `hasInstallScript`); reads `pnpm-workspace.yaml` `minimumReleaseAgeExclude`; Phase 3 adds `bun.lock` JSONC and `yarn.lock` v1/Berry. |
 | `parsers_lean.py` | Phase 4 extractor for Lean 4 / Lake (`lake-manifest.json` v5–v7 and `"1.0.0"`–`"1.3.0"`, `lakefile.toml`, `lakefile.lean`, `lean-toolchain`): emits standards-compliant `pkg:github/<owner>/<repo>@<rev>[#<subDir>]` PURLs, reconstructs exact transitive DAG edges via local `.lake/packages/` or immutable pinned-`rev` GitHub raw fetches (with `configFile` fallback), tags cross-package `lintDriver`/`testDriver` as `scope="dev"` and `meta if` conditionals as `scope="optional"`, and captures `leanToolchain`. |
 | `analytics.py` | Computes BFS root reachability per scope (`runtime`, `dev`, `build`, `optional`, `peer`), minimum depth, **exclusive subtree weight** (`exclusiveSubtreeNodes`, `exclusiveSubtreeBytes`, `activePlatformBytes`), duplicate-version clusters, peer splits, Tarjan SCC cycles, license distribution, 14-day cool-off violations (respecting `firstPartyExceptions`), and CVE summary counts. |
 | `cache.py` | Idempotent crash-safe file cache rooted at `${XDG_CACHE_HOME:-~/.cache}/vizz/deps/` (`CACHEDIR.TAG`, `v1/` namespaces: `immutable`, `versions`, `advisories`, `advisories/osv`, `packages`, `projects`), SHA-256 sharded path-safe keys, atomic `tmp + os.replace`, TTL and `ETag`/`Last-Modified` storage, and `status` / `prune` / `clear` operations. |
 | `http_pool.py` | Per-host lock-free-sleep `TokenBucket` and `threading.Semaphore`, thread-local `http.client.HTTPSConnection` keep-alive pool, `Accept-Encoding: gzip`, descriptive `User-Agent`, `Retry-After` (integer seconds and RFC 9110 date) plus full-jitter exponential backoff on `429`/`502`/`503`/`504`, and a pluggable `Transport` protocol for deterministic offline unit tests. |
-| `enrich.py` | Isolated `deps.dev` client (`v3alpha/versionbatch` and `v3alpha/projectbatch` with full `nextPageToken` pagination loops and `/v3/` fallback), `osv.dev` batch client (`1,000`-item chunks and `/v1/vulns/<id>` hydration with microsecond `modified` normalization), and Phase 3 Tier-2 direct registry enrichers (`index.crates.io` `ETag` `304`, PyPI `<wheel_url>.metadata`, two-request HTTP `Range` ZIP reader, and `/pypi/<pkg>/<ver>/json`, plus npm immutable `/<enc_pkg>/<ver>` and `/latest`). |
-| `explore.py` | Phase 3 remote single-package resolver (`cargo:<pkg>[@ver]`, `pypi:<pkg>[@ver]`, `npm:<pkg>[@ver]`): `uv lock --directory <tmp> --no-config --no-build` (with PyPI PEP 508 BFS fallback), `deps.dev` npm `:dependencies` and `:requirements`, and feature-aware Cargo Sparse Index BFS (`features.default` expansion). |
+| `enrich.py` | Isolated Tier-1 `deps.dev` client (`v3alpha/versionbatch` and `v3alpha/projectbatch` with full `nextPageToken` pagination loops and `/v3/` fallback) and `osv.dev` batch client (`1,000`-item chunks, commit-SHA queries for Lean 4, and `/v1/vulns/<id>` hydration with microsecond `modified` normalization). |
+| `tier2.py` | Phase 3/4 opt-in Tier-2 direct registry enrichers (`index.crates.io` `ETag` `304`, PyPI `<wheel_url>.metadata`, two-request HTTP `Range` ZIP reader, `/pypi/<pkg>/<ver>/json`, npm immutable `/<enc_pkg>/<ver>` and `/latest`, and Phase 4 Lean 4 Reservoir static `/index/<o_lo>/<p_lo>/{metadata,versions,builds}.json`). |
+| `explore.py` | Phase 3/4 remote single-package resolver (`cargo:<pkg>[@ver]`, `pypi:<pkg>[@ver]`, `npm:<pkg>[@ver]`, `lean:<owner>/<pkg>[@rev\|tag]`): `uv lock --directory <tmp> --no-config --no-build` (with PyPI PEP 508 BFS fallback), `deps.dev` npm `:dependencies` and `:requirements`, feature-aware Cargo Sparse Index BFS (`features.default` expansion), and Lean Reservoir + pinned-`rev` GitHub raw manifests. |
 | `export.py` | Standards-compliant CycloneDX 1.6 JSON (`bomFormat: "CycloneDX"`) and SPDX 2.3 JSON (`spdxVersion: "SPDX-2.3"`) exporters preserving PURLs, SPDX licenses, dependency adjacency, and OSV vulnerabilities. |
 | `__init__.py` | Clean public API (`extract_deps`, `discover_lockfiles`, `export_cyclonedx`, `export_spdx`, `resolve_remote_package`, `DepsOptions`, `DepsCache`, `SCHEMA_VERSION = "vizz.deps/1"`). |
 
@@ -177,8 +178,8 @@ flowchart LR
 | `typescript/src/deps_app.js` | UMD/CJS Dependency Workbench runtime (`window.VizzDepsApp` / `module.exports`) providing both standalone shell boot and embeddable `mountDepsWorkbench(container, payload, opts)` for Dossier Band 08: executive KPI strip, Interactive Transitive Dependency Tree (scope bands, DAG-aware expansion, diamond-dedup pills, reverse root-path inspector), all six Canvas2D plates with fullscreen modal, `TooltipDock` Package Cards, Cycle Inspector popover, `⌘K` package/advisory search, and live `POST /api/deps/refresh-advisories` trigger. |
 | `python/src/vizz/cli.py` | Adds `vizz deps <extract\|build\|serve\|explore\|cache\|audit>` subcommands and opt-in `--deps` flags on `vizz build`, `vizz serve`, and `vizz extract`. |
 | `python/src/vizz/serve.py` | Adds `mode="deps"` support, `/api/deps` JSON endpoint, and loopback-guarded `POST /api/deps/refresh-advisories` (`~1 s` OSV refresh) for both `vizz deps serve` and `vizz serve --deps`. |
-| `python/src/vizz/extract_dossier.py`, `build_dossier.py`, `typescript/src/dossier_app.js` | Phase 4: when `--deps` is enabled, embeds `dossier.externalDeps` (`vizz.deps/1`) and mounts **Band 08 · Supply Chain** (`band-supply-chain`) inside the God-View Dossier while keeping non-`--deps` dossiers 100% unchanged and offline. |
-| `plugins/metabrowser-atlas/sidekick.py` | Phase 4: exposes offline-only `build_directory_deps_payload(root_dir)` helper for MetaBrowser host integration without making background network calls. |
+| `python/src/vizz/extract_dossier.py`, `build_dossier.py`, `typescript/src/dossier_app.js` | Phase 5: when `--deps` is enabled, embeds `dossier.externalDeps` (`vizz.deps/1`) and mounts **Band 08 · Supply Chain** (`band-supply-chain`) inside the God-View Dossier while keeping non-`--deps` dossiers 100% unchanged and offline. |
+| `plugins/metabrowser-atlas/sidekick.py` | Phase 5: exposes offline-only `build_directory_deps_payload(root_dir)` helper for MetaBrowser host integration without making background network calls. |
 
 ### API Changes
 
@@ -187,10 +188,10 @@ flowchart LR
 ```shell
 # Phase 1: extraction, cache hygiene, and CI audit
 vizz deps extract [PATH] [--out deps.json] [--export vizz|cyclonedx|spdx]
-                         [--ecosystems cargo,pypi,npm] [--target <triple>]
+                         [--ecosystems cargo,pypi,npm,lean] [--target <triple>]
                          [--offline] [--refresh-advisories] [--refresh]
                          [--cool-off-days 14] [--exempt-pkg PURL_OR_NAME]
-                         [--cache-dir PATH]
+                         [--no-auto-exempt] [--cache-dir PATH]
 vizz deps cache status [--cache-dir PATH] [--json]
 vizz deps cache prune [--older-than 30d] [--cache-dir PATH]
 vizz deps cache clear [--cache-dir PATH]
@@ -203,12 +204,12 @@ vizz deps build [PATH] [--out dist/<repo>-deps.html] [--deps-json deps.json]
 vizz deps serve [PATH] [--host 127.0.0.1] [--port 0] [--open/--no-open]
                        [--fontset ID] [--offline] [...]
 
-# Phase 3: Tier-2 enrichment flags and remote single-package exploration
+# Phase 3 & 4: Tier-2 enrichment flags and remote single-package exploration (incl. Lean 4)
 vizz deps extract|build|serve [PATH] [--sizes] [--check-updates] [--check-yanked]
-vizz deps explore <cargo|pypi|npm>:<pkg>[@ver] [--out PATH] [--json] [--serve]
-                                               [--offline] [--cache-dir PATH]
+vizz deps explore <cargo|pypi|npm|lean>:<pkg>[@ver|rev|tag] [--out PATH] [--json] [--serve]
+                                                            [--offline] [--cache-dir PATH]
 
-# Phase 4: opt-in God-View Dossier integration (default remains --no-deps / offline)
+# Phase 5: opt-in God-View Dossier integration (default remains --no-deps / offline)
 vizz extract [PATH] --deps [--deps-offline] [--deps-cache-dir PATH]
 vizz build   [PATH] --deps [--deps-offline] [--deps-cache-dir PATH]
 vizz serve   [PATH] --deps [--deps-offline] [--deps-cache-dir PATH]
@@ -238,7 +239,7 @@ vizz serve   [PATH] --deps [--deps-offline] [--deps-cache-dir PATH]
 
 ## Implementation Plan
 
-Work is decomposed into four cohesive implementation phases mapped directly onto layers
+Work is decomposed into five cohesive implementation phases mapped directly onto layers
 of the formal GitHub PR stack rooted at PR #48 (`research/vz-kp6s-dependency-graph-ecosystems`):
 
 ### Stack Alignment
@@ -272,14 +273,14 @@ of the formal GitHub PR stack rooted at PR #48 (`research/vz-kp6s-dependency-gra
 - [ ] Implement `typescript/src/deps_app.js` with the Interactive Transitive Dependency Tree (scope grouping, DAG expansion, diamond-dedup pills, reverse root-path highlighting), executive KPI bar, `TooltipDock` Package Cards, Cycle Inspector, `⌘K` search, and live advisory refresh trigger.
 - [ ] Implement `python/src/vizz/build_deps.py` (`build_deps_html`, `render_live_deps_html`) and extend `python/src/vizz/serve.py` with `mode="deps"`, `GET /api/deps`, and `POST /api/deps/refresh-advisories`.
 - [ ] Wire `vizz deps build` and `vizz deps serve` into `python/src/vizz/cli.py`.
-- [ ] Add browserless Node contract tests (`typescript/tests/test_deps_ui.mjs`, wired into `Makefile` `ts-test`) and Python build/serve tests (`python/tests/test_deps_build_serve.py`) passing `make check`.
+- [ ] Add browserless Node contract tests (`typescript/tests/test_deps_ui.mjs`, wired into both `Makefile` `ts-test` and `.github/workflows/ci.yml`) and Python build/serve tests (`python/tests/test_deps_build_serve.py`) passing `make check`.
 
 ### Phase 3 (`vz-0nfw`): Tier-2 Registry Enrichment, Remote `vizz deps explore`, Additional Lockfiles, and Auto-Exemptions
 
-- [ ] Implement Tier-2 direct registry enrichers in `enrich.py`: Cargo Sparse Index (`index.crates.io` with `ETag`/`304`), PyPI direct `<wheel_url>.metadata` (`immutable`), two-request HTTP `Range` ZIP fallback, and `/pypi/<pkg>/<ver>/json`, plus npm immutable `/<enc_pkg>/<ver>` (`unpackedSize`, `fileCount`, `scripts`, `maintainers`) and `/latest`.
+- [ ] Implement Tier-2 direct registry enrichers in `tier2.py`: Cargo Sparse Index (`index.crates.io` with `ETag`/`304`), PyPI direct `<wheel_url>.metadata` (`immutable`), two-request HTTP `Range` ZIP fallback, and `/pypi/<pkg>/<ver>/json`, plus npm immutable `/<enc_pkg>/<ver>` (`unpackedSize`, `fileCount`, `scripts`, `maintainers`) and `/latest`.
 - [ ] Implement `explore.py` and `vizz deps explore <eco>:<pkg>[@ver]` (`uv lock --no-config --no-build` with PyPI BFS fallback, `deps.dev` npm `:dependencies` and `:requirements`, and feature-aware Cargo Sparse Index BFS).
 - [ ] Add lockfile parsers for `bun.lock` (JSONC), `yarn.lock` (v1 Classic and v2–v4 Berry), `poetry.lock`, and `pdm.lock`.
-- [ ] Auto-read first-party cool-off exemptions from `uv.toml` (`[options.exclude-newer-package]`), `deny.toml`, and `pnpm-workspace.yaml` (`minimumReleaseAgeExclude`), merged with `--exempt-pkg`.
+- [ ] Auto-read first-party cool-off exemptions from `uv.toml` (`[exclude-newer-package]`), `pyproject.toml` (`[tool.uv.exclude-newer-package]`), `deny.toml`, and `pnpm-workspace.yaml` (`minimumReleaseAgeExclude`), merged with `--exempt-pkg`.
 - [ ] Add deterministic mock-HTTP tests for `ETag`/`304`, HTTP `Range` ZIP Central Directory reads, remote explore fallbacks, all four new lockfiles, and auto-exemptions.
 
 ### Phase 4 (`vz-ygmb`): Lean 4 / Lake / Reservoir Extraction, Enrichment, and Visualization
@@ -296,7 +297,7 @@ of the formal GitHub PR stack rooted at PR #48 (`research/vz-kp6s-dependency-gra
 - [ ] Mount **Band 08 · Supply Chain** (`band-supply-chain`) in `build_dossier.py` and `dossier_app.js` using `deps_app.js` and `deps_plates.js`, showing Band 08 in the Atlas Directory and `⌘K` search whenever `dossier.externalDeps` is present.
 - [ ] Wire `GET /api/deps` and `POST /api/deps/refresh-advisories` into `vizz serve --deps` so Dossier users can refresh CVEs live without rebuilding.
 - [ ] Add offline-only `build_directory_deps_payload()` hook in `plugins/metabrowser-atlas/sidekick.py` and test coverage in `python/tests/test_metabrowser_atlas_plugin.py`.
-- [ ] Update `README.md`, `python/README.md`, `docs/architecture.md`, and run full `make check` plus `make verify-package` wheel/sdist verification across all layers.
+- [ ] Update `devtools/verify_package.py` (`REQUIRED_WHEEL_MODULES` and `REQUIRED_WEB_ASSETS`), `README.md`, `python/README.md`, and `docs/architecture.md`, and run full `make check` plus `make verify-package` wheel/sdist verification across all layers.
 
 ## Testing Strategy
 
@@ -309,7 +310,11 @@ pytest or Node suites) using realistic fixtures and an injectable `Transport` / 
   `cfg`), `uv.lock` v1 rev 5 (including dynamic roots without `version`, markers, and
   multi-wheel selection), `pnpm-lock.yaml` v6/v9/v10 multi-doc (including nested peer
   parentheses and workspace links), `package-lock.json` v2/v3 hoisting and `os`/`cpu`
-  filtering, plus Phase 3 `bun.lock`, `yarn.lock`, `poetry.lock`, and `pdm.lock`.
+  filtering, Phase 3 `bun.lock`, `yarn.lock`, `poetry.lock`, and `pdm.lock`, and Phase 4
+  `test_deps_lean.py` (`lake-manifest.json` v5–v7 and `"1.0.0"`–`"1.3.0"`,
+  `lakefile.{toml,lean}`, Path A `.lake/packages/` and Path C pinned-SHA DAG
+  reconstruction, Reservoir static `/index/` `ETag` `304`, and `osv.dev` commit-SHA
+  queries).
 - **Rate-limiter, cache, and protocol tests:** Verify token-bucket rate pacing,
   concurrent thread safety, `429` `Retry-After` backoff, atomic `os.replace` crash
   resilience, SHA-256 sharded key safety (scoped npm names, APFS case collisions),
@@ -349,7 +354,7 @@ All four design choices from the research brief are resolved cleanly in this pla
 reversible defaults:
 
 1. **Dossier placement:** Ship both standalone `vizz deps build|serve` (Phase 2) and
-   opt-in Dossier **Band 08 · Supply Chain** via `--deps` (Phase 4), keeping default
+   opt-in Dossier **Band 08 · Supply Chain** via `--deps` (Phase 5), keeping default
    `vizz build|serve` strictly offline and unchanged.
 2. **`deps.dev` `v3alpha` stability:** Isolated in `vizz/deps/enrich.py` behind one
    adapter with automatic fallback to single-item `/v3/` or direct registries.
