@@ -2986,6 +2986,8 @@
       const activePreset = detectActivePreset();
       const openCnt = activeViews.filter((v) => isViewOpen(v.id)).length;
       sidebarEl.innerHTML = `<div class="atlas-sidebar-head"><div class="atlas-sidebar-top"><span class="atlas-sidebar-kicker">Atlas Directory</span><span class="atlas-open-count" id="atlas-open-count">${openCnt} / ${activeViews.length} open</span></div><div class="atlas-preset-bar"><div class="seg-group" role="group" aria-label="View layout presets"><button type="button" class="seg-btn${activePreset === "default" ? " is-active" : ""}" id="atlas-preset-default" data-atlas-preset="default" aria-pressed="${activePreset === "default"}">Default</button><button type="button" class="seg-btn${activePreset === "all" ? " is-active" : ""}" id="atlas-preset-all" data-atlas-preset="all" aria-pressed="${activePreset === "all"}">All</button><button type="button" class="seg-btn${activePreset === "min" ? " is-active" : ""}" id="atlas-preset-min" data-atlas-preset="min" aria-pressed="${activePreset === "min"}">Min</button></div></div></div>${groupsHtml}`;
+    }
+    if (sidebarEl) {
       addListener(sidebarEl, "click", (ev) => {
         if (!ev.target || typeof ev.target.closest !== "function") return;
         const pBtn = ev.target.closest("[data-atlas-preset]");
@@ -6899,7 +6901,7 @@
                 const metaEl = $("supply-chain-meta");
                 if (metaEl) {
                   const errMsg = err && err.message ? String(err.message) : "Advisory refresh failed";
-                  metaEl.innerHTML = `${renderSupplyChainMetaHtml(dossier.externalDeps)} · <span class="badge badge-warn">${esc(errMsg)}</span>`;
+                  metaEl.innerHTML = `${renderSupplyChainMetaHtml(dossier.externalDeps)}<span class="sem-chip tone-warn">${esc(errMsg)}</span>`;
                 }
               })
               .finally(() => {

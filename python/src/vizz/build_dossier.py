@@ -458,6 +458,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Override local dependency cache directory when --deps is enabled.",
     )
     args = parser.parse_args(argv)
+    if not args.deps and (args.deps_offline or args.deps_cache_dir is not None):
+        parser.error("--deps-offline and --deps-cache-dir require --deps")
 
     resolved_fonts_dir = args.fonts_dir.resolve() if args.fonts_dir else None
     resolved_cache = args.font_cache.resolve() if args.font_cache else None
@@ -471,6 +473,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         deps_opts = _DepsOptions(
             offline=bool(args.deps_offline),
             cache_dir=args.deps_cache_dir.resolve() if args.deps_cache_dir is not None else None,
+            use_cargo_metadata=False,
+            use_local_git=False,
         )
     dossier = build_dossier_html(
         args.repo.resolve(),

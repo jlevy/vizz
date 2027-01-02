@@ -5984,6 +5984,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Override local dependency cache directory when --deps is enabled.",
     )
     args = parser.parse_args(argv)
+    if not args.deps and (args.deps_offline or args.deps_cache_dir is not None):
+        parser.error("--deps-offline and --deps-cache-dir require --deps")
     deps_opts: DepsOptions | None = None
     if args.deps:
         from vizz.deps.models import DepsOptions as _DepsOptions
@@ -5991,6 +5993,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         deps_opts = _DepsOptions(
             offline=bool(args.deps_offline),
             cache_dir=args.deps_cache_dir.resolve() if args.deps_cache_dir is not None else None,
+            use_cargo_metadata=False,
+            use_local_git=False,
         )
     dossier = extract_dossier(
         args.repo_path,

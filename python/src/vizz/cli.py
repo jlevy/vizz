@@ -355,7 +355,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if args.out is not None
                 else (Path.cwd() / "dist" / f"{repo_root.name}-dossier.html").resolve()
             )
-            deps_opts = _dossier_deps_options_from_args(args)
+            deps_opts = _dossier_deps_options_from_args(args, parser=p_build)
             dossier = build_dossier_html(
                 repo_root,
                 out_path,
@@ -400,7 +400,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         try:
             out_json = (args.out if args.out is not None else Path.cwd() / "dossier.json").resolve()
-            deps_opts = _dossier_deps_options_from_args(args)
+            deps_opts = _dossier_deps_options_from_args(args, parser=p_ext)
             dossier = extract_dossier(
                 args.path.resolve(),
                 overlay_path=args.overlay.resolve() if args.overlay is not None else None,
@@ -452,7 +452,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ) and args.mode != "dossier":
             p_serve.error("--deps options are only supported with --mode dossier")
         try:
-            deps_opts = _dossier_deps_options_from_args(args)
+            deps_opts = _dossier_deps_options_from_args(args, parser=p_serve)
             return serve.serve_repository(
                 repo_root=args.path.resolve(),
                 host=args.host,
@@ -629,8 +629,17 @@ def _add_dossier_deps_flags(p: argparse.ArgumentParser, *, context_note: str = "
     )
 
 
-def _dossier_deps_options_from_args(args: argparse.Namespace) -> deps.DepsOptions | None:
+def _dossier_deps_options_from_args(
+    args: argparse.Namespace,
+    *,
+    parser: argparse.ArgumentParser | None = None,
+) -> deps.DepsOptions | None:
     if not bool(args.deps):
+        if bool(args.deps_offline) or args.deps_cache_dir is not None:
+            msg = "--deps-offline and --deps-cache-dir require --deps"
+            if parser is not None:
+                parser.error(msg)
+            raise ValueError(msg)
         return None
     cache_dir: Path | None = (
         args.deps_cache_dir.resolve() if args.deps_cache_dir is not None else None
@@ -638,6 +647,8 @@ def _dossier_deps_options_from_args(args: argparse.Namespace) -> deps.DepsOption
     return deps.DepsOptions(
         offline=bool(args.deps_offline),
         cache_dir=cache_dir,
+        use_cargo_metadata=False,
+        use_local_git=False,
     )
 
 

@@ -11,6 +11,7 @@ Pure Python standard library (zero third-party dependencies). Checks:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import stat
 import subprocess
@@ -21,6 +22,7 @@ import zipfile
 from collections.abc import Mapping, Sequence
 from email.parser import Parser
 from pathlib import Path, PurePosixPath
+from typing import Any, cast
 
 FORBIDDEN_SDIST_ENTRIES: tuple[str, ...] = (
     ".agents",
@@ -75,6 +77,7 @@ REQUIRED_WHEEL_MODULES: tuple[str, ...] = (
     "vizz/deps/parsers_python.py",
     "vizz/deps/parsers_rust.py",
     "vizz/deps/tier2.py",
+    "vizz/deps/versions.py",
     "vizz/deps/walk.py",
     "vizz/deps/yaml_subset.py",
     "vizz/extract_dossier.py",
@@ -395,6 +398,20 @@ def _init_mini_repo(mini_repo: Path) -> None:
         '"""App entry."""\n\nfrom core import greet\n\n\ndef run() -> str:\n    return greet("vizz")\n',
         encoding="utf-8",
     )
+    (mini_repo / "pyproject.toml").write_text(
+        '[project]\nname = "mini-repo"\nversion = "0.1.0"\ndependencies = ["click>=8.1"]\n',
+        encoding="utf-8",
+    )
+    (mini_repo / "uv.lock").write_text(
+        'version = 1\nrevision = 5\nrequires-python = ">=3.12"\n\n'
+        '[[package]]\nname = "mini-repo"\nversion = "0.1.0"\nsource = { editable = "." }\n'
+        'dependencies = [{ name = "click" }]\n\n'
+        '[[package]]\nname = "click"\nversion = "8.1.8"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+        'wheels = [{ url = "https://files.pythonhosted.org/click-8.1.8-py3-none-any.whl", '
+        'hash = "sha256:abc", size = 98000, upload-time = "2026-11-01T10:00:00Z" }]\n',
+        encoding="utf-8",
+    )
     _init_git_repo(mini_repo, "init mini repo")
 
 
@@ -428,7 +445,9 @@ def smoke_test_wheel(
         tmp_dir = Path(tmp_str)
         mini_repo = tmp_dir / "mini-repo"
         mini_mathlib = tmp_dir / "mini-mathlib"
+        deps_cache = tmp_dir / "deps-cache"
         out_dossier_html = tmp_dir / "out" / "mini-dossier.html"
+        out_dossier_deps_html = tmp_dir / "out" / "mini-dossier-deps.html"
         out_mathlib_html = tmp_dir / "out" / "mini-mathlib.html"
         _init_mini_repo(mini_repo)
         _init_mini_mathlib_repo(mini_mathlib)
@@ -465,9 +484,10 @@ def smoke_test_wheel(
         import_code = (
             "from pathlib import Path\n"
             "import vizz\n"
-            "from vizz import fdu_graph, fonts, git_history, graph_analysis, html_assets, profiles, serve\n"
+            "from vizz import build_deps, deps, fdu_graph, fonts, git_history, graph_analysis, html_assets, profiles, serve\n"
             "from vizz._assets import web_dir\n"
             "from vizz.build_dossier import render_dossier_html, render_live_dossier_html\n"
+            "from vizz.deps import versions as deps_versions, walk as deps_walk\n"
             "from vizz.extract_dossier import extract_dossier\n"
             f"repo_root = Path({str(repo_abs)!r})\n"
             "pkg_root = Path(vizz.__file__).resolve().parent\n"
@@ -496,6 +516,16 @@ def smoke_test_wheel(
             "assert callable(render_dossier_html)\n"
             "assert callable(render_live_dossier_html)\n"
             "assert callable(html_assets.resolve_embedded_font_css)\n"
+            "assert callable(deps.extract_deps)\n"
+            "assert callable(deps.evaluate_audit)\n"
+            "assert callable(build_deps.render_deps_html)\n"
+            "assert callable(build_deps.build_deps_html)\n"
+            "assert callable(deps_walk.walk_non_ignored_repo)\n"
+            "assert callable(deps_walk.safe_contained_path)\n"
+            "assert callable(deps_versions.semver_sort_key)\n"
+            "assert callable(deps_versions.pep440_sort_key)\n"
+            "assert deps.DepsOptions().use_cargo_metadata is False\n"
+            "assert deps.DepsOptions().use_local_git is False\n"
         )
         subprocess.run(
             [*base_cmd, "python", "-I", "-c", import_code],
@@ -556,6 +586,106 @@ def smoke_test_wheel(
             raise ValueError(
                 f"Smoke-test mathlib HTML is missing bundled CodeRiver assets: {out_mathlib_html}"
             )
+
+        # 5. Verify `vizz deps extract --offline` emits a valid vizz.deps/1 JSON graph from the wheel.
+        deps_proc = subprocess.run(
+            [
+                *base_cmd,
+                "vizz",
+                "deps",
+                "extract",
+                str(mini_repo),
+                "--offline",
+                "--cache-dir",
+                str(deps_cache),
+            ],
+            cwd=tmp_dir,
+            env=uv_env,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=120,
+        )
+        raw_deps_payload: Any = json.loads(deps_proc.stdout)
+        if not isinstance(raw_deps_payload, dict):
+            raise ValueError(
+                f"Smoke-test `vizz deps extract --offline` returned unexpected payload: "
+                f"{deps_proc.stdout[:200]!r}"
+            )
+        deps_payload = cast("dict[str, Any]", raw_deps_payload)
+        if deps_payload.get("schema") != "vizz.deps/1":
+            raise ValueError(
+                f"Smoke-test `vizz deps extract --offline` returned unexpected schema: "
+                f"{deps_payload.get('schema')!r}"
+            )
+        raw_nodes: Any = deps_payload.get("nodes")
+        if not isinstance(raw_nodes, dict) or "pkg:pypi/click@8.1.8" not in raw_nodes:
+            raise ValueError(
+                f"Smoke-test `vizz deps extract --offline` missing expected click node: {raw_nodes!r}"
+            )
+        raw_metrics: Any = deps_payload.get("metrics")
+        metrics_dict: dict[str, Any] = (
+            cast("dict[str, Any]", raw_metrics) if isinstance(raw_metrics, dict) else {}
+        )
+        raw_enrich: Any = metrics_dict.get("enrichmentStats")
+        if not isinstance(raw_enrich, dict):
+            raise ValueError(
+                f"Smoke-test `vizz deps extract --offline` missing enrichmentStats: {raw_metrics!r}"
+            )
+        enrich_dict = cast("dict[str, Any]", raw_enrich)
+        if enrich_dict.get("offline") is not True:
+            raise ValueError(
+                f"Smoke-test `vizz deps extract --offline` did not run offline: {enrich_dict!r}"
+            )
+        if enrich_dict.get("httpRequests") != 0:
+            raise ValueError(
+                f"Smoke-test `vizz deps extract --offline` made network calls: {enrich_dict!r}"
+            )
+
+        # 6. Verify `vizz build --deps --deps-offline` embeds packaged deps.{css,js} and externalDeps.
+        subprocess.run(
+            [
+                *base_cmd,
+                "vizz",
+                "build",
+                str(mini_repo),
+                "--deps",
+                "--deps-offline",
+                "--deps-cache-dir",
+                str(deps_cache),
+                "--out",
+                str(out_dossier_deps_html),
+            ],
+            cwd=tmp_dir,
+            env=uv_env,
+            check=True,
+            timeout=120,
+        )
+        if not out_dossier_deps_html.is_file() or out_dossier_deps_html.stat().st_size < 1024:
+            raise ValueError(
+                f"Smoke-test dossier --deps HTML missing or unexpectedly small: {out_dossier_deps_html}"
+            )
+        dossier_deps_text = out_dossier_deps_html.read_text(encoding="utf-8", errors="replace")
+        if "<!doctype html>" not in dossier_deps_text[:512].lower():
+            raise ValueError(
+                f"Smoke-test dossier --deps output does not look like HTML: {out_dossier_deps_html}"
+            )
+        for marker in (
+            "vizz.dossier/2",
+            "vizz.deps/1",
+            "band-supply-chain",
+            "/* === deps.css === */",
+            "/* === deps_plates.js === */",
+            "/* === deps_app.js === */",
+            "VizzDepsApp",
+            "externalDeps",
+            "pkg:pypi/click@8.1.8",
+        ):
+            if marker not in dossier_deps_text:
+                raise ValueError(
+                    f"Smoke-test dossier --deps HTML is missing required marker {marker!r}: "
+                    f"{out_dossier_deps_html}"
+                )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

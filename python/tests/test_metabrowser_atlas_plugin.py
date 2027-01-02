@@ -139,10 +139,14 @@ class TestMetabrowserAtlasPlugin(unittest.TestCase):
         self.assertIn(("folder", "vizz-atlas"), view_pairs)
 
         hooks = {h["route"]: h["sidekick"] for h in parsed["data_hook"]}
+        hook_methods = {h["route"]: h.get("methods", []) for h in parsed["data_hook"]}
         self.assertEqual(hooks["dataset"], "sidekick:handle_dataset_request")
         self.assertEqual(hooks["file"], "sidekick:handle_file_request")
+        self.assertEqual(hooks["deps"], "sidekick:handle_deps_request")
+        self.assertEqual(hook_methods["deps"], ["GET"])
         self.assertTrue(callable(getattr(self.sidekick, "handle_dataset_request", None)))
         self.assertTrue(callable(getattr(self.sidekick, "handle_file_request", None)))
+        self.assertTrue(callable(getattr(self.sidekick, "handle_deps_request", None)))
 
         declared = self.sidekick.manifest_assets(PLUGIN_DIR)
         self.assertEqual(declared, EXPECTED_EXTRA_SCRIPTS)
@@ -751,6 +755,7 @@ wheels = [
             for opt in captured_opts:
                 self.assertTrue(opt.offline)
                 self.assertFalse(opt.use_cargo_metadata)
+                self.assertFalse(opt.use_local_git)
                 self.assertEqual(opt.cool_off_days, 14)
 
             for result in (payload, hook_payload):
@@ -879,6 +884,112 @@ wheels = [
             self.assertEqual(ctx_perm.exception.status, 403)
             self.assertNotIn(str(valid_dir), str(ctx_perm.exception))
             self.assertIsNone(ctx_perm.exception.__cause__)
+
+            # RecursionError / NotImplementedError -> path-free PluginAccessError (400)
+            for exc_obj in (
+                RecursionError(
+                    f"maximum recursion depth exceeded in {valid_dir / 'pnpm-lock.yaml'}"
+                ),
+                NotImplementedError(f"Non-relative patterns are unsupported: {valid_dir}"),
+            ):
+                with (
+                    mock.patch.object(deps, "extract_deps", side_effect=exc_obj),
+                    self.assertRaises(self.sidekick.PluginAccessError) as ctx_parse,
+                ):
+                    self.sidekick.build_directory_deps_payload(valid_dir)
+                self.assertEqual(ctx_parse.exception.status, 400)
+                self.assertNotIn(str(valid_dir), str(ctx_parse.exception))
+                self.assertIsNone(ctx_parse.exception.__cause__)
+
+    def test_build_directory_deps_payload_redacts_env_cache_dir_and_windows_slash_paths(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix="vizz-mb-deps-redact-") as tmp:
+            base = Path(tmp)
+            repo = base / "redact-repo"
+            repo.mkdir()
+            custom_cache = "/custom_mount/secret_cache/vizz_deps"
+            win_fwd = "C:/secret/dir/file.lock"
+            win_back = r"D:\secret\dir\Cargo.lock"
+
+            fake_graph = deps.DepsGraph(
+                generated_at="2026-12-31T00:00:00Z",
+                repo_name=repo.name,
+                warnings=[
+                    f"Cache entry missing at {custom_cache}/v1/entry.json",
+                    f"Failed reading {win_fwd} and {win_back} (docs: https://example.com/var/docs)",
+                ],
+                metrics={
+                    "enrichmentStats": {
+                        "httpRequests": 0,
+                        "offline": True,
+                        "warnings": [f"Stale cache root {custom_cache}"],
+                    }
+                },
+            )
+            with (
+                mock.patch.dict(os.environ, {"VIZZ_DEPS_CACHE_DIR": custom_cache}, clear=False),
+                mock.patch.object(deps, "extract_deps", return_value=fake_graph),
+            ):
+                sanitized = self.sidekick.build_directory_deps_payload(repo, cache_dir=None)
+
+            serialized = json.dumps(sanitized)
+            self.assertNotIn(custom_cache, serialized)
+            self.assertNotIn(win_fwd, serialized)
+            self.assertNotIn(win_back, serialized)
+            self.assertIn("<cache>/v1/entry.json", sanitized["warnings"][0])
+            self.assertIn("<path>", sanitized["warnings"][1])
+            self.assertIn("https://example.com/var/docs", sanitized["warnings"][1])
+            self.assertEqual(
+                sanitized["metrics"]["enrichmentStats"]["warnings"],
+                ["Stale cache root <cache>"],
+            )
+
+    def test_build_directory_deps_payload_succeeds_under_readonly_cache_parent(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="vizz-mb-deps-ro-cache-") as tmp:
+            base = Path(tmp)
+            repo = base / "ro-repo"
+            repo.mkdir()
+            (repo / "package.json").write_text(
+                json.dumps(
+                    {"name": "ro-demo", "version": "1.0.0", "dependencies": {"ms": "^2.1.3"}}
+                ),
+                encoding="utf-8",
+            )
+            (repo / "package-lock.json").write_text(
+                json.dumps(
+                    {
+                        "name": "ro-demo",
+                        "version": "1.0.0",
+                        "lockfileVersion": 3,
+                        "packages": {
+                            "": {
+                                "name": "ro-demo",
+                                "version": "1.0.0",
+                                "dependencies": {"ms": "^2.1.3"},
+                            },
+                            "node_modules/ms": {"version": "2.1.3", "license": "MIT"},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ro_parent = base / "readonly-parent"
+            ro_parent.mkdir()
+            ro_cache = ro_parent / "vizz_deps"
+            ro_parent.chmod(0o555)
+            try:
+                payload = self.sidekick.handle_deps_request(repo, cache_dir=ro_cache)
+            finally:
+                ro_parent.chmod(0o755)
+
+            self.assertEqual(payload["schema"], "vizz.deps/1")
+            self.assertIn("pkg:npm/ms@2.1.3", payload["nodes"])
+            self.assertEqual(payload["metrics"]["enrichmentStats"]["httpRequests"], 0)
+            self.assertTrue(payload["metrics"]["enrichmentStats"]["offline"])
+            self.assertFalse(
+                ro_cache.exists(), "offline sidekick must not create cache dirs on disk"
+            )
 
 
 if __name__ == "__main__":

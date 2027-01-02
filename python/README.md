@@ -17,32 +17,43 @@ vizz fonts list                                           # manage offline Fonts
 Pass `--deps` to `vizz serve`, `vizz build`, or `vizz extract` to embed `externalDeps`
 (`vizz.deps/1`) and mount **Band 08 · Supply Chain** inside the God-View Dossier.
 Without `--deps`, dossier extraction and builds stay offline.
-Add `--deps-offline` alongside `--deps` to read only lockfiles and the local dependency
-cache with zero network requests.
+Add `--deps-offline` or `--deps-cache-dir` alongside `--deps` to read only lockfiles
+and a chosen local dependency cache with zero network requests (both flags require
+`--deps`).
+Dossier `--deps` always runs with zero subprocesses (`use_cargo_metadata=False`,
+`use_local_git=False`).
 
 ## Dependency Graph Commands
 
 `vizz deps` extracts, enriches, caches, audits, exports, and visualizes dependency
 graphs across Rust (Cargo), Python (`uv`, Poetry, PDM), Node (`pnpm`, `npm`, Yarn, Bun),
-and Lean 4 (Lake, Reservoir) without executing untrusted install or build scripts:
+and Lean 4 (Lake, Reservoir) with zero subprocesses by default (no untrusted install or
+build scripts, and no `cargo metadata` or `git show` calls unless you opt in on trusted
+repositories via `--cargo-metadata` or `--local-git`):
 
 ```shell
 vizz deps extract . --out deps.json --export vizz         # vizz.deps/1, cyclonedx, or spdx JSON
 vizz deps build . --out dist/deps.html                    # standalone offline HTML workbench
 vizz deps serve .                                         # live loopback workbench with OSV refresh
 vizz deps explore cargo:clap                              # inspect remote cargo, pypi, npm, or lean pkg
-vizz deps audit . --fail-on high --fail-on-cool-off       # advisory and release cool-off policy gate
+vizz deps audit . --fail-on high --fail-on-cool-off       # fail-closed advisory and cool-off policy gate
 vizz deps cache status                                    # inspect, prune, or clear local deps cache
 ```
 
 Local extraction reads committed lockfiles (`Cargo.lock`, `uv.lock`, `poetry.lock`,
 `pdm.lock`, `pnpm-lock.yaml`, `package-lock.json`, `bun.lock`, `yarn.lock`,
 `lake-manifest.json`) while pruning `.gitignore`-excluded directories up to depth 4.
+Rust parses `Cargo.lock` and `Cargo.toml` statically by default; if opt-in
+`--cargo-metadata` is passed on a host without `cargo` or a warm `$CARGO_HOME`, it
+falls back to static parsing with a warning.
 If a directory has no supported lockfiles, `vizz` falls back cleanly to an empty graph
 with a non-fatal warning (listing any unlocked manifests such as `pyproject.toml`,
-`requirements.txt`, or `package.json`) and makes zero network requests.
-When `cargo` or a warm `$CARGO_HOME` is unavailable, Rust falls back to static
-`Cargo.lock` parsing; private registries remain unauthenticated topology-only nodes.
+`requirements.txt`, or `package.json`), makes zero network requests, and exits `0` on
+`vizz deps audit`.
+When lockfiles are present, `vizz deps audit` fails closed (exiting `1`) if lockfile
+parsing fails or required OSV or release-age enrichment is incomplete, unless
+`--allow-incomplete` is passed.
+Private registries remain unauthenticated topology-only nodes.
 
 ## Local Development
 

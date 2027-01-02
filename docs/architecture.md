@@ -95,9 +95,10 @@ vizz/
 
 ## Dependency Extraction, Fallbacks, and Limitations
 
-The dependency subsystem (`python/src/vizz/deps/`) inspects repositories without
-executing untrusted code (`setup.py`, `postinstall`, `build.rs`, or `lakefile.lean`
-scripts never run).
+The dependency subsystem (`python/src/vizz/deps/`) inspects repositories with zero
+subprocesses by default (`use_cargo_metadata=False`, `use_local_git=False`) and never
+executes untrusted install or build scripts (`setup.py`, `postinstall`, `build.rs`, or
+`lakefile.lean`).
 
 ### Extraction Pipeline
 
@@ -108,16 +109,20 @@ scripts never run).
 2. **Lockfile and manifest parsing:** Lockfiles provide the resolved graph topology,
    paired with sibling manifests for exact scope separation (`runtime`, `dev`, `build`,
    `optional`, `peer`).
-   Supported lockfiles are `Cargo.lock` (using `cargo metadata --locked --offline` when
-   available), `uv.lock`, `poetry.lock`, `pdm.lock`, `pnpm-lock.yaml` (v6, v9, and v10
-   multi-document YAML via stdlib `yaml_subset.py`), `package-lock.json` (v2 and v3),
-   `bun.lock`, `yarn.lock` (v1 Classic and Berry), and `lake-manifest.json` (v5–v7 and
-   semver `1.0.0`–`1.3.0`, paired with `lakefile.toml`, `lakefile.lean`, and
-   `lean-toolchain`).
+   Supported lockfiles are `Cargo.lock` (parsed statically from `Cargo.lock` and
+   `Cargo.toml` by default; pass opt-in `--cargo-metadata` on `vizz deps` for trusted
+   repositories to invoke `cargo metadata --locked --offline`), `uv.lock`, `poetry.lock`,
+   `pdm.lock`, `pnpm-lock.yaml` (v6, v9, and v10 multi-document YAML via stdlib
+   `yaml_subset.py`), `package-lock.json` (v2 and v3), `bun.lock`, `yarn.lock` (v1
+   Classic and Berry), and `lake-manifest.json` (v5–v7 and semver `1.0.0`–`1.3.0`,
+   paired with `lakefile.toml`, `lakefile.lean`, and `lean-toolchain`; local
+   `.lake/packages` Git timestamp reads require opt-in `--local-git` on `vizz deps` for
+   trusted repositories).
    Nodes from multiple lockfiles merge by canonical PURL (`pkg:cargo/…`, `pkg:pypi/…`,
    `pkg:npm/…`, `pkg:github/<owner>/<repo>@<rev>[#<subDir>]`).
 3. **Cache and two-tier enrichment:** Metadata and advisories cache atomically under
-   `~/.cache/vizz/deps` (override with `VIZZ_DEPS_CACHE_DIR` or `--cache-dir`).
+   `~/.cache/vizz/deps` (override with `VIZZ_DEPS_CACHE_DIR` or `--cache-dir`), with
+   lazy directory initialization so offline reads never write to disk.
    Default Tier-1 enrichment queries batched `api.deps.dev` (`versionbatch` and
    `projectbatch`), `api.osv.dev` (`querybatch` by PURL, or by commit SHA for Lean 4),
    and Reservoir static `/index/` JSON through a per-host token-bucket TLS keep-alive
@@ -138,13 +143,21 @@ scripts never run).
   network calls, emits a non-fatal warning (listing any unlocked manifests such as
   `pyproject.toml`, `requirements.txt`, `package.json`, `Cargo.toml`, or `lakefile.*`),
   and returns an empty `vizz.deps/1` graph.
-  `vizz deps audit` exits cleanly, and the standalone workbench and Dossier Band 08
-  render that fallback message instead of failing.
-- **Offline or missing toolchains:** Passing `--offline` (or `--deps-offline` on
-  `vizz serve` and `vizz build`) reads lockfiles and the local cache with zero network
-  requests.
-  When `cargo` is missing or `$CARGO_HOME` is cold, Rust automatically falls back to
-  static `Cargo.lock` and `Cargo.toml` parsing with a non-fatal warning.
+  `vizz deps audit` exits `0` cleanly when no lockfiles exist, and the standalone
+  workbench and Dossier Band 08 render that fallback message instead of failing.
+- **Fail-closed audits:** When lockfiles are present, `vizz deps audit` fails closed
+  (exiting `1`) if any lockfile fails to parse or if required OSV advisory or
+  release-age cool-off checks are incomplete (for instance, in `--offline` mode with a
+  cold cache or after a network failure), unless `--allow-incomplete` is passed.
+- **Offline, Dossier flags, and opt-in toolchains:** Passing `--offline` on `vizz deps`
+  (or `--deps-offline` on `vizz serve`, `vizz build`, and `vizz extract`) reads
+  lockfiles and the local cache with zero network requests and zero cache writes.
+  On `vizz build`, `vizz extract`, and `vizz serve`, `--deps-offline` and
+  `--deps-cache-dir` require `--deps`, and Dossier `--deps` always keeps
+  `use_cargo_metadata=False` and `use_local_git=False`.
+  When opt-in `--cargo-metadata` is enabled on `vizz deps` and `cargo` is missing or
+  `$CARGO_HOME` is cold, Rust falls back to static `Cargo.lock` and `Cargo.toml`
+  parsing with a non-fatal warning.
   When `.lake/packages/` is absent, Lean 4 falls back to pinned 40-hex-SHA
   `raw.githubusercontent.com` manifest fetches (or flat manifest nodes offline).
 - **Parse or lookup errors:** A malformed lockfile records a warning and skips that
@@ -158,10 +171,11 @@ scripts never run).
   auto-resolved locally.
   Use `vizz deps explore <cargo|pypi|npm|lean>:<pkg>` to inspect a single remote
   package without a local lockfile.
-- **Rust static fallback precision:** Without a warm `$CARGO_HOME` for
-  `cargo metadata --offline`, static `Cargo.lock` parsing preserves the crate graph and
-  direct scopes but cannot recover transitive `build`, `proc-macro`, or `cfg(...)` edge
-  metadata for external crates.
+- **Rust static parsing precision:** By default (`--no-cargo-metadata`), static
+  `Cargo.lock` and `Cargo.toml` parsing preserves the crate graph and direct scopes
+  with zero subprocesses, without recovering transitive `build`, `proc-macro`, or
+  `cfg(...)` edge metadata for external crates; pass `--cargo-metadata` on trusted
+  repositories with a warm `$CARGO_HOME` when those transitive fields are needed.
 - **Lean 4 private repositories:** Without a local `.lake/packages/` checkout,
   transitive manifest fetches only reach public GitHub repositories.
 - **Private registries:** Requests are intentionally unauthenticated; private packages

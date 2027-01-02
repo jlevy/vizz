@@ -9,8 +9,8 @@ metabrowser Python-sidekick hooks:
     ``allowed_files`` and ``synthetic_files`` outside the client-facing JSON payload.
   - ``build_directory_deps_payload`` / ``handle_deps_request``: extracts a strictly
     offline ``vizz.deps/1`` dependency graph (``offline=True``,
-    ``use_cargo_metadata=False``) with zero network calls, zero subprocess invocations,
-    and host-path sanitization on warnings and errors.
+    ``use_cargo_metadata=False``, ``use_local_git=False``) with zero network calls,
+    zero subprocess invocations, and host-path sanitization on warnings and errors.
   - ``AtlasSidekickSession`` and module-level ``[[data_hook]]`` handlers
     (``handle_dataset_request``, ``handle_file_request``, ``handle_deps_request``): hold
     indexed allowlists and synthesized ``lean:`` file bodies strictly server-side per
@@ -78,7 +78,7 @@ _ABS_POSIX_ROOTS = (
 _ABS_POSIX_PATH_RE = re.compile(
     r"(?<![A-Za-z0-9_.:/-])/(?:" + "|".join(_ABS_POSIX_ROOTS) + r")(?:/[^\s'\"`,;:\])}>]*)*"
 )
-_ABS_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:\\[^\s'\"`,;:\])}>]*")
+_ABS_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:[/\\][^\s'\"`,;:\])}>]*")
 
 _SENSITIVE_DIR_NAMES = frozenset({".git", "secrets"})
 _SENSITIVE_EXACT_NAMES = frozenset(
@@ -840,12 +840,19 @@ def _sanitize_deps_warning(
             replacements.append((base_posix + "/", ""))
             replacements.append((base_posix, "<root>"))
 
-    if cache_dir is not None:
-        cache_candidates: list[Path] = [cache_dir]
+    effective_cache: Path | None = cache_dir
+    if effective_cache is None:
         try:
-            cache_candidates.insert(0, cache_dir.expanduser().resolve())
+            effective_cache = deps.default_cache_dir(None)
+        except (OSError, RuntimeError):
+            effective_cache = None
+
+    if effective_cache is not None:
+        cache_candidates: list[Path] = [effective_cache]
+        try:
+            cache_candidates.insert(0, effective_cache.expanduser().resolve())
         except OSError:
-            cache_candidates.insert(0, cache_dir.expanduser())
+            cache_candidates.insert(0, effective_cache.expanduser())
         for cbase in cache_candidates:
             c_str = str(cbase)
             c_posix = cbase.as_posix().rstrip("/")
@@ -925,9 +932,9 @@ def build_directory_deps_payload(
 ) -> dict[str, Any]:
     """Extract a strictly offline ``vizz.deps/1`` dependency payload for ``root_dir``.
 
-    Enforces ``offline=True`` and ``use_cargo_metadata=False`` so MetaBrowser's
-    sidekick makes zero network requests and invokes zero subprocesses, and sanitizes
-    all warning strings so host-specific absolute paths are never leaked.
+    Enforces ``offline=True``, ``use_cargo_metadata=False``, and ``use_local_git=False``
+    so MetaBrowser's sidekick makes zero network requests and invokes zero subprocesses,
+    and sanitizes all warning strings so host-specific absolute paths are never leaked.
     """
     resolved_root = _resolve_deps_root_directory(root_dir)
 
@@ -943,6 +950,11 @@ def build_directory_deps_payload(
             "Invalid cache directory",
             status=HTTPStatus.BAD_REQUEST,
         )
+
+    try:
+        effective_cache_dir: Path | None = deps.default_cache_dir(cache_dir)
+    except (OSError, RuntimeError):
+        effective_cache_dir = cache_dir
 
     options = DepsOptions(
         offline=True,
@@ -970,6 +982,11 @@ def build_directory_deps_payload(
             "Target path is not a directory",
             status=HTTPStatus.BAD_REQUEST,
         ) from None
+    except (RecursionError, NotImplementedError):
+        raise PluginAccessError(
+            "Unable to parse dependency graph",
+            status=HTTPStatus.BAD_REQUEST,
+        ) from None
     except (OSError, ValueError):
         raise PluginAccessError(
             "Unable to extract dependency graph",
@@ -981,7 +998,7 @@ def build_directory_deps_payload(
         payload,
         root_dir=root_dir,
         resolved_root=resolved_root,
-        cache_dir=cache_dir,
+        cache_dir=effective_cache_dir,
     )
 
 
@@ -1316,7 +1333,7 @@ def handle_deps_request(
     cache_dir: Path | None = None,
     cool_off_days: int = 14,
 ) -> dict[str, Any]:
-    """``[[data_hook]]`` entrypoint for offline dependency graph extraction."""
+    """``[[data_hook]]`` entrypoint for ``route = "deps"``."""
     return build_directory_deps_payload(
         root_dir,
         cache_dir=cache_dir,

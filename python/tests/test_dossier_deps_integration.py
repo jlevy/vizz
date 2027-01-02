@@ -19,9 +19,15 @@ from unittest import mock
 import pytest
 
 from vizz import build_deps, cli, deps, serve
-from vizz.build_dossier import build_dossier_html, render_dossier_html, render_live_dossier_html
+from vizz.build_dossier import (
+    build_dossier_html,
+    render_dossier_html,
+    render_live_dossier_html,
+)
+from vizz.build_dossier import main as build_dossier_main
 from vizz.deps.models import DepsOptions
 from vizz.extract_dossier import extract_dossier
+from vizz.extract_dossier import main as extract_dossier_main
 
 
 def _write_polyglot_repo(root: Path) -> None:
@@ -956,3 +962,218 @@ def test_dossier_deps_and_build_gracefully_fallback_when_no_lockfiles_exist(
     assert built_deps["lockfiles"] == []
     deps_html = out_deps.read_text(encoding="utf-8")
     assert "unlocked manifest(s)" in deps_html
+
+
+def test_dossier_deps_cli_rejects_offline_or_cache_dir_without_deps(tmp_path: Path) -> None:
+    repo = tmp_path / "flag-check"
+    repo.mkdir()
+    _write_polyglot_repo(repo)
+    cache_dir = tmp_path / "deps-cache"
+    out_json = tmp_path / "out" / "dossier.json"
+    out_html = tmp_path / "out" / "dossier.html"
+
+    bad_cli_cases = (
+        ["build", str(repo), "--out", str(out_html), "--deps-offline"],
+        ["build", str(repo), "--out", str(out_html), "--deps-cache-dir", str(cache_dir)],
+        ["build", str(repo), "--out", str(out_html), "--no-deps", "--deps-offline"],
+        ["extract", str(repo), "--out", str(out_json), "--deps-offline"],
+        ["extract", str(repo), "--out", str(out_json), "--deps-cache-dir", str(cache_dir)],
+        [
+            "extract",
+            str(repo),
+            "--out",
+            str(out_json),
+            "--no-deps",
+            "--deps-cache-dir",
+            str(cache_dir),
+        ],
+        ["serve", str(repo), "--port", "0", "--no-open", "--deps-offline"],
+        ["serve", str(repo), "--port", "0", "--no-open", "--deps-cache-dir", str(cache_dir)],
+        ["serve", str(repo), "--port", "0", "--no-open", "--no-deps", "--deps-offline"],
+    )
+    for argv in bad_cli_cases:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), pytest.raises(SystemExit) as exc:
+            cli.main(argv)
+        assert exc.value.code == 2, f"Expected exit 2 for {argv!r}"
+        assert "--deps-offline and --deps-cache-dir require --deps" in err.getvalue()
+
+    for argv in (
+        [str(repo), "--out", str(out_html), "--deps-offline"],
+        [str(repo), "--out", str(out_html), "--deps-cache-dir", str(cache_dir)],
+        [str(repo), "--out", str(out_html), "--no-deps", "--deps-offline"],
+    ):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), pytest.raises(SystemExit) as exc:
+            build_dossier_main(argv)
+        assert exc.value.code == 2, f"Expected exit 2 for build_dossier.main({argv!r})"
+        assert "--deps-offline and --deps-cache-dir require --deps" in err.getvalue()
+
+    for argv in (
+        [str(repo), "--out", str(out_json), "--deps-offline"],
+        [str(repo), "--out", str(out_json), "--deps-cache-dir", str(cache_dir)],
+        [str(repo), "--out", str(out_json), "--no-deps", "--deps-cache-dir", str(cache_dir)],
+    ):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), pytest.raises(SystemExit) as exc:
+            extract_dossier_main(argv)
+        assert exc.value.code == 2, f"Expected exit 2 for extract_dossier.main({argv!r})"
+        assert "--deps-offline and --deps-cache-dir require --deps" in err.getvalue()
+
+
+def test_dossier_deps_cli_enforces_zero_subprocess_defaults(tmp_path: Path) -> None:
+    default_opts = DepsOptions()
+    assert default_opts.use_cargo_metadata is False
+    assert default_opts.use_local_git is False
+
+    repo = tmp_path / "zero-subproc"
+    repo.mkdir()
+    _write_polyglot_repo(repo)
+    cache_dir = tmp_path / "deps-cache"
+    font_cache = tmp_path / "font-cache"
+
+    real_extract = deps.extract_deps
+    captured: list[tuple[str, DepsOptions]] = []
+
+    def _spy_extract(
+        repo_root: Path,
+        *,
+        options: DepsOptions | None = None,
+        **kwargs: Any,
+    ) -> deps.DepsGraph:
+        eff = options if options is not None else DepsOptions()
+        captured.append((current_label[0], eff))
+        # Keep mocked calls strictly offline so test never touches the network
+        return real_extract(repo_root, options=replace(eff, offline=True), **kwargs)
+
+    current_label = [""]
+    with (
+        mock.patch.object(deps, "extract_deps", side_effect=_spy_extract),
+        mock.patch.object(serve.VizzServer, "serve_forever", side_effect=KeyboardInterrupt),
+        mock.patch.object(serve.webbrowser, "open"),
+        contextlib.redirect_stdout(io.StringIO()),
+    ):
+        current_label[0] = "cli-extract-offline"
+        assert (
+            cli.main(
+                [
+                    "extract",
+                    str(repo),
+                    "--out",
+                    str(tmp_path / "e1.json"),
+                    "--content-mode",
+                    "none",
+                    "--deps",
+                    "--deps-offline",
+                    "--deps-cache-dir",
+                    str(cache_dir),
+                ]
+            )
+            == 0
+        )
+
+        current_label[0] = "cli-extract-online"
+        assert (
+            cli.main(
+                [
+                    "extract",
+                    str(repo),
+                    "--out",
+                    str(tmp_path / "e2.json"),
+                    "--content-mode",
+                    "none",
+                    "--deps",
+                ]
+            )
+            == 0
+        )
+
+        current_label[0] = "cli-build-offline"
+        assert (
+            cli.main(
+                [
+                    "build",
+                    str(repo),
+                    "--out",
+                    str(tmp_path / "b1.html"),
+                    "--content-mode",
+                    "none",
+                    "--deps",
+                    "--deps-offline",
+                    "--deps-cache-dir",
+                    str(cache_dir),
+                    "--fontset",
+                    "system",
+                    "--font-cache",
+                    str(font_cache),
+                ]
+            )
+            == 0
+        )
+
+        current_label[0] = "cli-serve-offline"
+        assert (
+            cli.main(
+                [
+                    "serve",
+                    str(repo),
+                    "--port",
+                    "0",
+                    "--no-open",
+                    "--deps",
+                    "--deps-offline",
+                    "--deps-cache-dir",
+                    str(cache_dir),
+                    "--fontset",
+                    "system",
+                    "--font-cache",
+                    str(font_cache),
+                ]
+            )
+            == 0
+        )
+
+        current_label[0] = "build_dossier-main"
+        assert (
+            build_dossier_main(
+                [
+                    str(repo),
+                    "--out",
+                    str(tmp_path / "b2.html"),
+                    "--content-mode",
+                    "none",
+                    "--deps",
+                    "--deps-offline",
+                    "--deps-cache-dir",
+                    str(cache_dir),
+                    "--fontset",
+                    "system",
+                    "--font-cache",
+                    str(font_cache),
+                ]
+            )
+            == 0
+        )
+
+        current_label[0] = "extract_dossier-main"
+        assert (
+            extract_dossier_main(
+                [
+                    str(repo),
+                    "--out",
+                    str(tmp_path / "e3.json"),
+                    "--content-mode",
+                    "none",
+                    "--deps",
+                    "--deps-offline",
+                    "--deps-cache-dir",
+                    str(cache_dir),
+                ]
+            )
+            == 0
+        )
+
+    assert len(captured) == 6
+    for label, opt in captured:
+        assert opt.use_cargo_metadata is False, f"{label} enabled use_cargo_metadata"
+        assert opt.use_local_git is False, f"{label} enabled use_local_git"

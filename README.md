@@ -74,14 +74,21 @@ total) organized into seven analytical bands:
    headings, commits, and PRs, and a full-height synchronized **Source Reader** backed
    by `VizDoc`.
 
-Passing opt-in `--deps` to `vizz serve` or `vizz build` adds **Band 08 · Supply Chain**
-(interactive transitive dependency tree, six Canvas2D dependency plates, license and
-cool-off summaries, and OSV advisory inspection; pass `--deps-offline` to read only
-lockfiles and the local cache without network calls).
-Dependency extraction is lockfile-first and executes no untrusted install or build
-scripts: if supported lockfiles exist, `vizz` parses them and enriches cached metadata
-from `deps.dev`, `osv.dev`, and Reservoir; if no lockfiles exist, `vizz` falls back to
-an empty graph with a non-fatal warning naming any unlocked manifests found.
+Passing opt-in `--deps` to `vizz serve`, `vizz build`, or `vizz extract` adds
+**Band 08 · Supply Chain** (interactive transitive dependency tree, six Canvas2D
+dependency plates, license and cool-off summaries, and OSV advisory inspection; pass
+`--deps-offline` or `--deps-cache-dir` alongside `--deps` to read only lockfiles and a
+chosen local cache without network calls—both flags require `--deps`).
+Dependency extraction is lockfile-first and zero-subprocess by default (`vizz` executes
+no untrusted install or build scripts and invokes neither `cargo metadata` nor
+`git show` unless you explicitly opt in on trusted repositories via `--cargo-metadata`
+or `--local-git` on `vizz deps`).
+If supported lockfiles exist, `vizz` parses them and enriches cached metadata from
+`deps.dev`, `osv.dev`, and Reservoir; if no lockfiles exist, `vizz` falls back to an
+empty graph with a non-fatal warning naming any unlocked manifests found.
+`vizz deps audit` fails closed (exiting `1`) when lockfile parsing fails or required
+OSV or release-age checks are incomplete unless `--allow-incomplete` is passed, while
+still exiting `0` when no lockfiles exist.
 See [Dependency Extraction, Fallbacks, and Limitations](docs/architecture.md#dependency-extraction-fallbacks-and-limitations)
 for parser coverage, offline fallbacks, and ecosystem constraints.
 

@@ -5629,3 +5629,184 @@ test("Band 08 Supply Chain end-to-end integration with real VizzDepsApp + VizzDe
     if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
   }
 });
+
+test("Band 08 Supply Chain (A1): Refresh Advisories preserves single sidebar click listener so [data-vis-toggle] flips once", async () => {
+  const dossier = makeSyntheticDossier({ withOverlay: true });
+  dossier.externalDeps = makeSyntheticExternalDeps();
+
+  const { doc, win } = createFakeDom();
+  win.__VIZZ_LIVE_API__ = "/api";
+  win.AtlasContentProvider = async () => null;
+
+  const spyDepsApp = {
+    buildDepsSearchIndex: DepsApp.buildDepsSearchIndex,
+    mountDepsWorkbench: () => ({
+      repaint() {},
+      selectPackage() {},
+      updatePayload() {},
+      openCycles() {},
+      dispose() {},
+    }),
+  };
+
+  let refreshSeq = 0;
+  const mockFetch = async () => {
+    refreshSeq += 1;
+    const next = makeSyntheticExternalDeps();
+    if (refreshSeq % 2 === 1) {
+      next.advisories = {};
+      next.nodes["pkg:pypi/requests@2.31.0"].advisoryIds = [];
+      next.metrics.cveSummary = { uniqueAdvisories: 0, affectedPackagesRuntime: 0 };
+    }
+    return { ok: true, status: 200, json: async () => next };
+  };
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+  try {
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver,
+      dossierPlates: DossierPlates, depsApp: spyDepsApp, fetchFn: mockFetch,
+    });
+
+    const sidebarEl = doc.getElementById("atlas-sidebar");
+    const supplyBand = doc.getElementById("band-supply-chain");
+    const refreshBtn = doc.getElementById("supply-chain-refresh-btn");
+    assert.ok(sidebarEl && supplyBand && refreshBtn);
+
+    const clickSidebarVisToggle = (viewId) => {
+      const btn = doc.createElement("button");
+      btn.setAttribute("data-vis-toggle", viewId);
+      btn.closest = (sel) => (sel === "[data-vis-toggle]" ? btn : null);
+      sidebarEl.dispatchEvent({ type: "click", target: btn });
+    };
+
+    const triggerRefresh = async () => {
+      supplyBand.dispatchEvent({
+        type: "click",
+        target: { closest: (sel) => (sel === "#supply-chain-refresh-btn" ? refreshBtn : null) },
+      });
+      await new Promise((r) => setImmediate(r));
+    };
+
+    // 1st advisory refresh re-renders sidebar HTML without duplicating the click listener
+    await triggerRefresh();
+    assert.equal(refreshSeq, 1);
+    assert.equal(app.state.openViews.supply_chain_deps, true);
+    clickSidebarVisToggle("supply_chain_deps");
+    assert.equal(
+      app.state.openViews.supply_chain_deps,
+      false,
+      "clicking [data-vis-toggle] after 1 advisory refresh must flip open -> closed once (not twice)"
+    );
+    assert.equal(doc.getElementById("view-body-supply_chain_deps").hidden, true);
+    clickSidebarVisToggle("supply_chain_deps");
+    assert.equal(app.state.openViews.supply_chain_deps, true);
+
+    // 2nd and 3rd refreshes still keep exactly one click listener on sidebarEl
+    await triggerRefresh();
+    await triggerRefresh();
+    assert.equal(refreshSeq, 3);
+    const prevLocOpen = !!app.state.openViews.loc_summary;
+    clickSidebarVisToggle("loc_summary");
+    assert.equal(app.state.openViews.loc_summary, !prevLocOpen);
+
+    app.dispose();
+    assert.equal(doc._countGlobalListeners(), 0);
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("Band 08 Supply Chain (A6): Refresh Advisories HTTP 409 and network errors render escaped .sem-chip.tone-warn and re-enable button", async () => {
+  const dossier = makeSyntheticDossier({ withOverlay: true });
+  dossier.externalDeps = makeSyntheticExternalDeps();
+
+  const { doc, win } = createFakeDom();
+  win.__VIZZ_LIVE_API__ = "/api";
+  win.AtlasContentProvider = async () => null;
+
+  const spyDepsApp = {
+    buildDepsSearchIndex: DepsApp.buildDepsSearchIndex,
+    mountDepsWorkbench: () => ({
+      repaint() {},
+      selectPackage() {},
+      updatePayload() {},
+      openCycles() {},
+      dispose() {},
+    }),
+  };
+
+  let mode = "http409";
+  const mockFetch = async () => {
+    if (mode === "http409") {
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({
+          error: 'Advisory refresh disabled <script>alert(1)</script><img src=x onerror="x">',
+        }),
+      };
+    }
+    throw new Error("Network unreachable <script>boom()</script>");
+  };
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+  try {
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver,
+      dossierPlates: DossierPlates, depsApp: spyDepsApp, fetchFn: mockFetch,
+    });
+
+    const supplyBand = doc.getElementById("band-supply-chain");
+    const refreshBtn = doc.getElementById("supply-chain-refresh-btn");
+    const metaEl = doc.getElementById("supply-chain-meta");
+    assert.ok(supplyBand && refreshBtn && metaEl);
+
+    const triggerRefresh = async () => {
+      supplyBand.dispatchEvent({
+        type: "click",
+        target: { closest: (sel) => (sel === "#supply-chain-refresh-btn" ? refreshBtn : null) },
+      });
+      await new Promise((r) => setImmediate(r));
+    };
+
+    // 1. HTTP 409 Conflict with hostile payload renders escaped .sem-chip.tone-warn
+    await triggerRefresh();
+    const html409 = metaEl.innerHTML;
+    assert.ok(html409.includes('<span class="sem-chip tone-warn">'), `expected .sem-chip.tone-warn in ${html409}`);
+    assert.equal(html409.includes("badge-warn"), false, "must not emit undefined .badge-warn");
+    assert.equal(html409.includes(" · "), false, "must not emit bare ' · ' flex text node");
+    assert.equal(html409.includes("<script>"), false, "error chip must escape <script>");
+    assert.equal(html409.includes("<img "), false, "error chip must escape <img>");
+    assert.ok(html409.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert.ok(html409.includes("3 external pkgs"), "existing Band 08 chips must remain intact");
+    assert.equal(refreshBtn.disabled, false, "Refresh Advisories button must re-enable after 409");
+    assert.equal(refreshBtn.textContent, "Refresh Advisories");
+
+    // 2. Network rejection also renders escaped .sem-chip.tone-warn and re-enables button
+    mode = "network";
+    await triggerRefresh();
+    const htmlNet = metaEl.innerHTML;
+    assert.ok(htmlNet.includes('<span class="sem-chip tone-warn">'));
+    assert.equal(htmlNet.includes("badge-warn"), false);
+    assert.equal(htmlNet.includes("<script>"), false);
+    assert.ok(htmlNet.includes("Network unreachable &lt;script&gt;boom()&lt;/script&gt;"));
+    assert.equal(refreshBtn.disabled, false, "Refresh Advisories button must re-enable after network error");
+    assert.equal(refreshBtn.textContent, "Refresh Advisories");
+
+    app.dispose();
+    assert.equal(doc._countGlobalListeners(), 0);
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
