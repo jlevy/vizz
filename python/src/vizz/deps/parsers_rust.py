@@ -14,7 +14,6 @@ manifests, emitting a clear non-fatal warning.
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -26,7 +25,12 @@ from pathlib import Path
 from typing import Any, cast
 
 from vizz.deps.models import DepEdge, DepNode, EdgeScope, make_purl
-from vizz.deps.walk import MAX_LOCKFILE_BYTES, read_contained_text, safe_contained_path
+from vizz.deps.walk import (
+    MAX_LOCKFILE_BYTES,
+    read_contained_text,
+    safe_contained_path,
+    walk_non_ignored_repo,
+)
 
 _REQ_OP_PREFIX_RE = re.compile(r"^[\^~>=<\s]+")
 _VALID_TARGET_PLATFORM_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
@@ -908,15 +912,12 @@ def read_deny_cool_off_exemptions(repo_root: Path) -> list[str]:
         return []
 
     found: set[str] = set()
-    max_depth = 4
 
-    for dirpath, dirnames, filenames in os.walk(resolved_root, followlinks=False):
-        cur = Path(dirpath)
-        depth = len(cur.relative_to(resolved_root).parts)
-        if depth >= max_depth:
-            dirnames[:] = []
-        else:
-            dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_CONFIG_DIRS)
+    for cur, filenames in walk_non_ignored_repo(
+        resolved_root,
+        max_depth=4,
+        skip_dirs=_SKIP_CONFIG_DIRS,
+    ):
         if "deny.toml" not in filenames:
             continue
 

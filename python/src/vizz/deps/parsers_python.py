@@ -20,7 +20,6 @@
 
 from __future__ import annotations
 
-import os
 import platform
 import re
 import sys
@@ -37,7 +36,12 @@ from vizz.deps.models import (
     normalize_iso_microseconds,
     normalize_pypi_name,
 )
-from vizz.deps.walk import MAX_LOCKFILE_BYTES, read_contained_text, safe_contained_path
+from vizz.deps.walk import (
+    MAX_LOCKFILE_BYTES,
+    read_contained_text,
+    safe_contained_path,
+    walk_non_ignored_repo,
+)
 
 _PEP508_HEAD_RE = re.compile(
     r"^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*(?:\[([^\]]*)\])?\s*(.*)$"
@@ -1467,7 +1471,6 @@ def read_uv_cool_off_exemptions(repo_root: Path) -> list[str]:
         return []
 
     found: set[str] = set()
-    max_depth = 4
 
     def record_table(table: dict[str, Any]) -> None:
         for pkg_key, val in table.items():
@@ -1477,14 +1480,11 @@ def read_uv_cool_off_exemptions(repo_root: Path) -> list[str]:
             if norm:
                 found.add(f"pkg:pypi/{norm}")
 
-    for dirpath, dirnames, filenames in os.walk(resolved_root, followlinks=False):
-        cur = Path(dirpath)
-        depth = len(cur.relative_to(resolved_root).parts)
-        if depth >= max_depth:
-            dirnames[:] = []
-        else:
-            dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_CONFIG_DIRS)
-
+    for cur, filenames in walk_non_ignored_repo(
+        resolved_root,
+        max_depth=4,
+        skip_dirs=_SKIP_CONFIG_DIRS,
+    ):
         if "uv.toml" in filenames:
             uv_path = cur / "uv.toml"
             try:

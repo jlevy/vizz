@@ -23,7 +23,6 @@
 from __future__ import annotations
 
 import json
-import os
 import platform
 import posixpath
 import re
@@ -33,7 +32,12 @@ from pathlib import Path
 from typing import Any, cast
 
 from vizz.deps.models import DepEdge, DepNode, EdgeScope, make_purl
-from vizz.deps.walk import MAX_LOCKFILE_BYTES, read_contained_text, safe_contained_path
+from vizz.deps.walk import (
+    MAX_LOCKFILE_BYTES,
+    read_contained_text,
+    safe_contained_path,
+    walk_non_ignored_repo,
+)
 from vizz.deps.yaml_subset import parse_yaml_documents, parse_yaml_mapping
 
 _SKIP_CONFIG_DIRS: frozenset[str] = frozenset(
@@ -1870,14 +1874,11 @@ def read_pnpm_cool_off_exemptions(repo_root: Path) -> list[str]:
         return []
 
     found: set[str] = set()
-    max_depth = 4
-    for dirpath, dirnames, filenames in os.walk(resolved_root, followlinks=False):
-        cur = Path(dirpath)
-        depth = len(cur.relative_to(resolved_root).parts)
-        if depth >= max_depth:
-            dirnames[:] = []
-        else:
-            dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_CONFIG_DIRS)
+    for cur, filenames in walk_non_ignored_repo(
+        resolved_root,
+        max_depth=4,
+        skip_dirs=_SKIP_CONFIG_DIRS,
+    ):
         if "pnpm-workspace.yaml" not in filenames:
             continue
         ws_file = cur / "pnpm-workspace.yaml"
