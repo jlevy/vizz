@@ -64,13 +64,21 @@ and `"folder"` kinds and returns a handle `{ ready, cancelPending(), dispose() }
 
 ## Python Sidekick API
 
-`sidekick.py` exposes server-side stateful route hooks and verification helpers for
-installed `metabrowser` entry-point routes:
+`sidekick.py` exposes server-side route hooks and verification helpers for installed
+`metabrowser` entry-point routes:
 
 - **`AtlasSidekickSession` / `handle_dataset_request` / `handle_file_request`:** Bound
-  directly by `plugin.toml`'s `[[data_hook]]` entries (`dataset` and `file`). Holds
+  directly by `plugin.toml`’s `[[data_hook]]` entries (`dataset` and `file`). Holds
   indexed `allowed_files` and synthesized `lean:` file bodies strictly server-side per
   resolved directory root so client JSON never carries or supplies allowlists.
+- **`handle_deps_request(root_dir, *, cache_dir=None, cool_off_days=14)`** and
+  **`build_directory_deps_payload(root_dir, *, cache_dir=None, cool_off_days=14)`:**
+  Bound by `plugin.toml`’s `[[data_hook]]` entry (`route = "deps"`, `methods = ["GET"]`).
+  Extracts a strictly offline `vizz.deps/1` dependency payload with `offline=True`,
+  `use_cargo_metadata=False`, and `use_local_git=False`—making zero network calls and
+  zero subprocess invocations, leaving read-only cache parents untouched, and redacting
+  host filesystem paths (including resolved default/env cache roots and Windows paths)
+  from warnings and `PluginAccessError` responses.
 - **`build_directory_atlas_state(root_dir, *, use_fdu=True)`** and
   **`build_directory_atlas_payload(root_dir, *, use_fdu=True)`:** Runs
   `vizz.extract_fdu_graph.extract_all` and `vizz.atlas_data.build_all` inside an

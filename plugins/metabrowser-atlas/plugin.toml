@@ -51,3 +51,8 @@ methods = ["GET"]
 route = "file"
 sidekick = "sidekick:handle_file_request"
 methods = ["GET"]
+
+[[data_hook]]
+route = "deps"
+sidekick = "sidekick:handle_deps_request"
+methods = ["GET"]

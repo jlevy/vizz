@@ -22,6 +22,8 @@ const CodeRiver = require(path.join(WEB_KIT_DIR, "code_river.js"));
 const PlateRegistry = require(path.join(WEB_KIT_DIR, "plate_registry.js"));
 const DossierPlates = require(path.join(WEB_KIT_DIR, "dossier_plates.js"));
 const DossierApp = require(path.join(WEB_KIT_DIR, "dossier_app.js"));
+const DepsPlates = require(path.join(WEB_KIT_DIR, "deps_plates.js"));
+const DepsApp = require(path.join(WEB_KIT_DIR, "deps_app.js"));
 
 // ── Mock Canvas2D Context & Lightweight Fake DOM ──────────────────────────
 
@@ -5138,4 +5140,673 @@ test("dossier_app live CSP auto-boot: mounts automatically from <script id='doss
   assert.equal(win.__VIZZ_DOSSIER_MOUNTED__, true, "expected dossier_app.js to auto-mount from #dossier-data");
   assert.ok(doc.getElementById("dossier-deck").innerHTML.includes("demo-repo"));
   assert.ok(doc.getElementById("band-overview").innerHTML.length > 0);
+});
+
+// ── Band 08 · Supply Chain (Phase 5: vz-gauy) Contract Tests ──────────────
+
+function makeSyntheticExternalDeps({ injectXss = false } = {}) {
+  const xss = injectXss ? `<img src=x onerror="alert(1)"><script>xss()</script>` : "";
+  const serdePurl = "pkg:cargo/serde@1.0.210";
+  const vulnPurl = "pkg:pypi/requests@2.31.0";
+  const leanPurl = "pkg:github/leanprover-community/batteries@0123456789abcdef0123456789abcdef01234567";
+  const advId = injectXss ? `GHSA-xss-${xss}` : "GHSA-test-9999-xxxx";
+  return {
+    schema: "vizz.deps/1",
+    generatedAt: "2026-12-31T18:00:00Z",
+    repoName: "demo-repo",
+    ecosystems: ["cargo", "pypi", "npm", "lean"],
+    lockfiles: ["Cargo.lock", "uv.lock", "pnpm-lock.yaml", "lake-manifest.json"],
+    roots: ["pkg:cargo/demo-root@0.1.0"],
+    nodes: {
+      "pkg:cargo/demo-root@0.1.0": {
+        purl: "pkg:cargo/demo-root@0.1.0",
+        ecosystem: "cargo",
+        name: "demo-root",
+        version: "0.1.0",
+        isRoot: true,
+        isWorkspace: true,
+        depth: 0,
+        runtimeReachable: true,
+        scopes: [],
+        inDegree: 0,
+        outDegree: 3,
+        exclusiveSubtreeNodes: 0,
+        exclusiveSubtreeBytes: 0,
+        activePlatform: true,
+        licenses: ["MIT"],
+        advisoryIds: [],
+      },
+      [serdePurl]: {
+        purl: serdePurl,
+        ecosystem: "cargo",
+        name: injectXss ? `serde${xss}` : "serde",
+        version: "1.0.210",
+        latestVersion: "1.0.217",
+        isRoot: false,
+        isWorkspace: false,
+        depth: 1,
+        runtimeReachable: true,
+        scopes: ["runtime"],
+        inDegree: 1,
+        outDegree: 0,
+        exclusiveSubtreeNodes: 1,
+        exclusiveSubtreeBytes: 120000,
+        artifactBytes: 120000,
+        activePlatformBytes: 120000,
+        activePlatform: true,
+        releaseAgeDays: 42,
+        licenses: ["MIT OR Apache-2.0"],
+        scorecardScore: 8.1,
+        advisoryIds: [],
+      },
+      [vulnPurl]: {
+        purl: vulnPurl,
+        ecosystem: "pypi",
+        name: "requests",
+        version: "2.31.0",
+        isRoot: false,
+        isWorkspace: false,
+        depth: 1,
+        runtimeReachable: true,
+        scopes: ["runtime"],
+        inDegree: 1,
+        outDegree: 0,
+        exclusiveSubtreeNodes: 2,
+        exclusiveSubtreeBytes: 98000,
+        artifactBytes: 98000,
+        activePlatformBytes: 98000,
+        activePlatform: true,
+        releaseAgeDays: 5,
+        licenses: ["Apache-2.0"],
+        scorecardScore: 6.4,
+        advisoryIds: [advId],
+      },
+      [leanPurl]: {
+        purl: leanPurl,
+        ecosystem: "lean",
+        name: "batteries",
+        version: "0123456789abcdef0123456789abcdef01234567",
+        leanToolchain: "leanprover/lean4:v4.14.0",
+        isRoot: false,
+        isWorkspace: false,
+        depth: 1,
+        runtimeReachable: true,
+        scopes: ["runtime"],
+        inDegree: 1,
+        outDegree: 0,
+        exclusiveSubtreeNodes: 1,
+        exclusiveSubtreeBytes: 45000,
+        activePlatform: true,
+        releaseAgeDays: 30,
+        licenses: ["Apache-2.0"],
+        advisoryIds: [],
+      },
+    },
+    edges: [
+      { source: "pkg:cargo/demo-root@0.1.0", target: serdePurl, scope: "runtime" },
+      { source: "pkg:cargo/demo-root@0.1.0", target: vulnPurl, scope: "runtime" },
+      { source: "pkg:cargo/demo-root@0.1.0", target: leanPurl, scope: "runtime" },
+    ],
+    advisories: {
+      [advId]: {
+        id: advId,
+        severity: injectXss ? `HIGH${xss}` : "HIGH",
+        summary: injectXss ? `Hostile summary ${xss}` : "Credential leak on cross-origin redirect",
+        aliases: ["CVE-2026-99999"],
+        fixedVersions: ["2.32.3"],
+      },
+    },
+    metrics: {
+      externalNodes: 3,
+      workspaceNodes: 1,
+      runtimeNodes: 3,
+      devOnlyNodes: 0,
+      buildOnlyNodes: 0,
+      duplicateVersionsCount: 0,
+      peerSplitsCount: 0,
+      coolOffWindowDays: 14,
+      coolOffViolationsCount: 1,
+      totalActivePlatformBytes: 263000,
+      totalLockfileBytes: 263000,
+      cycles: [],
+      leanToolchains: ["leanprover/lean4:v4.14.0"],
+      cveSummary: {
+        uniqueAdvisories: 1,
+        affectedPackagesRuntime: 1,
+      },
+    },
+  };
+}
+
+test("Band 08 Supply Chain backwards compatibility: without externalDeps, ATLAS_BANDS (7), ATLAS_VIEWS (22), sidebar, nav, and buildSearchIndex stay unchanged", () => {
+  const dossier = makeSyntheticDossier({ withOverlay: true });
+
+  assert.equal(DossierApp.ATLAS_BANDS.length, 7);
+  assert.equal(DossierApp.ATLAS_VIEWS.length, 22);
+  assert.equal(DossierApp.hasExternalDeps(dossier), false);
+  assert.equal(DossierApp.hasExternalDeps({ ...dossier, externalDeps: null }), false);
+  assert.equal(DossierApp.hasExternalDeps({ ...dossier, externalDeps: {} }), false);
+  assert.equal(DossierApp.hasExternalDeps({ ...dossier, externalDeps: { schema: "vizz.deps/999" } }), false);
+  assert.equal(DossierApp.getActiveBands(dossier).length, 7);
+  assert.equal(DossierApp.getActiveViews(dossier).length, 22);
+
+  const idx = DossierApp.buildSearchIndex(dossier);
+  assert.equal(idx.filter((x) => x.type === "package").length, 0);
+  assert.equal(idx.filter((x) => x.type === "advisory").length, 0);
+  assert.equal(idx.some((x) => x.type === "view" && x.viewId === "supply_chain_deps"), false);
+
+  const { doc, win } = createFakeDom();
+  // Even if a pre-existing #band-supply-chain shell section is present in DOM, it stays hidden without externalDeps
+  const preExisting = doc.createElement("section");
+  preExisting.id = "band-supply-chain";
+  preExisting.innerHTML = "<p>stale</p>";
+  doc._byId.set("band-supply-chain", preExisting);
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+  try {
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver, dossierPlates: DossierPlates,
+    });
+    assert.equal(doc.getElementById("dossier-deck").innerHTML.includes("#band-supply-chain"), false);
+    assert.equal(doc.getElementById("atlas-sidebar").innerHTML.includes("supply_chain_deps"), false);
+    assert.ok(doc.getElementById("atlas-sidebar").innerHTML.includes("9 / 22 open"));
+    assert.equal(preExisting.hidden, true);
+    assert.equal(preExisting.innerHTML, "");
+    assert.equal(app.getDepsHandle(), null);
+
+    app.dispose();
+    assert.equal(doc._countGlobalListeners(), 0);
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("Band 08 Supply Chain: active bands/views and unified ⌘K buildSearchIndex include external packages & advisories with strict XSS escaping", () => {
+  const dossier = makeSyntheticDossier({ withOverlay: true });
+  dossier.externalDeps = makeSyntheticExternalDeps({ injectXss: false });
+
+  // Static exports remain 7 bands / 22 views for backwards compatibility
+  assert.equal(DossierApp.ATLAS_BANDS.length, 7);
+  assert.equal(DossierApp.ATLAS_VIEWS.length, 22);
+  assert.equal(DossierApp.hasExternalDeps(dossier), true);
+
+  const activeBands = DossierApp.getActiveBands(dossier);
+  const activeViews = DossierApp.getActiveViews(dossier);
+  assert.equal(activeBands.length, 8);
+  assert.deepEqual(activeBands[7], {
+    id: "band-supply-chain",
+    label: "08 · Supply Chain",
+    navLabel: "Supply Chain",
+  });
+  assert.equal(activeViews.length, 23);
+  assert.deepEqual(activeViews[22], {
+    id: "supply_chain_deps",
+    bandId: "band-supply-chain",
+    title: "Third-Party Dependencies & Supply Chain",
+    shortSub: "Cargo · PyPI · npm · Lean · CVEs · Cool-off",
+    defaultOpen: true,
+    kind: "dom",
+    plateId: null,
+  });
+
+  const idx = DossierApp.buildSearchIndex(dossier, { depsApp: DepsApp });
+  const pkgs = idx.filter((x) => x.type === "package");
+  const advs = idx.filter((x) => x.type === "advisory");
+  assert.equal(pkgs.length, 4);
+  assert.equal(advs.length, 1);
+  assert.equal(idx.some((x) => x.type === "view" && x.viewId === "supply_chain_deps"), true);
+  assert.equal(idx.some((x) => x.type === "license"), false);
+
+  const serdeHits = DossierApp.searchDossier(idx, "serde", 10);
+  assert.equal(serdeHits[0].type, "package");
+  assert.equal(serdeHits[0].purl, "pkg:cargo/serde@1.0.210");
+
+  const advHits = DossierApp.searchDossier(idx, "GHSA-test-9999-xxxx", 10);
+  assert.equal(advHits[0].type, "advisory");
+  assert.equal(advHits[0].advisoryId, "GHSA-test-9999-xxxx");
+  assert.equal(advHits[0].purl, "pkg:pypi/requests@2.31.0");
+
+  // XSS escaping in ⌘K result rendering
+  const xssDossier = makeSyntheticDossier({ withOverlay: true });
+  xssDossier.externalDeps = makeSyntheticExternalDeps({ injectXss: true });
+  const { doc, win } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+  try {
+    const spyDepsApp = {
+      buildDepsSearchIndex: DepsApp.buildDepsSearchIndex,
+      mountDepsWorkbench: () => ({ repaint() {}, selectPackage() {}, updatePayload() {}, openCycles() {}, dispose() {} }),
+    };
+    const app = DossierApp.mount(xssDossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver,
+      dossierPlates: DossierPlates, depsApp: spyDepsApp,
+    });
+    const cmdkInput = doc.getElementById("cmdk-input");
+    cmdkInput.value = "xss";
+    cmdkInput.dispatchEvent({ type: "input" });
+    const resultsHtml = doc.getElementById("cmdk-results").innerHTML;
+    assert.ok(resultsHtml.includes("search-kind is-package") || resultsHtml.includes("search-kind is-advisory"));
+    assert.equal(resultsHtml.includes("<script>"), false, "⌘K must escape <script> in externalDeps");
+    assert.equal(resultsHtml.includes("<img "), false, "⌘K must escape <img> in externalDeps");
+    assert.ok(resultsHtml.includes("&lt;script&gt;xss()&lt;/script&gt;"));
+
+    app.dispose();
+    assert.equal(doc._countGlobalListeners(), 0);
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("Band 08 Supply Chain mount lifecycle: dynamic DOM insertion, spy mountDepsWorkbench opts, theme repaint, ⌘K jump, live refresh & leak-free dispose/remount", async () => {
+  const dossier = makeSyntheticDossier({ withOverlay: true });
+  dossier.externalDeps = makeSyntheticExternalDeps();
+
+  const { doc, win } = createFakeDom();
+  // Wire real parent-child order inside #dossier-page so insertBefore after #band-docs is verified
+  const pageEl = doc.getElementById("dossier-page");
+  const docsBand = doc.getElementById("band-docs");
+  const footerEl = doc.getElementById("dossier-footer");
+  pageEl.appendChild(docsBand);
+  pageEl.appendChild(footerEl);
+  Object.defineProperty(docsBand, "nextSibling", {
+    configurable: true,
+    get() {
+      const i = pageEl.children.indexOf(docsBand);
+      return i >= 0 ? pageEl.children[i + 1] || null : null;
+    },
+  });
+  pageEl.insertBefore = (node, ref) => {
+    node.parentNode = pageEl;
+    const idx = ref ? pageEl.children.indexOf(ref) : -1;
+    if (idx >= 0) pageEl.children.splice(idx, 0, node);
+    else pageEl.children.push(node);
+    if (node.id) doc._byId.set(node.id, node);
+    return node;
+  };
+
+  // Simulate live `vizz serve --deps` where BOTH __VIZZ_LIVE_API__ and AtlasContentProvider are set
+  win.__VIZZ_LIVE_API__ = "/api";
+  win.AtlasContentProvider = async () => null;
+
+  const mountCalls = [];
+  const repaintCalls = [];
+  const selectedPurls = [];
+  const updatedPayloads = [];
+  let disposeCount = 0;
+
+  const spyDepsApp = {
+    buildDepsSearchIndex: DepsApp.buildDepsSearchIndex,
+    mountDepsWorkbench(mountEl, payload, opts) {
+      mountCalls.push({ mountEl, payload, opts });
+      return {
+        repaint() { repaintCalls.push("repaint"); },
+        selectPackage(purl) { selectedPurls.push(purl); },
+        updatePayload(nextPayload) { updatedPayloads.push(nextPayload); },
+        openCycles() {},
+        dispose() { disposeCount += 1; },
+      };
+    },
+  };
+
+  const refreshedExternalDeps = makeSyntheticExternalDeps();
+  refreshedExternalDeps.advisories = {};
+  refreshedExternalDeps.nodes["pkg:pypi/requests@2.31.0"].advisoryIds = [];
+  refreshedExternalDeps.metrics.cveSummary = { uniqueAdvisories: 0, affectedPackagesRuntime: 0 };
+
+  const fetchRequests = [];
+  const mockFetch = async (url, init) => {
+    fetchRequests.push({ url, method: init && init.method });
+    return { ok: true, status: 200, json: async () => refreshedExternalDeps };
+  };
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+  try {
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver,
+      dossierPlates: DossierPlates, depsApp: spyDepsApp, fetchFn: mockFetch,
+    });
+
+    // 1. #band-supply-chain inserted strictly between #band-docs and #dossier-footer
+    const supplyBand = doc.getElementById("band-supply-chain");
+    assert.ok(supplyBand, "expected #band-supply-chain to be created and inserted");
+    assert.deepEqual(
+      pageEl.children.map((c) => c.id),
+      ["band-docs", "band-supply-chain", "dossier-footer"]
+    );
+    const bandHtml = supplyBand.innerHTML;
+    assert.ok(bandHtml.includes("band-head"), "Band 08 must include .band-head");
+    assert.ok(bandHtml.includes('class="band-kicker band-num">08</span>'), "Band 08 must include .band-num 08");
+    assert.ok(bandHtml.includes('<h2 id="h-supply-chain">Supply Chain &amp; Third-Party Dependencies</h2>'));
+    assert.ok(bandHtml.includes("atlas-view-card"), "Band 08 must render collapsible .atlas-view-card");
+    assert.equal(/\stitle="/.test(bandHtml), false, "Band 08 must omit native HTML title attributes");
+
+    // 2. Header nav and Atlas Directory sidebar reflect Band 08 & 23 views (10/23 default open)
+    const deckHtml = doc.getElementById("dossier-deck").innerHTML;
+    assert.ok(deckHtml.includes('href="#band-supply-chain"'));
+    assert.ok(deckHtml.includes(">Supply Chain</a>"));
+    const sidebarHtml = doc.getElementById("atlas-sidebar").innerHTML;
+    assert.ok(sidebarHtml.includes("08 · Supply Chain"));
+    assert.ok(sidebarHtml.includes('data-nav-view="supply_chain_deps"'));
+    assert.ok(sidebarHtml.includes("10 / 23 open"));
+
+    // 3. mountDepsWorkbench called once with embedded:true, standalone:false, liveApi:"/api", themeCtrl
+    assert.equal(mountCalls.length, 1);
+    assert.equal(mountCalls[0].mountEl.id, "supply-chain-deps-mount");
+    assert.equal(mountCalls[0].payload, dossier.externalDeps);
+    assert.equal(mountCalls[0].opts.embedded, true);
+    assert.equal(mountCalls[0].opts.standalone, false);
+    assert.equal(mountCalls[0].opts.liveApi, "/api");
+    assert.ok(mountCalls[0].opts.themeCtrl, "must forward Dossier themeCtrl to embedded deps workbench");
+    assert.equal(repaintCalls.length, 0, "initial mount should not trigger redundant extra repaint");
+
+    // 4. Theme toggle triggers depsHandle.repaint() cleanly
+    doc.getElementById("theme-toggle-btn").dispatchEvent({ type: "click" });
+    assert.ok(repaintCalls.length >= 1, "theme toggle must repaint embedded deps workbench");
+
+    // 5. Collapse Band 08, then jump via ⌘K package & advisory selection -> reopens, scrolls, calls selectPackage
+    let scrollCalls = 0;
+    supplyBand.scrollIntoView = () => { scrollCalls += 1; };
+    app.setViewOpen("supply_chain_deps", false);
+    assert.equal(doc.getElementById("view-body-supply_chain_deps").hidden, true);
+
+    const cmdkInput = doc.getElementById("cmdk-input");
+    cmdkInput.value = "serde";
+    cmdkInput.dispatchEvent({ type: "input" });
+    cmdkInput.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
+    assert.equal(doc.getElementById("view-body-supply_chain_deps").hidden, false, "⌘K jump must open collapsed Band 08");
+    assert.equal(scrollCalls, 1);
+    assert.deepEqual(selectedPurls, ["pkg:cargo/serde@1.0.210"]);
+    assert.equal(mountCalls.length, 1, "re-opening Band 08 must reuse existing handle without double-mounting");
+
+    cmdkInput.value = "GHSA-test-9999-xxxx";
+    cmdkInput.dispatchEvent({ type: "input" });
+    cmdkInput.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
+    assert.equal(scrollCalls, 2);
+    assert.deepEqual(selectedPurls, ["pkg:cargo/serde@1.0.210", "pkg:pypi/requests@2.31.0"]);
+
+    // 6. Live Refresh Advisories button POSTs /api/deps/refresh-advisories and updates payload & meta chips
+    const refreshBtn = doc.getElementById("supply-chain-refresh-btn");
+    assert.ok(refreshBtn, "live mode must render #supply-chain-refresh-btn");
+    supplyBand.dispatchEvent({
+      type: "click",
+      target: {
+        closest(sel) { return sel === "#supply-chain-refresh-btn" ? refreshBtn : null; },
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(fetchRequests, [{ url: "/api/deps/refresh-advisories", method: "POST" }]);
+    assert.equal(updatedPayloads.length, 1);
+    assert.ok(doc.getElementById("supply-chain-meta").innerHTML.includes("0 CVEs"));
+
+    // 7. Dispose tears down depsHandle cleanly, removes dynamic #band-supply-chain, leaves 0 listeners
+    app.dispose();
+    assert.equal(disposeCount, 1);
+    assert.equal(doc.getElementById("band-supply-chain"), null);
+    assert.deepEqual(pageEl.children.map((c) => c.id), ["band-docs", "dossier-footer"]);
+    assert.equal(doc._countGlobalListeners(), 0);
+
+    // 8. Re-mount works cleanly with a fresh handle and disposes again cleanly
+    const app2 = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver,
+      dossierPlates: DossierPlates, depsApp: spyDepsApp, fetchFn: mockFetch,
+    });
+    assert.equal(mountCalls.length, 2);
+    app2.dispose();
+    assert.equal(disposeCount, 2);
+    assert.equal(doc._countGlobalListeners(), 0);
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("Band 08 Supply Chain end-to-end integration with real VizzDepsApp + VizzDepsPlates mounts, selects via ⌘K, repaints on theme change, and disposes with zero leaks", () => {
+  const dossier = makeSyntheticDossier({ withOverlay: true });
+  dossier.externalDeps = makeSyntheticExternalDeps();
+
+  const { doc, win } = createFakeDom();
+  doc.defaultView = win;
+  // Pre-existing #band-supply-chain section (as emitted by build_dossier.py when --deps is enabled)
+  const preBand = doc.createElement("section");
+  preBand.id = "band-supply-chain";
+  preBand.className = "dossier-band band-supply-chain";
+  doc._byId.set("band-supply-chain", preBand);
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+  try {
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver,
+      dossierPlates: DossierPlates, depsApp: DepsApp, depsPlates: DepsPlates,
+    });
+
+    const mountEl = doc.getElementById("supply-chain-deps-mount");
+    assert.ok(mountEl, "expected #supply-chain-deps-mount inside Band 08");
+    assert.ok(mountEl.innerHTML.includes("deps-workbench is-embedded"), "real deps_app must mount in embedded mode");
+    assert.equal(mountEl.innerHTML.includes("deps-deck-inner"), false, "embedded mode must not render standalone deps header deck");
+
+    const depsHandle = app.getDepsHandle();
+    assert.ok(depsHandle && typeof depsHandle.selectPackage === "function");
+    assert.equal(depsHandle.getState().disposed, false);
+
+    // ⌘K selects a Lean 4 external dependency inside the live embedded workbench
+    const cmdkInput = doc.getElementById("cmdk-input");
+    cmdkInput.value = "batteries";
+    cmdkInput.dispatchEvent({ type: "input" });
+    cmdkInput.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
+    assert.equal(
+      depsHandle.getState().selectedPurl,
+      "pkg:github/leanprover-community/batteries@0123456789abcdef0123456789abcdef01234567"
+    );
+
+    // Theme toggle repaints all 6 embedded dependency plates without error
+    doc.getElementById("theme-toggle-btn").dispatchEvent({ type: "click" });
+    assert.equal(doc.documentElement.getAttribute("data-theme"), "dark");
+
+    // Clean disposal leaves zero leaked listeners and marks real depsHandle disposed
+    app.dispose();
+    assert.equal(depsHandle.getState().disposed, true);
+    assert.equal(doc._countGlobalListeners(), 0, "real embedded deps workbench + dossier dispose must leave 0 global listeners");
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("Band 08 Supply Chain (A1): Refresh Advisories preserves single sidebar click listener so [data-vis-toggle] flips once", async () => {
+  const dossier = makeSyntheticDossier({ withOverlay: true });
+  dossier.externalDeps = makeSyntheticExternalDeps();
+
+  const { doc, win } = createFakeDom();
+  win.__VIZZ_LIVE_API__ = "/api";
+  win.AtlasContentProvider = async () => null;
+
+  const spyDepsApp = {
+    buildDepsSearchIndex: DepsApp.buildDepsSearchIndex,
+    mountDepsWorkbench: () => ({
+      repaint() {},
+      selectPackage() {},
+      updatePayload() {},
+      openCycles() {},
+      dispose() {},
+    }),
+  };
+
+  let refreshSeq = 0;
+  const mockFetch = async () => {
+    refreshSeq += 1;
+    const next = makeSyntheticExternalDeps();
+    if (refreshSeq % 2 === 1) {
+      next.advisories = {};
+      next.nodes["pkg:pypi/requests@2.31.0"].advisoryIds = [];
+      next.metrics.cveSummary = { uniqueAdvisories: 0, affectedPackagesRuntime: 0 };
+    }
+    return { ok: true, status: 200, json: async () => next };
+  };
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+  try {
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver,
+      dossierPlates: DossierPlates, depsApp: spyDepsApp, fetchFn: mockFetch,
+    });
+
+    const sidebarEl = doc.getElementById("atlas-sidebar");
+    const supplyBand = doc.getElementById("band-supply-chain");
+    const refreshBtn = doc.getElementById("supply-chain-refresh-btn");
+    assert.ok(sidebarEl && supplyBand && refreshBtn);
+
+    const clickSidebarVisToggle = (viewId) => {
+      const btn = doc.createElement("button");
+      btn.setAttribute("data-vis-toggle", viewId);
+      btn.closest = (sel) => (sel === "[data-vis-toggle]" ? btn : null);
+      sidebarEl.dispatchEvent({ type: "click", target: btn });
+    };
+
+    const triggerRefresh = async () => {
+      supplyBand.dispatchEvent({
+        type: "click",
+        target: { closest: (sel) => (sel === "#supply-chain-refresh-btn" ? refreshBtn : null) },
+      });
+      await new Promise((r) => setImmediate(r));
+    };
+
+    // 1st advisory refresh re-renders sidebar HTML without duplicating the click listener
+    await triggerRefresh();
+    assert.equal(refreshSeq, 1);
+    assert.equal(app.state.openViews.supply_chain_deps, true);
+    clickSidebarVisToggle("supply_chain_deps");
+    assert.equal(
+      app.state.openViews.supply_chain_deps,
+      false,
+      "clicking [data-vis-toggle] after 1 advisory refresh must flip open -> closed once (not twice)"
+    );
+    assert.equal(doc.getElementById("view-body-supply_chain_deps").hidden, true);
+    clickSidebarVisToggle("supply_chain_deps");
+    assert.equal(app.state.openViews.supply_chain_deps, true);
+
+    // 2nd and 3rd refreshes still keep exactly one click listener on sidebarEl
+    await triggerRefresh();
+    await triggerRefresh();
+    assert.equal(refreshSeq, 3);
+    const prevLocOpen = !!app.state.openViews.loc_summary;
+    clickSidebarVisToggle("loc_summary");
+    assert.equal(app.state.openViews.loc_summary, !prevLocOpen);
+
+    app.dispose();
+    assert.equal(doc._countGlobalListeners(), 0);
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test("Band 08 Supply Chain (A6): Refresh Advisories HTTP 409 and network errors render escaped .sem-chip.tone-warn and re-enable button", async () => {
+  const dossier = makeSyntheticDossier({ withOverlay: true });
+  dossier.externalDeps = makeSyntheticExternalDeps();
+
+  const { doc, win } = createFakeDom();
+  win.__VIZZ_LIVE_API__ = "/api";
+  win.AtlasContentProvider = async () => null;
+
+  const spyDepsApp = {
+    buildDepsSearchIndex: DepsApp.buildDepsSearchIndex,
+    mountDepsWorkbench: () => ({
+      repaint() {},
+      selectPackage() {},
+      updatePayload() {},
+      openCycles() {},
+      dispose() {},
+    }),
+  };
+
+  let mode = "http409";
+  const mockFetch = async () => {
+    if (mode === "http409") {
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({
+          error: 'Advisory refresh disabled <script>alert(1)</script><img src=x onerror="x">',
+        }),
+      };
+    }
+    throw new Error("Network unreachable <script>boom()</script>");
+  };
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+  try {
+    const app = DossierApp.mount(dossier, {
+      atlasShell: AtlasShell, vizCanvas: VizCanvas, tooltipDock: TooltipDock,
+      plateRegistry: PlateRegistry, vizDoc: VizDoc, codeRiver: CodeRiver,
+      dossierPlates: DossierPlates, depsApp: spyDepsApp, fetchFn: mockFetch,
+    });
+
+    const supplyBand = doc.getElementById("band-supply-chain");
+    const refreshBtn = doc.getElementById("supply-chain-refresh-btn");
+    const metaEl = doc.getElementById("supply-chain-meta");
+    assert.ok(supplyBand && refreshBtn && metaEl);
+
+    const triggerRefresh = async () => {
+      supplyBand.dispatchEvent({
+        type: "click",
+        target: { closest: (sel) => (sel === "#supply-chain-refresh-btn" ? refreshBtn : null) },
+      });
+      await new Promise((r) => setImmediate(r));
+    };
+
+    // 1. HTTP 409 Conflict with hostile payload renders escaped .sem-chip.tone-warn
+    await triggerRefresh();
+    const html409 = metaEl.innerHTML;
+    assert.ok(html409.includes('<span class="sem-chip tone-warn">'), `expected .sem-chip.tone-warn in ${html409}`);
+    assert.equal(html409.includes("badge-warn"), false, "must not emit undefined .badge-warn");
+    assert.equal(html409.includes(" · "), false, "must not emit bare ' · ' flex text node");
+    assert.equal(html409.includes("<script>"), false, "error chip must escape <script>");
+    assert.equal(html409.includes("<img "), false, "error chip must escape <img>");
+    assert.ok(html409.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert.ok(html409.includes("3 external pkgs"), "existing Band 08 chips must remain intact");
+    assert.equal(refreshBtn.disabled, false, "Refresh Advisories button must re-enable after 409");
+    assert.equal(refreshBtn.textContent, "Refresh Advisories");
+
+    // 2. Network rejection also renders escaped .sem-chip.tone-warn and re-enables button
+    mode = "network";
+    await triggerRefresh();
+    const htmlNet = metaEl.innerHTML;
+    assert.ok(htmlNet.includes('<span class="sem-chip tone-warn">'));
+    assert.equal(htmlNet.includes("badge-warn"), false);
+    assert.equal(htmlNet.includes("<script>"), false);
+    assert.ok(htmlNet.includes("Network unreachable &lt;script&gt;boom()&lt;/script&gt;"));
+    assert.equal(refreshBtn.disabled, false, "Refresh Advisories button must re-enable after network error");
+    assert.equal(refreshBtn.textContent, "Refresh Advisories");
+
+    app.dispose();
+    assert.equal(doc._countGlobalListeners(), 0);
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
 });

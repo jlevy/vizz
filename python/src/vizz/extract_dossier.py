@@ -23,7 +23,7 @@ from collections import Counter, defaultdict, deque
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlsplit
 
 from vizz import (
@@ -34,6 +34,9 @@ from vizz import (
     metabrowser_palette,
     profiles,
 )
+
+if TYPE_CHECKING:
+    from vizz.deps.models import DepsOptions
 
 ContentMode = Literal["full", "none"]
 
@@ -5552,6 +5555,8 @@ def extract_dossier(
     overlay_path: Path | None = None,
     include_github: bool = False,
     content_mode: ContentMode = "full",
+    include_deps: bool = False,
+    deps_options: DepsOptions | None = None,
 ) -> dict[str, Any]:
     """Extract a complete `vizz.dossier/2` JSON-serializable orientation dossier."""
     if content_mode not in ("full", "none"):
@@ -5884,7 +5889,7 @@ def extract_dossier(
         files, ignored_files, docs_catalog, texts, snapshot.entities_by_path
     )
 
-    return {
+    dossier: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
         "generatedAt": now_dt.isoformat().replace("+00:00", "Z"),
         "repo": repo_meta,
@@ -5935,6 +5940,11 @@ def extract_dossier(
             else ""
         ),
     }
+    if include_deps:
+        from vizz import deps as deps_mod
+
+        dossier["externalDeps"] = deps_mod.extract_deps(root, options=deps_options).to_dict()
+    return dossier
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -5956,12 +5966,43 @@ def main(argv: Sequence[str] | None = None) -> int:
         default="full",
         help="Embed gzipped repo file archive ('full', default) or skip archive ('none').",
     )
+    parser.add_argument(
+        "--deps",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Embed cross-ecosystem external dependencies as externalDeps (default: --no-deps).",
+    )
+    parser.add_argument(
+        "--deps-offline",
+        action="store_true",
+        help="Read lockfiles and local cache only for --deps; make zero network calls.",
+    )
+    parser.add_argument(
+        "--deps-cache-dir",
+        type=Path,
+        default=None,
+        help="Override local dependency cache directory when --deps is enabled.",
+    )
     args = parser.parse_args(argv)
+    if not args.deps and (args.deps_offline or args.deps_cache_dir is not None):
+        parser.error("--deps-offline and --deps-cache-dir require --deps")
+    deps_opts: DepsOptions | None = None
+    if args.deps:
+        from vizz.deps.models import DepsOptions as _DepsOptions
+
+        deps_opts = _DepsOptions(
+            offline=bool(args.deps_offline),
+            cache_dir=args.deps_cache_dir.resolve() if args.deps_cache_dir is not None else None,
+            use_cargo_metadata=False,
+            use_local_git=False,
+        )
     dossier = extract_dossier(
         args.repo_path,
         overlay_path=args.overlay,
         include_github=bool(args.github),
         content_mode=cast("ContentMode", args.content_mode),
+        include_deps=bool(args.deps),
+        deps_options=deps_opts,
     )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     atomic_write.write_text_atomic(

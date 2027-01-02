@@ -19,6 +19,20 @@
     (global && global.VizCanvas && typeof global.VizCanvas === "object" && global.VizCanvas) ||
     (typeof window !== "undefined" && window.VizCanvas && typeof window.VizCanvas === "object" && window.VizCanvas) ||
     _localVizCanvas;
+  let _localDepsApp = null;
+  if (typeof require === "function") {
+    try {
+      const da = require("./deps_app.js");
+      if (da && typeof da === "object") _localDepsApp = da;
+    } catch (_err) {
+      // Standalone or bundled browser runtime without sibling Node require
+    }
+  }
+  const getDepsApp = (override) =>
+    (override && typeof override === "object" && override) ||
+    (global && global.VizzDepsApp && typeof global.VizzDepsApp === "object" && global.VizzDepsApp) ||
+    (typeof window !== "undefined" && window.VizzDepsApp && typeof window.VizzDepsApp === "object" && window.VizzDepsApp) ||
+    _localDepsApp;
 
   const KW_SETS = {
     python: new Set([
@@ -117,6 +131,32 @@
   const BAND_BY_ID = new Map(ATLAS_BANDS.map((b) => [b.id, b]));
   const VIEW_BY_ID = new Map(ATLAS_VIEWS.map((v) => [v.id, v]));
   const VIEWS_BY_BAND = new Map(ATLAS_BANDS.map((b) => [b.id, ATLAS_VIEWS.filter((v) => v.bandId === b.id)]));
+  const SUPPLY_CHAIN_BAND = Object.freeze({
+    id: "band-supply-chain",
+    label: "08 · Supply Chain",
+    navLabel: "Supply Chain",
+  });
+  const SUPPLY_CHAIN_VIEW = Object.freeze({
+    id: "supply_chain_deps",
+    bandId: "band-supply-chain",
+    title: "Third-Party Dependencies & Supply Chain",
+    shortSub: "Cargo · PyPI · npm · Lean · CVEs · Cool-off",
+    defaultOpen: true,
+    kind: "dom",
+    plateId: null,
+  });
+  const hasExternalDeps = (dossier) => !!(
+    dossier &&
+    dossier.externalDeps &&
+    typeof dossier.externalDeps === "object" &&
+    dossier.externalDeps.schema === "vizz.deps/1"
+  );
+  const getActiveBands = (dossier) => (
+    hasExternalDeps(dossier) ? ATLAS_BANDS.concat([SUPPLY_CHAIN_BAND]) : ATLAS_BANDS
+  );
+  const getActiveViews = (dossier) => (
+    hasExternalDeps(dossier) ? ATLAS_VIEWS.concat([SUPPLY_CHAIN_VIEW]) : ATLAS_VIEWS
+  );
   const MINI_RIVER_METRICS = [
     { id: "cumulative", label: "Cumulative LOC" },
     { id: "delta", label: "Commit Churn Δ" },
@@ -330,9 +370,12 @@
     return rem > 0 ? `${head} · <span class="readout-hint">+${rem} other${pl(rem)}</span>` : head;
   }
 
-  function buildSearchIndex(dossier) {
+  function buildSearchIndex(dossier, opts) {
     const items = [];
     if (!dossier || typeof dossier !== "object") return items;
+    const activeBands = getActiveBands(dossier);
+    const activeBandById = new Map(activeBands.map((b) => [b.id, b]));
+    const activeViews = getActiveViews(dossier);
     const files = Array.isArray(dossier.files) ? dossier.files : [], pathToIdx = new Map();
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
@@ -405,8 +448,8 @@
         kindLo: "pull pr",
       });
     }
-    for (const v of ATLAS_VIEWS) {
-      const bandInfo = BAND_BY_ID.get(v.bandId);
+    for (const v of activeViews) {
+      const bandInfo = activeBandById.get(v.bandId);
       const bandLbl = bandInfo ? bandInfo.label : v.bandId;
       const sub = `${bandLbl} · ${v.shortSub}`;
       items.push({
@@ -422,6 +465,67 @@
         kindLo: `view atlas panel ${v.id.toLowerCase()}`,
       });
     }
+    if (hasExternalDeps(dossier)) {
+      const depsApp = getDepsApp(opts && opts.depsApp);
+      if (depsApp && typeof depsApp.buildDepsSearchIndex === "function") {
+        const depsEntries = depsApp.buildDepsSearchIndex(dossier.externalDeps);
+        if (Array.isArray(depsEntries)) {
+          for (let i = 0; i < depsEntries.length; i++) {
+            const d = depsEntries[i];
+            if (!d || typeof d !== "object") continue;
+            if (d.type === "package") {
+              const purl = String(d.purl || d.id || "");
+              const pkgName = String(d.name || "");
+              const version = String(d.version || "");
+              const name = String(d.title || (version ? `${pkgName}@${version}` : pkgName || purl));
+              const eco = String(d.ecosystem || "unknown");
+              const sub = String(d.subtitle || purl);
+              items.push({
+                type: "package",
+                id: purl,
+                purl,
+                pkgName,
+                version,
+                ecosystem: eco,
+                name,
+                kind: eco,
+                badge: String(d.badge || eco || "pkg"),
+                tone: String(d.tone || "neutral"),
+                path: sub,
+                line: 1,
+                nameLo: name.toLowerCase(),
+                pathLo: `${String(d.keywords || "")} ${sub} ${purl}`.toLowerCase(),
+                kindLo: `package dep dependency ${eco}`.toLowerCase(),
+              });
+            } else if (d.type === "advisory") {
+              const advisoryId = String(d.advisoryId || d.id || "");
+              const severity = String(d.severity || "UNKNOWN");
+              const affectedPurls = Array.isArray(d.affectedPurls) ? d.affectedPurls.map(String).filter(Boolean) : [];
+              const primaryPurl = affectedPurls[0] || "";
+              const name = String(d.title || advisoryId);
+              const sub = String(d.subtitle || (affectedPurls.length ? `${affectedPurls.length} affected package${pl(affectedPurls.length)}` : advisoryId));
+              items.push({
+                type: "advisory",
+                id: advisoryId,
+                advisoryId,
+                severity,
+                affectedPurls,
+                purl: primaryPurl,
+                name,
+                kind: severity,
+                badge: String(d.badge || severity || "CVE"),
+                tone: String(d.tone || "danger"),
+                path: sub,
+                line: 1,
+                nameLo: name.toLowerCase(),
+                pathLo: `${String(d.keywords || "")} ${sub}`.toLowerCase(),
+                kindLo: `advisory cve vuln vulnerability ${severity}`.toLowerCase(),
+              });
+            }
+          }
+        }
+      }
+    }
     return items;
   }
 
@@ -430,16 +534,19 @@
     if (!Array.isArray(index) || !index.length) return [];
     const q = String(query == null ? "" : query).trim().toLowerCase();
     if (!q) return index.filter((it) => it.type === "file").sort((a, b) => (b.inCode || 0) - (a.inCode || 0) || (b.loc || 0) - (a.loc || 0) || a.path.localeCompare(b.path)).slice(0, cap);
-    const tokens = q.split(/\s+/).filter(Boolean), typeBonus = { file: 22, view: 20, symbol: 16, pull: 15, commit: 14, heading: 8 }, scored = [];
+    const tokens = q.split(/\s+/).filter(Boolean), typeBonus = { file: 22, view: 20, advisory: 18, package: 17, symbol: 16, pull: 15, commit: 14, heading: 8 }, scored = [];
     for (let i = 0; i < index.length; i++) {
       const it = index[i], hay = `${it.nameLo} ${it.pathLo} ${it.kindLo}`;
       if (!tokens.every((tk) => hay.includes(tk))) continue;
       let score = typeBonus[it.type] || 0;
       if (it.nameLo === q) score += 1000;
+      else if (it.type === "advisory" && it.advisoryId && it.advisoryId.toLowerCase() === q) score += 995;
+      else if (it.type === "package" && it.pkgName && it.pkgName.toLowerCase() === q) score += 990;
       else if (it.type === "commit" && it.shortId && it.shortId.toLowerCase() === q) score += 980;
       else if (it.type === "pull" && (`#${it.number}` === q || String(it.number) === q)) score += 980;
       else if (it.pathLo === q) score += 950;
       else if (it.nameLo.startsWith(q)) score += 620;
+      else if (it.type === "advisory" && it.advisoryId && it.advisoryId.toLowerCase().startsWith(q)) score += 615;
       else if (it.type === "commit" && it.shortId && it.shortId.toLowerCase().startsWith(q)) score += 610;
       else if (it.pathLo.endsWith("/" + q)) score += 560;
       else if (it.nameLo.includes(q)) { const pos = it.nameLo.indexOf(q); score += pos > 0 && /[_.\-/\s]/.test(it.nameLo[pos - 1]) ? 340 : 210; }
@@ -1213,6 +1320,17 @@
     const Shell = o.atlasShell || global.AtlasShell, VC = o.vizCanvas || getVizCanvas(), TD = o.tooltipDock || global.TooltipDock;
     const PR = o.plateRegistry || global.PlateRegistry, VZ = o.vizDoc || global.VizDoc, CR = o.codeRiver || global.CodeRiver;
     const DP = o.dossierPlates || global.VizzDossierPlates, CM = o.canvasMotion || global.CanvasMotion;
+    const DepsAppMod = getDepsApp(o.depsApp);
+    const DepsPlatesMod =
+      o.depsPlates ||
+      (global && global.VizzDepsPlates && typeof global.VizzDepsPlates === "object" && global.VizzDepsPlates) ||
+      (typeof window !== "undefined" && window.VizzDepsPlates && typeof window.VizzDepsPlates === "object" && window.VizzDepsPlates) ||
+      null;
+    const hasDeps = hasExternalDeps(dossier);
+    const activeBands = getActiveBands(dossier);
+    const activeViews = getActiveViews(dossier);
+    const activeViewById = new Map(activeViews.map((v) => [v.id, v]));
+    const activeViewsByBand = new Map(activeBands.map((b) => [b.id, activeViews.filter((v) => v.bandId === b.id)]));
     const canMotion = !!(CM && typeof CM.createStageCompositor === "function" && typeof requestAnimationFrame === "function" && typeof cancelAnimationFrame === "function");
 
     const cleanups = [];
@@ -1239,7 +1357,7 @@
       for (const tp of Array.isArray(ann.targets) ? ann.targets : []) { if (!pathToAnns.has(tp)) pathToAnns.set(tp, []); pathToAnns.get(tp).push(entry); }
     });
 
-    const searchIndex = buildSearchIndex(dossier);
+    let searchIndex = buildSearchIndex(dossier, { depsApp: DepsAppMod });
     const codeCycleSccs = extractCodeCycleSccs(dossier);
     const codeCycleSccByFileIdx = new Map();
     codeCycleSccs.forEach((scc, si) => {
@@ -1294,7 +1412,7 @@
     };
     const buildDefaultViewPrefs = () => {
       const m = {};
-      for (const v of ATLAS_VIEWS) m[v.id] = !!v.defaultOpen;
+      for (const v of activeViews) m[v.id] = !!v.defaultOpen;
       return m;
     };
     const loadViewPrefs = () => {
@@ -1306,7 +1424,7 @@
         if (!raw) return prefs;
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object") {
-          for (const v of ATLAS_VIEWS) {
+          for (const v of activeViews) {
             if (typeof parsed[v.id] === "boolean") prefs[v.id] = parsed[v.id];
           }
         }
@@ -1385,6 +1503,18 @@
             : global && typeof global.__VIZZ_LIVE_API__ === "string" && global.__VIZZ_LIVE_API__.trim()
               ? global.__VIZZ_LIVE_API__.trim()
               : null;
+    const depsLiveApiBase =
+      typeof o.liveApiBase === "string" && o.liveApiBase.trim()
+        ? o.liveApiBase.trim()
+        : hostWin && typeof hostWin.__VIZZ_DEPS_LIVE_API__ === "string" && hostWin.__VIZZ_DEPS_LIVE_API__.trim()
+          ? hostWin.__VIZZ_DEPS_LIVE_API__.trim()
+          : global && typeof global.__VIZZ_DEPS_LIVE_API__ === "string" && global.__VIZZ_DEPS_LIVE_API__.trim()
+            ? global.__VIZZ_DEPS_LIVE_API__.trim()
+            : hostWin && typeof hostWin.__VIZZ_LIVE_API__ === "string" && hostWin.__VIZZ_LIVE_API__.trim()
+              ? hostWin.__VIZZ_LIVE_API__.trim()
+              : global && typeof global.__VIZZ_LIVE_API__ === "string" && global.__VIZZ_LIVE_API__.trim()
+                ? global.__VIZZ_LIVE_API__.trim()
+                : null;
     const hasLiveContentBackend = !!(customProviderFn || liveApiBase);
     let liveFileApiEnabled =
       !hasLiveContentBackend &&
@@ -2568,13 +2698,15 @@
     // ── Instant ⌘K / / Command Palette (Views, Files, Symbols, Headings, Commits, PRs) ─
     const cmdkBg = $("cmdk-bg"), cmdkInput = $("cmdk-input"), cmdkStats = $("cmdk-stats"), cmdkResults = $("cmdk-results");
     let cmdkOpen = false, cmdkItems = [], cmdkSel = 0;
-    let jumpToCommit = () => {}, jumpToPull = () => {};
+    let jumpToCommit = () => {}, jumpToPull = () => {}, jumpToExternalDep = () => {};
+    let ensureDepsWorkbenchMounted = () => null, getMountedDepsHandle = () => null;
     function executeCmdkItem(c) {
       if (!c) return;
       closeCmdk();
       if (c.type === "view") return jumpToView(c.viewId);
       if (c.type === "commit") return jumpToCommit(c.shortId || c.commitId);
       if (c.type === "pull") return jumpToPull(c.number);
+      if (c.type === "package" || c.type === "advisory") return jumpToExternalDep(c);
       openReader(c.path, c.line || 1);
     }
     function renderCmdk() {
@@ -2583,16 +2715,18 @@
       cmdkSel = Math.min(cmdkSel, Math.max(0, cmdkItems.length - 1));
       const cCnt = Array.isArray(dossier.recentCommits) ? dossier.recentCommits.length : 0;
       const pCnt = dossier.githubPulls && Array.isArray(dossier.githubPulls.pulls) ? dossier.githubPulls.pulls.length : 0;
-      const extraMeta = `${cCnt ? ` · ${fmtNum(cCnt)} commit${pl(cCnt)}` : ""}${pCnt ? ` · ${fmtNum(pCnt)} PR${pl(pCnt)}` : ""}`;
-      if (cmdkStats) cmdkStats.innerHTML = `<span>${cmdkItems.length} match${cmdkItems.length === 1 ? "" : "es"} · ${ATLAS_VIEWS.length} views · ${fmtNum(files.length)} file${pl(files.length)} · ${fmtNum(kpis.totalSymbols || 0)} symbol${pl(kpis.totalSymbols || 0)}${extraMeta}</span><span>↑↓ navigate · ↵ open</span>`;
+      const depPkgCnt = hasDeps ? searchIndex.filter((x) => x.type === "package").length : 0;
+      const depAdvCnt = hasDeps ? searchIndex.filter((x) => x.type === "advisory").length : 0;
+      const extraMeta = `${cCnt ? ` · ${fmtNum(cCnt)} commit${pl(cCnt)}` : ""}${pCnt ? ` · ${fmtNum(pCnt)} PR${pl(pCnt)}` : ""}${depPkgCnt ? ` · ${fmtNum(depPkgCnt)} dep${pl(depPkgCnt)}` : ""}${depAdvCnt ? ` · ${fmtNum(depAdvCnt)} CVE${pl(depAdvCnt)}` : ""}`;
+      if (cmdkStats) cmdkStats.innerHTML = `<span>${cmdkItems.length} match${cmdkItems.length === 1 ? "" : "es"} · ${activeViews.length} views · ${fmtNum(files.length)} file${pl(files.length)} · ${fmtNum(kpis.totalSymbols || 0)} symbol${pl(kpis.totalSymbols || 0)}${extraMeta}</span><span>↑↓ navigate · ↵ open</span>`;
       cmdkResults.innerHTML = cmdkItems.length
         ? cmdkItems.map((it, idx) => {
             const kindCls = `search-kind is-${esc(it.type || "file")}`;
-            const kindLbl = it.type === "view" ? "view" : it.type === "file" ? it.kind : it.type === "commit" ? `commit · ${it.shortId}` : it.type === "pull" ? `PR #${it.number}` : `${it.type}:${it.kind}`;
-            const rightLbl = it.type === "view" ? (isViewOpen(it.viewId) ? "Open" : "Show") : it.type === "file" ? `${fmtNum(it.loc)} LOC` : it.type === "commit" ? `${fmtNum(it.filesChanged || 0)}f` : it.type === "pull" ? esc(it.label || "OPEN") : `L${it.line}`;
+            const kindLbl = it.type === "view" ? "view" : it.type === "file" ? it.kind : it.type === "commit" ? `commit · ${it.shortId}` : it.type === "pull" ? `PR #${it.number}` : it.type === "package" ? `pkg · ${it.ecosystem || it.kind || "dep"}` : it.type === "advisory" ? `CVE · ${it.severity || it.kind || "advisory"}` : `${it.type}:${it.kind}`;
+            const rightLbl = it.type === "view" ? (isViewOpen(it.viewId) ? "Open" : "Show") : it.type === "file" ? `${fmtNum(it.loc)} LOC` : it.type === "commit" ? `${fmtNum(it.filesChanged || 0)}f` : it.type === "pull" ? esc(it.label || "OPEN") : it.type === "package" ? esc(it.badge || it.ecosystem || "pkg") : it.type === "advisory" ? esc(it.severity || it.badge || "CVE") : `L${it.line}`;
             return `<button type="button" class="cmdk-item${idx === cmdkSel ? " is-selected" : ""}" data-cmdk-idx="${idx}" role="option" aria-selected="${idx === cmdkSel}"><span class="cmdk-item-left"><span class="cmdk-kind-pill ${kindCls}">${esc(kindLbl)}</span><span class="cmdk-item-main"><span class="cmdk-item-title">${esc(it.name)}</span><span class="cmdk-item-sub">${esc(it.path)}</span></span></span><span class="cmdk-item-right">${rightLbl}</span></button>`;
           }).join("")
-        : `<div class="cmdk-empty">No matching views, files, symbols, doc headings, commits, or PRs.</div>`;
+        : `<div class="cmdk-empty">${hasDeps ? "No matching views, files, symbols, doc headings, commits, PRs, packages, or advisories." : "No matching views, files, symbols, doc headings, commits, or PRs."}</div>`;
       const activeEl = typeof cmdkResults.querySelector === "function" ? cmdkResults.querySelector(".cmdk-item.is-selected") : null;
       if (activeEl && typeof activeEl.scrollIntoView === "function") activeEl.scrollIntoView({ block: "nearest" });
     }
@@ -2611,7 +2745,11 @@
     addListener(document, "keydown", (ev) => {
       const tag = ev.target && ev.target.tagName;
       const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (ev.target && ev.target.isContentEditable);
-      if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") { ev.preventDefault(); cmdkOpen ? closeCmdk() : openCmdk(); }
+      if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
+        ev.preventDefault();
+        if (getMountedDepsHandle() && typeof ev.stopImmediatePropagation === "function") ev.stopImmediatePropagation();
+        cmdkOpen ? closeCmdk() : openCmdk();
+      }
       else if (!typing && ev.key === "/" && !cmdkOpen && !readerOpen && !cycleInspectorOpen && !modalOpen) { ev.preventDefault(); openCmdk(); }
       else if (!typing && ev.key === "\\" && !ev.metaKey && !ev.ctrlKey && !ev.altKey && !cmdkOpen && !readerOpen && !cycleInspectorOpen && !modalOpen) { ev.preventDefault(); toggleSidebar(); }
       else if (ev.key === "Escape") {
@@ -2660,7 +2798,7 @@
 
     function detectActivePreset() {
       let allTrue = true, matchDefault = true, matchMin = true;
-      for (const v of ATLAS_VIEWS) {
+      for (const v of activeViews) {
         const on = isViewOpen(v.id);
         if (!on) allTrue = false;
         if (on !== !!v.defaultOpen) matchDefault = false;
@@ -2674,8 +2812,8 @@
 
     function syncSidebarCountsAndPresets() {
       let totalOpen = 0;
-      for (const b of ATLAS_BANDS) {
-        const vs = VIEWS_BY_BAND.get(b.id) || [];
+      for (const b of activeBands) {
+        const vs = activeViewsByBand.get(b.id) || [];
         let bandOpen = 0;
         for (const v of vs) { if (isViewOpen(v.id)) bandOpen += 1; }
         totalOpen += bandOpen;
@@ -2683,7 +2821,7 @@
         if (bcEl) bcEl.textContent = `${bandOpen}/${vs.length}`;
       }
       const openCntEl = $("atlas-open-count");
-      if (openCntEl) openCntEl.textContent = `${totalOpen} / ${ATLAS_VIEWS.length} open`;
+      if (openCntEl) openCntEl.textContent = `${totalOpen} / ${activeViews.length} open`;
       const activePreset = detectActivePreset();
       for (const pid of ["default", "all", "min"]) {
         const pEl = $(`atlas-preset-${pid}`);
@@ -2714,16 +2852,16 @@
     }
 
     function setActiveSidebarView(viewId) {
-      if (!viewId || !VIEW_BY_ID.has(viewId)) return;
+      if (!viewId || !activeViewById.has(viewId)) return;
       state.activeViewId = viewId;
-      for (const v of ATLAS_VIEWS) {
+      for (const v of activeViews) {
         const navItemEl = $(`atlas-nav-item-${v.id}`);
         if (navItemEl) navItemEl.classList.toggle("is-active", v.id === viewId);
       }
     }
 
     function syncAllViewPanelsDom() {
-      for (const v of ATLAS_VIEWS) syncViewDom(v.id);
+      for (const v of activeViews) syncViewDom(v.id);
       setActiveSidebarView(state.activeViewId);
       syncSidebarCountsAndPresets();
       syncSidebarUi();
@@ -2758,11 +2896,15 @@
         renderReadmeBodyIfReady();
         return;
       }
+      if (viewId === SUPPLY_CHAIN_VIEW.id) {
+        ensureDepsWorkbenchMounted(true);
+        return;
+      }
       if (viewHosts.has(viewId)) paintView(viewId, tr);
     }
 
     function setViewOpen(viewId, nextOpen, viewOpts) {
-      if (!VIEW_BY_ID.has(viewId)) return;
+      if (!activeViewById.has(viewId)) return;
       const vo = viewOpts || {};
       const next = !!nextOpen;
       const prev = isViewOpen(viewId);
@@ -2778,7 +2920,7 @@
     function applyViewPreset(presetId) {
       const p = presetId === "all" || presetId === "min" ? presetId : "default";
       const newlyOpened = [];
-      for (const v of ATLAS_VIEWS) {
+      for (const v of activeViews) {
         const prev = isViewOpen(v.id);
         const next = p === "all" ? true : p === "min" ? (v.id === "overview_population" || v.id === "loc_summary") : !!v.defaultOpen;
         state.openViews[v.id] = next;
@@ -2791,7 +2933,7 @@
     }
 
     function jumpToView(viewId) {
-      const v = VIEW_BY_ID.get(viewId);
+      const v = activeViewById.get(viewId);
       if (!v) return;
       if (!isViewOpen(viewId)) setViewOpen(viewId, true);
       setActiveSidebarView(viewId);
@@ -2821,10 +2963,17 @@
           return rc ? `${rc}` : "";
         }
         if (vid === "docs_readme" && docsCatalog.length) return `${docsCatalog.length}`;
+        if (vid === SUPPLY_CHAIN_VIEW.id && hasDeps) {
+          const m = (dossier.externalDeps && dossier.externalDeps.metrics) || {};
+          const cves = Number(m.cveSummary && m.cveSummary.uniqueAdvisories) || 0;
+          if (cves > 0) return `${cves} CVE`;
+          const ext = Number(m.externalNodes) || 0;
+          return ext ? `${fmtCompactCount(ext)} pkg` : "";
+        }
         return "";
       };
-      const groupsHtml = ATLAS_BANDS.map((b) => {
-        const vs = VIEWS_BY_BAND.get(b.id) || [];
+      const groupsHtml = activeBands.map((b) => {
+        const vs = activeViewsByBand.get(b.id) || [];
         const bandOpen = vs.filter((v) => isViewOpen(v.id)).length;
         const itemsHtml = vs.map((v) => {
           const on = isViewOpen(v.id);
@@ -2835,8 +2984,10 @@
         return `<div class="atlas-nav-group" data-nav-band="${b.id}"><button type="button" class="atlas-nav-cat" data-nav-band-jump="${b.id}"><span>${esc(b.label)}</span><span class="atlas-nav-cat-count" id="atlas-band-count-${b.id}">${bandOpen}/${vs.length}</span></button><ul class="atlas-nav-list">${itemsHtml}</ul></div>`;
       }).join("");
       const activePreset = detectActivePreset();
-      const openCnt = ATLAS_VIEWS.filter((v) => isViewOpen(v.id)).length;
-      sidebarEl.innerHTML = `<div class="atlas-sidebar-head"><div class="atlas-sidebar-top"><span class="atlas-sidebar-kicker">Atlas Directory</span><span class="atlas-open-count" id="atlas-open-count">${openCnt} / ${ATLAS_VIEWS.length} open</span></div><div class="atlas-preset-bar"><div class="seg-group" role="group" aria-label="View layout presets"><button type="button" class="seg-btn${activePreset === "default" ? " is-active" : ""}" id="atlas-preset-default" data-atlas-preset="default" aria-pressed="${activePreset === "default"}">Default</button><button type="button" class="seg-btn${activePreset === "all" ? " is-active" : ""}" id="atlas-preset-all" data-atlas-preset="all" aria-pressed="${activePreset === "all"}">All</button><button type="button" class="seg-btn${activePreset === "min" ? " is-active" : ""}" id="atlas-preset-min" data-atlas-preset="min" aria-pressed="${activePreset === "min"}">Min</button></div></div></div>${groupsHtml}`;
+      const openCnt = activeViews.filter((v) => isViewOpen(v.id)).length;
+      sidebarEl.innerHTML = `<div class="atlas-sidebar-head"><div class="atlas-sidebar-top"><span class="atlas-sidebar-kicker">Atlas Directory</span><span class="atlas-open-count" id="atlas-open-count">${openCnt} / ${activeViews.length} open</span></div><div class="atlas-preset-bar"><div class="seg-group" role="group" aria-label="View layout presets"><button type="button" class="seg-btn${activePreset === "default" ? " is-active" : ""}" id="atlas-preset-default" data-atlas-preset="default" aria-pressed="${activePreset === "default"}">Default</button><button type="button" class="seg-btn${activePreset === "all" ? " is-active" : ""}" id="atlas-preset-all" data-atlas-preset="all" aria-pressed="${activePreset === "all"}">All</button><button type="button" class="seg-btn${activePreset === "min" ? " is-active" : ""}" id="atlas-preset-min" data-atlas-preset="min" aria-pressed="${activePreset === "min"}">Min</button></div></div></div>${groupsHtml}`;
+    }
+    if (sidebarEl) {
       addListener(sidebarEl, "click", (ev) => {
         if (!ev.target || typeof ev.target.closest !== "function") return;
         const pBtn = ev.target.closest("[data-atlas-preset]");
@@ -2895,7 +3046,7 @@
     const deferredPlaybackViews = new Set();
 
     function isViewNearViewport(viewId) {
-      const v = VIEW_BY_ID.get(viewId);
+      const v = activeViewById.get(viewId);
       const el = $(`view-panel-${viewId}`) || (v ? $(v.bandId) : null);
       if (!el || typeof el.getBoundingClientRect !== "function") return true;
       const rect = el.getBoundingClientRect();
@@ -3045,7 +3196,7 @@
       const mark = String(repo.name || "D").trim().charAt(0).toUpperCase() || "D";
       const axisOptsHtml = GLOBAL_COLOR_AXES.map((a) => `<option value="${a.id}"${state.colorAxis === a.id ? " selected" : ""}>${esc(a.label)}</option>`).join("");
       const sidebarIconSvg = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><line x1="5.75" y1="2.5" x2="5.75" y2="13.5"/></svg>`;
-      const navLinksHtml = ATLAS_BANDS.map((b, idx) => `<a class="dossier-nav-link${idx === 0 ? " is-active" : ""}" href="#${b.id}">${esc(b.navLabel)}</a>`).join("");
+      const navLinksHtml = activeBands.map((b, idx) => `<a class="dossier-nav-link${idx === 0 ? " is-active" : ""}" href="#${b.id}">${esc(b.navLabel)}</a>`).join("");
       deckEl.innerHTML = `<div class="dossier-deck-inner"><div class="dossier-identity"><button type="button" class="sidebar-toggle-btn${state.sidebarCollapsed ? "" : " is-active"}" id="sidebar-toggle-btn" aria-label="Toggle Atlas View Directory" title="Toggle view directory (\\)" aria-expanded="${!state.sidebarCollapsed}">${sidebarIconSvg}</button><span class="dossier-mark" aria-hidden="true">${esc(mark)}</span><span class="dossier-repo-name">${esc(repo.fullName || repo.name || "Repository")}</span>${repo.headSha ? `<span class="dossier-sha-tag">${esc(repo.headSha)}</span>` : ""}</div><nav class="dossier-nav" aria-label="Dossier sections">${navLinksHtml}</nav><div class="dossier-deck-actions" id="dossier-deck-actions"><button type="button" class="lens-toggle is-on" id="lens-toggle-btn" aria-pressed="true">Review Lens: On</button><button type="button" class="cmdk-trigger" id="cmdk-open-btn">Search <span class="kbd-hint">⌘K</span></button><span id="dossier-fontset-slot" hidden></span><button type="button" class="btn" id="theme-toggle-btn" aria-label="Switch to Dark theme">☾ Dark</button></div></div><div class="global-deck-bar" id="global-deck-bar"><div class="global-deck-inner"><label class="deck-control" for="global-color-axis"><span class="deck-control-label">Color Axis</span><select class="deck-select" id="global-color-axis" aria-label="Global color axis">${axisOptsHtml}</select></label><span class="deck-divider" aria-hidden="true"></span><div class="deck-control playhead-wrap" id="playhead-wrap"><span class="deck-control-label">Timeline</span><button type="button" class="playhead-btn" id="playhead-toggle-btn" aria-pressed="false" aria-label="Play repository timeline">▶ Play</button><input type="range" class="playhead-slider" id="playhead-slider" min="6" max="100" value="100" aria-label="Repository timeline playhead"><span class="playhead-readout" id="playhead-readout">HEAD</span><button type="button" class="playhead-btn" id="playhead-reset-btn" hidden>Reset</button></div><span class="deck-kbd-hint"><span class="kbd-hint">\\</span> Sidebar · <span class="kbd-hint">⌘K</span> Search · <span class="kbd-hint">Shift+Click</span> Pin preview</span></div></div>`;
       sidebarToggleBtn = $("sidebar-toggle-btn");
       lensToggleBtn = $("lens-toggle-btn");
@@ -3457,7 +3608,7 @@
     };
     const paintBandViews = (bandId, tr, optsBand) => {
       const skip = optsBand && optsBand.skipViewId;
-      for (const v of VIEWS_BY_BAND.get(bandId) || []) {
+      for (const v of activeViewsByBand.get(bandId) || []) {
         if (v.id === skip || !isViewOpen(v.id)) continue;
         if (v.kind === "plate" || v.kind === "river" || v.kind === "dom+plate") paintView(v.id, tr);
       }
@@ -3857,7 +4008,7 @@
       state.modalView = cfg.viewId;
       state.modalBand = cfg.bandKey;
       const plateDef = !cfg.isRiver && plateReg ? plateReg.get(cfg.plateId) : null;
-      const viewMeta = VIEW_BY_ID.get(cfg.viewId);
+      const viewMeta = activeViewById.get(cfg.viewId);
       const titleTxt = cfg.title || (viewMeta && viewMeta.title) || (plateDef && plateDef.title) || "Plate Focus";
       plateModalEl.innerHTML = `<div class="plate-modal-backdrop" id="plate-modal-backdrop"></div><div class="plate-modal-card"><div class="plate-modal-head"><h3 class="plate-modal-title" id="plate-modal-title">${esc(titleTxt)}</h3><div class="plate-modal-actions">${cfg.isRiver ? renderRiverOverlayControlsHtml("modal-river") : `<div class="band-zoom-group" id="modal-zoom-group"><button type="button" id="modal-zoom-out" aria-label="Zoom out">&minus;</button><span id="modal-zoom-pct">100%</span><button type="button" id="modal-zoom-in" aria-label="Zoom in">+</button><button type="button" id="modal-zoom-reset">Reset</button></div>`}<button type="button" class="icon-btn" id="plate-modal-close" aria-label="Close full-screen focus">&times;</button></div></div><div class="plate-modal-stage" id="plate-modal-stage"><canvas id="canvas-plate-modal"></canvas></div>${cfg.isRiver ? `<div class="river-pinned-pr-bar" id="modal-river-pinned-pr" hidden></div>` : ""}<div class="plate-modal-foot"><span>${cfg.isRiver ? "Hover PR rail for merge lineage · Click PR marker to pin · Click file dot to open Reader · Click stream to solo" : "Hover marks for live code preview · Shift+Click to pin · ⌘/Ctrl+Scroll zoom · Drag to pan"}</span><span>Press <span class="kbd-hint">ESC</span> to close</span></div></div>`;
       plateModalEl.classList.add("is-open");
@@ -4003,12 +4154,13 @@
     const renderViewExpandHtml = (viewId) =>
       `<button type="button" class="band-expand-btn" data-expand-view="${viewId}" title="Full-screen plate focus" aria-label="Full-screen plate focus">⤢</button>`;
     const renderViewPanelHtml = (viewId, bodyHtml, optsPanel) => {
-      const v = VIEW_BY_ID.get(viewId);
+      const v = activeViewById.get(viewId);
       const po = optsPanel || {};
       const on = isViewOpen(viewId);
       const actionsHtml = po.actionsHtml || "";
       const paddedCls = po.padded ? " is-padded" : "";
-      return `<article class="view-panel${on ? "" : " is-collapsed"}" id="view-panel-${v.id}" data-view-id="${v.id}" data-band-id="${v.bandId}"><div class="view-panel-head" data-panel-head="${v.id}"><div class="view-panel-head-left"><button type="button" class="view-panel-toggle" id="view-toggle-${v.id}" data-view-toggle="${v.id}" aria-expanded="${on}" aria-controls="view-body-${v.id}"><span class="view-panel-chevron" aria-hidden="true">▸</span><span class="view-panel-title">${esc(v.title)}</span></button><span class="view-panel-sub">${esc(v.shortSub)}</span></div><span class="view-panel-state-pill" data-collapsed-only>Closed</span><div class="view-panel-actions">${actionsHtml}</div></div><div class="view-panel-body${paddedCls}" id="view-body-${v.id}"${on ? "" : " hidden"}>${bodyHtml}</div></article>`;
+      const extraCls = po.extraClass ? ` ${po.extraClass}` : "";
+      return `<article class="view-panel${extraCls}${on ? "" : " is-collapsed"}" id="view-panel-${v.id}" data-view-id="${v.id}" data-band-id="${v.bandId}"><div class="view-panel-head" data-panel-head="${v.id}"><div class="view-panel-head-left"><button type="button" class="view-panel-toggle" id="view-toggle-${v.id}" data-view-toggle="${v.id}" aria-expanded="${on}" aria-controls="view-body-${v.id}"><span class="view-panel-chevron" aria-hidden="true">▸</span><span class="view-panel-title">${esc(v.title)}</span></button><span class="view-panel-sub">${esc(v.shortSub)}</span></div><span class="view-panel-state-pill" data-collapsed-only>Closed</span><div class="view-panel-actions">${actionsHtml}</div></div><div class="view-panel-body${paddedCls}" id="view-body-${v.id}"${on ? "" : " hidden"}>${bodyHtml}</div></article>`;
     };
     const handlePanelChromeClick = (ev) => {
       if (!ev.target || typeof ev.target.closest !== "function") return false;
@@ -6586,8 +6738,223 @@
       });
     }
 
-    // ── Unified Hover-First DOM Preview Delegator & Click-to-Read ───────────
+    // ── Band 8: Supply Chain & Third-Party Dependencies (opt-in via externalDeps) ─
     const pageEl = $("dossier-page"), footerEl = $("dossier-footer");
+    let supplyChainEl = $(SUPPLY_CHAIN_BAND.id);
+    let createdSupplyChainBand = false;
+    let depsHandle = null;
+    let refreshingSupplyChainAdvisories = false;
+
+    const renderSupplyChainMetaHtml = (extPayload) => {
+      const m = (extPayload && extPayload.metrics) || {};
+      const extCount = Number(m.externalNodes) || 0;
+      const cveCount = Number(m.cveSummary && m.cveSummary.uniqueAdvisories) || 0;
+      const coolCount = Number(m.coolOffViolationsCount) || 0;
+      const coolDays = Number(m.coolOffWindowDays) > 0 ? Number(m.coolOffWindowDays) : 14;
+      const chips = [
+        `<span class="prov-tag is-measured"><span class="prov-dot"></span>${fmtNum(extCount)} external pkg${pl(extCount)}</span>`,
+        `<span class="sem-chip ${cveCount > 0 ? "tone-danger" : "tone-ok"}">${cveCount > 0 ? `${fmtNum(cveCount)} CVE${pl(cveCount)}` : "0 CVEs"}</span>`,
+      ];
+      if (coolCount > 0) {
+        chips.push(`<span class="sem-chip tone-warn">${fmtNum(coolCount)} &lt;${fmtNum(coolDays)}d cool-off</span>`);
+      }
+      return chips.join("");
+    };
+
+    const disposeDepsHandle = () => {
+      if (depsHandle) {
+        const h = depsHandle;
+        depsHandle = null;
+        if (typeof h.dispose === "function") {
+          try { h.dispose(); } catch (_err) { /* ignore teardown error */ }
+        }
+      }
+    };
+    getMountedDepsHandle = () => depsHandle;
+
+    ensureDepsWorkbenchMounted = (repaintIfMounted) => {
+      if (!hasDeps || disposed) return depsHandle;
+      if (depsHandle) {
+        if (repaintIfMounted && typeof depsHandle.repaint === "function") depsHandle.repaint();
+        return depsHandle;
+      }
+      const mountEl = $("supply-chain-deps-mount");
+      if (!mountEl) return null;
+      if (!DepsAppMod || typeof DepsAppMod.mountDepsWorkbench !== "function") {
+        mountEl.innerHTML = `<div class="activity-empty">Dependency workbench runtime not loaded.</div>`;
+        return null;
+      }
+      depsHandle = DepsAppMod.mountDepsWorkbench(mountEl, dossier.externalDeps, {
+        embedded: true,
+        standalone: false,
+        liveApi: depsLiveApiBase,
+        themeCtrl,
+        doc: document,
+        win: hostWin,
+        VizCanvas: VC,
+        PlateRegistry: PR,
+        TooltipDock: TD,
+        AtlasShell: Shell,
+        DepsPlates: DepsPlatesMod || undefined,
+        fetchFn: typeof o.fetchFn === "function" ? o.fetchFn : undefined,
+      });
+      return depsHandle;
+    };
+
+    if (hasDeps) {
+      if (!supplyChainEl && typeof document.createElement === "function") {
+        const sec = document.createElement("section");
+        sec.id = SUPPLY_CHAIN_BAND.id;
+        sec.className = "dossier-band band-supply-chain";
+        sec.setAttribute("aria-labelledby", "h-supply-chain");
+        if (docsBandEl && docsBandEl.parentNode && typeof docsBandEl.parentNode.insertBefore === "function") {
+          docsBandEl.parentNode.insertBefore(sec, docsBandEl.nextSibling || null);
+        } else if (docsBandEl && typeof docsBandEl.after === "function") {
+          docsBandEl.after(sec);
+        } else if (pageEl && typeof pageEl.appendChild === "function") {
+          pageEl.appendChild(sec);
+        }
+        supplyChainEl = sec;
+        createdSupplyChainBand = true;
+      }
+      if (supplyChainEl) {
+        supplyChainEl.hidden = false;
+        const extCycles =
+          dossier.externalDeps &&
+          dossier.externalDeps.metrics &&
+          Array.isArray(dossier.externalDeps.metrics.cycles)
+            ? dossier.externalDeps.metrics.cycles
+            : [];
+        const panelActionParts = [];
+        if (extCycles.length > 0) {
+          panelActionParts.push(
+            `<button type="button" class="btn" id="supply-chain-cycles-btn">Cycles (${fmtNum(extCycles.length)})</button>`
+          );
+        }
+        if (depsLiveApiBase) {
+          panelActionParts.push(
+            `<button type="button" class="btn" id="supply-chain-refresh-btn">Refresh Advisories</button>`
+          );
+        }
+        const supplyPanelHtml = renderViewPanelHtml(
+          SUPPLY_CHAIN_VIEW.id,
+          `<div class="deps-embedded-host" id="supply-chain-deps-mount"></div>`,
+          { padded: true, extraClass: "atlas-view-card", actionsHtml: panelActionParts.join("") }
+        );
+        supplyChainEl.innerHTML = `<div class="band-header-compact band-head"><div class="band-header-title-group"><span class="band-kicker band-num">08</span><h2 id="h-supply-chain">Supply Chain &amp; Third-Party Dependencies</h2></div><div class="band-header-meta" id="supply-chain-meta">${renderSupplyChainMetaHtml(dossier.externalDeps)}</div></div><div class="band-views">${supplyPanelHtml}</div>`;
+
+        addListener(supplyChainEl, "click", (ev) => {
+          if (!ev.target || typeof ev.target.closest !== "function") return;
+          if (handlePanelChromeClick(ev)) return;
+          if (ev.target.closest("#supply-chain-cycles-btn")) {
+            const h = ensureDepsWorkbenchMounted(false);
+            if (h && typeof h.openCycles === "function") h.openCycles();
+            return;
+          }
+          const refreshBtn = ev.target.closest("#supply-chain-refresh-btn");
+          if (refreshBtn && depsLiveApiBase && !refreshingSupplyChainAdvisories) {
+            const fetchImpl =
+              typeof o.fetchFn === "function"
+                ? o.fetchFn
+                : hostWin && typeof hostWin.fetch === "function"
+                  ? hostWin.fetch.bind(hostWin)
+                  : typeof fetch === "function"
+                    ? fetch
+                    : null;
+            if (!fetchImpl) return;
+            refreshingSupplyChainAdvisories = true;
+            refreshBtn.disabled = true;
+            refreshBtn.textContent = "Refreshing CVEs…";
+            Promise.resolve(
+              fetchImpl(`${depsLiveApiBase.replace(/\/+$/, "")}/deps/refresh-advisories`, {
+                method: "POST",
+                credentials: "same-origin",
+                headers: { Accept: "application/json" },
+              })
+            )
+              .then((resp) => {
+                if (!resp) throw new Error("No response from server");
+                if (!resp.ok) {
+                  return Promise.resolve(resp.json ? resp.json() : null)
+                    .catch(() => null)
+                    .then((body) => {
+                      const msg =
+                        (body && typeof body.error === "string" && body.error) ||
+                        `HTTP ${resp.status}`;
+                      throw new Error(msg);
+                    });
+                }
+                return resp.json();
+              })
+              .then((nextPayload) => {
+                if (disposed || !nextPayload || typeof nextPayload !== "object") return;
+                dossier.externalDeps = nextPayload;
+                searchIndex = buildSearchIndex(dossier, { depsApp: DepsAppMod });
+                const metaEl = $("supply-chain-meta");
+                if (metaEl) metaEl.innerHTML = renderSupplyChainMetaHtml(nextPayload);
+                renderAtlasSidebar();
+                const h = ensureDepsWorkbenchMounted(false);
+                if (h && typeof h.updatePayload === "function") h.updatePayload(nextPayload);
+              })
+              .catch((err) => {
+                if (disposed) return;
+                const metaEl = $("supply-chain-meta");
+                if (metaEl) {
+                  const errMsg = err && err.message ? String(err.message) : "Advisory refresh failed";
+                  metaEl.innerHTML = `${renderSupplyChainMetaHtml(dossier.externalDeps)}<span class="sem-chip tone-warn">${esc(errMsg)}</span>`;
+                }
+              })
+              .finally(() => {
+                refreshingSupplyChainAdvisories = false;
+                if (!disposed) {
+                  refreshBtn.disabled = false;
+                  refreshBtn.textContent = "Refresh Advisories";
+                }
+              });
+          }
+        });
+
+        if (isViewOpen(SUPPLY_CHAIN_VIEW.id)) {
+          ensureDepsWorkbenchMounted(false);
+        }
+      }
+
+      jumpToExternalDep = (item) => {
+        if (!item) return;
+        if (!isViewOpen(SUPPLY_CHAIN_VIEW.id)) setViewOpen(SUPPLY_CHAIN_VIEW.id, true);
+        setActiveSidebarView(SUPPLY_CHAIN_VIEW.id);
+        setActiveNavBand(SUPPLY_CHAIN_BAND.id);
+        const bandEl = $(SUPPLY_CHAIN_BAND.id);
+        if (bandEl && typeof bandEl.scrollIntoView === "function") {
+          bandEl.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+        const h = ensureDepsWorkbenchMounted(false);
+        const targetPurl =
+          (typeof item.purl === "string" && item.purl) ||
+          (Array.isArray(item.affectedPurls) && item.affectedPurls[0]) ||
+          null;
+        if (targetPurl && h && typeof h.selectPackage === "function") {
+          h.selectPackage(targetPurl);
+        }
+      };
+
+      cleanups.push(() => {
+        disposeDepsHandle();
+        if (
+          createdSupplyChainBand &&
+          supplyChainEl &&
+          supplyChainEl.parentNode &&
+          typeof supplyChainEl.parentNode.removeChild === "function"
+        ) {
+          try { supplyChainEl.parentNode.removeChild(supplyChainEl); } catch (_err) { /* ignore */ }
+        }
+      });
+    } else if (supplyChainEl) {
+      supplyChainEl.hidden = true;
+      supplyChainEl.innerHTML = "";
+    }
+
+    // ── Unified Hover-First DOM Preview Delegator & Click-to-Read ───────────
     let activeDomTrigger = null, lastDomTarget = null, lastDomPtr = { x: 0, y: 0 };
 
     function computeNoteYFor(el) {
@@ -6674,7 +7041,7 @@
 
     // ── Lightweight Band & View Scrollspy for Top Rail + Atlas Sidebar ──────
     if (typeof IntersectionObserver === "function") {
-      const bandIds = ATLAS_BANDS.map((b) => b.id);
+      const bandIds = activeBands.map((b) => b.id);
       const bandEls = bandIds.map((id) => $(id)).filter(Boolean);
       if (deckEl && bandEls.length) {
         const navObserver = new IntersectionObserver((entries) => {
@@ -6687,7 +7054,7 @@
         bandEls.forEach((el) => navObserver.observe(el));
         cleanups.push(() => navObserver.disconnect());
       }
-      const viewPanelEls = ATLAS_VIEWS.map((v) => $(`view-panel-${v.id}`)).filter(Boolean);
+      const viewPanelEls = activeViews.map((v) => $(`view-panel-${v.id}`)).filter(Boolean);
       if (sidebarEl && viewPanelEls.length) {
         const viewObserver = new IntersectionObserver((entries) => {
           let best = null;
@@ -6715,7 +7082,7 @@
       else if (bandKey === "band4") state.band4Lens = vid;
       else if (bandKey === "band5") state.band5Lens = vid;
       else if (bandKey === "band6") state.band6Lens = vid;
-      if (VIEW_BY_ID.has(vid)) setViewOpen(vid, true);
+      if (activeViewById.has(vid)) setViewOpen(vid, true);
     }
 
     // ── Background Content Warming + Global Repaint & Resize Lifecycle ──────
@@ -6744,11 +7111,15 @@
           if (val && el.style && typeof el.style.setProperty === "function") el.style.setProperty("--item-color", val);
         });
       }
-      for (const v of ATLAS_VIEWS) {
+      for (const v of activeViews) {
         if (!isViewOpen(v.id)) continue;
         if (v.kind === "plate" || v.kind === "river" || v.kind === "dom+plate") {
           paintView(v.id, transition || "none");
         }
+      }
+      const dh = getMountedDepsHandle();
+      if (!ro.initialMount && dh && typeof dh.repaint === "function" && isViewOpen(SUPPLY_CHAIN_VIEW.id)) {
+        dh.repaint();
       }
       if (modalOpen) paintModal(transition || "none");
       if (!ro.skipDocThumbs && isViewOpen("docs_readme")) observeOrPaintDocThumbs(false);
@@ -6791,7 +7162,7 @@
     }
 
     syncAllViewPanelsDom();
-    repaintAllCanvases("none");
+    repaintAllCanvases("none", { initialMount: true });
 
     function dispose() {
       if (disposed) return;
@@ -6836,12 +7207,13 @@
       setRiverMetric, setRiverMode, setShowRiverPrs, setRiverPrCap, setShowRiverShockwaves,
       setViewOpen, applyViewPreset, toggleSidebar, jumpToView,
       openPlateModal, closePlateModal, openCycleInspector, closeCycleInspector, setReaderRailMode, setLodDrawerOpen, setLodPreset,
-      getPlateStats, dispose,
+      getPlateStats, getDepsHandle: () => depsHandle, dispose,
     };
   }
 
   const VizzDossierApp = {
-    ATLAS_BANDS, ATLAS_VIEWS,
+    ATLAS_BANDS, ATLAS_VIEWS, SUPPLY_CHAIN_BAND, SUPPLY_CHAIN_VIEW,
+    hasExternalDeps, getActiveBands, getActiveViews,
     esc, safeColor, safeHref, fmtBytes, fmtRelativeAge,
     buildSearchIndex, searchDossier, renderMarkdownHtml, renderSourceHtml, computeLiveSccSummary,
     extractCodeCycleSccs, findRepresentativeCycleLoop, mount,
