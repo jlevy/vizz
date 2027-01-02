@@ -6841,7 +6841,7 @@
           `<div class="deps-embedded-host" id="supply-chain-deps-mount"></div>`,
           { padded: true, extraClass: "atlas-view-card", actionsHtml: panelActionParts.join("") }
         );
-        supplyChainEl.innerHTML = `<div class="band-header-compact band-head"><div class="band-header-title-group"><span class="band-kicker band-num">08</span><h2 id="h-supply-chain">Supply Chain &amp; Third-Party Dependencies</h2></div><div class="band-header-meta" id="supply-chain-meta">${renderSupplyChainMetaHtml(dossier.externalDeps)}</div></div><div class="band-views">${supplyPanelHtml}</div>`;
+        supplyChainEl.innerHTML = `<div class="band-header-compact band-head"><div class="band-header-title-group"><span class="band-kicker band-num">08</span><h2 id="h-supply-chain">Supply Chain &amp; Third-Party Dependencies</h2><span class="band-compact-meta">Transitive Flow Graph &amp; Release-Age Lens</span></div><div class="band-header-meta" id="supply-chain-meta">${renderSupplyChainMetaHtml(dossier.externalDeps)}</div></div><div class="band-views">${supplyPanelHtml}</div>`;
 
         addListener(supplyChainEl, "click", (ev) => {
           if (!ev.target || typeof ev.target.closest !== "function") return;
