@@ -532,7 +532,9 @@ def test_http_pool_user_agent_retry_after_503_and_telemetry() -> None:
     assert transport.closed is True
 
 
-def test_http_pool_redirect_security_strips_auth_and_blocks_downgrade_or_ssrf() -> None:
+def test_http_pool_redirect_security_strips_auth_and_blocks_downgrade_or_ssrf(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     seen: list[tuple[str, str, dict[str, str], bytes | None]] = []
 
     class _SecTransport:
@@ -590,6 +592,19 @@ def test_http_pool_redirect_security_strips_auth_and_blocks_downgrade_or_ssrf() 
 
     with pytest.raises(ValueError, match="HTTPS-to-HTTP"):
         pool.request("GET", "https://api.github.com/downgrade")
+    with pytest.raises(ValueError, match="non-public host"):
+        pool.request("GET", "https://api.github.com/ssrf")
+
+    # Even if the origin host resolves to an internal/proxy IP (e.g. Azure/corporate DNS),
+    # cross-host redirects to another non-public host (such as IMDS) must still be refused.
+    orig_getaddrinfo = socket.getaddrinfo
+
+    def _private_origin_getaddrinfo(host: str, port: Any, *args: Any, **kwargs: Any) -> list[Any]:
+        if host == "api.github.com":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 0))]
+        return orig_getaddrinfo(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", _private_origin_getaddrinfo)
     with pytest.raises(ValueError, match="non-public host"):
         pool.request("GET", "https://api.github.com/ssrf")
     pool.close()

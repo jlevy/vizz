@@ -633,7 +633,9 @@ class RateLimitedHttpPool:
                         raise ValueError(
                             f"Refusing HTTPS-to-{next_scheme.upper()} redirect: {next_url!r}"
                         )
-                    if not is_non_public_host(host) and is_non_public_host(next_host):
+                    host_norm = host.strip().strip("[]").rstrip(".").lower()
+                    next_host_norm = next_host.strip().strip("[]").rstrip(".").lower()
+                    if next_host_norm != host_norm and is_non_public_host(next_host):
                         self.telemetry.record_error()
                         raise ValueError(
                             f"Refusing redirect to non-public host {next_host!r}: {next_url!r}"
