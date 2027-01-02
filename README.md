@@ -75,10 +75,20 @@ total) organized into seven analytical bands:
    by `VizDoc`.
 
 Passing opt-in `--deps` to `vizz serve`, `vizz build`, or `vizz extract` adds
-**Band 08 · Supply Chain** (interactive transitive dependency tree, six Canvas2D
-dependency plates, license and cool-off summaries, and OSV advisory inspection; pass
-`--deps-offline` or `--deps-cache-dir` alongside `--deps` to read only lockfiles and a
-chosen local cache without network calls—both flags require `--deps`).
+**Band 08 · Supply Chain**, sharing the same workbench as `vizz deps build` and
+`vizz deps serve`.
+The hero view is a **Left-to-Right Transitive Dependency Flow Graph** with topological
+depth columns (`Workspace`, `Direct`, `Depth 2..N`), parallel ecosystem swimlanes,
+five-sweep barycenter ordering, reachability-preserving transitive edge reduction,
+`Fit | Expanded` density, a six-stop perceptual OKLCH release-age color scale by
+default, zero-click hover root-to-leaf cones, and a click-to-pin reverse-path
+inspector.
+Beneath the hero graph, a single secondary lens switcher mounts one analytical view at
+a time (`Mass Treemap`, `Coupling Matrix`, `Age & Risk Terrain`, `Radial Rings`, or
+`Tree & Paths`), alongside license summaries, cool-off tracking, and OSV advisory
+inspection.
+Pass `--deps-offline` or `--deps-cache-dir` alongside `--deps` to read only lockfiles
+and a chosen local cache without network calls—both flags require `--deps`.
 Dependency extraction is lockfile-first and zero-subprocess by default (`vizz` executes
 no untrusted install or build scripts and invokes neither `cargo metadata` nor
 `git show` unless you explicitly opt in on trusted repositories via `--cargo-metadata`
@@ -100,7 +110,7 @@ layout and roadmap.
 | Path | Role |
 | --- | --- |
 | `python/` | PyPI package, Python library, and `vizz` CLI (`serve`, `build`, `extract`, `deps`, `mathlib`, `fonts`), depending on `fdu >= 0.8.0` |
-| `typescript/` | Standalone browser/Node libraries (`@vizz/web-kit`), OKLCH stylesheets (`atlas.css`, `dossier.css`, `deps.css`), 17 Dossier plates, 6 dependency plates, 6 Mathlib4 plates, and Node contract tests |
+| `typescript/` | Standalone browser/Node libraries (`@vizz/web-kit`), OKLCH stylesheets (`atlas.css`, `dossier.css`, `deps.css`), 17 Dossier plates, 7 dependency plates, 6 Mathlib4 plates, and Node contract tests |
 | `plugins/` | First-class host plugins (`plugins/metabrowser-atlas/` and `plugins/metabrowser-vizdoc/`) |
 | `explorations/` | Low-friction sandbox for visual prototypes and example dossier overlays |
 | `demos/` | Showcase recipes and demo entry points (`make demo`, `make serve`) |

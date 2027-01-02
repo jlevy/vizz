@@ -40,6 +40,15 @@ vizz deps audit . --fail-on high --fail-on-cool-off       # fail-closed advisory
 vizz deps cache status                                    # inspect, prune, or clear local deps cache
 ```
 
+`vizz deps build`, `vizz deps serve`, and Dossier **Band 08 · Supply Chain** render a
+**Left-to-Right Transitive Dependency Flow Graph** hero view (depth columns from
+workspace roots to transitive leaves, ecosystem swimlanes, five-sweep barycenter
+ordering, transitive edge reduction, `Fit | Expanded` density, six-stop perceptual
+OKLCH release-age coloring by default, zero-click hover root-to-leaf cones, and a
+click-to-pin reverse-path inspector) paired with a single secondary lens switcher
+(`Mass Treemap`, `Coupling Matrix`, `Age & Risk Terrain`, `Radial Rings`, and
+`Tree & Paths`).
+
 Local extraction reads committed lockfiles (`Cargo.lock`, `uv.lock`, `poetry.lock`,
 `pdm.lock`, `pnpm-lock.yaml`, `package-lock.json`, `bun.lock`, `yarn.lock`,
 `lake-manifest.json`) while pruning `.gitignore`-excluded directories up to depth 4.

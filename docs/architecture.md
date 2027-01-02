@@ -137,6 +137,34 @@ executes untrusted install or build scripts (`setup.py`, `postinstall`, `build.r
    auto-discovered exemptions from `uv.toml`, `pyproject.toml`, `deny.toml`, and
    `pnpm-workspace.yaml`).
 
+### Dependency Workbench and Band 08 Views
+
+Both the standalone Dependency Workbench (`vizz deps build` and `vizz deps serve`) and
+Dossier **Band 08 · Supply Chain** (`--deps`) mount `deps_app.js` against the seven
+Canvas2D plates registered by `deps_plates.js` (`deps_flow` plus six secondary plates)
+with at most two live canvases:
+
+- **Left-to-Right Transitive Dependency Flow Graph (`deps_flow`, hero view):** Plots
+  workspace roots (`Workspace`) through direct dependencies (`Direct`) to transitive
+  leaves (`Depth 2..N`) across parallel ecosystem swimlanes with five-sweep barycenter
+  column ordering and reachability-preserving transitive edge reduction (`Reduced` or
+  `All Edges`). Nodes default to a six-stop perceptual OKLCH release-age temperature
+  scale (`<14d` cool-off, `14d–3mo`, `3mo–2y`, `2y–5y`, `>5y`, and distinct `Unknown`),
+  switchable to `Scope`, `Risk`, `License`, or `Eco`. Density toggles between `Fit`
+  (strata micro-bars with non-overlapping priority callouts in dense columns) and
+  `Expanded` (full labeled pills for every package). Hovering any node highlights its
+  root-to-leaf hourglass cone (upstream ancestors, downstream descendants, and a ruler
+  summary badge) without clicking; clicking pins the package into an integrated
+  two-column reverse-path inspector showing drop savings, advisories, and shortest paths
+  from workspace roots.
+- **Single secondary lens switcher:** Below the hero graph and unified filter bar
+  (ecosystem, `All Scopes | Runtime Only` presets, individual scopes, risk filters, and
+  text search), a single segmented switcher mounts one secondary lens at a time:
+  `Mass Treemap`, `Coupling Matrix`, `Age & Risk Terrain`, `Radial Rings`, or
+  `Tree & Paths`. Switching lenses disposes the prior secondary renderer so at most two
+  canvases (`deps_flow` plus one active plate lens, or `deps_flow` alone when
+  `Tree & Paths` is active) stay live.
+
 ### Graceful Fallbacks
 
 - **No lockfiles present:** When no supported lockfiles exist, `extract_deps` skips
