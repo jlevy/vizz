@@ -10,6 +10,8 @@ one standalone HTML document (or a strict-CSP live loopback document referencing
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import html
 import json
 import re
@@ -99,13 +101,15 @@ def _render_deps_document(
     head_styles: str,
     body_scripts: str,
     html_attrs: str = "",
+    head_meta: str = "",
 ) -> str:
+    meta_block = f"{head_meta}\n" if head_meta else ""
     return f"""<!DOCTYPE html>
 <html lang="en" data-theme="light"{html_attrs}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{page_title}</title>
+{meta_block}<title>{page_title}</title>
 {head_styles}
 </head>
 <body>
@@ -121,7 +125,7 @@ def _render_deps_document(
         <div class="ht-path" id="deps-ht-path"></div>
       </div>
       <div style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0">
-        <button type="button" class="ht-unpin-btn ht-pin-btn" id="deps-ht-pin-btn" aria-label="Pin preview card" title="Pin preview (or Shift+Click mark)">Pin</button>
+        <button type="button" class="ht-unpin-btn ht-pin-btn" id="deps-ht-pin-btn" aria-label="Pin preview card">Pin</button>
         <div class="ht-pin-row">
           <span class="ht-pin-badge">Pinned</span>
           <button type="button" class="ht-unpin-btn" id="deps-ht-unpin-btn" aria-label="Close pinned preview">&times;</button>
@@ -132,18 +136,18 @@ def _render_deps_document(
   </div>
 </div>
 
-<div class="cmdk-bg" id="deps-cmdk-bg" role="dialog" aria-modal="true" aria-label="Search packages and advisories">
-  <div class="cmdk-card">
-    <div class="cmdk-input-row">
-      <input type="search" class="cmdk-input" id="deps-cmdk-input" placeholder="Search packages, versions, licenses, or CVE IDs..." autocomplete="off" spellcheck="false">
-      <span class="kbd-hint">ESC</span>
+<div class="deps-cmdk-bg" id="deps-cmdk-bg" role="dialog" aria-modal="true" aria-label="Search packages and advisories">
+  <div class="deps-cmdk-card">
+    <div class="deps-cmdk-input-row">
+      <input type="search" class="deps-cmdk-input" id="deps-cmdk-input" placeholder="Search packages, versions, licenses, or CVE IDs..." autocomplete="off" spellcheck="false">
+      <span class="deps-kbd">ESC</span>
     </div>
-    <div class="cmdk-stats" id="deps-cmdk-stats"></div>
-    <div class="cmdk-results" id="deps-cmdk-results" role="listbox"></div>
+    <div class="deps-cmdk-stats" id="deps-cmdk-stats"></div>
+    <div class="deps-cmdk-results" id="deps-cmdk-results" role="listbox"></div>
   </div>
 </div>
 
-<div class="plate-modal" id="deps-plate-modal" role="dialog" aria-modal="true" aria-hidden="true"></div>
+<div class="deps-plate-modal" id="deps-plate-modal" role="dialog" aria-modal="true" aria-hidden="true"></div>
 
 {body_scripts}
 </body>
@@ -190,15 +194,34 @@ def render_deps_html(
     combined_js = _safe_inline_script("\n\n;\n".join(js_parts))
 
     json_blob = escape_json_script(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+    script_body = f"\n{combined_js}\n"
+    script_digest = base64.b64encode(hashlib.sha256(script_body.encode("utf-8")).digest()).decode(
+        "ascii"
+    )
+    standalone_csp = (
+        "default-src 'none'; "
+        f"script-src 'sha256-{script_digest}'; "
+        "style-src 'unsafe-inline'; "
+        "img-src data: blob:; "
+        "font-src data:; "
+        "connect-src 'none'; "
+        "object-src 'none'; "
+        "base-uri 'none'; "
+        "form-action 'none';"
+    )
     body_scripts = (
         f'<script id="vizz-deps-data" type="application/json">{json_blob}</script>\n'
-        f"<script>\n{combined_js}\n</script>"
+        f"<script>{script_body}</script>"
     )
     return _render_deps_document(
         page_title=_deps_page_title(data),
         head_styles="\n".join(style_blocks),
         body_scripts=body_scripts,
         html_attrs=f' data-app-font="{html.escape(entry.id, quote=True)}"',
+        head_meta=(
+            f'<meta http-equiv="Content-Security-Policy" '
+            f'content="{html.escape(standalone_csp, quote=True)}">'
+        ),
     )
 
 
@@ -226,7 +249,7 @@ def render_live_deps_html(
         prefix = "/assets"
 
     if inline_font_css is not None:
-        font_tag = f'<style id="vizz-fontset-css">\n{_safe_inline_style(inline_font_css)}\n</style>'
+        font_tag = f"<style>\n{_safe_inline_style(inline_font_css)}\n</style>"
     else:
         etag_query = f"?v={urllib.parse.quote(fontset_etag, safe='')}" if fontset_etag else ""
         font_href = f"/api/fonts/fontsets/{fontset_id}.css{etag_query}"

@@ -42,8 +42,6 @@ from vizz import (
 )
 from vizz._assets import __version__, web_dir
 from vizz.build_deps import (
-    DEPS_UI_SCRIPTS,
-    DEPS_WEB_KIT_SCRIPTS,
     load_deps_json,
     render_live_deps_html,
     validate_deps_payload,
@@ -79,16 +77,6 @@ ASSET_MIME_TYPES: dict[str, str] = {
 DOSSIER_JS_FILES: tuple[str, ...] = (
     *WEB_KIT_SCRIPTS,
     *DOSSIER_SCRIPTS,
-)
-
-DEPS_JS_FILES: tuple[str, ...] = (
-    *DEPS_WEB_KIT_SCRIPTS,
-    *DEPS_UI_SCRIPTS,
-)
-
-DEPS_CSS_FILES: tuple[str, ...] = (
-    "atlas.css",
-    "deps.css",
 )
 
 MATHLIB_JS_FILES: tuple[str, ...] = (
@@ -687,6 +675,44 @@ def _validate_origin_header(
     return origin_auth is not None and req_auth is not None and origin_auth == req_auth
 
 
+_FORBIDDEN_POST_FORM_CONTENT_TYPES: frozenset[str] = frozenset(
+    {
+        "application/x-www-form-urlencoded",
+        "multipart/form-data",
+        "text/plain",
+    }
+)
+
+
+def _validate_referer_header(
+    referer: str,
+    *,
+    bound_port: int,
+    enforce_loopback: bool,
+    allowed_loopback_hosts: frozenset[str],
+    request_host_headers: list[str] | None,
+) -> bool:
+    """Validate an HTTP Referer URL shares this server's same-origin HTTP authority."""
+    raw = referer.strip()
+    if not raw or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        return False
+    parsed = urllib.parse.urlsplit(raw)
+    if (
+        parsed.scheme.lower() != "http"
+        or not parsed.netloc
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        return False
+    return _validate_origin_header(
+        f"{parsed.scheme.lower()}://{parsed.netloc}",
+        bound_port=bound_port,
+        enforce_loopback=enforce_loopback,
+        allowed_loopback_hosts=allowed_loopback_hosts,
+        request_host_headers=request_host_headers,
+    )
+
+
 def _format_server_url(host: str, port: int) -> str:
     """Format a clean HTTP base URL for IPv4, hostname, or IPv6 binds."""
     if _is_ipv6_host(host):
@@ -1220,6 +1246,7 @@ class _ServerState:
         self.deps_json = deps_json
         self.deps_refresher = deps_refresher
         self._state_lock = threading.Lock()
+        self._snapshot_write_lock = threading.Lock()
         self._refresh_lock = threading.Lock()
         self._in_flight_refresh: _InFlightRefresh | None = None
         self._advisory_refresh_lock = threading.Lock()
@@ -1426,9 +1453,10 @@ class _ServerState:
             return flight.snapshot
 
         try:
-            fresh = self._build_snapshot()
-            with self._state_lock:
-                self._snapshot = fresh
+            with self._snapshot_write_lock:
+                fresh = self._build_snapshot()
+                with self._state_lock:
+                    self._snapshot = fresh
             flight.snapshot = fresh
             return fresh
         except BaseException as exc:
@@ -1475,36 +1503,42 @@ class _ServerState:
 
         try:
             base_opts = self.deps_options if self.deps_options is not None else deps.DepsOptions()
-            refresh_opts = replace(base_opts, offline=False, refresh_advisories=True)
-            if self.deps_refresher is not None:
-                raw_result = self.deps_refresher(self.repo_root, refresh_opts)
-                refreshed_payload = (
-                    raw_result.to_dict()
-                    if isinstance(raw_result, deps.DepsGraph)
-                    else validate_deps_payload(raw_result, source="deps_refresher")
-                )
-            else:
-                refreshed_payload = deps.extract_deps(
-                    self.repo_root,
-                    options=refresh_opts,
-                ).to_dict()
-
-            if self.mode == "deps":
-                fresh = self._build_deps_snapshot(refreshed_payload)
-                with self._state_lock:
-                    self._snapshot = fresh
-            else:
-                refreshed_bytes = json.dumps(
-                    refreshed_payload, separators=(",", ":"), ensure_ascii=False
-                ).encode("utf-8")
-                with self._state_lock:
-                    prev = self._snapshot
-                    fresh = replace(
-                        prev,
-                        deps_payload=refreshed_payload,
-                        deps_bytes=refreshed_bytes,
+            refresh_opts = replace(
+                base_opts,
+                offline=False,
+                refresh=False,
+                refresh_advisories=True,
+            )
+            with self._snapshot_write_lock:
+                if self.deps_refresher is not None:
+                    raw_result = self.deps_refresher(self.repo_root, refresh_opts)
+                    refreshed_payload = (
+                        raw_result.to_dict()
+                        if isinstance(raw_result, deps.DepsGraph)
+                        else validate_deps_payload(raw_result, source="deps_refresher")
                     )
-                    self._snapshot = fresh
+                else:
+                    refreshed_payload = deps.extract_deps(
+                        self.repo_root,
+                        options=refresh_opts,
+                    ).to_dict()
+
+                if self.mode == "deps":
+                    fresh = self._build_deps_snapshot(refreshed_payload)
+                    with self._state_lock:
+                        self._snapshot = fresh
+                else:
+                    refreshed_bytes = json.dumps(
+                        refreshed_payload, separators=(",", ":"), ensure_ascii=False
+                    ).encode("utf-8")
+                    with self._state_lock:
+                        prev = self._snapshot
+                        fresh = replace(
+                            prev,
+                            deps_payload=refreshed_payload,
+                            deps_bytes=refreshed_bytes,
+                        )
+                        self._snapshot = fresh
             flight.snapshot = fresh
             return fresh
         except BaseException as exc:
@@ -2014,11 +2048,42 @@ class _VizzRequestHandler(BaseHTTPRequestHandler):
         self.close_connection = True
         if not self._check_host_header(send_body=True):
             return
+        parsed = urllib.parse.urlsplit(self.path)
+        allow = "POST" if parsed.path == "/api/deps/refresh-advisories" else "GET, HEAD"
         self._send_json_error(
             HTTPStatus.METHOD_NOT_ALLOWED,
             "Method not allowed",
-            extra_headers={"Allow": "GET, HEAD"},
+            extra_headers={"Allow": allow},
         )
+
+    def _check_post_csrf_guards(self) -> None:
+        """Enforce Referer same-origin fallback (when Origin is absent) and reject form POSTs."""
+        origin_headers = self.headers.get_all("Origin")
+        if not origin_headers:
+            referer_headers = self.headers.get_all("Referer")
+            if referer_headers:
+                srv = self._vizz_server
+                if len(referer_headers) != 1 or not _validate_referer_header(
+                    referer_headers[0],
+                    bound_port=srv.bound_port,
+                    enforce_loopback=srv.enforce_loopback_host,
+                    allowed_loopback_hosts=srv.allowed_loopback_hosts,
+                    request_host_headers=self.headers.get_all("Host"),
+                ):
+                    raise _HttpError(
+                        HTTPStatus.FORBIDDEN,
+                        "Cross-origin API requests are forbidden",
+                    )
+
+        ct_headers = self.headers.get_all("Content-Type")
+        if ct_headers:
+            for raw_ct in ct_headers:
+                media_type = raw_ct.split(";", 1)[0].strip().lower()
+                if media_type in _FORBIDDEN_POST_FORM_CONTENT_TYPES:
+                    raise _HttpError(
+                        HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                        "HTML form Content-Type is not accepted; use application/json",
+                    )
 
     def _drain_bounded_post_body(self) -> None:
         """Validate Content-Length and drain a bounded POST body (<= 64 KiB)."""
@@ -2035,9 +2100,7 @@ class _VizzRequestHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             raise _HttpError(HTTPStatus.BAD_REQUEST, "Invalid Content-Length header")
         raw_cl = cl_headers[0].strip()
-        if not raw_cl:
-            return
-        if not raw_cl.isascii() or not raw_cl.isdigit():
+        if not raw_cl or not raw_cl.isascii() or not raw_cl.isdigit():
             self.close_connection = True
             raise _HttpError(HTTPStatus.BAD_REQUEST, "Invalid Content-Length header")
         content_length = int(raw_cl)
@@ -2062,6 +2125,7 @@ class _VizzRequestHandler(BaseHTTPRequestHandler):
             return
         try:
             self._check_same_origin_api_request()
+            self._check_post_csrf_guards()
             self._drain_bounded_post_body()
             state = self._vizz_server.vizz_state
             snap = state.refresh_advisories()

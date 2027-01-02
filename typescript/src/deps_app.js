@@ -53,6 +53,10 @@
 
   // ── Pure Safety & Formatting Helpers ─────────────────────────────────────
 
+  function hasOwn(obj, key) {
+    return obj !== null && typeof obj === "object" && Object.prototype.hasOwnProperty.call(obj, key);
+  }
+
   function fallbackEscHtml(raw) {
     return String(raw == null ? "" : raw)
       .replace(/&/g, "&amp;")
@@ -182,7 +186,7 @@
     const out = [];
     for (let i = 0; i < node.advisoryIds.length; i++) {
       const id = node.advisoryIds[i];
-      if (map[id]) {
+      if (hasOwn(map, id) && map[id]) {
         out.push(map[id]);
       } else {
         out.push({ id, severity: "UNKNOWN", summary: "", fixedVersions: [] });
@@ -830,6 +834,7 @@
     const items = [];
     const rawNodes = payload.nodes && typeof payload.nodes === "object" ? payload.nodes : {};
     const nodeKeys = Object.keys(rawNodes).sort();
+    const coolDays = getCoolOffWindow(payload);
 
     const purlsByAdv = new Map();
     const purlsByLic = new Map();
@@ -853,7 +858,7 @@
         version: n.version || "",
         title: `${n.name || ""}@${n.version || ""}`,
         subtitle: `${n.ecosystem || ""} · ${scopes.join(", ") || (n.isRoot ? "root" : "external")} · ${lics.join(", ")}`,
-        badge: advIds.length > 0 ? `${advIds.length} CVE` : cool ? "<14d" : n.ecosystem || "pkg",
+        badge: advIds.length > 0 ? `${advIds.length} CVE` : cool ? `<${coolDays}d` : n.ecosystem || "pkg",
         tone: advIds.length > 0 ? "danger" : cool ? "warn" : "neutral",
         keywords: [n.name, n.version, purl, n.ecosystem, ...scopes, ...lics, ...advIds]
           .filter(Boolean)
@@ -999,7 +1004,8 @@
       title: "5-Ring Radial Dependency Tree",
       wide: false,
       controls: "radial",
-      legend: "Rings: Ecosystem · Scope · License · Age/<14d · CVE/Scorecard · Chords = duplicate versions",
+      legend: (coolDays) =>
+        `Rings: Ecosystem · Scope · License · Age/<${coolDays}d · CVE/Scorecard · Chords = duplicate versions`,
     },
     {
       id: "deps_watershed",
@@ -1023,7 +1029,8 @@
       title: "Supply-Chain Risk Contour Terrain",
       wide: false,
       controls: "terrain",
-      legend: "KDE density contours · Diamond = CVE · Triangle = <14d cool-off · Circle = healthy",
+      legend: (coolDays) =>
+        `KDE density contours · Diamond = CVE · Triangle = <${coolDays}d cool-off · Circle = healthy`,
     },
   ]);
 
@@ -1100,9 +1107,11 @@
       query: "",
       collapsedBands: new Set(),
       expandedRows: new Set(),
+      collapsedRows: new Set(),
       selectedPurl: null,
       hoveredPurl: null,
       hoveredPlate: null,
+      hoveredIsModal: false,
       hoveredHit: null,
       activeModalPlate: null,
       treemapMeasure: "exclusiveNodes",
@@ -1134,9 +1143,10 @@
     const uid = `deps_${Math.random().toString(36).slice(2, 8)}`;
     const standalone = o.standalone !== false;
 
-    // Register 6 Canvas2D plates into a private PlateRegistry
+    // Register 6 Canvas2D plates into a private PlateRegistry (separate card & modal pools)
     const registry = PR && typeof PR.createPlateRegistry === "function" ? PR.createPlateRegistry() : null;
     const renderers = new Map();
+    const modalRenderers = new Map();
     if (registry && DP && typeof DP.registerDepsPlates === "function" && VC) {
       DP.registerDepsPlates(registry, { VizCanvas: VC });
       for (let i = 0; i < PLATE_CARDS.length; i++) {
@@ -1145,6 +1155,39 @@
           renderers.set(PLATE_CARDS[i].id, PR.createPlateRenderer(def));
         }
       }
+    }
+
+    function getRenderer(plateId, isModal) {
+      if (!isModal) return renderers.get(plateId) || null;
+      let rend = modalRenderers.get(plateId) || null;
+      if (!rend && registry && PR && typeof PR.createPlateRenderer === "function") {
+        const def = registry.get(plateId);
+        if (def) {
+          rend = PR.createPlateRenderer(def);
+          modalRenderers.set(plateId, rend);
+        }
+      }
+      return rend;
+    }
+
+    function plateHitKey(hit) {
+      if (!hit) return "";
+      if (hit.type === "group") return `group:${hit.drillEcosystem || ""}:${hit.drillOwner || ""}`;
+      if (hit.type === "cell") return `cell:${hit.directPurl || ""}:${hit.hubPurl || ""}`;
+      if (hit.role) return `${hit.role}:${hit.purl || ""}`;
+      return `pkg:${hit.purl || ""}`;
+    }
+
+    function plateIdForControlKey(key) {
+      if (key === "treemapMeasure" || key === "treemapColorAxis") return "deps_treemap";
+      if (key === "watershedMode" || key === "watershedMeasure") return "deps_watershed";
+      if (key === "matrixMetric") return "deps_matrix";
+      if (key === "terrainXAxis" || key === "terrainYAxis") return "deps_terrain";
+      return null;
+    }
+
+    function cardLegendText(card, coolDays) {
+      return typeof card.legend === "function" ? card.legend(coolDays) : card.legend;
     }
 
     // Build initial DOM shell (reusing standalone build_deps.py shell elements when present)
@@ -1278,28 +1321,31 @@
         const pinBtn = byId("deps-ht-pin-btn");
         if (pinBtn) on(pinBtn, "click", () => dockCtrl.togglePin());
         const unpinBtn = byId("deps-ht-unpin-btn");
-        if (unpinBtn) on(unpinBtn, "click", () => dockCtrl.unpin());
+        if (unpinBtn) on(unpinBtn, "click", () => dockCtrl.hide());
       } else {
         const unpinBtn = byId(`${uid}-ht-unpin`);
-        if (unpinBtn) on(unpinBtn, "click", () => dockCtrl.unpin());
+        if (unpinBtn) on(unpinBtn, "click", () => dockCtrl.hide());
       }
     }
 
     function showPackagePreview(node, pointer, stageEl, plateId, pin) {
       if (!node || !hoverPanelEl || !dockCtrl) return;
-      const spec = buildPackageTooltipSpec(node, payload, { VizCanvas: VC, DepsPlates: DP });
+      if ((dockCtrl.isPinned() || dockCtrl.isPanelHovered()) && !pin) return;
       const titleEl = externalHoverPanel ? byId("deps-ht-title") : byId(`${uid}-ht-title`);
       const pathEl = externalHoverPanel ? byId("deps-ht-path") : byId(`${uid}-ht-path`);
       const metaEl = externalHoverPanel ? byId("deps-ht-meta") : byId(`${uid}-ht-meta`);
-      if (titleEl) titleEl.textContent = spec.title;
-      if (pathEl) pathEl.textContent = spec.path;
-      if (metaEl) metaEl.innerHTML = spec.html;
       dockCtrl.show({
         hitId: node.purl,
         pointer: pointer || { x: 120, y: 120 },
         stageEl,
         plateId: plateId || "deps",
         force: !!pin,
+        onRender() {
+          const spec = buildPackageTooltipSpec(node, payload, { VizCanvas: VC, DepsPlates: DP });
+          if (titleEl) titleEl.textContent = spec.title;
+          if (pathEl) pathEl.textContent = spec.path;
+          if (metaEl) metaEl.innerHTML = spec.html;
+        },
       });
       if (pin) dockCtrl.pin();
     }
@@ -1515,6 +1561,7 @@
       if (queryEl) {
         onScoped("filter", queryEl, "input", () => {
           state.query = queryEl.value || "";
+          state.collapsedRows.clear();
           renderTree();
         });
       }
@@ -1544,7 +1591,11 @@
       function renderRowHtml(row) {
         const n = row.node;
         const hasKids = row.children.length > 0;
-        const isExpanded = hasKids && (state.expandedRows.has(row.id) || !!state.query || state.risk !== "all");
+        const autoExpand = !!state.query || state.risk !== "all";
+        const isExpanded =
+          hasKids &&
+          !state.collapsedRows.has(row.id) &&
+          (state.expandedRows.has(row.id) || autoExpand);
         const isSelected = state.selectedPurl === row.purl;
         const isVuln = row.advisories.length > 0;
         const rails = [];
@@ -1677,7 +1728,7 @@
     function renderReverseDrawer() {
       if (!drawerEl || !treeWsEl) return;
       const purl = state.selectedPurl;
-      const node = purl && payload.nodes ? payload.nodes[purl] : null;
+      const node = purl && hasOwn(payload.nodes, purl) ? payload.nodes[purl] : null;
       if (!node) {
         drawerEl.hidden = true;
         drawerEl.innerHTML = "";
@@ -1699,7 +1750,7 @@
               .map((p) => {
                 const steps = p.purls
                   .map((stepPurl, idx) => {
-                    const sn = payload.nodes[stepPurl];
+                    const sn = hasOwn(payload.nodes, stepPurl) ? payload.nodes[stepPurl] : null;
                     const lbl = sn ? `${sn.name}@${sn.version}` : stepPurl;
                     const isTarget = stepPurl === purl;
                     const scopeTag =
@@ -1887,6 +1938,7 @@
 
     function renderPlatesShell() {
       if (!platesGridEl) return;
+      const coolDays = getCoolOffWindow(payload);
       platesGridEl.innerHTML = PLATE_CARDS.map((card) => {
         const zoomPct = Math.round((state.zoom[card.id] || 1) * 100);
         const crumbBar =
@@ -1914,7 +1966,7 @@
           `  <div class="deps-stage${card.wide ? " is-tall" : ""}" id="${uid}-stage-${card.id}">` +
           `    <canvas id="${uid}-canvas-${card.id}" width="720" height="${card.wide ? 420 : 380}"></canvas>` +
           `  </div>` +
-          `  <div class="deps-plate-legend"><span>${esc(card.legend)}</span></div>` +
+          `  <div class="deps-plate-legend"><span id="${uid}-legend-${card.id}">${esc(cardLegendText(card, coolDays))}</span></div>` +
           `</article>`
         );
       }).join("");
@@ -1925,54 +1977,101 @@
           PLATE_CARDS[i].id,
           byId(`${uid}-canvas-${PLATE_CARDS[i].id}`),
           byId(`${uid}-stage-${PLATE_CARDS[i].id}`),
-          "plates"
+          "plates",
+          false
         );
       }
     }
 
-    function bindCanvasInteraction(plateId, canvasEl, stageEl, scopeKey) {
+    function syncPlateLegends() {
+      const coolDays = getCoolOffWindow(payload);
+      for (let i = 0; i < PLATE_CARDS.length; i++) {
+        const card = PLATE_CARDS[i];
+        const legEl = byId(`${uid}-legend-${card.id}`);
+        if (legEl) legEl.textContent = cardLegendText(card, coolDays);
+      }
+    }
+
+    function syncPlateControlButtons(key, val) {
+      if (!platesGridEl || typeof platesGridEl.querySelectorAll !== "function") return;
+      const btns = platesGridEl.querySelectorAll(`[data-plate-ctl="${key}"]`);
+      for (let i = 0; i < btns.length; i++) {
+        const b = btns[i];
+        const active = b.getAttribute("data-val") === val;
+        if (b.classList && typeof b.classList.toggle === "function") {
+          b.classList.toggle("is-active", active);
+        }
+        if (typeof b.setAttribute === "function") {
+          b.setAttribute("aria-pressed", String(active));
+        }
+      }
+    }
+
+    function bindCanvasInteraction(plateId, canvasEl, stageEl, scopeKey, isModal) {
       if (!canvasEl) return;
+      const modalFlag = !!isModal;
       const bind = (el, type, fn) => onScoped(scopeKey || "plates", el, type, fn);
-      const toCoords = (ev) => {
+      const toCoords = (clientX, clientY) => {
         const rect = typeof canvasEl.getBoundingClientRect === "function"
           ? canvasEl.getBoundingClientRect()
-          : { left: 0, top: 0, width: canvasEl.width || 720, height: canvasEl.height || 380 };
-        const z = state.zoom[plateId] || 1;
-        const x = ((ev.clientX || 0) - rect.left) / z;
-        const y = ((ev.clientY || 0) - rect.top) / z;
-        return { x, y, pointer: { x: ev.clientX || 0, y: ev.clientY || 0 } };
+          : { left: 0, top: 0, width: canvasEl.clientWidth || 720, height: canvasEl.clientHeight || 380 };
+        // Canvas CSS dimensions match layout logical dimensions 1:1 at native DPR (no ctx.scale zoom).
+        const x = (clientX || 0) - rect.left;
+        const y = (clientY || 0) - rect.top;
+        return { x, y, pointer: { x: clientX || 0, y: clientY || 0 } };
       };
 
-      bind(canvasEl, "mousemove", (ev) => {
-        const rend = renderers.get(plateId);
+      let lastPtr = { x: 0, y: 0 };
+      const applyPointer = (clientX, clientY) => {
+        const rend = getRenderer(plateId, modalFlag);
         if (!rend) return;
-        const { x, y, pointer } = toCoords(ev);
+        const { x, y, pointer } = toCoords(clientX, clientY);
         const hit = rend.hitTest(x, y, buildPlateState(plateId));
-        state.hoveredPlate = plateId;
-        state.hoveredHit = hit;
-        state.hoveredPurl = hit && hit.purl ? hit.purl : null;
-        paintPlate(plateId, canvasEl, stageEl);
+        const prevKey =
+          state.hoveredPlate === plateId && state.hoveredIsModal === modalFlag
+            ? plateHitKey(state.hoveredHit)
+            : null;
+        const nextKey = plateHitKey(hit);
+        const changed = prevKey !== nextKey;
+        if (changed) {
+          state.hoveredPlate = plateId;
+          state.hoveredIsModal = modalFlag;
+          state.hoveredHit = hit;
+          state.hoveredPurl = hit && hit.purl ? hit.purl : null;
+          paintPlate(plateId, canvasEl, stageEl, modalFlag);
+        }
         if (hit && hit.node) {
           showPackagePreview(hit.node, pointer, stageEl, plateId, false);
         } else if (dockCtrl) {
           dockCtrl.scheduleHide();
         }
+      };
+
+      bind(canvasEl, "mousemove", (ev) => {
+        const cx = (ev && ev.clientX) || 0;
+        const cy = (ev && ev.clientY) || 0;
+        lastPtr = { x: cx, y: cy };
+        if (dockCtrl && dockCtrl.shouldFreeze(lastPtr, () => applyPointer(lastPtr.x, lastPtr.y))) {
+          return;
+        }
+        applyPointer(cx, cy);
       });
 
       bind(canvasEl, "mouseleave", () => {
-        if (state.hoveredPlate === plateId) {
+        if (state.hoveredPlate === plateId && state.hoveredIsModal === modalFlag) {
           state.hoveredPlate = null;
+          state.hoveredIsModal = false;
           state.hoveredHit = null;
           state.hoveredPurl = null;
-          paintPlate(plateId, canvasEl, stageEl);
+          paintPlate(plateId, canvasEl, stageEl, modalFlag);
         }
         if (dockCtrl) dockCtrl.scheduleHide();
       });
 
       bind(canvasEl, "click", (ev) => {
-        const rend = renderers.get(plateId);
+        const rend = getRenderer(plateId, modalFlag);
         if (!rend) return;
-        const { x, y, pointer } = toCoords(ev);
+        const { x, y, pointer } = toCoords((ev && ev.clientX) || 0, (ev && ev.clientY) || 0);
         const pState = buildPlateState(plateId);
         const hit = rend.hitTest(x, y, pState);
         if (!hit) return;
@@ -1981,11 +2080,14 @@
           state.treemapDrillEco = res.drillEcosystem || null;
           state.treemapDrillOwner = res.drillOwner || null;
           paintPlate("deps_treemap");
+          if (state.activeModalPlate === "deps_treemap") {
+            paintPlate("deps_treemap", byId(`${uid}-modal-canvas`), byId(`${uid}-modal-body`), true);
+          }
           return;
         }
         if (res && res.purl) {
           selectPackage(res.purl);
-          if (ev.shiftKey && res.node) {
+          if (ev && ev.shiftKey && res.node) {
             showPackagePreview(res.node, pointer, stageEl, plateId, true);
           }
         }
@@ -2003,19 +2105,31 @@
         .join("");
     }
 
-    function paintPlate(plateId, customCanvas, customStage) {
-      const rend = renderers.get(plateId);
+    function paintPlate(plateId, customCanvas, customStage, isModal) {
+      const modalFlag = !!isModal;
+      const rend = getRenderer(plateId, modalFlag);
       const canvasEl = customCanvas || byId(`${uid}-canvas-${plateId}`);
       const stageEl = customStage || byId(`${uid}-stage-${plateId}`);
       if (!rend || !canvasEl) return;
 
-      const cssW = Math.max(240, (stageEl && stageEl.clientWidth) || canvasEl.clientWidth || canvasEl.width || 720);
-      const cssH = Math.max(200, (stageEl && stageEl.clientHeight) || canvasEl.clientHeight || canvasEl.height || 380);
+      const cardMeta = PLATE_CARDS.find((c) => c.id === plateId);
+      const fallbackW = modalFlag ? 1280 : 720;
+      const fallbackH = modalFlag ? 720 : cardMeta && cardMeta.wide ? 420 : 380;
+      const cssW = Math.max(240, (stageEl && stageEl.clientWidth) || fallbackW);
+      const cssH = Math.max(200, (stageEl && stageEl.clientHeight) || fallbackH);
+      const z = modalFlag ? 1 : state.zoom[plateId] || 1;
+      const targetW = Math.max(240, Math.round(cssW * z));
+      const targetH = Math.max(200, Math.round(cssH * z));
       const dpr = (win && Number.isFinite(win.devicePixelRatio) && win.devicePixelRatio) || 1;
+
+      if (canvasEl.style) {
+        canvasEl.style.width = z === 1 ? "100%" : `${targetW}px`;
+        canvasEl.style.height = z === 1 ? "100%" : `${targetH}px`;
+      }
 
       let ctx = null;
       if (VC && typeof VC.setupHiDpiCanvas === "function") {
-        const res = VC.setupHiDpiCanvas(canvasEl, cssW, cssH, dpr);
+        const res = VC.setupHiDpiCanvas(canvasEl, targetW, targetH, dpr);
         ctx = res ? res.ctx : null;
       }
       if (!ctx && typeof canvasEl.getContext === "function") {
@@ -2023,23 +2137,15 @@
       }
       if (!ctx) return;
 
-      const z = state.zoom[plateId] || 1;
       const pal = readPalette();
-      const hoverState =
-        state.hoveredPlate === plateId
-          ? { purl: state.hoveredPurl, hit: state.hoveredHit, selectedPurl: state.selectedPurl }
-          : state.selectedPurl
-            ? { selectedPurl: state.selectedPurl }
-            : null;
+      const isHoveredHere = state.hoveredPlate === plateId && state.hoveredIsModal === modalFlag;
+      const hoverState = isHoveredHere
+        ? { purl: state.hoveredPurl, hit: state.hoveredHit, selectedPurl: state.selectedPurl }
+        : state.selectedPurl
+          ? { selectedPurl: state.selectedPurl }
+          : null;
 
-      if (z !== 1 && typeof ctx.save === "function") {
-        ctx.save();
-        if (typeof ctx.scale === "function") ctx.scale(z, z);
-      }
-      const rendered = rend.render(ctx, payload, buildPlateState(plateId), { w: cssW / z, h: cssH / z, dpr }, pal, hoverState);
-      if (z !== 1 && typeof ctx.restore === "function") {
-        ctx.restore();
-      }
+      const rendered = rend.render(ctx, payload, buildPlateState(plateId), { w: targetW, h: targetH, dpr }, pal, hoverState);
       if (plateId === "deps_treemap" && rendered && rendered.layout) {
         updateTreemapBreadcrumb(rendered.layout);
       }
@@ -2051,8 +2157,13 @@
         if (invalidateScope) rend.invalidate(invalidateScope);
         paintPlate(plateId);
       }
+      if (invalidateScope) {
+        for (const mRend of modalRenderers.values()) {
+          mRend.invalidate(invalidateScope);
+        }
+      }
       if (state.activeModalPlate) {
-        paintPlate(state.activeModalPlate, byId(`${uid}-modal-canvas`), byId(`${uid}-modal-body`));
+        paintPlate(state.activeModalPlate, byId(`${uid}-modal-canvas`), byId(`${uid}-modal-body`), true);
       }
     }
 
@@ -2076,8 +2187,8 @@
       clearSectionCleanups("modal");
       const mCanvas = byId(`${uid}-modal-canvas`);
       const mBody = byId(`${uid}-modal-body`);
-      bindCanvasInteraction(plateId, mCanvas, mBody, "modal");
-      paintPlate(plateId, mCanvas, mBody);
+      bindCanvasInteraction(plateId, mCanvas, mBody, "modal", true);
+      paintPlate(plateId, mCanvas, mBody, true);
       const closeBtn = byId(`${uid}-modal-close`);
       if (closeBtn) onScoped("modal", closeBtn, "click", closeModals);
     }
@@ -2090,7 +2201,7 @@
           ? cycles
               .map((cyc, idx) => {
                 const labels = cyc.map((p) => {
-                  const n = payload.nodes && payload.nodes[p];
+                  const n = hasOwn(payload.nodes, p) ? payload.nodes[p] : null;
                   return n ? `${n.name}@${n.version}` : p;
                 });
                 return (
@@ -2143,6 +2254,14 @@
 
     function closeModals() {
       state.activeModalPlate = null;
+      clearSectionCleanups("modal");
+      clearSectionCleanups("cycles");
+      if (state.hoveredIsModal) {
+        state.hoveredPlate = null;
+        state.hoveredIsModal = false;
+        state.hoveredHit = null;
+        state.hoveredPurl = null;
+      }
       if (modalEl) {
         modalEl.classList.remove("is-open");
         modalEl.setAttribute("aria-hidden", "true");
@@ -2158,7 +2277,7 @@
     }
 
     function selectPackage(purl) {
-      if (!purl || !payload.nodes || !payload.nodes[purl]) return;
+      if (!purl || !hasOwn(payload.nodes, purl)) return;
       state.selectedPurl = purl;
       renderReverseDrawer();
       renderTree();
@@ -2168,7 +2287,7 @@
     // ── Live Advisory Refresh (POST /api/deps/refresh-advisories) ──────────
 
     async function triggerLiveAdvisoryRefresh() {
-      if (!liveApiBase || state.refreshingAdvisories) return;
+      if (disposed || !liveApiBase || state.refreshingAdvisories) return;
       const fetchImpl = o.fetchFn || (win && typeof win.fetch === "function" ? win.fetch.bind(win) : null);
       if (!fetchImpl) return;
       state.refreshingAdvisories = true;
@@ -2180,19 +2299,43 @@
         const resp = await fetchImpl(`${liveApiBase}/deps/refresh-advisories`, {
           method: "POST",
           credentials: "same-origin",
-          headers: { Accept: "application/json" },
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+          },
+          body: "{}",
         });
+        if (disposed) return;
         if (!resp || !resp.ok) {
-          throw new Error(`HTTP ${resp ? resp.status : "error"}`);
+          let serverErr = null;
+          if (resp && resp.status === 409 && typeof resp.json === "function") {
+            try {
+              const errBody = await resp.json();
+              if (disposed) return;
+              if (errBody && typeof errBody.error === "string" && errBody.error.trim()) {
+                serverErr = errBody.error.trim();
+              }
+            } catch (_parseErr) {
+              serverErr = null;
+            }
+          }
+          const err = new Error(serverErr || `HTTP ${resp ? resp.status : "error"}`);
+          err.userMessage = serverErr;
+          throw err;
         }
         const nextPayload = await resp.json();
+        if (disposed) return;
         state.refreshingAdvisories = false;
         state.statusMsg = "Advisories refreshed from OSV.";
         state.statusTone = "ok";
         updatePayload(nextPayload);
-      } catch (_err) {
+      } catch (err) {
+        if (disposed) return;
         state.refreshingAdvisories = false;
-        state.statusMsg = "Could not refresh security advisories from the local server.";
+        const detail = err && typeof err.userMessage === "string" && err.userMessage ? err.userMessage : null;
+        state.statusMsg = detail
+          ? `Could not refresh advisories: ${detail}`
+          : "Could not refresh security advisories from the local server.";
         state.statusTone = "error";
         renderDeck();
         renderBanner();
@@ -2203,11 +2346,21 @@
 
     function handleWorkbenchClick(ev) {
       const t = ev && ev.target;
-      if (!t || typeof t.closest !== "function") return;
+      if (!t) return;
+      if (t === modalEl || t === cyclesEl || t === cmdkEl) {
+        closeModals();
+        return;
+      }
+      if (typeof t.closest !== "function") return;
 
       const ecoBtn = t.closest("[data-filter-eco]");
       if (ecoBtn) {
-        state.ecosystem = ecoBtn.getAttribute("data-filter-eco") || "all";
+        const nextEco = ecoBtn.getAttribute("data-filter-eco") || "all";
+        state.ecosystem = nextEco;
+        if (state.treemapDrillEco && nextEco !== "all" && state.treemapDrillEco !== nextEco) {
+          state.treemapDrillEco = null;
+          state.treemapDrillOwner = null;
+        }
         renderFilterBar();
         renderTree();
         repaintAllPlates("layout");
@@ -2231,6 +2384,7 @@
       const rkBtn = t.closest("[data-filter-risk]");
       if (rkBtn) {
         state.risk = rkBtn.getAttribute("data-filter-risk") || "all";
+        state.collapsedRows.clear();
         renderFilterBar();
         renderTree();
         return;
@@ -2239,24 +2393,37 @@
       const treeAct = t.closest("[data-tree-action]");
       if (treeAct) {
         const act = treeAct.getAttribute("data-tree-action");
+        const model = buildTreeModel(payload, {
+          ecosystem: state.ecosystem,
+          scopes: state.scopes,
+          risk: state.risk,
+          query: state.query,
+        });
         if (act === "collapse-all") {
           state.expandedRows.clear();
+          state.collapsedRows.clear();
+          if (state.query || state.risk !== "all") {
+            const walkCollapse = (rows) => {
+              for (let i = 0; i < rows.length; i++) {
+                if (rows[i].children.length > 0) {
+                  state.collapsedRows.add(rows[i].id);
+                  walkCollapse(rows[i].children);
+                }
+              }
+            };
+            model.bands.forEach((b) => walkCollapse(b.rows));
+          }
         } else if (act === "expand-all") {
-          const model = buildTreeModel(payload, {
-            ecosystem: state.ecosystem,
-            scopes: state.scopes,
-            risk: state.risk,
-            query: state.query,
-          });
-          const walk = (rows) => {
+          state.collapsedRows.clear();
+          const walkExpand = (rows) => {
             for (let i = 0; i < rows.length; i++) {
               if (rows[i].children.length > 0) {
                 state.expandedRows.add(rows[i].id);
-                walk(rows[i].children);
+                walkExpand(rows[i].children);
               }
             }
           };
-          model.bands.forEach((b) => walk(b.rows));
+          model.bands.forEach((b) => walkExpand(b.rows));
         }
         renderTree();
         return;
@@ -2274,8 +2441,17 @@
       const rowTog = t.closest("[data-toggle-row]");
       if (rowTog) {
         const rid = rowTog.getAttribute("data-toggle-row");
-        if (state.expandedRows.has(rid)) state.expandedRows.delete(rid);
-        else state.expandedRows.add(rid);
+        const autoExpand = !!state.query || state.risk !== "all";
+        const currentlyExpanded =
+          !state.collapsedRows.has(rid) &&
+          (state.expandedRows.has(rid) || autoExpand);
+        if (currentlyExpanded) {
+          state.expandedRows.delete(rid);
+          state.collapsedRows.add(rid);
+        } else {
+          state.collapsedRows.delete(rid);
+          state.expandedRows.add(rid);
+        }
         renderTree();
         return;
       }
@@ -2299,8 +2475,20 @@
         const val = ctlBtn.getAttribute("data-val");
         if (key && val && Object.prototype.hasOwnProperty.call(state, key)) {
           state[key] = val;
-          renderPlatesShell();
-          repaintAllPlates("layout");
+          syncPlateControlButtons(key, val);
+          const targetPlateId = plateIdForControlKey(key);
+          if (targetPlateId) {
+            const rend = renderers.get(targetPlateId);
+            if (rend) rend.invalidate("layout");
+            paintPlate(targetPlateId);
+            if (state.activeModalPlate === targetPlateId) {
+              const mRend = modalRenderers.get(targetPlateId);
+              if (mRend) mRend.invalidate("layout");
+              paintPlate(targetPlateId, byId(`${uid}-modal-canvas`), byId(`${uid}-modal-body`), true);
+            }
+          } else {
+            repaintAllPlates("layout");
+          }
         }
         return;
       }
@@ -2312,6 +2500,9 @@
         state.treemapDrillEco = de;
         state.treemapDrillOwner = dw;
         paintPlate("deps_treemap");
+        if (state.activeModalPlate === "deps_treemap") {
+          paintPlate("deps_treemap", byId(`${uid}-modal-canvas`), byId(`${uid}-modal-body`), true);
+        }
         return;
       }
 
@@ -2344,12 +2535,14 @@
         } else if (cType === "advisory") {
           state.risk = "cve";
           state.query = cId;
+          state.collapsedRows.clear();
           renderFilterBar();
           renderTree();
           const hit = searchIndex.find((x) => x.type === "advisory" && x.id === cId);
           if (hit && hit.affectedPurls && hit.affectedPurls[0]) selectPackage(hit.affectedPurls[0]);
         } else if (cType === "license") {
           state.query = String(cId || "").replace(/^license:/, "");
+          state.collapsedRows.clear();
           renderFilterBar();
           renderTree();
         }
@@ -2398,6 +2591,10 @@
       const unsub = themeCtrl.subscribe(() => repaintAllPlates("base"));
       cleanups.push(unsub);
     }
+    if (themeCtrl && typeof themeCtrl.onFontsReady === "function") {
+      const offFonts = themeCtrl.onFontsReady(() => repaintAllPlates("base"));
+      if (typeof offFonts === "function") cleanups.push(offFonts);
+    }
 
     if (win) {
       on(win, "resize", () => repaintAllPlates("layout"));
@@ -2407,8 +2604,35 @@
       if (disposed) return;
       payload = normalizePayload(nextPayload);
       searchIndex = buildDepsSearchIndex(payload);
-      if (state.selectedPurl && (!payload.nodes || !payload.nodes[state.selectedPurl])) {
+      if (state.selectedPurl && !hasOwn(payload.nodes, state.selectedPurl)) {
         state.selectedPurl = null;
+      }
+      if (state.treemapDrillEco) {
+        const rawNodes = payload.nodes && typeof payload.nodes === "object" ? payload.nodes : {};
+        let ecoExists = false;
+        let ownerExists = false;
+        let hasShared = false;
+        for (const k of Object.keys(rawNodes)) {
+          const n = rawNodes[k];
+          if (!n || typeof n !== "object" || n.isRoot || n.isWorkspace) continue;
+          if (n.ecosystem === state.treemapDrillEco) {
+            ecoExists = true;
+            if ((n.inDegree || 0) >= 2) hasShared = true;
+            if (state.treemapDrillOwner && (n.purl === state.treemapDrillOwner || k === state.treemapDrillOwner)) {
+              ownerExists = true;
+            }
+          }
+        }
+        if (!ecoExists) {
+          state.treemapDrillEco = null;
+          state.treemapDrillOwner = null;
+        } else if (state.treemapDrillOwner) {
+          if (state.treemapDrillOwner === "__shared__") {
+            if (!hasShared) state.treemapDrillOwner = null;
+          } else if (state.treemapDrillOwner !== "__other__" && !ownerExists) {
+            state.treemapDrillOwner = null;
+          }
+        }
       }
       renderDeck();
       renderBanner();
@@ -2416,6 +2640,7 @@
       renderFilterBar();
       renderTree();
       renderReverseDrawer();
+      syncPlateLegends();
       repaintAllPlates("all");
     }
 
@@ -2443,6 +2668,10 @@
         if (rend && typeof rend.dispose === "function") rend.dispose();
       }
       renderers.clear();
+      for (const rend of modalRenderers.values()) {
+        if (rend && typeof rend.dispose === "function") rend.dispose();
+      }
+      modalRenderers.clear();
       for (let i = 0; i < cleanups.length; i++) {
         try {
           cleanups[i]();
@@ -2470,6 +2699,8 @@
         selectedPurl: state.selectedPurl,
         watershedMode: state.watershedMode,
         treemapMeasure: state.treemapMeasure,
+        treemapDrillEco: state.treemapDrillEco,
+        treemapDrillOwner: state.treemapDrillOwner,
         disposed,
       }),
       dispose,
@@ -2479,9 +2710,17 @@
   // ── Standalone Browser Boot ──────────────────────────────────────────────
 
   function wireLiveFontsetSwitcher(doc, win, themeCtrl, fetchFn) {
-    if (!doc || typeof doc.getElementById !== "function") return;
-    const slotEl = doc.getElementById("deps-fontset-slot");
-    if (!slotEl) return;
+    let switcherDisposed = false;
+    let detachListener = null;
+    const teardown = () => {
+      switcherDisposed = true;
+      if (typeof detachListener === "function") {
+        detachListener();
+        detachListener = null;
+      }
+    };
+    if (!doc || typeof doc.getElementById !== "function") return teardown;
+    if (!doc.getElementById("deps-fontset-slot")) return teardown;
 
     const liveFonts = win && win.VizzLiveFonts && typeof win.VizzLiveFonts === "object" ? win.VizzLiveFonts : null;
     const loadCatalog =
@@ -2496,67 +2735,114 @@
               .catch(() => null);
           };
 
-    loadCatalog().then((cat) => {
-      if (!cat || !Array.isArray(cat.fontsets)) return;
-      const usable = cat.fontsets.filter(
-        (f) => f && (f.status === "cached" || f.status === "stale" || f.status === "system")
-      );
-      if (usable.length < 2 || doc.getElementById("deps-sel-fontset")) return;
+    loadCatalog()
+      .then((cat) => {
+        if (switcherDisposed || !cat || !Array.isArray(cat.fontsets)) return;
+        const slotEl = doc.getElementById("deps-fontset-slot");
+        if (!slotEl) return;
+        const usable = cat.fontsets.filter(
+          (f) => f && (f.status === "cached" || f.status === "stale" || f.status === "system")
+        );
+        if (usable.length < 2 || doc.getElementById("deps-sel-fontset")) return;
 
-      const cur =
-        (liveFonts && typeof liveFonts.getCurrent === "function" && liveFonts.getCurrent()) ||
-        (doc.documentElement && doc.documentElement.getAttribute && doc.documentElement.getAttribute("data-app-font")) ||
-        cat.active ||
-        cat.default ||
-        "public";
+        const cur =
+          (liveFonts && typeof liveFonts.getCurrent === "function" && liveFonts.getCurrent()) ||
+          (doc.documentElement && doc.documentElement.getAttribute && doc.documentElement.getAttribute("data-app-font")) ||
+          cat.active ||
+          cat.default ||
+          "public";
 
-      const wrap = doc.createElement("label");
-      wrap.className = "deps-fontset-ctl";
-      wrap.setAttribute("for", "deps-sel-fontset");
-      const lbl = doc.createElement("span");
-      lbl.textContent = "Font";
-      const sel = doc.createElement("select");
-      sel.className = "deps-select";
-      sel.id = "deps-sel-fontset";
-      sel.setAttribute("aria-label", "Select interface fontset");
+        const wrap = doc.createElement("label");
+        wrap.className = "deps-fontset-ctl";
+        wrap.setAttribute("for", "deps-sel-fontset");
+        const lbl = doc.createElement("span");
+        lbl.textContent = "Font";
+        const sel = doc.createElement("select");
+        sel.className = "deps-select";
+        sel.id = "deps-sel-fontset";
+        sel.setAttribute("aria-label", "Select interface fontset");
 
-      const byId = Object.create(null);
-      for (let i = 0; i < cat.fontsets.length; i++) {
-        const f = cat.fontsets[i];
-        if (!f || !f.id) continue;
-        byId[f.id] = f;
-        const opt = doc.createElement("option");
-        opt.value = f.id;
-        const ready = f.status === "cached" || f.status === "stale" || f.status === "system";
-        opt.textContent = ready ? f.label || f.id : `${f.label || f.id} (not cached)`;
-        opt.disabled = !ready;
-        if (f.id === cur) opt.selected = true;
-        sel.appendChild(opt);
-      }
-
-      sel.addEventListener("change", () => {
-        const id = sel.value;
-        if (liveFonts && typeof liveFonts.apply === "function") {
-          liveFonts.apply(id, true);
-          return;
+        const byIdMap = Object.create(null);
+        for (let i = 0; i < cat.fontsets.length; i++) {
+          const f = cat.fontsets[i];
+          if (!f || !f.id) continue;
+          byIdMap[f.id] = f;
+          const opt = doc.createElement("option");
+          opt.value = f.id;
+          const ready = f.status === "cached" || f.status === "stale" || f.status === "system";
+          opt.textContent = ready ? f.label || f.id : `${f.label || f.id} (not cached)`;
+          opt.disabled = !ready;
+          if (f.id === cur) opt.selected = true;
+          sel.appendChild(opt);
         }
-        const meta = byId[id];
-        if (!meta) return;
-        if (doc.documentElement && doc.documentElement.setAttribute) {
-          doc.documentElement.setAttribute("data-app-font", id);
-        }
-        const linkEl = doc.getElementById("vizz-fontset-css");
-        if (linkEl && meta.cssUrl) linkEl.setAttribute("href", meta.cssUrl);
-        if (themeCtrl && typeof themeCtrl.bumpFontEpoch === "function") {
-          themeCtrl.bumpFontEpoch();
-        }
-      });
 
-      wrap.appendChild(lbl);
-      wrap.appendChild(sel);
-      slotEl.appendChild(wrap);
-      slotEl.hidden = false;
-    });
+        const storageKey =
+          liveFonts && typeof liveFonts.storageKey === "string" && liveFonts.storageKey
+            ? liveFonts.storageKey
+            : "vizz-fontset";
+
+        const applySelectedFontset = (id, persist) => {
+          if (switcherDisposed) return;
+          const meta = byIdMap[id];
+          if (!meta || (meta.status !== "cached" && meta.status !== "stale" && meta.status !== "system")) {
+            return;
+          }
+          if (liveFonts && typeof liveFonts.apply === "function") {
+            liveFonts.apply(id, persist);
+            return;
+          }
+          if (doc.documentElement && doc.documentElement.setAttribute) {
+            doc.documentElement.setAttribute("data-app-font", id);
+          }
+          if (persist) {
+            try {
+              const st = win && win.localStorage;
+              if (st && typeof st.setItem === "function") st.setItem(storageKey, id);
+            } catch (_err) {
+              // Ignore storage access errors in sandboxed contexts
+            }
+          }
+          const linkEl = doc.getElementById("vizz-fontset-css");
+          if (linkEl && String(linkEl.tagName || "").toUpperCase() === "LINK" && meta.cssUrl) {
+            linkEl.setAttribute("href", meta.cssUrl);
+          }
+          if (themeCtrl && typeof themeCtrl.bumpFontEpoch === "function") {
+            themeCtrl.bumpFontEpoch();
+          }
+        };
+
+        const onChange = () => applySelectedFontset(sel.value, true);
+        sel.addEventListener("change", onChange);
+        detachListener = () => {
+          if (typeof sel.removeEventListener === "function") {
+            sel.removeEventListener("change", onChange);
+          }
+        };
+
+        wrap.appendChild(lbl);
+        wrap.appendChild(sel);
+        slotEl.appendChild(wrap);
+        slotEl.hidden = false;
+
+        try {
+          const st = win && win.localStorage;
+          const saved = st && typeof st.getItem === "function" ? st.getItem(storageKey) : null;
+          if (saved && byIdMap[saved] && saved !== cur) {
+            const meta = byIdMap[saved];
+            const ready =
+              meta && (meta.status === "cached" || meta.status === "stale" || meta.status === "system");
+            if (ready) {
+              sel.value = saved;
+              applySelectedFontset(saved, false);
+            }
+          }
+        } catch (_err) {
+          // Ignore storage access errors in sandboxed contexts
+        }
+      })
+      .catch(() => {});
+
+    return teardown;
   }
 
   function bootStandaloneDepsApp(opts) {
@@ -2590,10 +2876,10 @@
       !!(win && win.__VIZZ_LIVE_API__);
 
     const AS = o.AtlasShell || DEFAULT_AS;
+    const createdThemeCtrl = !o.themeCtrl && AS && typeof AS.createThemeController === "function";
     const themeCtrl =
-      AS && typeof AS.createThemeController === "function"
-        ? AS.createThemeController({ doc, storageKey: "vizz-theme" })
-        : null;
+      o.themeCtrl ||
+      (createdThemeCtrl ? AS.createThemeController({ doc, storageKey: "vizz-theme" }) : null);
 
     const handle = mountDepsWorkbench(pageEl, payload, {
       ...o,
@@ -2604,11 +2890,28 @@
       liveApi: isLive ? (win && win.__VIZZ_LIVE_API__) || "/api" : null,
     });
 
+    let fontSwitcherCleanup = null;
     if (isLive) {
-      wireLiveFontsetSwitcher(doc, win, themeCtrl, o.fetchFn);
+      fontSwitcherCleanup = wireLiveFontsetSwitcher(doc, win, themeCtrl, o.fetchFn);
     }
 
-    return handle;
+    const baseDispose = handle.dispose;
+    let outerDisposed = false;
+    return {
+      ...handle,
+      dispose() {
+        if (outerDisposed) return;
+        outerDisposed = true;
+        if (typeof fontSwitcherCleanup === "function") {
+          fontSwitcherCleanup();
+          fontSwitcherCleanup = null;
+        }
+        baseDispose();
+        if (createdThemeCtrl && themeCtrl && typeof themeCtrl.dispose === "function") {
+          themeCtrl.dispose();
+        }
+      },
+    };
   }
 
   // Auto-boot in browser when #vizz-deps-data and #deps-page are already present

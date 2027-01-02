@@ -243,7 +243,8 @@
     let best = "UNKNOWN";
     let bestRank = 0;
     for (let i = 0; i < node.advisoryIds.length; i++) {
-      const adv = advMap[node.advisoryIds[i]];
+      const advId = node.advisoryIds[i];
+      const adv = Object.prototype.hasOwnProperty.call(advMap, advId) ? advMap[advId] : null;
       const rawSev = adv && adv.severity ? String(adv.severity).toUpperCase() : "UNKNOWN";
       const sev = rawSev === "MEDIUM" ? "MODERATE" : rawSev;
       const rank = SEVERITY_RANK[sev] != null ? SEVERITY_RANK[sev] : 0;
@@ -1431,7 +1432,7 @@
         const centerNodes = centerRaw.sort(sortCenter).slice(0, MAX_PER_COL);
         const rightNodes = rightRaw.sort(sortRight).slice(0, MAX_PER_COL);
 
-        const colW = clamp(w * 0.23, 118, 192);
+        const colW = Math.min(clamp(w * 0.23, 84, 192), Math.max(48, (w - 48) / 3));
         const topPad = 36;
         const botPad = 14;
         const usableH = Math.max(40, h - topPad - botPad);
@@ -1536,11 +1537,9 @@
 
         // Ribbons
         const mode = pal.isDark ? "dark" : "light";
+        const gutterW = Math.max(16, (layout.colXs[1] - (layout.colXs[0] + layout.colW)) || 40);
         for (let i = 0; i < layout.edges.length; i++) {
           const ed = layout.edges[i];
-          const goingRight = ed.a.col <= ed.b.col;
-          const x0 = goingRight ? ed.a.x + ed.a.w : ed.a.x;
-          const x1 = goingRight ? ed.b.x : ed.b.x + ed.b.w;
           const col = ed.isVuln
             ? pal.statusError
             : SCOPE_COLORS[mode][ed.scope] || pal.borderStrong;
@@ -1548,16 +1547,28 @@
           ctx.strokeStyle = VC.hexWithAlpha(col, ed.isVuln ? 0.52 : 0.25);
           ctx.lineWidth = ed.isVuln ? 1.6 : 1.1;
           ctx.beginPath();
-          const dx = Math.abs(x1 - x0) * 0.45;
-          ctx.moveTo(x0, ed.a.cy);
-          ctx.bezierCurveTo(
-            goingRight ? x0 + dx : x0 - dx,
-            ed.a.cy,
-            goingRight ? x1 - dx : x1 + dx,
-            ed.b.cy,
-            x1,
-            ed.b.cy
-          );
+          if (ed.a.col === ed.b.col) {
+            const onLeftEdge = ed.a.col === 2;
+            const anchorX = onLeftEdge ? ed.a.x : ed.a.x + ed.a.w;
+            const bow = clamp(Math.abs(ed.b.cy - ed.a.cy) * 0.28 + 14, 16, Math.max(18, gutterW * 0.6));
+            const cpX = onLeftEdge ? anchorX - bow : anchorX + bow;
+            ctx.moveTo(anchorX, ed.a.cy);
+            ctx.bezierCurveTo(cpX, ed.a.cy, cpX, ed.b.cy, anchorX, ed.b.cy);
+          } else {
+            const goingRight = ed.a.col < ed.b.col;
+            const x0 = goingRight ? ed.a.x + ed.a.w : ed.a.x;
+            const x1 = goingRight ? ed.b.x : ed.b.x + ed.b.w;
+            const dx = Math.abs(x1 - x0) * 0.45;
+            ctx.moveTo(x0, ed.a.cy);
+            ctx.bezierCurveTo(
+              goingRight ? x0 + dx : x0 - dx,
+              ed.a.cy,
+              goingRight ? x1 - dx : x1 + dx,
+              ed.b.cy,
+              x1,
+              ed.b.cy
+            );
+          }
           ctx.stroke();
           ctx.restore();
         }
@@ -1642,19 +1653,44 @@
 
         // Highlight shortest CVE path
         if (info.cvePath && info.cvePath.length >= 2) {
+          const gutterW = Math.max(16, (layout.colXs[1] - (layout.colXs[0] + layout.colW)) || 40);
           for (let i = 0; i < info.cvePath.length - 1; i++) {
             const a = layout.itemByPurl.get(info.cvePath[i]);
             const b = layout.itemByPurl.get(info.cvePath[i + 1]);
             if (!a || !b) continue;
-            const goingRight = a.col <= b.col;
-            const x0 = goingRight ? a.x + a.w : a.x;
-            const x1 = goingRight ? b.x : b.x + b.w;
-            VC.drawGracefulArc(ctx, x0, a.cy, x1, b.cy, {
-              strokeStyle: pal.statusError,
-              lineWidth: 2.4,
-              alpha: 0.95,
-              arrow: { size: 6, fill: true },
-            });
+            if (a.col === b.col) {
+              const onLeftEdge = a.col === 2;
+              const anchorX = onLeftEdge ? a.x : a.x + a.w;
+              const bow = clamp(Math.abs(b.cy - a.cy) * 0.28 + 18, 18, Math.max(20, gutterW * 0.65));
+              const cpX = onLeftEdge ? anchorX - bow : anchorX + bow;
+              ctx.save();
+              ctx.strokeStyle = pal.statusError;
+              ctx.lineWidth = 2.4;
+              ctx.globalAlpha = 0.95;
+              ctx.beginPath();
+              ctx.moveTo(anchorX, a.cy);
+              ctx.bezierCurveTo(cpX, a.cy, cpX, b.cy, anchorX, b.cy);
+              ctx.stroke();
+              const dir = onLeftEdge ? 1 : -1;
+              ctx.fillStyle = pal.statusError;
+              ctx.beginPath();
+              ctx.moveTo(anchorX, b.cy);
+              ctx.lineTo(anchorX - dir * 6, b.cy - 3.5);
+              ctx.lineTo(anchorX - dir * 6, b.cy + 3.5);
+              ctx.closePath();
+              ctx.fill();
+              ctx.restore();
+            } else {
+              const goingRight = a.col < b.col;
+              const x0 = goingRight ? a.x + a.w : a.x;
+              const x1 = goingRight ? b.x : b.x + b.w;
+              VC.drawGracefulArc(ctx, x0, a.cy, x1, b.cy, {
+                strokeStyle: pal.statusError,
+                lineWidth: 2.4,
+                alpha: 0.95,
+                arrow: { size: 6, fill: true },
+              });
+            }
           }
         }
 
@@ -2065,7 +2101,8 @@
         }
 
         // Ring key legend (top-left)
-        const ringNames = ["R1 Eco", "R2 Scope", "R3 License", "R4 Age/<14d", "R5 CVE/Score"];
+        const coolDays = getCoolOffDays(layout.payload);
+        const ringNames = ["R1 Eco", "R2 Scope", "R3 License", `R4 Age/<${coolDays}d`, "R5 CVE/Score"];
         for (let i = 0; i < ringNames.length; i++) {
           drawClippedText(
             VC,
@@ -2398,9 +2435,11 @@
           }
         }
 
+        const allowedScopes = normalizeScopesFilter(st.scopes);
         const hiveEdges = [];
         for (let i = 0; i < idx.edges.length; i++) {
           const e = idx.edges[i];
+          if (!allowedScopes.has(e.scope)) continue;
           const a = hiveByPurl.get(e.source);
           const b = hiveByPurl.get(e.target);
           if (!a || !b || a.axis === b.axis) continue;
@@ -2792,6 +2831,8 @@
 
         const colSet = new Set(colNodes.map((n) => n.purl));
 
+        const allowedScopes = normalizeScopesFilter(st.scopes);
+
         // BFS from each row direct dep to measure transitive hop distance & path multiplicity to each hub col
         const pairStats = new Map();
         let maxIntensity = 1;
@@ -2806,7 +2847,9 @@
             const wU = ways.get(u) || 1;
             const out = idx.adjOut.get(u) || [];
             for (let k = 0; k < out.length; k++) {
-              const v = out[k].target;
+              const edge = out[k];
+              if (!allowedScopes.has(edge.scope)) continue;
+              const v = edge.target;
               if (!dist.has(v)) {
                 dist.set(v, d + 1);
                 ways.set(v, Math.min(99, wU));
@@ -3188,17 +3231,42 @@
             return Math.log1p(Math.max(0, Number(n.exclusiveSubtreeBytes) || effectiveActiveBytes(n) || 0));
           }
           if (yAxis === "releaseAge") {
-            const age = typeof n.releaseAgeDays === "number" && Number.isFinite(n.releaseAgeDays) ? n.releaseAgeDays : 365;
+            const rawAge =
+              typeof n.releaseAgeDays === "number" && Number.isFinite(n.releaseAgeDays)
+                ? n.releaseAgeDays
+                : 365;
+            const age = Math.max(0, rawAge);
             // Higher Y = fresher / closer to cool-off window
             return Math.max(0, 1 - Math.log1p(age) / Math.log1p(1500));
           }
           return computeRiskScore(n, data);
         });
 
-        const minX = Math.min(...rawX);
-        const maxX = Math.max(minX + 0.001, ...rawX);
-        const minY = yAxis === "riskScore" ? 0 : Math.min(...rawY);
-        const maxY = yAxis === "riskScore" ? 100 : Math.max(minY + 0.001, ...rawY);
+        let minX = Infinity;
+        let maxX = -Infinity;
+        for (let i = 0; i < rawX.length; i++) {
+          const vx = rawX[i];
+          if (!Number.isFinite(vx)) continue;
+          if (vx < minX) minX = vx;
+          if (vx > maxX) maxX = vx;
+        }
+        if (!Number.isFinite(minX)) minX = 0;
+        if (!Number.isFinite(maxX) || maxX <= minX) maxX = minX + 0.001;
+
+        let minY = 0;
+        let maxY = 100;
+        if (yAxis !== "riskScore") {
+          minY = Infinity;
+          maxY = -Infinity;
+          for (let i = 0; i < rawY.length; i++) {
+            const vy = rawY[i];
+            if (!Number.isFinite(vy)) continue;
+            if (vy < minY) minY = vy;
+            if (vy > maxY) maxY = vy;
+          }
+          if (!Number.isFinite(minY)) minY = 0;
+          if (!Number.isFinite(maxY) || maxY <= minY) maxY = minY + 0.001;
+        }
 
         const points = filtered.map((n, i) => {
           const nx = clamp((rawX[i] - minX) / (maxX - minX), 0.03, 0.97);
@@ -3332,12 +3400,13 @@
           lineWidth: 1,
         });
 
+        const coolDays = getCoolOffDays(layout.payload);
         const xTitle = layout.xAxis === "depth" ? "TRANSITIVE DEPTH ->" : "FAN-IN (LOG SCALE) ->";
         const yTitle =
           layout.yAxis === "exclusiveBytes"
             ? "EXCLUSIVE BYTES"
             : layout.yAxis === "releaseAge"
-              ? "RECENCY (<14d TOP)"
+              ? `RECENCY (<${coolDays}d TOP)`
               : "RISK SCORE (0-100)";
         drawClippedText(
           VC,
@@ -3400,20 +3469,26 @@
           if (pt.hasCve || pt.coolOff || pt.risk >= 35) labeled.push(pt);
         }
 
-        // Top risky callout labels (capped cleanly to avoid overlap)
+        // Top risky callout labels (capped cleanly to avoid overlap & right-edge clipping)
         labeled.sort((a, b) => b.risk - a.risk);
+        const maxLblW = 96;
         for (let i = 0; i < Math.min(6, labeled.length); i++) {
           const pt = labeled[i];
+          const flipLeft = pt.x + pt.r + 4 + maxLblW > layout.w - 6;
+          const lx = flipLeft ? pt.x - pt.r - 4 : pt.x + pt.r + 4;
+          const availW = flipLeft
+            ? Math.max(24, Math.min(maxLblW, lx - 6))
+            : Math.max(24, Math.min(maxLblW, layout.w - 6 - lx));
           drawClippedText(
             VC,
             ctx,
             pt.node.name,
-            pt.x + pt.r + 4,
+            lx,
             pt.y,
-            96,
+            availW,
             `${pal.weightMedium} 9.5px ${pal.fontSans}`,
             pt.hasCve ? pal.statusError : pal.text,
-            "left",
+            flipLeft ? "right" : "left",
             "middle"
           );
         }

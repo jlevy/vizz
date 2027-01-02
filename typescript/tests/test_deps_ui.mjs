@@ -719,6 +719,35 @@ test("deps.css satisfies strict design-system invariants (zero #hex, zero numeri
   assert.match(clean, /@supports not selector\(::-webkit-scrollbar\)/);
   assert.match(clean, /@media \(forced-colors: active\)/);
   assert.match(clean, /@media \(prefers-reduced-motion: reduce\)/);
+
+  // PR #54 A2: deps.css must never emit unprefixed Dossier chrome selectors
+  for (const forbidden of [
+    /\.dossier-pill\b/,
+    /(?<![a-z0-9_-])\.plate-modal\b/,
+    /(?<![a-z0-9_-])\.cmdk-bg\b/,
+    /(?<![a-z0-9_-])\.cmdk-card\b/,
+    /(?<![a-z0-9_-])\.cmdk-input(?:-row)?\b/,
+    /(?<![a-z0-9_-])\.cmdk-stats\b/,
+    /(?<![a-z0-9_-])\.cmdk-results\b/,
+    /(?<![a-z0-9_-])\.kbd-hint\b/,
+  ]) {
+    assert.equal(forbidden.test(clean), false, `deps.css must not contain unprefixed Dossier selector ${forbidden}`);
+  }
+
+  // A3: scrollable plate stages for native-DPR zoom
+  assert.match(clean, /\.deps-stage\s*\{[^}]*overflow:\s*auto;/);
+  assert.match(clean, /\.deps-plate-modal-body\s*\{[^}]*overflow:\s*auto;/);
+
+  // A9: embedded 4-col KPI rules scoped so >=1560px keeps cell 4 divider and <=560px collapses to 2 cols
+  assert.match(
+    clean,
+    /@media \(min-width:\s*561px\) and \(max-width:\s*1559px\)\s*\{[\s\S]*?\.deps-workbench\.is-embedded \.deps-kpi-strip/
+  );
+  assert.equal(
+    /@media \(min-width:\s*1560px\)/.test(clean),
+    false,
+    "embedded KPI >=1560px should inherit base 8-column strip cleanly without specificity battle"
+  );
 });
 
 test("deps_plates.js and deps_app.js satisfy Canvas2D typography, hygiene, and no-native-title contracts", () => {
@@ -1296,6 +1325,531 @@ test("mountDepsWorkbench renders an honest escaped empty state when no lockfiles
     !treeScroll.innerHTML.includes("<img onerror"),
     "warning text must be HTML-escaped"
   );
+
+  handle.dispose();
+});
+
+// ── 6. PR #51 Review Regression Tests (A1–A13, B1–B2) ────────────────────
+
+test("A1: TooltipDock pin preserves card DOM on subsequent hover, skips redundant repaints, and × unpin hides panel", () => {
+  const fx = buildPolyglotFixture();
+  const { doc, win } = createMockDoc();
+  const deckEl = createMockElement("header", "deps-deck", doc);
+  const pageEl = createMockElement("main", "deps-page", doc);
+  const hoverEl = createMockElement("div", "deps-hover-panel", doc);
+  hoverEl.innerHTML =
+    '<div id="deps-ht-title"></div><div id="deps-ht-path"></div>' +
+    '<button id="deps-ht-pin-btn"></button><button id="deps-ht-unpin-btn"></button>' +
+    '<div id="deps-ht-meta"></div>';
+  const dataEl = createMockElement("script", "vizz-deps-data", doc);
+  dataEl.textContent = JSON.stringify(fx);
+  for (const el of [deckEl, pageEl, hoverEl, dataEl]) doc._byId.set(el.id, el);
+
+  const handle = DepsApp.bootStandaloneDepsApp({
+    doc,
+    win,
+    VizCanvas,
+    PlateRegistry,
+    TooltipDock,
+    AtlasShell,
+    DepsPlates,
+  });
+
+  // Compute exact bowtie node coordinates at card size (720×400)
+  const reg = PlateRegistry.createPlateRegistry();
+  DepsPlates.registerDepsPlates(reg, { VizCanvas });
+  const btLayout = reg.get("deps_bowtie").computeLayout(fx, {}, { w: 720, h: 400, dpr: 2 });
+  const itemA = btLayout.items.find((i) => i.purl === "pkg:cargo/serde@1.0.210");
+  const itemB = btLayout.items.find((i) => i.purl === "pkg:pypi/requests@2.32.3");
+  assert.ok(itemA && itemB, "bowtie layout contains both serde and requests");
+
+  const canvas = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_bowtie"));
+  const titleEl = doc.getElementById("deps-ht-title");
+  const pathEl = doc.getElementById("deps-ht-path");
+  const pinBtn = doc.getElementById("deps-ht-pin-btn");
+  const unpinBtn = doc.getElementById("deps-ht-unpin-btn");
+
+  // Hover pkgA -> card renders pkgA
+  canvas.dispatchEvent({ type: "mousemove", clientX: itemA.cx, clientY: itemA.cy });
+  assert.equal(titleEl.textContent, "serde@1.0.210");
+  assert.equal(pathEl.textContent, "pkg:cargo/serde@1.0.210");
+  assert.equal(hoverEl.classList.contains("is-vis"), true);
+
+  // Moving 1px inside the same pkgA mark must NOT repaint the canvas redundantly
+  const opsAfterFirstHover = canvas._ctx.ops.length;
+  canvas.dispatchEvent({ type: "mousemove", clientX: itemA.cx + 1, clientY: itemA.cy });
+  assert.equal(canvas._ctx.ops.length, opsAfterFirstHover, "redundant repaint skipped on same hit");
+
+  // Pin pkgA, then hover pkgB -> pinned card MUST preserve pkgA DOM
+  pinBtn.dispatchEvent({ type: "click" });
+  assert.equal(hoverEl.classList.contains("is-pinned"), true);
+  canvas.dispatchEvent({ type: "mousemove", clientX: itemB.cx, clientY: itemB.cy });
+  assert.equal(hoverEl.classList.contains("is-pinned"), true);
+  assert.equal(titleEl.textContent, "serde@1.0.210", "pinned title must not be clobbered by hover over pkgB");
+  assert.equal(pathEl.textContent, "pkg:cargo/serde@1.0.210", "pinned PURL must not be clobbered");
+
+  // Hover panel and click × unpin button -> MUST hide panel completely (not leave it open!)
+  hoverEl.dispatchEvent({ type: "mouseenter" });
+  unpinBtn.dispatchEvent({ type: "click" });
+  assert.equal(hoverEl.classList.contains("is-pinned"), false);
+  assert.equal(hoverEl.classList.contains("is-vis"), false, "× button must hide the pinned preview panel");
+
+  handle.dispose();
+});
+
+test("A2: Fullscreen modal uses isolated modalRenderers so modal Treemap drill repaints modal and closing preserves card hitTest", () => {
+  const fx = buildPolyglotFixture();
+  const { doc, win } = createMockDoc();
+  const container = createMockElement("div", "deps-modal-test", doc);
+  doc.body.appendChild(container);
+
+  const handle = DepsApp.mountDepsWorkbench(container, fx, {
+    doc,
+    win,
+    standalone: false,
+    VizCanvas,
+    PlateRegistry,
+    TooltipDock,
+    AtlasShell,
+    DepsPlates,
+  });
+
+  // Open fullscreen modal for deps_treemap
+  const expTrigger = createMockElement("button", "", doc);
+  expTrigger.setAttribute("data-expand-plate", "deps_treemap");
+  container.dispatchEvent({ type: "click", target: expTrigger });
+
+  const modalBody = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-modal-body"));
+  const modalCanvas = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-modal-canvas"));
+  const cardCanvas = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_treemap"));
+  assert.ok(modalBody && modalCanvas && cardCanvas);
+  modalBody.clientWidth = 1280;
+  modalBody.clientHeight = 720;
+
+  // Compute an ecosystem group header point at modal layout dims (720×400 default mock body -> let's match modalBody.clientWidth/Height)
+  const reg = PlateRegistry.createPlateRegistry();
+  DepsPlates.registerDepsPlates(reg, { VizCanvas });
+  // Modal initially painted at mock element default clientWidth=720, clientHeight=400; trigger repaint at 1280×720
+  handle.repaint();
+  const modalLayout = reg.get("deps_treemap").computeLayout(fx, { measure: "exclusiveNodes", colorAxis: "ecosystem" }, { w: 1280, h: 720, dpr: 2 });
+  const ecoGrp = modalLayout.groups.find((g) => g.level === "ecosystem");
+  assert.ok(ecoGrp, "ecosystem group header present in modal treemap");
+
+  // Drill inside modal -> BOTH modal canvas and card canvas repaint and state updates
+  modalCanvas._ctx.ops.length = 0;
+  cardCanvas._ctx.ops.length = 0;
+  modalCanvas.dispatchEvent({
+    type: "click",
+    clientX: ecoGrp.x + 10,
+    clientY: ecoGrp.y + 8,
+  });
+  assert.equal(handle.getState().treemapDrillEco, ecoGrp.ecosystem, "modal treemap drill updated drillEcosystem");
+  assert.ok(modalCanvas._ctx.ops.length > 0, "modal canvas repainted on modal treemap drill");
+  assert.ok(cardCanvas._ctx.ops.length > 0, "inline card canvas also repainted on modal treemap drill");
+
+  // Close modal -> modal listeners detached and inline card hitTest still uses card dims (720×400)
+  const closeBtn = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-modal-close"));
+  closeBtn.dispatchEvent({ type: "click" });
+
+  // Clicking the closed modal canvas must NOT trigger any new selection or drill
+  const drilledEcoBefore = handle.getState().treemapDrillEco;
+  const drilledLayoutCard = reg.get("deps_treemap").computeLayout(
+    fx,
+    { measure: "exclusiveNodes", colorAxis: "ecosystem", drillEcosystem: drilledEcoBefore },
+    { w: 720, h: 400, dpr: 2 }
+  );
+  const cardCell = drilledLayoutCard.cells[0];
+  assert.ok(cardCell, "inline card layout has cells");
+  modalCanvas.dispatchEvent({ type: "click", clientX: cardCell.x + 2, clientY: cardCell.y + 2 });
+  assert.equal(handle.getState().selectedPurl, null, "detached modal canvas ignores clicks after close");
+
+  // Clicking the inline card canvas at card coordinates selects the exact package cleanly
+  cardCanvas.dispatchEvent({
+    type: "click",
+    clientX: cardCell.x + cardCell.w * 0.5,
+    clientY: cardCell.y + cardCell.h * 0.5,
+  });
+  assert.equal(handle.getState().selectedPurl, cardCell.purl, "inline card hitTest preserved after modal close");
+
+  handle.dispose();
+});
+
+test("A3: Plate zoom resizes canvas to cssW*z x cssH*z at native DPR without ctx.scale stretch and preserves 1:1 pointer hitTest", () => {
+  const fx = buildPolyglotFixture();
+  const { doc, win } = createMockDoc();
+  const container = createMockElement("div", "deps-zoom-test", doc);
+  doc.body.appendChild(container);
+
+  const handle = DepsApp.mountDepsWorkbench(container, fx, {
+    doc,
+    win,
+    standalone: false,
+    VizCanvas,
+    PlateRegistry,
+    TooltipDock,
+    AtlasShell,
+    DepsPlates,
+  });
+
+  const btCanvas = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_bowtie"));
+  const zoomInBtn = createMockElement("button", "", doc);
+  zoomInBtn.setAttribute("data-zoom-plate", "deps_bowtie");
+  zoomInBtn.setAttribute("data-zoom-dir", "1");
+
+  // Zoom to 1.5x (two +25% clicks)
+  btCanvas._ctx.ops.length = 0;
+  container.dispatchEvent({ type: "click", target: zoomInBtn });
+  container.dispatchEvent({ type: "click", target: zoomInBtn });
+
+  const expectedCssW = Math.round(720 * 1.5);
+  const expectedCssH = Math.round(400 * 1.5);
+  assert.equal(btCanvas.style.width, `${expectedCssW}px`);
+  assert.equal(btCanvas.style.height, `${expectedCssH}px`);
+  assert.equal(btCanvas.width, expectedCssW * win.devicePixelRatio);
+  assert.equal(btCanvas.height, expectedCssH * win.devicePixelRatio);
+  assert.equal(
+    btCanvas._ctx.ops.some((op) => Array.isArray(op) && op[0] === "scale" && op[1] === 1.5),
+    false,
+    "must not blur bitmap with ctx.scale(z, z)"
+  );
+
+  // Verify zero column overlap at 1.5x AND at narrow 360px widths, and verify 1:1 pointer click
+  const reg = PlateRegistry.createPlateRegistry();
+  DepsPlates.registerDepsPlates(reg, { VizCanvas });
+  const zoomedLayout = reg.get("deps_bowtie").computeLayout(fx, {}, { w: expectedCssW, h: expectedCssH, dpr: 2 });
+  assert.ok(zoomedLayout.colXs[0] + zoomedLayout.colW < zoomedLayout.colXs[1], "col 0 & col 1 do not overlap at 1.5x");
+  assert.ok(zoomedLayout.colXs[1] + zoomedLayout.colW < zoomedLayout.colXs[2], "col 1 & col 2 do not overlap at 1.5x");
+
+  const narrowLayout = reg.get("deps_bowtie").computeLayout(fx, {}, { w: 360, h: 220, dpr: 2 });
+  assert.ok(narrowLayout.colXs[0] + narrowLayout.colW < narrowLayout.colXs[1], "col 0 & col 1 do not overlap at narrow width");
+  assert.ok(narrowLayout.colXs[1] + narrowLayout.colW < narrowLayout.colXs[2], "col 1 & col 2 do not overlap at narrow width");
+
+  const targetItem = zoomedLayout.items.find((i) => i.purl === "pkg:cargo/serde@1.0.210");
+  assert.ok(targetItem);
+  btCanvas.dispatchEvent({ type: "click", clientX: targetItem.cx, clientY: targetItem.cy });
+  assert.equal(handle.getState().selectedPurl, targetItem.purl, "zoomed 1:1 click hits exact package");
+
+  handle.dispose();
+});
+
+test("A4 & A5: Terrain clamps negative releaseAgeDays without NaN; Bow-Tie same-column edges bow into gutter without crossing x < 0", () => {
+  const fx = buildPolyglotFixture();
+  fx.nodes["pkg:pypi/urllib3@2.2.2"].releaseAgeDays = -5; // simulated local clock skew
+
+  const reg = PlateRegistry.createPlateRegistry();
+  DepsPlates.registerDepsPlates(reg, { VizCanvas });
+
+  // A4: Terrain releaseAge axis must produce 100% finite coordinates even with negative releaseAgeDays
+  const terrainDef = reg.get("deps_terrain");
+  const tLayout = terrainDef.computeLayout(fx, { xAxis: "fanIn", yAxis: "releaseAge" }, { w: 640, h: 390, dpr: 2 });
+  assert.ok(tLayout.points.length > 0);
+  for (const pt of tLayout.points) {
+    assert.equal(Number.isFinite(pt.x), true, `finite x for ${pt.purl}`);
+    assert.equal(Number.isFinite(pt.y), true, `finite y for ${pt.purl}`);
+    assert.equal(Number.isFinite(pt.nx), true, `finite nx for ${pt.purl}`);
+    assert.equal(Number.isFinite(pt.ny), true, `finite ny for ${pt.purl}`);
+  }
+
+  // A5: Bow-Tie same-column edges (root app-core -> direct serde, both in Column 0) bow into gutter (x >= col0 right edge, never < 0)
+  const btDef = reg.get("deps_bowtie");
+  const btLayout = btDef.computeLayout(fx, {}, { w: 720, h: 420, dpr: 2 });
+  const sameColEdge = btLayout.edges.find(
+    (e) => e.source === "pkg:cargo/app-core@0.1.0" && e.target === "pkg:cargo/serde@1.0.210"
+  );
+  assert.ok(sameColEdge && sameColEdge.a.col === 0 && sameColEdge.b.col === 0, "fixture has col 0 -> col 0 edge");
+
+  const ctx = createMockCtx();
+  btDef.paintBase(ctx, btLayout, AtlasShell.DEFAULT_PALETTES.light);
+  btDef.paintOverlay(ctx, btLayout, { purl: "pkg:cargo/app-core@0.1.0" }, AtlasShell.DEFAULT_PALETTES.light);
+  for (const op of ctx.ops) {
+    if (Array.isArray(op) && op[0] === "bezierCurveTo") {
+      const [, cp1x, , cp2x, , x] = op;
+      assert.ok(cp1x >= 0 && cp2x >= 0 && x >= 0, `Bow-Tie bezier must never cross x < 0: ${JSON.stringify(op)}`);
+    }
+  }
+  const col0Right = sameColEdge.a.x + sameColEdge.a.w;
+  const hasGutterBow = ctx.ops.some(
+    (op) =>
+      Array.isArray(op) &&
+      op[0] === "bezierCurveTo" &&
+      op[1] > col0Right &&
+      op[3] > col0Right &&
+      Math.abs(op[5] - col0Right) < 0.01
+  );
+  assert.equal(hasGutterBow, true, "same-column edge bows into inter-column gutter anchored on inner edge");
+});
+
+test("A6: bootStandaloneDepsApp disposes themeCtrl, repaints onFontsReady, restores localStorage fontset, and ignores post-dispose refresh errors", async () => {
+  const fx = buildPolyglotFixture();
+  const { doc, win } = createMockDoc();
+  doc.documentElement.setAttribute("data-live", "1");
+
+  // Track window listener add/remove to assert zero leaks
+  let winListenerCount = 0;
+  const origAdd = win.addEventListener;
+  const origRem = win.removeEventListener;
+  win.addEventListener = (ev, fn) => {
+    winListenerCount += 1;
+    origAdd(ev, fn);
+  };
+  win.removeEventListener = (ev, fn) => {
+    winListenerCount -= 1;
+    origRem(ev, fn);
+  };
+
+  // Persisted fontset in localStorage
+  const storageMap = new Map([["vizz-fontset", "plex"]]);
+  win.localStorage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => storageMap.set(k, String(v)),
+  };
+
+  // Mock doc.fonts with ready + loadingdone event listener tracking
+  let fontListeners = [];
+  let resolveFontsReady;
+  doc.fonts = {
+    ready: new Promise((r) => {
+      resolveFontsReady = r;
+    }),
+    addEventListener: (ev, fn) => {
+      if (ev === "loadingdone") fontListeners.push(fn);
+    },
+    removeEventListener: (ev, fn) => {
+      if (ev === "loadingdone") fontListeners = fontListeners.filter((f) => f !== fn);
+    },
+  };
+
+  const fontLink = createMockElement("link", "vizz-fontset-css", doc);
+  doc._byId.set("vizz-fontset-css", fontLink);
+  const pageEl = createMockElement("main", "deps-page", doc);
+  const dataEl = createMockElement("script", "vizz-deps-data", doc);
+  dataEl.textContent = JSON.stringify(fx);
+  doc._byId.set("deps-page", pageEl);
+  doc._byId.set("vizz-deps-data", dataEl);
+
+  let rejectRefresh;
+  const mockFetch = (url) => {
+    if (url.endsWith("/fonts/fontsets")) {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          active: "public",
+          fontsets: [
+            { id: "public", label: "Public", status: "cached", cssUrl: "/api/fonts/fontsets/public.css" },
+            { id: "plex", label: "Plex", status: "cached", cssUrl: "/api/fonts/fontsets/plex.css" },
+          ],
+        }),
+      });
+    }
+    if (url.endsWith("/deps/refresh-advisories")) {
+      return new Promise((_res, rej) => {
+        rejectRefresh = rej;
+      });
+    }
+    return Promise.resolve({ ok: false, status: 404, json: async () => ({}) });
+  };
+
+  const handle = DepsApp.bootStandaloneDepsApp({
+    doc,
+    win,
+    fetchFn: mockFetch,
+    VizCanvas,
+    PlateRegistry,
+    TooltipDock,
+    AtlasShell,
+    DepsPlates,
+  });
+
+  // 1. Fontset persistence restored on boot
+  await new Promise((r) => setTimeout(r, 10));
+  const sel = doc.getElementById("deps-sel-fontset");
+  assert.ok(sel, "fontset selector mounted");
+  assert.equal(sel.value, "plex", "restored persisted localStorage fontset on boot");
+  assert.equal(doc.documentElement.getAttribute("data-app-font"), "plex");
+  assert.equal(fontLink.getAttribute("href"), "/api/fonts/fontsets/plex.css");
+
+  // 2. onFontsReady triggers canvas repaint
+  const tmCanvas = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_treemap"));
+  tmCanvas._ctx.ops.length = 0;
+  resolveFontsReady();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(tmCanvas._ctx.ops.length > 0, "onFontsReady repainted plates");
+
+  // 3. Trigger live advisory refresh, dispose before it rejects, then reject -> zero post-dispose mutation & zero leaks
+  const refreshBtn = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-refresh-btn"));
+  const banner = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-banner"));
+  refreshBtn.dispatchEvent({ type: "click" });
+  const bannerBeforeDispose = banner.textContent;
+  handle.dispose();
+
+  assert.equal(winListenerCount, 0, "bootStandaloneDepsApp.dispose() must remove all window listeners including themeCtrl");
+  assert.equal(fontListeners.length, 0, "dispose() must remove doc.fonts loadingdone listener");
+
+  rejectRefresh(new Error("network down"));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(banner.textContent, bannerBeforeDispose, "rejected refresh after dispose must not mutate banner");
+});
+
+test("A7, A11, A12, A13, B2: Treemap drill reset, explicit row collapse under filter, scope-filtered Hive/Matrix, dynamic coolOff, right-edge Terrain flip, single-plate toggle, 409 error copy, prototype safety", async () => {
+  const fx = buildPolyglotFixture();
+  fx.metrics.coolOffWindowDays = 30;
+  // Add a prototype-polluting advisory key to verify B2 guard
+  fx.nodes["pkg:cargo/serde@1.0.210"].advisoryIds = ["constructor"];
+  const { doc, win } = createMockDoc();
+  const container = createMockElement("div", "deps-misc-test", doc);
+  doc.body.appendChild(container);
+
+  const mockFetch409 = async (url, init) => {
+    assert.equal(url, "/api/deps/refresh-advisories");
+    assert.equal(init.headers["Content-Type"], "application/json");
+    return {
+      ok: false,
+      status: 409,
+      json: async () => ({ error: "Advisory refresh is disabled in --offline mode" }),
+    };
+  };
+
+  const handle = DepsApp.mountDepsWorkbench(container, fx, {
+    doc,
+    win,
+    standalone: true,
+    liveApi: "/api",
+    fetchFn: mockFetch409,
+    VizCanvas,
+    PlateRegistry,
+    TooltipDock,
+    AtlasShell,
+    DepsPlates,
+  });
+
+  // B2: Prototype keys on nodes & advisories must never resolve to Object.prototype functions
+  handle.selectPackage("toString");
+  assert.equal(handle.getState().selectedPurl, null, "selectPackage ignores Object.prototype keys");
+  const serdeSpec = DepsApp.buildPackageTooltipSpec(fx.nodes["pkg:cargo/serde@1.0.210"], fx);
+  assert.ok(serdeSpec.badges.some((b) => b.label === "constructor (UNKNOWN)"), "prototype advisory id treated as missing, not Function");
+
+  // A11: Dynamic coolOffWindowDays (30d) interpolated into search badges, plate legends, Radial & Terrain
+  const idx = DepsApp.buildDepsSearchIndex(fx);
+  const ccItem = idx.find((it) => it.purl === "pkg:cargo/cc@1.1.30");
+  assert.equal(ccItem.badge, "<30d");
+  const platesGrid = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-plates-grid"));
+  const radialLeg = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-legend-deps_radial"));
+  const terrainLeg = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-legend-deps_terrain"));
+  assert.ok(platesGrid && platesGrid.innerHTML.includes("Age/&lt;30d"));
+  assert.ok(platesGrid && platesGrid.innerHTML.includes("&lt;30d cool-off"));
+  assert.ok(radialLeg && terrainLeg);
+
+  const reg = PlateRegistry.createPlateRegistry();
+  DepsPlates.registerDepsPlates(reg, { VizCanvas });
+  const rCtx = createMockCtx();
+  const rDef = reg.get("deps_radial");
+  rDef.paintBase(rCtx, rDef.computeLayout(fx, {}, { w: 560, h: 390, dpr: 1 }), AtlasShell.DEFAULT_PALETTES.light);
+  assert.ok(rCtx.ops.some((op) => Array.isArray(op) && op[0] === "fillText" && String(op[1]).includes("<30d")));
+
+  // A11: Terrain right-edge callout flips left of dot & interpolates <30d
+  const tDef = reg.get("deps_terrain");
+  const tLayout = tDef.computeLayout(fx, { xAxis: "fanIn", yAxis: "releaseAge" }, { w: 640, h: 390, dpr: 1 });
+  const maxRightPt = tLayout.points.reduce((best, p) => (p.x > best.x ? p : best), tLayout.points[0]);
+  maxRightPt.risk = 100; // guarantee it's labeled
+  maxRightPt.x = tLayout.w - 15;
+  const tCtx = createMockCtx();
+  tDef.paintBase(tCtx, tLayout, AtlasShell.DEFAULT_PALETTES.light);
+  assert.ok(tCtx.ops.some((op) => Array.isArray(op) && op[0] === "fillText" && String(op[1]).includes("<30d")));
+  const flippedText = tCtx.ops.find(
+    (op) => Array.isArray(op) && op[0] === "fillText" && op[1] === maxRightPt.node.name
+  );
+  assert.ok(flippedText && flippedText[2] < maxRightPt.x, "right-edge Terrain callout flips left of dot");
+
+  // A11: Hive and Matrix respect allowedScopes on traversed edges
+  const scopeFx = structuredClone(fx);
+  scopeFx.nodes["pkg:cargo/vuln-leaf@0.4.1"].scopes = ["runtime", "dev"];
+  scopeFx.nodes["pkg:cargo/serde@1.0.210"].scopes = ["runtime", "dev"];
+  // Only runtime edge connects serde -> vuln-leaf; when filtering scopes=["dev"], neither Hive nor Matrix should traverse it!
+  const hiveDev = reg.get("deps_watershed").computeLayout(scopeFx, { mode: "hive", scopes: ["dev"] }, { w: 640, h: 390, dpr: 1 });
+  assert.equal(hiveDev.hiveEdges.some((e) => e.scope !== "dev"), false, "Hive filters edges by allowedScopes");
+  const matDev = reg.get("deps_matrix").computeLayout(scopeFx, { metric: "reach", scopes: ["dev"] }, { w: 640, h: 390, dpr: 1 });
+  assert.equal(
+    matDev.cells.some((c) => c.directPurl === "pkg:cargo/serde@1.0.210" && c.hubPurl === "pkg:cargo/vuln-leaf@0.4.1"),
+    false,
+    "Matrix BFS filters outgoing edges by allowedScopes"
+  );
+
+  // A7: Drilling into cargo then switching ecosystem filter to pypi clears stale treemapDrillEco
+  const tmCardCanvas = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_treemap"));
+  const tmLayout = reg.get("deps_treemap").computeLayout(fx, { measure: "exclusiveNodes", colorAxis: "ecosystem" }, { w: 720, h: 400, dpr: 2 });
+  const cargoGrp = tmLayout.groups.find((g) => g.level === "ecosystem" && g.ecosystem === "cargo");
+  assert.ok(cargoGrp);
+  tmCardCanvas.dispatchEvent({ type: "click", clientX: cargoGrp.x + 8, clientY: cargoGrp.y + 8 });
+  assert.equal(handle.getState().treemapDrillEco, "cargo");
+
+  const pypiPill = createMockElement("button", "", doc);
+  pypiPill.setAttribute("data-filter-eco", "pypi");
+  container.dispatchEvent({ type: "click", target: pypiPill });
+  assert.equal(handle.getState().treemapDrillEco, null, "conflicting ecosystem filter clears stale treemap drill");
+
+  // A7: updatePayload dropping drilled ecosystem clears treemapDrillEco
+  const allPill = createMockElement("button", "", doc);
+  allPill.setAttribute("data-filter-eco", "all");
+  container.dispatchEvent({ type: "click", target: allPill });
+  tmCardCanvas.dispatchEvent({ type: "click", clientX: cargoGrp.x + 8, clientY: cargoGrp.y + 8 });
+  assert.equal(handle.getState().treemapDrillEco, "cargo");
+  const pypiOnlyFx = structuredClone(fx);
+  pypiOnlyFx.ecosystems = ["pypi"];
+  for (const k of Object.keys(pypiOnlyFx.nodes)) {
+    if (pypiOnlyFx.nodes[k].ecosystem !== "pypi") delete pypiOnlyFx.nodes[k];
+  }
+  handle.updatePayload(pypiOnlyFx);
+  assert.equal(handle.getState().treemapDrillEco, null, "updatePayload clears dropped drilled ecosystem");
+
+  // Restore full fixture for tree collapse + A12 + A13 checks
+  handle.updatePayload(fx);
+
+  // A11: Explicit row collapse works even when risk filter is active
+  const riskBtn = createMockElement("button", "", doc);
+  riskBtn.setAttribute("data-filter-risk", "cve");
+  container.dispatchEvent({ type: "click", target: riskBtn });
+  const treeScroll = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-tree-scroll"));
+  const serdeRowId = "runtime:pkg:cargo/serde@1.0.210";
+  assert.ok(
+    treeScroll.innerHTML.includes(`data-row-id="${serdeRowId}&gt;pkg:cargo/vuln-leaf@0.4.1"`),
+    "auto-expanded child under cve filter"
+  );
+  const toggleRowBtn = createMockElement("button", "", doc);
+  toggleRowBtn.setAttribute("data-toggle-row", serdeRowId);
+  container.dispatchEvent({ type: "click", target: toggleRowBtn });
+  assert.equal(
+    treeScroll.innerHTML.includes(`data-row-id="${serdeRowId}&gt;`),
+    false,
+    "explicit user collapse hides children even while filter is active"
+  );
+
+  // A12: Single-plate control toggle repaints only targeted plate without rebuilding other canvases
+  const matCanvasBefore = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_matrix"));
+  const terCanvasBefore = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_terrain"));
+  matCanvasBefore._ctx.ops.length = 0;
+  terCanvasBefore._ctx.ops.length = 0;
+  const matCtl = createMockElement("button", "", doc);
+  matCtl.setAttribute("data-plate-ctl", "matrixMetric");
+  matCtl.setAttribute("data-val", "hops");
+  container.dispatchEvent({ type: "click", target: matCtl });
+  const matCanvasAfter = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-canvas-deps_matrix"));
+  assert.equal(matCanvasAfter, matCanvasBefore, "single-plate toggle preserves existing canvas DOM node");
+  assert.ok(matCanvasAfter._ctx.ops.length > 0, "targeted plate repainted");
+  assert.equal(terCanvasBefore._ctx.ops.length, 0, "unrelated plates were not repainted");
+
+  // A13: 409 server error message surfaced in banner + embedded modal backdrop closes modal
+  const refreshBtn = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-refresh-btn"));
+  refreshBtn.dispatchEvent({ type: "click" });
+  await new Promise((r) => setTimeout(r, 10));
+  const banner = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-banner"));
+  assert.equal(banner.hidden, false);
+  assert.match(banner.textContent, /^Could not refresh advisories: Advisory refresh is disabled in --offline mode$/);
+
+  handle.openCycles();
+  const cyclesEl = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-cycles"));
+  assert.equal(cyclesEl.classList.contains("is-open"), true);
+  container.dispatchEvent({ type: "click", target: cyclesEl });
+  assert.equal(cyclesEl.classList.contains("is-open"), false, "backdrop click closes embedded cycles modal");
 
   handle.dispose();
 });

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import http.client
@@ -198,14 +199,19 @@ def _assert_shared_dom_contract(html_text: str) -> None:
         'id="deps-ht-meta"',
         'id="deps-ht-pin-btn"',
         'id="deps-ht-unpin-btn"',
-        'id="deps-cmdk-bg"',
+        'class="deps-cmdk-bg" id="deps-cmdk-bg"',
         'id="deps-cmdk-input"',
         'id="deps-cmdk-stats"',
         'id="deps-cmdk-results"',
-        'id="deps-plate-modal"',
+        'class="deps-plate-modal" id="deps-plate-modal"',
         '<script id="vizz-deps-data" type="application/json">',
     ):
         assert required in html_text, f"Missing DOM contract element: {required}"
+    # PR #54 A2 & design system: zero unprefixed Dossier chrome classes & zero native title attributes
+    assert 'class="cmdk-bg"' not in html_text
+    assert 'class="plate-modal"' not in html_text
+    assert 'class="kbd-hint"' not in html_text
+    assert 'title="' not in html_text
 
 
 def _seed_cached_public_fontset(font_cache: Path) -> str:
@@ -292,6 +298,27 @@ def test_build_deps_html_from_polyglot_repo_and_embedded_fontset(tmp_path: Path)
     assert "pkg:cargo/serde@1.0.210" in embedded["nodes"]
     assert "pkg:pypi/httpx@0.27.2" in embedded["nodes"]
     assert "pkg:npm/commander@14.0.2" in embedded["nodes"]
+
+    # B3: Standalone offline HTML emits defense-in-depth <meta> CSP matching exact inline script SHA-256
+    csp_match = re.search(
+        r'<meta http-equiv="Content-Security-Policy" content="([^"]+)">',
+        html_text,
+    )
+    assert csp_match is not None, "Standalone HTML must emit <meta> CSP"
+    csp_val = csp_match.group(1).replace("&#x27;", "'")
+    assert "default-src 'none'" in csp_val
+    assert "connect-src 'none'" in csp_val
+    assert "object-src 'none'" in csp_val
+    assert "base-uri 'none'" in csp_val
+    assert "form-action 'none'" in csp_val
+    sha_match = re.search(r"script-src 'sha256-([A-Za-z0-9+/=]+)'", csp_val)
+    assert sha_match is not None
+    inline_script_match = re.search(r"<script>([\s\S]*?)</script>\s*</body>", html_text)
+    assert inline_script_match is not None
+    computed_digest = base64.b64encode(
+        hashlib.sha256(inline_script_match.group(1).encode("utf-8")).digest()
+    ).decode("ascii")
+    assert sha_match.group(1) == computed_digest
 
 
 def test_build_deps_html_from_pre_extracted_json_and_xss_escaping(tmp_path: Path) -> None:
@@ -423,6 +450,15 @@ def test_render_live_deps_html_contract_and_strict_csp(tmp_path: Path) -> None:
     ]
     script_positions = [html_text.index(f'<script src="{u}"></script>') for u in expected_scripts]
     assert script_positions == sorted(script_positions)
+
+    # A10: legacy inline_font_css <style> omits id="vizz-fontset-css" so switcher never treats <style> as <link>
+    inline_live_html = build_deps.render_live_deps_html(
+        payload,
+        fontset_id="public",
+        inline_font_css="/* fallback font css */",
+    )
+    assert '<style id="vizz-fontset-css">' not in inline_live_html
+    assert "<style>\n/* fallback font css */\n</style>" in inline_live_html
 
     # Invalid fontset IDs are rejected
     with pytest.raises(ValueError):
@@ -682,11 +718,23 @@ def test_serve_deps_mode_routes_csp_assets_and_offline_409(tmp_path: Path) -> No
         assert st_file == 403
         _assert_strict_csp_and_security_headers(hdr_file)
 
-        # 7. GET /api/deps/refresh-advisories -> 405 Method Not Allowed (Allow: POST)
-        st_get_ref, hdr_get_ref, _ = _http_request(server.port, "/api/deps/refresh-advisories")
-        assert st_get_ref == 405
-        assert hdr_get_ref.get("Allow") == "POST"
-        _assert_strict_csp_and_security_headers(hdr_get_ref)
+        # 7. GET/PUT/DELETE/PATCH/OPTIONS /api/deps/refresh-advisories -> 405 with Allow: POST
+        for bad_method in ("GET", "PUT", "DELETE", "PATCH", "OPTIONS"):
+            st_m, hdr_m, _ = _http_request(
+                server.port, "/api/deps/refresh-advisories", method=bad_method
+            )
+            assert st_m == 405, f"Expected 405 for {bad_method}, got {st_m}"
+            assert hdr_m.get("Allow") == "POST", f"Expected Allow: POST for {bad_method}"
+            _assert_strict_csp_and_security_headers(hdr_m)
+
+        # Other endpoints continue to advertise Allow: GET, HEAD on unsupported methods
+        st_put_meta, hdr_put_meta, _ = _http_request(server.port, "/api/meta", method="PUT")
+        assert st_put_meta == 405
+        assert hdr_put_meta.get("Allow") == "GET, HEAD"
+
+        # A10: unused DEPS_JS_FILES / DEPS_CSS_FILES constants removed from serve module
+        assert not hasattr(serve, "DEPS_JS_FILES")
+        assert not hasattr(serve, "DEPS_CSS_FILES")
 
         # 8. POST /api/deps/refresh-advisories in --offline mode -> 409 Conflict
         st_off, hdr_off, body_off = _http_request(
@@ -754,8 +802,13 @@ def test_serve_deps_refresh_advisories_security_limits_and_single_flight(tmp_pat
         updated["nodes"]["pkg:cargo/serde@1.0.210"]["advisoryIds"] = [adv_id]
         return updated
 
-    # Online options (offline=False) with deps_json initial load + injected refresher: 0 real HTTP calls
-    online_opts = DepsOptions(offline=False, use_cargo_metadata=False, cache_dir=deps_cache)
+    # Online options (offline=False, refresh=True to verify A8 forces refresh=False on advisory-only refresh)
+    online_opts = DepsOptions(
+        offline=False,
+        refresh=True,
+        use_cargo_metadata=False,
+        cache_dir=deps_cache,
+    )
     with serve.create_server(
         repo,
         port=0,
@@ -833,19 +886,76 @@ def test_serve_deps_refresh_advisories_security_limits_and_single_flight(tmp_pat
         assert raw_411.startswith("HTTP/1.1 411 ")
         assert "Connection: close" in raw_411
 
-        # Malformed Content-Length returns 400 with Connection: close
-        bad_cl_req = (
-            f"POST /api/deps/refresh-advisories HTTP/1.1\r\n"
-            f"Host: 127.0.0.1:{server.port}\r\n"
-            f"Origin: http://127.0.0.1:{server.port}\r\n"
-            f"Content-Length: notanint\r\n\r\n"
-        ).encode("ascii")
-        raw_400 = _raw_tcp_exchange(server.port, bad_cl_req).decode("utf-8", errors="replace")
-        assert raw_400.startswith("HTTP/1.1 400 ")
-        assert "Connection: close" in raw_400
+        # Malformed or blank Content-Length returns 400 with Connection: close (A8 & B1)
+        for bad_cl in ("notanint", "", "   "):
+            bad_cl_req = (
+                f"POST /api/deps/refresh-advisories HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{server.port}\r\n"
+                f"Origin: http://127.0.0.1:{server.port}\r\n"
+                f"Content-Length: {bad_cl}\r\n\r\n"
+            ).encode("ascii")
+            raw_400 = _raw_tcp_exchange(server.port, bad_cl_req).decode("utf-8", errors="replace")
+            assert raw_400.startswith("HTTP/1.1 400 "), (
+                f"Expected 400 for Content-Length={bad_cl!r}, got {raw_400!r}"
+            )
+            assert "Connection: close" in raw_400
+
+        # B1: Cross-origin Referer (when Origin is absent) MUST be rejected 403
+        for bad_ref in (
+            "https://evil.example/page",
+            "http://evil.example/page",
+            f"http://evil.example:{server.port}/page",
+            f"https://127.0.0.1:{server.port}/",
+            "http://127.0.0.1:1/",
+            "",
+        ):
+            st_ref, hdr_ref, body_ref = _http_request(
+                server.port,
+                "/api/deps/refresh-advisories",
+                method="POST",
+                headers={"Referer": bad_ref},
+            )
+            assert st_ref == 403, f"Expected 403 for Referer={bad_ref!r}, got {st_ref}"
+            assert hdr_ref.get("Connection") == "close"
+            _assert_strict_csp_and_security_headers(hdr_ref)
+            assert "error" in json.loads(body_ref.decode("utf-8"))
+
+        # B1: HTML form Content-Type values MUST be rejected 415 Unsupported Media Type
+        for form_ct in (
+            "application/x-www-form-urlencoded",
+            "application/x-www-form-urlencoded; charset=utf-8",
+            "multipart/form-data; boundary=----vizz",
+            "text/plain",
+            "TEXT/PLAIN; charset=utf-8",
+        ):
+            st_ct, hdr_ct, body_ct = _http_request(
+                server.port,
+                "/api/deps/refresh-advisories",
+                method="POST",
+                headers={
+                    "Origin": f"http://127.0.0.1:{server.port}",
+                    "Content-Type": form_ct,
+                },
+                body=b"a=1",
+            )
+            assert st_ct == 415, f"Expected 415 for Content-Type={form_ct!r}, got {st_ct}"
+            assert hdr_ct.get("Connection") == "close"
+            _assert_strict_csp_and_security_headers(hdr_ct)
+            assert "error" in json.loads(body_ct.decode("utf-8"))
 
         # Zero calls to refresher so far because every invalid request was blocked!
         assert call_count == 0
+
+        # Same-origin Referer without Origin succeeds 200 OK (and headerless POST without Content-Type succeeds)
+        st_same_ref, hdr_same_ref, _ = _http_request(
+            server.port,
+            "/api/deps/refresh-advisories",
+            method="POST",
+            headers={"Referer": f"http://127.0.0.1:{server.port}/?view=deps"},
+        )
+        assert st_same_ref == 200
+        _assert_strict_csp_and_security_headers(hdr_same_ref)
+        assert call_count == 1
 
         # Exact 64 KiB boundary body succeeds cleanly
         st_max, hdr_max, _ = _http_request(
@@ -857,7 +967,7 @@ def test_serve_deps_refresh_advisories_security_limits_and_single_flight(tmp_pat
         )
         assert st_max == 200
         _assert_strict_csp_and_security_headers(hdr_max)
-        assert call_count == 1
+        assert call_count == 2
 
         # 6. Valid same-origin POST succeeds (200 OK) and updates GET /api/deps AND GET /
         st_ok, hdr_ok, body_ok = _http_request(
@@ -874,22 +984,23 @@ def test_serve_deps_refresh_advisories_security_limits_and_single_flight(tmp_pat
         assert st_ok == 200
         _assert_strict_csp_and_security_headers(hdr_ok)
         refreshed = json.loads(body_ok.decode("utf-8"))
-        assert "RUSTSEC-2026-0002" in refreshed["advisories"]
-        assert refreshed["nodes"]["pkg:cargo/serde@1.0.210"]["advisoryIds"] == ["RUSTSEC-2026-0002"]
-        assert len(seen_opts) == 2
+        assert "RUSTSEC-2026-0003" in refreshed["advisories"]
+        assert refreshed["nodes"]["pkg:cargo/serde@1.0.210"]["advisoryIds"] == ["RUSTSEC-2026-0003"]
+        assert len(seen_opts) == 3
         assert seen_opts[-1].refresh_advisories is True
+        assert seen_opts[-1].refresh is False, "A8: advisory-only refresh must force refresh=False"
         assert seen_opts[-1].offline is False
 
         # Subsequent GET /api/deps reflects updated snapshot atomically
         st_after, hdr_after, body_after = _http_request(server.port, "/api/deps")
         assert st_after == 200
         _assert_strict_csp_and_security_headers(hdr_after)
-        assert "RUSTSEC-2026-0002" in json.loads(body_after.decode("utf-8"))["advisories"]
+        assert "RUSTSEC-2026-0003" in json.loads(body_after.decode("utf-8"))["advisories"]
 
         # Subsequent GET / also embeds the updated payload
         st_html, _, body_html = _http_request(server.port, "/")
         assert st_html == 200
-        assert "RUSTSEC-2026-0002" in body_html.decode("utf-8")
+        assert "RUSTSEC-2026-0003" in body_html.decode("utf-8")
 
         # Valid localhost and IPv6 loopback Origin headers with matching port also succeed
         for good_origin in (
@@ -959,3 +1070,133 @@ def test_serve_dossier_mode_returns_404_for_deps_endpoints(tmp_path: Path) -> No
     dummy.write_text(json.dumps({"schema": "vizz.deps/1"}), encoding="utf-8")
     with pytest.raises(ValueError):
         serve.create_server(repo, port=0, mode="dossier", deps_json=dummy)
+
+
+def test_serve_deps_static_deps_json_returns_409_and_serializes_refresh_swaps(
+    tmp_path: Path,
+) -> None:
+    """A8: static --deps-json (deps_refresher=None) returns 409 Conflict; refresh() and refresh_advisories() serialize snapshot swaps."""
+    repo = tmp_path / "static-json-poly"
+    repo.mkdir()
+    _write_polyglot_fixture(repo)
+    assets = _create_fake_assets_dir(tmp_path)
+    deps_cache = tmp_path / "deps-cache"
+
+    initial_payload = deps.extract_deps(
+        repo,
+        options=DepsOptions(offline=True, use_cargo_metadata=False, cache_dir=deps_cache),
+    ).to_dict()
+    deps_json = tmp_path / "static-deps.json"
+    deps_json.write_text(json.dumps(initial_payload), encoding="utf-8")
+
+    # 1. Static --deps-json with offline=False and deps_refresher=None MUST return 409 Conflict
+    online_opts = DepsOptions(offline=False, use_cargo_metadata=False, cache_dir=deps_cache)
+    with serve.create_server(
+        repo,
+        port=0,
+        mode="deps",
+        deps_options=online_opts,
+        deps_json=deps_json,
+        deps_refresher=None,
+        assets_dir=assets,
+    ) as server:
+        st_409, hdr_409, body_409 = _http_request(
+            server.port,
+            "/api/deps/refresh-advisories",
+            method="POST",
+            headers={
+                "Origin": f"http://127.0.0.1:{server.port}",
+                "Content-Type": "application/json",
+            },
+            body=b"{}",
+        )
+        assert st_409 == 409
+        _assert_strict_csp_and_security_headers(hdr_409)
+        assert json.loads(body_409.decode("utf-8")) == {
+            "error": "Advisory refresh is unavailable for static --deps-json snapshots"
+        }
+
+    # 2. Concurrent GET /api/dataset?refresh=1 and POST /api/deps/refresh-advisories serialize cleanly
+    real_extract = deps.extract_deps
+    order: list[str] = []
+    order_lock = threading.Lock()
+    refresh_entered = threading.Event()
+    refresh_release = threading.Event()
+
+    def slow_extract(_root: Path, *, options: DepsOptions | None = None) -> deps.DepsGraph:
+        with order_lock:
+            call_num = len([x for x in order if x == "extract_start"]) + 1
+            order.append("extract_start")
+        if call_num >= 2:
+            refresh_entered.set()
+            refresh_release.wait(timeout=5.0)
+        with order_lock:
+            order.append("extract_end")
+        return real_extract(
+            repo,
+            options=DepsOptions(offline=True, use_cargo_metadata=False, cache_dir=deps_cache),
+        )
+
+    def adv_refresher(_root: Path, _opts: DepsOptions) -> dict[str, Any]:
+        with order_lock:
+            order.append("adv_start")
+        updated: dict[str, Any] = json.loads(json.dumps(initial_payload))
+        updated["advisories"]["GHSA-serial-1"] = {
+            "id": "GHSA-serial-1",
+            "aliases": [],
+            "summary": "Serialized advisory",
+            "severity": "HIGH",
+            "cvssScore": 8.0,
+            "published": "2026-12-30T00:00:00Z",
+            "modifiedUs": "2026-12-30T00:00:00.000000Z",
+            "fixedVersions": [],
+            "references": [],
+        }
+        with order_lock:
+            order.append("adv_end")
+        return updated
+
+    with (
+        mock.patch.object(serve.deps, "extract_deps", side_effect=slow_extract),
+        serve.create_server(
+            repo,
+            port=0,
+            mode="deps",
+            deps_options=online_opts,
+            deps_refresher=adv_refresher,
+            assets_dir=assets,
+        ) as server,
+    ):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_ds = pool.submit(
+                _http_request,
+                server.port,
+                "/api/dataset?refresh=1",
+                headers={"Origin": f"http://127.0.0.1:{server.port}"},
+            )
+            assert refresh_entered.wait(timeout=5.0)
+            f_adv = pool.submit(
+                _http_request,
+                server.port,
+                "/api/deps/refresh-advisories",
+                method="POST",
+                headers={
+                    "Origin": f"http://127.0.0.1:{server.port}",
+                    "Content-Type": "application/json",
+                },
+                body=b"{}",
+            )
+            time.sleep(0.1)
+            # While slow refresh() holds _snapshot_write_lock, adv_refresher must NOT have started yet
+            with order_lock:
+                assert "adv_start" not in order
+            refresh_release.set()
+            st_ds, _, _ = f_ds.result(timeout=10.0)
+            st_adv, _, _ = f_adv.result(timeout=10.0)
+
+        assert st_ds == 200
+        assert st_adv == 200
+        # Because refresh() finished before adv_refresher ran, refreshed advisories are preserved!
+        st_final, _, body_final = _http_request(server.port, "/api/deps")
+        assert st_final == 200
+        assert "GHSA-serial-1" in json.loads(body_final.decode("utf-8"))["advisories"]
