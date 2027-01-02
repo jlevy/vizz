@@ -123,6 +123,49 @@
     return v.toLocaleString("en-US");
   }
 
+  const GIT_SHA40_RE = /^[0-9a-f]{40}$/i;
+
+  function isGitCommitSha(ver) {
+    return typeof ver === "string" && GIT_SHA40_RE.test(ver.trim());
+  }
+
+  /**
+   * Compact display formatter for dependency versions: shortens 40-char hex git
+   * commit SHAs (e.g. Lean 4 / Lake pinned revs) to 12 chars while leaving
+   * regular semver/tag version strings unchanged.
+   */
+  function formatDepVersion(ver) {
+    if (ver == null) return "";
+    const s = String(ver);
+    const trimmed = s.trim();
+    return GIT_SHA40_RE.test(trimmed) ? trimmed.slice(0, 12) : s;
+  }
+
+  function collectPayloadEcosystems(payload) {
+    const seen = new Set();
+    const ordered = [];
+    const add = (eco) => {
+      if (typeof eco !== "string") return;
+      const trimmed = eco.trim();
+      if (!trimmed || seen.has(trimmed)) return;
+      seen.add(trimmed);
+      ordered.push(trimmed);
+    };
+    if (Array.isArray(payload && payload.ecosystems)) {
+      for (let i = 0; i < payload.ecosystems.length; i++) add(payload.ecosystems[i]);
+    }
+    const rawNodes =
+      payload && payload.nodes && typeof payload.nodes === "object" ? payload.nodes : null;
+    if (rawNodes) {
+      const keys = Object.keys(rawNodes).sort();
+      for (let i = 0; i < keys.length; i++) {
+        const n = rawNodes[keys[i]];
+        if (n && typeof n === "object" && n.ecosystem) add(n.ecosystem);
+      }
+    }
+    return ordered;
+  }
+
   function fmtAge(days) {
     if (typeof days !== "number" || !Number.isFinite(days)) return "—";
     if (days < 1) return "<1d";
@@ -384,6 +427,7 @@
           node.version,
           node.purl,
           node.ecosystem,
+          node.leanToolchain || "",
           ...(Array.isArray(node.licenses) ? node.licenses : []),
           ...advs.map((a) => `${a.id} ${a.summary || ""}`),
         ]
@@ -679,10 +723,18 @@
       ? safeColor(DP.ECOSYSTEM_COLORS.light[node.ecosystem], "var(--accent)")
       : "var(--accent)";
 
+    const rawVer = node.version || "local";
+    const verIsSha = isGitCommitSha(rawVer);
+    const latestIsSha = isGitCommitSha(node.latestVersion);
+    const fmtNonShaVer = (v) => (/^\d/.test(String(v)) ? `v${v}` : String(v));
+    const verLabel = verIsSha ? `commit ${formatDepVersion(rawVer)}` : fmtNonShaVer(rawVer);
+    const latestLabel = latestIsSha
+      ? formatDepVersion(node.latestVersion)
+      : fmtNonShaVer(node.latestVersion);
     const verSummary =
       node.latestVersion && node.latestVersion !== node.version
-        ? `v${node.version} -> latest v${node.latestVersion}`
-        : `v${node.version}`;
+        ? `${verLabel} -> latest ${latestLabel}`
+        : verLabel;
 
     const badges = [
       { label: String(node.ecosystem || "unknown"), tone: "accent", color: ecoCol },
@@ -758,6 +810,16 @@
     ];
 
     const rows = [];
+    if (verIsSha) {
+      rows.push({ label: "Git Commit", value: rawVer.trim() });
+    }
+    const leanToolchain =
+      typeof node.leanToolchain === "string" && node.leanToolchain.trim() !== ""
+        ? node.leanToolchain.trim()
+        : "";
+    if (leanToolchain) {
+      rows.push({ label: "Lean Toolchain", value: leanToolchain });
+    }
     const licenses = Array.isArray(node.licenses) && node.licenses.length > 0
       ? node.licenses.join(", ")
       : "UNKNOWN";
@@ -849,18 +911,25 @@
       const scopes = Array.isArray(n.scopes) ? n.scopes : [];
       const cool = isNodeCoolOff(n, payload);
 
+      const fullVer = n.version || "";
+      const shortVer = formatDepVersion(fullVer);
+      const leanTc =
+        typeof n.leanToolchain === "string" && n.leanToolchain.trim() !== ""
+          ? n.leanToolchain.trim()
+          : "";
+
       items.push({
         type: "package",
         id: purl,
         purl,
         ecosystem: n.ecosystem || "unknown",
         name: n.name || "",
-        version: n.version || "",
-        title: `${n.name || ""}@${n.version || ""}`,
-        subtitle: `${n.ecosystem || ""} · ${scopes.join(", ") || (n.isRoot ? "root" : "external")} · ${lics.join(", ")}`,
+        version: fullVer,
+        title: `${n.name || ""}@${fullVer}`,
+        subtitle: `${n.ecosystem || ""} · ${scopes.join(", ") || (n.isRoot ? "root" : "external")} · ${lics.join(", ")}${leanTc ? ` · ${leanTc}` : ""}`,
         badge: advIds.length > 0 ? `${advIds.length} CVE` : cool ? `<${coolDays}d` : n.ecosystem || "pkg",
         tone: advIds.length > 0 ? "danger" : cool ? "warn" : "neutral",
-        keywords: [n.name, n.version, purl, n.ecosystem, ...scopes, ...lics, ...advIds]
+        keywords: [n.name, fullVer, shortVer, purl, n.ecosystem, leanTc, ...scopes, ...lics, ...advIds]
           .filter(Boolean)
           .join(" ")
           .toLowerCase(),
@@ -1417,9 +1486,20 @@
       const prevSlotHidden = prevSlot ? prevSlot.hidden : true;
 
       const repoTitle = payload.repoName || "Dependency Workbench";
-      const ecos = Array.isArray(payload.ecosystems) ? payload.ecosystems : [];
+      const ecos = collectPayloadEcosystems(payload);
       const locks = Array.isArray(payload.lockfiles) ? payload.lockfiles : [];
       const cycles = (payload.metrics && payload.metrics.cycles) || [];
+      const rawToolchains =
+        payload.metrics && Array.isArray(payload.metrics.leanToolchains)
+          ? payload.metrics.leanToolchains
+          : [];
+      const leanToolchains = Array.from(
+        new Set(
+          rawToolchains
+            .filter((t) => typeof t === "string" && t.trim() !== "")
+            .map((t) => t.trim())
+        )
+      );
 
       const ecoChips = ecos
         .map(
@@ -1427,6 +1507,17 @@
             `<span class="deps-meta-chip"><span class="deps-eco-swatch is-${esc(e)}"></span>${esc(e)}</span>`
         )
         .join("");
+      const toolchainChips =
+        leanToolchains
+          .slice(0, 4)
+          .map(
+            (tc) =>
+              `<span class="deps-meta-chip deps-toolchain-chip"><span class="deps-eco-swatch is-lean"></span>Lean ${esc(tc)}</span>`
+          )
+          .join("") +
+        (leanToolchains.length > 4
+          ? `<span class="deps-meta-chip deps-toolchain-chip">+${leanToolchains.length - 4} toolchains</span>`
+          : "");
       const lockChips = locks
         .slice(0, 4)
         .map((lf) => `<span class="deps-meta-chip is-lockfile">${esc(lf)}</span>`)
@@ -1441,7 +1532,7 @@
         `  <div class="deps-identity">` +
         `    <span class="deps-mark" aria-hidden="true">V</span>` +
         `    <h1 class="deps-repo-title">${esc(repoTitle)}</h1>` +
-        `    <div class="deps-chip-row">${ecoChips}${lockChips}</div>` +
+        `    <div class="deps-chip-row">${ecoChips}${toolchainChips}${lockChips}</div>` +
         `  </div>` +
         `  <div class="deps-deck-actions">` +
         `    ${cycleBtnHtml}` +
@@ -1509,7 +1600,11 @@
 
     function renderFilterBar() {
       if (!filterBarEl) return;
-      const ecos = ["all", ...(Array.isArray(payload.ecosystems) ? payload.ecosystems : ["cargo", "pypi", "npm"])];
+      const detectedEcos = collectPayloadEcosystems(payload);
+      const ecos = [
+        "all",
+        ...(detectedEcos.length > 0 ? detectedEcos : ["cargo", "pypi", "npm", "lean"]),
+      ];
       const ecoPills = ecos
         .map((eco) => {
           const active = state.ecosystem === eco;
@@ -1603,9 +1698,19 @@
           rails.push(`<span class="deps-guide-rail" aria-hidden="true"></span>`);
         }
 
+        const verDisp = formatDepVersion(n.version);
+        const verIsSha = isGitCommitSha(n.version);
+        const verAttrs = verIsSha
+          ? ` data-full-version="${esc(n.version)}" aria-label="Commit ${esc(n.version)}"`
+          : "";
+        const latestDisp = n.latestVersion ? formatDepVersion(n.latestVersion) : "";
+        const latestIsSha = isGitCommitSha(n.latestVersion);
+        const latestAttrs = latestIsSha
+          ? ` data-full-version="${esc(n.latestVersion)}" aria-label="Latest commit ${esc(n.latestVersion)}"`
+          : "";
         const latestChip =
           n.latestVersion && n.latestVersion !== n.version
-            ? `<span class="deps-ver-latest">-&gt; ${esc(n.latestVersion)}</span>`
+            ? `<span class="deps-ver-latest${latestIsSha ? " is-sha" : ""}"${latestAttrs}>-&gt; ${esc(latestDisp)}</span>`
             : "";
 
         const exclNodes = Math.max(0, Number(n.exclusiveSubtreeNodes) || 0);
@@ -1673,7 +1778,7 @@
           `      <span class="deps-pkg-name">${esc(n.name)}</span>` +
           `    </button>` +
           `  </div>` +
-          `  <div class="deps-ver-cell"><span class="deps-ver">${esc(n.version)}</span>${latestChip}</div>` +
+          `  <div class="deps-ver-cell"><span class="deps-ver${verIsSha ? " is-sha" : ""}"${verAttrs}>${esc(verDisp)}</span>${latestChip}</div>` +
           `  <div class="deps-weight-cell"><div class="deps-weight-bar"><div class="deps-weight-fill${exclNodes >= 8 ? " is-heavy" : ""}" style="width:${pct}%"></div></div><span class="deps-weight-label">${esc(weightLabel)}</span></div>` +
           `  <span class="deps-license-tag${licCls}">${esc(licStr)}</span>` +
           `  <span class="deps-age-pill${ageCls}">${esc(ageStr)}</span>` +
@@ -1751,7 +1856,11 @@
                 const steps = p.purls
                   .map((stepPurl, idx) => {
                     const sn = hasOwn(payload.nodes, stepPurl) ? payload.nodes[stepPurl] : null;
-                    const lbl = sn ? `${sn.name}@${sn.version}` : stepPurl;
+                    const lbl = sn ? `${sn.name}@${formatDepVersion(sn.version)}` : stepPurl;
+                    const stepAttrs =
+                      sn && isGitCommitSha(sn.version)
+                        ? ` data-full-version="${esc(sn.version)}" aria-label="${esc(sn.name)} at commit ${esc(sn.version)}"`
+                        : "";
                     const isTarget = stepPurl === purl;
                     const scopeTag =
                       idx > 0 && p.scopes[idx - 1]
@@ -1759,7 +1868,7 @@
                         : idx > 0
                           ? `<span class="deps-path-arrow">&rarr;</span>`
                           : "";
-                    return `${scopeTag}<button type="button" class="deps-path-step-btn${isTarget ? " is-target" : ""}" data-select-purl="${esc(stepPurl)}">${esc(lbl)}</button>`;
+                    return `${scopeTag}<button type="button" class="deps-path-step-btn${isTarget ? " is-target" : ""}" data-select-purl="${esc(stepPurl)}"${stepAttrs}>${esc(lbl)}</button>`;
                   })
                   .join("");
                 return `<div class="deps-reverse-path">${steps}</div>`;
@@ -1786,12 +1895,24 @@
       const repoLinkHtml = repoUrl
         ? `<a class="deps-repo-link" href="${esc(repoUrl)}" target="_blank" rel="noopener noreferrer">Source repository &rarr;</a>`
         : "";
+      const drawerVerDisp = formatDepVersion(node.version);
+      const drawerVerIsSha = isGitCommitSha(node.version);
+      const drawerCommitStatHtml = drawerVerIsSha
+        ? `<div class="deps-reverse-stat"><strong class="deps-purl-code">${esc(node.version)}</strong><span>Git Commit SHA</span></div>`
+        : "";
+      const drawerToolchain =
+        typeof node.leanToolchain === "string" && node.leanToolchain.trim() !== ""
+          ? node.leanToolchain.trim()
+          : "";
+      const drawerToolchainStatHtml = drawerToolchain
+        ? `<div class="deps-reverse-stat"><strong>${esc(drawerToolchain)}</strong><span>Lean Toolchain</span></div>`
+        : "";
 
       drawerEl.innerHTML =
         `<div class="deps-reverse-head">` +
         `  <div>` +
         `    <div class="deps-reverse-kicker">Why Is This Here?</div>` +
-        `    <div class="deps-reverse-title">${esc(node.name)}@${esc(node.version)}</div>` +
+        `    <div class="deps-reverse-title">${esc(node.name)}@${esc(drawerVerDisp)}</div>` +
         `    <div class="deps-purl-code">${esc(node.purl)}</div>` +
         `  </div>` +
         `  <button type="button" class="deps-icon-btn" id="${uid}-drawer-close" aria-label="Close package inspector">&times;</button>` +
@@ -1802,6 +1923,8 @@
         `    <div class="deps-reverse-stat"><strong>×${fmtNum(node.inDegree || 0)}</strong><span>Direct dependents · depth ${node.depth >= 0 ? node.depth : "—"}</span></div>` +
         `    <div class="deps-reverse-stat"><strong>${esc((node.licenses || ["UNKNOWN"]).join(", "))}</strong><span>SPDX License</span></div>` +
         `    <div class="deps-reverse-stat"><strong>${typeof node.scorecardScore === "number" ? `${node.scorecardScore.toFixed(1)}/10` : "—"}</strong><span>OpenSSF Scorecard</span></div>` +
+        `    ${drawerCommitStatHtml}` +
+        `    ${drawerToolchainStatHtml}` +
         `  </div>` +
         `  ${repoLinkHtml}` +
         `  ${advHtml}` +
@@ -2202,7 +2325,7 @@
               .map((cyc, idx) => {
                 const labels = cyc.map((p) => {
                   const n = hasOwn(payload.nodes, p) ? payload.nodes[p] : null;
-                  return n ? `${n.name}@${n.version}` : p;
+                  return n ? `${n.name}@${formatDepVersion(n.version)}` : p;
                 });
                 return (
                   `<button type="button" class="deps-cycle-item" data-select-purl="${esc(cyc[0])}">` +
@@ -2930,6 +3053,7 @@
 
   const VizzDepsApp = Object.freeze({
     safeExternalUrl,
+    formatDepVersion,
     buildTreeModel,
     findReversePathsToRoots,
     buildPackageTooltipSpec,

@@ -40,8 +40,17 @@ from vizz.deps.models import (
     DepsOptions,
     Ecosystem,
     EdgeScope,
+    make_lean_purl,
     make_purl,
     normalize_pypi_name,
+    parse_github_owner_repo,
+)
+from vizz.deps.parsers_lean import (
+    RESERVOIR_TTL_SECONDS,
+    build_safe_raw_github_url,
+    fetch_reservoir_json,
+    is_hex40_rev,
+    parse_lake_workspace,
 )
 from vizz.deps.parsers_python import parse_uv_lock
 from vizz.deps.tier2 import (
@@ -75,6 +84,13 @@ from vizz.deps.versions import (
 DEFAULT_MAX_DEPTH = 8
 DEFAULT_MAX_NODES = 300
 
+LEAN_FLAGSHIP_ALIASES: dict[str, str] = {
+    "mathlib": "leanprover-community/mathlib",
+    "batteries": "leanprover-community/batteries",
+    "aesop": "leanprover-community/aesop",
+    "verso": "leanprover/verso",
+}
+
 _CARGO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _PYPI_NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
 _NPM_UNSCOPED_RE = re.compile(r"^[A-Za-z0-9._~-][A-Za-z0-9._~-]*$")
@@ -82,6 +98,7 @@ _NPM_SCOPE_RE = re.compile(r"^@[A-Za-z0-9._~-]+$")
 _NPM_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 _PRE_TRIPLE_RE = re.compile(r"^\d+\.\d+\.\d+$")
 _FORBIDDEN_VERSION_CHARS: tuple[str, ...] = ("/", "\\", ",", ";", "#", "?", "\x00")
+_LEAN_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 _NETWORK_ERRORS: tuple[type[BaseException], ...] = (
     OSError,
@@ -136,7 +153,7 @@ def _validate_remote_version(ecosystem: Ecosystem, ver: str, spec: str) -> str:
 
 
 def parse_remote_spec(spec: str) -> tuple[Ecosystem, str, str | None]:
-    """Parse ``<cargo|pypi|npm>:<pkg>[@ver|==ver]`` into ``(ecosystem, name, version)``.
+    """Parse ``<cargo|pypi|npm|lean>:<pkg>[@ver|==ver]`` into ``(ecosystem, name, version)``.
 
     Examples:
     - ``cargo:clap`` -> ``("cargo", "clap", None)``
@@ -145,23 +162,49 @@ def parse_remote_spec(spec: str) -> tuple[Ecosystem, str, str | None]:
     - ``pypi:fastapi@0.170.9`` -> ``("pypi", "fastapi", "0.170.9")``
     - ``npm:@biomejs/biome@2.5.2`` -> ``("npm", "@biomejs/biome", "2.5.2")``
     - ``npm:@types/node`` -> ``("npm", "@types/node", None)``
+    - ``lean:mathlib`` -> ``("lean", "leanprover-community/mathlib", None)``
+    - ``lean:leanprover-community/mathlib@v4.38.0-rc2`` ->
+      ``("lean", "leanprover-community/mathlib", "v4.38.0-rc2")``
     """
     raw = spec.strip()
     if ":" not in raw:
         raise ValueError(
-            f"Malformed remote spec {spec!r}; expected '<cargo|pypi|npm>:<package>[@version]'."
+            f"Malformed remote spec {spec!r}; expected '<cargo|pypi|npm|lean>:<package>[@version]'."
         )
     eco_raw, rest_raw = raw.split(":", 1)
     eco_lower = eco_raw.strip().lower()
-    if eco_lower not in ("cargo", "pypi", "npm"):
+    if eco_lower not in ("cargo", "pypi", "npm", "lean"):
         raise ValueError(
             f"Unsupported ecosystem {eco_raw!r} in remote spec {spec!r}; "
-            "expected one of 'cargo', 'pypi', or 'npm'."
+            "expected one of 'cargo', 'pypi', 'npm', or 'lean'."
         )
     ecosystem: Ecosystem = eco_lower
     rest = rest_raw.strip()
     if not rest or any(ch.isspace() for ch in rest):
         raise ValueError(f"Malformed package specifier {spec!r}: empty or contains whitespace.")
+
+    if ecosystem == "lean":
+        if "@" in rest:
+            name_part, ver_part = rest.split("@", 1)
+            if not name_part or not ver_part or "@" in ver_part:
+                raise ValueError(f"Malformed Lean version/rev in {spec!r}.")
+            lean_ver: str | None = ver_part
+        else:
+            name_part, lean_ver = rest, None
+        if "/" not in name_part:
+            alias_target = LEAN_FLAGSHIP_ALIASES.get(name_part.lower())
+            if alias_target is None:
+                raise ValueError(
+                    f"Invalid Lean package spec {spec!r}; expected 'lean:<owner>/<pkg>[@rev|tag]' "
+                    f"or flagship alias ({', '.join(sorted(LEAN_FLAGSHIP_ALIASES))})."
+                )
+            return ecosystem, alias_target, lean_ver
+        parts = name_part.split("/")
+        if len(parts) != 2 or not all(
+            p and p not in (".", "..") and _LEAN_SEGMENT_RE.match(p) for p in parts
+        ):
+            raise ValueError(f"Invalid Lean package spec {spec!r}; expected 'lean:<owner>/<pkg>'.")
+        return ecosystem, f"{parts[0]}/{parts[1]}", lean_ver
 
     if ecosystem == "npm":
         if rest.startswith("@"):
@@ -1528,6 +1571,285 @@ def _resolve_remote_cargo(
     return resolved_version, root_purl, nodes, edges, warnings, "cargo:sparse-bfs"
 
 
+# ── Lean 4 / Reservoir Remote Resolver ────────────────────────────────────────
+
+
+def _fetch_raw_github_text(
+    gh_owner: str,
+    gh_repo: str,
+    git_ref: str,
+    rel_path: str,
+    *,
+    cache: DepsCache,
+    pool: RateLimitedHttpPool | None,
+    offline: bool,
+    refresh: bool = False,
+) -> tuple[int, str | None]:
+    immutable_ref = is_hex40_rev(git_ref)
+    cache_key = f"raw:{gh_owner}/{gh_repo}@{git_ref}:{rel_path}"
+    cached = (
+        cache.get("immutable", cache_key, ecosystem="lean", ttl_seconds=None)
+        if immutable_ref
+        else (
+            None
+            if (refresh and not offline)
+            else cache.get(
+                "packages",
+                cache_key,
+                ecosystem="lean",
+                ttl_seconds=RESERVOIR_TTL_SECONDS,
+                allow_stale=offline,
+            )
+        )
+    )
+    cached_data = _as_dict(cached.data) if cached is not None else None
+    if cached_data is not None:
+        if cached_data.get("status") == 404:
+            return 404, None
+        text_val = cached_data.get("text")
+        if isinstance(text_val, str):
+            return 200, text_val
+
+    if offline or pool is None:
+        return 0, None
+
+    url = build_safe_raw_github_url(gh_owner, gh_repo, git_ref, rel_path)
+    if url is None:
+        return 0, None
+    try:
+        resp = pool.request("GET", url)
+    except _NETWORK_ERRORS:
+        return 0, None
+
+    cache_ns = "immutable" if immutable_ref else "packages"
+    if resp.status == 200:
+        decoded = resp.body.decode("utf-8", errors="replace")
+        cache.put(
+            cache_ns,
+            cache_key,
+            {"status": 200, "text": decoded},
+            ecosystem="lean",
+        )
+        return 200, decoded
+
+    if resp.status == 404:
+        cache.put(cache_ns, cache_key, {"status": 404}, ecosystem="lean")
+    return resp.status, None
+
+
+def _resolve_remote_lean(
+    pkg_spec: str,
+    req_ref: str | None,
+    *,
+    cache: DepsCache,
+    pool: RateLimitedHttpPool | None,
+    options: DepsOptions,
+    refreshed_reservoir: set[tuple[str, str, str]] | None = None,
+) -> tuple[str, str, dict[str, DepNode], list[DepEdge], list[str], str]:
+    warnings: list[str] = []
+    owner, pkg = pkg_spec.split("/", 1)
+
+    # 1. Resolve GitHub repo + defaultBranch via Reservoir static metadata.json
+    meta_doc, _meta_hit, meta_warn = fetch_reservoir_json(
+        owner, pkg, "metadata", cache=cache, pool=pool, options=options
+    )
+    if meta_warn:
+        warnings.append(meta_warn)
+    elif refreshed_reservoir is not None and not options.offline:
+        refreshed_reservoir.add((owner.strip().lower(), pkg.strip().lower(), "metadata"))
+
+    gh_owner = owner
+    gh_repo = pkg
+    default_branch: str | None = None
+    if meta_doc is not None:
+        for raw_src in _as_list(meta_doc.get("sources")):
+            src = _as_dict(raw_src)
+            if src is None:
+                continue
+            host_str = str(src.get("host") or "").lower()
+            full_name = src.get("fullName")
+            if host_str == "github" and isinstance(full_name, str) and "/" in full_name:
+                gh_owner, gh_repo = full_name.split("/", 1)
+                branch_raw = src.get("defaultBranch")
+                if isinstance(branch_raw, str) and branch_raw.strip():
+                    default_branch = branch_raw.strip()
+                break
+            gh_parsed = parse_github_owner_repo(
+                src.get("repoUrl")
+                if isinstance(src.get("repoUrl"), str)
+                else src.get("gitUrl")
+                if isinstance(src.get("gitUrl"), str)
+                else None
+            )
+            if gh_parsed is not None:
+                gh_owner, gh_repo = gh_parsed
+                branch_raw = src.get("defaultBranch")
+                if isinstance(branch_raw, str) and branch_raw.strip():
+                    default_branch = branch_raw.strip()
+                break
+
+    # 2. Resolve @tag / @version / @rev via Reservoir versions.json when requested
+    git_ref: str
+    if req_ref:
+        if is_hex40_rev(req_ref):
+            git_ref = req_ref.strip().lower()
+        else:
+            git_ref = req_ref.strip()
+            vdoc, _vhit, vwarn = fetch_reservoir_json(
+                owner, pkg, "versions", cache=cache, pool=pool, options=options
+            )
+            if vwarn:
+                warnings.append(vwarn)
+            elif refreshed_reservoir is not None and not options.offline:
+                refreshed_reservoir.add((owner.strip().lower(), pkg.strip().lower(), "versions"))
+            if vdoc is not None:
+                for raw_row in _as_list(vdoc.get("data")):
+                    row = _as_dict(raw_row)
+                    if row is None:
+                        continue
+                    rev_val = row.get("revision")
+                    if not isinstance(rev_val, str) or not rev_val.strip():
+                        continue
+                    if req_ref in (
+                        row.get("tag"),
+                        row.get("version"),
+                        row.get("toolchain"),
+                        rev_val,
+                    ):
+                        git_ref = rev_val.strip()
+                        break
+    else:
+        git_ref = default_branch or "main"
+
+    # 3. Fetch lake-manifest.json (with master fallback when default_branch was unindexed)
+    m_status, manifest_text = _fetch_raw_github_text(
+        gh_owner,
+        gh_repo,
+        git_ref,
+        "lake-manifest.json",
+        cache=cache,
+        pool=pool,
+        offline=options.offline,
+        refresh=options.refresh,
+    )
+    if manifest_text is None and req_ref is None and default_branch is None and git_ref == "main":
+        m_status, manifest_text = _fetch_raw_github_text(
+            gh_owner,
+            gh_repo,
+            "master",
+            "lake-manifest.json",
+            cache=cache,
+            pool=pool,
+            offline=options.offline,
+            refresh=options.refresh,
+        )
+        if manifest_text is not None:
+            git_ref = "master"
+
+    if manifest_text is None:
+        raise RuntimeError(
+            f"Unable to fetch lake-manifest.json for lean:{pkg_spec}@{git_ref} "
+            f"(repo {gh_owner}/{gh_repo}, HTTP {m_status})"
+        )
+
+    # Fetch lean-toolchain, lakefile.toml, lakefile.lean concurrently
+    optional_files = ("lean-toolchain", "lakefile.toml", "lakefile.lean")
+
+    def _fetch_opt(fname: str) -> tuple[str, str | None]:
+        _st, txt = _fetch_raw_github_text(
+            gh_owner,
+            gh_repo,
+            git_ref,
+            fname,
+            cache=cache,
+            pool=pool,
+            offline=options.offline,
+            refresh=options.refresh,
+        )
+        return fname, txt
+
+    opt_results = (
+        pool.map_tasks(_fetch_opt, optional_files, max_workers=3)
+        if pool is not None
+        else [_fetch_opt(fn) for fn in optional_files]
+    )
+
+    meta_name = (
+        meta_doc["name"].strip()
+        if meta_doc is not None
+        and isinstance(meta_doc.get("name"), str)
+        and meta_doc["name"].strip()
+        else None
+    )
+    fallback_root_name = meta_name or pkg
+
+    with tempfile.TemporaryDirectory(prefix="vizz-explore-lean-") as tmp_str:
+        tmp_dir = Path(tmp_str)
+        manifest_path = tmp_dir / "lake-manifest.json"
+        manifest_path.write_text(manifest_text, encoding="utf-8")
+        for fname, txt in opt_results:
+            if txt is not None:
+                (tmp_dir / fname).write_text(txt, encoding="utf-8")
+
+        roots, nodes, edges, parse_warnings = parse_lake_workspace(
+            manifest_path,
+            repo_root=tmp_dir,
+            offline=options.offline,
+            cache=cache,
+            pool=pool,
+            use_local_git=False,
+            root_name_fallback=fallback_root_name,
+        )
+    warnings.extend(parse_warnings)
+
+    # Promote root node to canonical remote GitHub PURL & metadata
+    old_root_purl = roots[0]
+    root_node = nodes.pop(old_root_purl)
+    canonical_repo = f"https://github.com/{gh_owner}/{gh_repo}"
+    resolved_ver = git_ref
+    new_root_purl = make_lean_purl(root_node.name, resolved_ver, source_repo=canonical_repo)
+
+    root_node.purl = new_root_purl
+    root_node.version = resolved_ver
+    root_node.is_root = True
+    root_node.is_workspace = False
+    root_node.source_kind = "git"
+    root_node.source_repo = canonical_repo
+    root_node.lean_scope = owner
+
+    if meta_doc is not None:
+        lic_raw = meta_doc.get("license")
+        if (
+            isinstance(lic_raw, str)
+            and lic_raw.strip()
+            and lic_raw.strip().upper() not in ("UNKNOWN", "NOASSERTION")
+            and not root_node.licenses
+        ):
+            root_node.licenses = [lic_raw.strip()]
+        desc_raw = meta_doc.get("description")
+        if isinstance(desc_raw, str) and desc_raw.strip() and not root_node.description:
+            root_node.description = desc_raw.strip()
+        stars_raw = meta_doc.get("stars")
+        if (
+            root_node.stars is None
+            and not isinstance(stars_raw, bool)
+            and isinstance(stars_raw, int)
+        ):
+            root_node.stars = stars_raw
+
+    nodes[new_root_purl] = root_node
+    for edge in edges:
+        if edge.source == old_root_purl:
+            edge.source = new_root_purl
+        if edge.target == old_root_purl:
+            edge.target = new_root_purl
+
+    for node in nodes.values():
+        node.lockfiles = []
+
+    return resolved_ver, new_root_purl, nodes, edges, warnings, "lean:reservoir+github"
+
+
 # ── Public Entry Point ────────────────────────────────────────────────────────
 
 
@@ -1541,11 +1863,11 @@ def resolve_remote_package(
     max_depth: int = DEFAULT_MAX_DEPTH,
     max_nodes: int = DEFAULT_MAX_NODES,
 ) -> DepsGraph:
-    """Resolve a remote ``<cargo|pypi|npm>:<pkg>[@ver]`` spec into an enriched ``DepsGraph``.
+    """Resolve a remote ``<cargo|pypi|npm|lean>:<pkg>[@ver]`` spec into an enriched ``DepsGraph``.
 
     Runs ecosystem-specific resolution followed by Tier-1 enrichment (``deps.dev`` +
-    ``osv.dev``), optional Tier-2 enrichment (when requested in ``options``), and
-    full graph analytics (``compute_graph_analytics``).
+    ``osv.dev`` + Reservoir for Lean), optional Tier-2 enrichment (when requested in
+    ``options``), and full graph analytics (``compute_graph_analytics``).
     """
     ecosystem, pkg_name, req_version = parse_remote_spec(spec)
     opts = options if options is not None else DepsOptions()
@@ -1558,6 +1880,7 @@ def resolve_remote_package(
         None if opts.offline else (pool if pool is not None else RateLimitedHttpPool())
     )
 
+    refreshed_reservoir: set[tuple[str, str, str]] = set()
     try:
         if ecosystem == "npm":
             resolved_ver, root_purl, nodes, edges, res_warnings, res_path = _resolve_remote_npm(
@@ -1579,6 +1902,15 @@ def resolve_remote_package(
                 use_uv_cli=use_uv_cli,
                 max_depth=max_depth,
                 max_nodes=max_nodes,
+            )
+        elif ecosystem == "lean":
+            resolved_ver, root_purl, nodes, edges, res_warnings, res_path = _resolve_remote_lean(
+                pkg_name,
+                req_version,
+                cache=cache,
+                pool=active_pool,
+                options=opts,
+                refreshed_reservoir=refreshed_reservoir,
             )
         else:
             resolved_ver, root_purl, nodes, edges, res_warnings, res_path = _resolve_remote_cargo(
@@ -1612,6 +1944,7 @@ def resolve_remote_package(
             cache=cache,
             pool=active_pool,
             options=opts,
+            refreshed_reservoir=refreshed_reservoir,
         )
 
         t2_stats: Tier2Stats | None = None
@@ -1621,6 +1954,7 @@ def resolve_remote_package(
                 cache=cache,
                 pool=active_pool,
                 options=opts,
+                refreshed_reservoir=refreshed_reservoir,
             )
     finally:
         if owns_pool and active_pool is not None:
@@ -1642,6 +1976,7 @@ def resolve_remote_package(
 __all__ = [
     "DEFAULT_MAX_DEPTH",
     "DEFAULT_MAX_NODES",
+    "LEAN_FLAGSHIP_ALIASES",
     "matches_cargo_req",
     "matches_npm_req",
     "matches_pep440_spec",

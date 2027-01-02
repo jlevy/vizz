@@ -19,12 +19,18 @@ import struct
 import urllib.parse
 import zlib
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from vizz.deps.cache import DepsCache
 from vizz.deps.http_pool import HttpResponse, RateLimitedHttpPool, is_non_public_host
 from vizz.deps.models import DepNode, DepsGraph, DepsOptions
+from vizz.deps.parsers_lean import (
+    fetch_reservoir_json,
+    resolve_lean_reservoir_scope_pkg,
+    select_reservoir_build,
+    select_reservoir_latest_version,
+)
 from vizz.deps.parsers_node import _matches_node_filter, _resolve_node_platform
 from vizz.deps.parsers_python import _resolve_target_platform, _select_wheel
 from vizz.deps.versions import (
@@ -127,11 +133,13 @@ def _append_warning(graph: DepsGraph, stats: Tier2Stats, message: str) -> None:
 
 
 def _is_enrichable_node(node: DepNode) -> bool:
-    """Return True if ``node`` represents a pinned external registry package."""
+    """Return True if ``node`` represents a pinned external registry or Lean git package."""
     if node.is_workspace:
         return False
     if not node.version or node.version == "local":
         return False
+    if node.ecosystem == "lean":
+        return node.source_kind == "git"
     return node.source_kind == "registry"
 
 
@@ -1776,6 +1784,145 @@ def _enrich_npm_tier2(
                 stats.updates_checked += 1
 
 
+# ── Lean 4 Reservoir Tier-2 Enricher ──────────────────────────────────────────
+
+
+def _enrich_lean_tier2(
+    nodes: list[DepNode],
+    *,
+    cache: DepsCache,
+    pool: RateLimitedHttpPool | None,
+    options: DepsOptions,
+    graph: DepsGraph,
+    stats: Tier2Stats,
+    refreshed_reservoir: set[tuple[str, str, str]] | None = None,
+) -> None:
+    if not nodes or not (options.enrich_sizes or options.check_updates):
+        return
+
+    # Map lockfile -> root lean toolchain (falling back to first Lean root toolchain)
+    root_tc_by_lockfile: dict[str, str] = {}
+    default_root_tc: str | None = None
+    for n in graph.nodes.values():
+        if n.ecosystem == "lean" and n.is_root and n.lean_toolchain:
+            if default_root_tc is None:
+                default_root_tc = n.lean_toolchain
+            for lf in n.lockfiles:
+                root_tc_by_lockfile.setdefault(lf, n.lean_toolchain)
+
+    pkg_targets: dict[tuple[str, str], tuple[str, str]] = {}
+    node_pkg_key: dict[str, tuple[str, str]] = {}
+    for node in nodes:
+        pair = resolve_lean_reservoir_scope_pkg(node)
+        if pair is None:
+            continue
+        owner, pkg = pair
+        norm_key = (owner.lower(), pkg.lower())
+        pkg_targets.setdefault(norm_key, (owner, pkg))
+        node_pkg_key[node.purl] = norm_key
+
+    if not pkg_targets:
+        return
+
+    fetch_items = [(k, pkg_targets[k][0], pkg_targets[k][1]) for k in sorted(pkg_targets)]
+
+    # ── 1. Reservoir builds.json for archiveSize (multi-toolchain match) ──────
+    if options.enrich_sizes:
+
+        def _fetch_builds(
+            item: tuple[tuple[str, str], str, str],
+        ) -> tuple[tuple[str, str], dict[str, Any] | None, bool, str | None]:
+            key, owner, pkg = item
+            doc, was_hit, warn = fetch_reservoir_json(
+                owner, pkg, "builds", cache=cache, pool=pool, options=options
+            )
+            return key, doc, was_hit, warn
+
+        builds_results = (
+            pool.map_tasks(_fetch_builds, fetch_items, max_workers=8)
+            if pool is not None
+            else [_fetch_builds(it) for it in fetch_items]
+        )
+        builds_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+        for key, doc, was_hit, warn in builds_results:
+            if was_hit:
+                stats.cache_hits += 1
+            if warn:
+                _append_warning(graph, stats, warn)
+            if doc is not None:
+                builds_by_key[key] = doc
+
+        for node in nodes:
+            key = node_pkg_key.get(node.purl)
+            if key is None:
+                continue
+            bdoc = builds_by_key.get(key)
+            if bdoc is None:
+                continue
+            node_root_tc = default_root_tc
+            for lf in node.lockfiles:
+                if lf in root_tc_by_lockfile:
+                    node_root_tc = root_tc_by_lockfile[lf]
+                    break
+            chosen = select_reservoir_build(
+                bdoc,
+                rev=node.version,
+                root_toolchain=node_root_tc,
+            )
+            if chosen is not None:
+                raw_sz = chosen.get("archiveSize")
+                if not isinstance(raw_sz, bool) and isinstance(raw_sz, int) and raw_sz >= 0:
+                    node.artifact_bytes = raw_sz
+                    node.active_platform_bytes = raw_sz if node.active_platform else 0
+                    stats.sizes_enriched += 1
+
+    # ── 2. Reservoir versions.json refresh for latestVersion / isDefault ──────
+    if options.check_updates:
+        already_refreshed: frozenset[tuple[str, str, str]] = (
+            frozenset(refreshed_reservoir) if refreshed_reservoir is not None else frozenset()
+        )
+        no_refresh_opts = replace(options, refresh=False)
+
+        def _fetch_versions(
+            item: tuple[tuple[str, str], str, str],
+        ) -> tuple[tuple[str, str], dict[str, Any] | None, bool, str | None]:
+            key, owner, pkg = item
+            v_opts = (
+                no_refresh_opts if (key[0], key[1], "versions") in already_refreshed else options
+            )
+            doc, was_hit, warn = fetch_reservoir_json(
+                owner, pkg, "versions", cache=cache, pool=pool, options=v_opts
+            )
+            return key, doc, was_hit, warn
+
+        vers_results = (
+            pool.map_tasks(_fetch_versions, fetch_items, max_workers=8)
+            if pool is not None
+            else [_fetch_versions(it) for it in fetch_items]
+        )
+        vers_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+        for key, doc, was_hit, warn in vers_results:
+            if was_hit:
+                stats.cache_hits += 1
+            if warn:
+                _append_warning(graph, stats, warn)
+            if doc is not None:
+                vers_by_key[key] = doc
+
+        for node in nodes:
+            key = node_pkg_key.get(node.purl)
+            if key is None:
+                continue
+            vdoc = vers_by_key.get(key)
+            if vdoc is None:
+                continue
+            latest_rev, _by_rev = select_reservoir_latest_version(vdoc)
+            if latest_rev is not None:
+                node.latest_version = latest_rev
+                node.is_default = node.version == latest_rev
+            stats.updates_checked += 1
+
+
 # ── Public Orchestrator ───────────────────────────────────────────────────────
 
 
@@ -1785,6 +1932,7 @@ def enrich_graph_tier2(
     cache: DepsCache,
     pool: RateLimitedHttpPool | None,
     options: DepsOptions,
+    refreshed_reservoir: set[tuple[str, str, str]] | None = None,
 ) -> Tier2Stats:
     """Enrich ``graph`` in place using Tier-2 direct registry endpoints.
 
@@ -1804,6 +1952,7 @@ def enrich_graph_tier2(
     cargo_nodes = [n for n in enrichable if n.ecosystem == "cargo"]
     pypi_nodes = [n for n in enrichable if n.ecosystem == "pypi"]
     npm_nodes = [n for n in enrichable if n.ecosystem == "npm"]
+    lean_nodes = [n for n in enrichable if n.ecosystem == "lean"]
 
     owned_pool = False
     active_pool: RateLimitedHttpPool | None = None
@@ -1841,6 +1990,15 @@ def enrich_graph_tier2(
             options=options,
             graph=graph,
             stats=stats,
+        )
+        _enrich_lean_tier2(
+            lean_nodes,
+            cache=cache,
+            pool=active_pool,
+            options=options,
+            graph=graph,
+            stats=stats,
+            refreshed_reservoir=refreshed_reservoir,
         )
     finally:
         if active_pool is not None:

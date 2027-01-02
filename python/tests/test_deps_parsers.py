@@ -2114,8 +2114,8 @@ def test_analytics_runtime_peer_reachability_vs_dev_peer() -> None:
     assert graph.metrics["cveSummary"]["affectedPackagesDevOnly"] == 1
 
 
-def test_discover_unlocked_manifests_filters_by_ecosystem_and_excludes_lean(tmp_path: Path) -> None:
-    """A6: unlocked manifest discovery respects ecosystems and omits out-of-layer Lean manifests."""
+def test_discover_unlocked_manifests_filters_by_ecosystem(tmp_path: Path) -> None:
+    """Unlocked manifest discovery respects ecosystems (including Lean 4 lakefiles)."""
     (tmp_path / "Cargo.toml").write_text('[package]\nname = "a"\n', encoding="utf-8")
     (tmp_path / "pyproject.toml").write_text('[project]\nname = "b"\n', encoding="utf-8")
     (tmp_path / "package.json").write_text('{"name": "c"}\n', encoding="utf-8")
@@ -2124,8 +2124,19 @@ def test_discover_unlocked_manifests_filters_by_ecosystem_and_excludes_lean(tmp_
 
     assert discover_unlocked_manifests(tmp_path) == [
         "Cargo.toml",
+        "lakefile.lean",
+        "lakefile.toml",
         "package.json",
         "pyproject.toml",
+    ]
+    assert discover_unlocked_manifests(tmp_path, ecosystems=("cargo", "pypi", "npm")) == [
+        "Cargo.toml",
+        "package.json",
+        "pyproject.toml",
+    ]
+    assert discover_unlocked_manifests(tmp_path, ecosystems=("lean",)) == [
+        "lakefile.lean",
+        "lakefile.toml",
     ]
     assert discover_unlocked_manifests(tmp_path, ecosystems=("cargo",)) == ["Cargo.toml"]
     assert discover_unlocked_manifests(tmp_path, ecosystems=("pypi",)) == ["pyproject.toml"]

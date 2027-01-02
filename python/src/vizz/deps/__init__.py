@@ -1,7 +1,8 @@
 """Cross-ecosystem dependency graph extraction, caching, enrichment, and SBOM export.
 
-Supports Rust (Cargo), Python (uv / PyPI), and Node (pnpm / npm) with zero
-third-party runtime dependencies beyond Python 3.12+ standard library.
+Supports Rust (Cargo), Python (uv / PyPI), Node (pnpm / npm / Bun / Yarn), and
+Lean 4 (Lake / Reservoir) with zero third-party runtime dependencies beyond
+Python 3.12+ standard library.
 """
 
 from __future__ import annotations
@@ -46,12 +47,19 @@ from vizz.deps.models import (
     Ecosystem,
     EdgeScope,
     SeverityLevel,
+    make_lean_purl,
     make_purl,
     normalize_iso_microseconds,
     normalize_pkg_name,
     normalize_pypi_name,
     normalize_severity,
+    parse_github_owner_repo,
     parse_purl,
+)
+from vizz.deps.parsers_lean import (
+    parse_lake_config,
+    parse_lake_manifest_entries,
+    parse_lake_workspace,
 )
 from vizz.deps.parsers_node import (
     parse_bun_lock,
@@ -140,6 +148,10 @@ def _merge_node(existing: DepNode, incoming: DepNode) -> None:
         existing.rust_version = incoming.rust_version
     if existing.requires_python is None and incoming.requires_python is not None:
         existing.requires_python = incoming.requires_python
+    if existing.lean_toolchain is None and incoming.lean_toolchain is not None:
+        existing.lean_toolchain = incoming.lean_toolchain
+    if existing.lean_scope is None and incoming.lean_scope is not None:
+        existing.lean_scope = incoming.lean_scope
     if incoming.licenses:
         merged_lic = list(dict.fromkeys([*existing.licenses, *incoming.licenses]))
         existing.licenses = merged_lic
@@ -167,96 +179,22 @@ def extract_deps(
     ts_now = now.astimezone(UTC) if now is not None else datetime.now(UTC)
     generated_at = ts_now.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    discovered = discover_lockfiles(root, ecosystems=opts.ecosystems)
+    effective_opts = opts
+    if opts.auto_exempt:
+        auto_exemptions = discover_first_party_exemptions(root)
+        if auto_exemptions:
+            merged_exemptions = tuple(
+                dict.fromkeys([*opts.first_party_exceptions, *auto_exemptions])
+            )
+            effective_opts = replace(opts, first_party_exceptions=merged_exemptions)
+
+    discovered = discover_lockfiles(root, ecosystems=effective_opts.ecosystems)
     graph = DepsGraph(
         generated_at=generated_at,
         repo_name=root.name,
     )
-
-    seen_roots: set[str] = set()
-    seen_ecosystems: set[Ecosystem] = set()
-    parse_failures = 0
-    for eco, kind, lock_path in discovered:
-        rel_lock = lock_path.relative_to(root).as_posix()
-        try:
-            if kind == "cargo":
-                roots, nodes, edges, warnings = parse_cargo_workspace(
-                    lock_path,
-                    repo_root=root,
-                    use_cargo_metadata=opts.use_cargo_metadata,
-                    target_platform=opts.target_platform,
-                )
-            elif kind == "uv":
-                roots, nodes, edges, warnings = parse_uv_lock(
-                    lock_path,
-                    repo_root=root,
-                    target_platform=opts.target_platform,
-                )
-            elif kind == "poetry":
-                roots, nodes, edges, warnings = parse_poetry_lock(
-                    lock_path,
-                    repo_root=root,
-                    target_platform=opts.target_platform,
-                )
-            elif kind == "pdm":
-                roots, nodes, edges, warnings = parse_pdm_lock(
-                    lock_path,
-                    repo_root=root,
-                    target_platform=opts.target_platform,
-                )
-            elif kind == "pnpm":
-                roots, nodes, edges, warnings = parse_pnpm_lock(
-                    lock_path,
-                    repo_root=root,
-                    target_platform=opts.target_platform,
-                )
-            elif kind == "npm":
-                roots, nodes, edges, warnings = parse_package_lock(
-                    lock_path,
-                    repo_root=root,
-                    target_platform=opts.target_platform,
-                )
-            elif kind == "bun":
-                roots, nodes, edges, warnings = parse_bun_lock(
-                    lock_path,
-                    repo_root=root,
-                    target_platform=opts.target_platform,
-                )
-            elif kind == "yarn":
-                roots, nodes, edges, warnings = parse_yarn_lock(
-                    lock_path,
-                    repo_root=root,
-                    target_platform=opts.target_platform,
-                )
-            else:
-                graph.warnings.append(f"Skipping unsupported lockfile kind {kind!r}: {rel_lock}")
-                continue
-        except (OSError, ValueError, KeyError, RecursionError) as exc:
-            parse_failures += 1
-            graph.warnings.append(f"Failed to parse {rel_lock}: {exc}")
-            continue
-
-        seen_ecosystems.add(eco)
-        graph.lockfiles.append(rel_lock)
-        graph.warnings.extend(warnings)
-        for r in roots:
-            if r not in seen_roots:
-                seen_roots.add(r)
-                graph.roots.append(r)
-        for purl, node in nodes.items():
-            if rel_lock not in node.lockfiles:
-                node.lockfiles.append(rel_lock)
-            existing = graph.nodes.get(purl)
-            if existing is None:
-                graph.nodes[purl] = node
-            else:
-                _merge_node(existing, node)
-        graph.edges.extend(edges)
-
-    graph.ecosystems = sorted(seen_ecosystems)
-
     if not discovered:
-        unlocked = discover_unlocked_manifests(root, ecosystems=opts.ecosystems)
+        unlocked = discover_unlocked_manifests(root, ecosystems=effective_opts.ecosystems)
         if unlocked:
             shown = ", ".join(unlocked[:8])
             if len(unlocked) > 8:
@@ -270,25 +208,112 @@ def extract_deps(
                 "No supported lockfiles found; returning an empty dependency graph."
             )
 
-    effective_opts = opts
-    if opts.auto_exempt:
-        auto_exemptions = discover_first_party_exemptions(root)
-        if auto_exemptions:
-            merged_exemptions = tuple(
-                dict.fromkeys([*opts.first_party_exceptions, *auto_exemptions])
-            )
-            effective_opts = replace(opts, first_party_exceptions=merged_exemptions)
-
     cache = DepsCache(effective_opts.cache_dir)
-    owns_pool = pool is None and not effective_opts.offline and bool(graph.nodes)
+    owns_pool = pool is None and not effective_opts.offline and bool(discovered)
     active_pool = pool if pool is not None else (RateLimitedHttpPool() if owns_pool else None)
+
+    seen_roots: set[str] = set()
+    seen_ecosystems: set[Ecosystem] = set()
+    parse_failures = 0
     tier2_stats: Tier2Stats | None = None
     try:
+        for eco, kind, lock_path in discovered:
+            rel_lock = lock_path.relative_to(root).as_posix()
+            try:
+                if kind == "cargo":
+                    roots, nodes, edges, warnings = parse_cargo_workspace(
+                        lock_path,
+                        repo_root=root,
+                        use_cargo_metadata=effective_opts.use_cargo_metadata,
+                        target_platform=effective_opts.target_platform,
+                    )
+                elif kind == "uv":
+                    roots, nodes, edges, warnings = parse_uv_lock(
+                        lock_path,
+                        repo_root=root,
+                        target_platform=effective_opts.target_platform,
+                    )
+                elif kind == "poetry":
+                    roots, nodes, edges, warnings = parse_poetry_lock(
+                        lock_path,
+                        repo_root=root,
+                        target_platform=effective_opts.target_platform,
+                    )
+                elif kind == "pdm":
+                    roots, nodes, edges, warnings = parse_pdm_lock(
+                        lock_path,
+                        repo_root=root,
+                        target_platform=effective_opts.target_platform,
+                    )
+                elif kind == "pnpm":
+                    roots, nodes, edges, warnings = parse_pnpm_lock(
+                        lock_path,
+                        repo_root=root,
+                        target_platform=effective_opts.target_platform,
+                    )
+                elif kind == "npm":
+                    roots, nodes, edges, warnings = parse_package_lock(
+                        lock_path,
+                        repo_root=root,
+                        target_platform=effective_opts.target_platform,
+                    )
+                elif kind == "bun":
+                    roots, nodes, edges, warnings = parse_bun_lock(
+                        lock_path,
+                        repo_root=root,
+                        target_platform=effective_opts.target_platform,
+                    )
+                elif kind == "yarn":
+                    roots, nodes, edges, warnings = parse_yarn_lock(
+                        lock_path,
+                        repo_root=root,
+                        target_platform=effective_opts.target_platform,
+                    )
+                elif kind == "lake":
+                    roots, nodes, edges, warnings = parse_lake_workspace(
+                        lock_path,
+                        repo_root=root,
+                        offline=effective_opts.offline,
+                        cache=cache,
+                        pool=active_pool,
+                        use_local_git=effective_opts.use_local_git,
+                    )
+                else:
+                    graph.warnings.append(
+                        f"Skipping unsupported lockfile kind {kind!r}: {rel_lock}"
+                    )
+                    continue
+            except (OSError, ValueError, KeyError, RecursionError) as exc:
+                parse_failures += 1
+                graph.warnings.append(f"Failed to parse {rel_lock}: {exc}")
+                continue
+
+            seen_ecosystems.add(eco)
+            graph.lockfiles.append(rel_lock)
+            graph.warnings.extend(warnings)
+            for r in roots:
+                if r not in seen_roots:
+                    seen_roots.add(r)
+                    graph.roots.append(r)
+            for purl, node in nodes.items():
+                if rel_lock not in node.lockfiles:
+                    node.lockfiles.append(rel_lock)
+                existing = graph.nodes.get(purl)
+                if existing is None:
+                    graph.nodes[purl] = node
+                else:
+                    _merge_node(existing, node)
+            graph.edges.extend(edges)
+
+        graph.ecosystems = sorted(seen_ecosystems)
+
+        refreshed_reservoir: set[tuple[str, str, str]] = set()
         stats: EnrichStats = enrich_graph_tier1(
             graph,
             cache=cache,
             pool=active_pool,
             options=effective_opts,
+            refreshed_reservoir=refreshed_reservoir,
         )
         if (
             effective_opts.enrich_sizes
@@ -300,6 +325,7 @@ def extract_deps(
                 cache=cache,
                 pool=active_pool,
                 options=effective_opts,
+                refreshed_reservoir=refreshed_reservoir,
             )
     finally:
         if owns_pool and active_pool is not None:
@@ -466,6 +492,7 @@ __all__ = [
     "export_spdx",
     "extract_deps",
     "fetch_wheel_metadata_via_range",
+    "make_lean_purl",
     "make_purl",
     "normalize_iso_microseconds",
     "normalize_pkg_name",
@@ -474,6 +501,10 @@ __all__ = [
     "parse_bun_lock",
     "parse_core_metadata",
     "parse_duration_seconds",
+    "parse_github_owner_repo",
+    "parse_lake_config",
+    "parse_lake_manifest_entries",
+    "parse_lake_workspace",
     "parse_pdm_lock",
     "parse_poetry_lock",
     "parse_purl",

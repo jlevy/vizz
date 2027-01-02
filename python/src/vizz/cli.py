@@ -594,8 +594,8 @@ def _add_common_deps_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--ecosystems",
         type=str,
-        default="cargo,pypi,npm",
-        help="Comma-separated ecosystems to inspect (cargo,pypi,npm).",
+        default="cargo,pypi,npm,lean",
+        help="Comma-separated ecosystems to inspect (cargo,pypi,npm,lean).",
     )
     p.add_argument(
         "--target",
@@ -633,6 +633,15 @@ def _add_common_deps_flags(p: argparse.ArgumentParser) -> None:
         ),
     )
     p.add_argument(
+        "--local-git",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Invoke `git show` on materialized local Lean .lake/packages checkouts to read "
+            "commit timestamps (default: --no-local-git; opt in only for trusted repositories)."
+        ),
+    )
+    p.add_argument(
         "--cool-off-days",
         type=int,
         default=14,
@@ -647,7 +656,10 @@ def _add_common_deps_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--sizes",
         action="store_true",
-        help="Enable Tier-2 immutable package byte-size enrichment (npm /<pkg>/<ver>, PyPI wheel metadata).",
+        help=(
+            "Enable Tier-2 package byte-size enrichment "
+            "(npm /<pkg>/<ver>, PyPI wheel metadata, Lean Reservoir builds.json)."
+        ),
     )
     p.add_argument(
         "--check-updates",
@@ -677,7 +689,7 @@ def _add_deps_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]
         "deps",
         help=(
             "Extract, build, serve, cache, audit, and export cross-ecosystem dependency graphs "
-            "(Rust, Python, Node)."
+            "(Rust, Python, Node, Lean 4)."
         ),
     )
     deps_sub = p_deps.add_subparsers(dest="deps_command", required=True)
@@ -877,12 +889,15 @@ def _add_deps_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]
 
     p_dexp = deps_sub.add_parser(
         "explore",
-        help="Resolve and visualize a remote package without a local repository (e.g., cargo:clap, pypi:fastapi, npm:express).",
+        help=(
+            "Resolve and visualize a remote package without a local repository "
+            "(e.g., cargo:clap, pypi:fastapi, npm:express, lean:mathlib, lean:<owner>/<pkg>)."
+        ),
     )
     p_dexp.add_argument(
         "spec",
         type=str,
-        help="Remote package spec: <cargo|pypi|npm>:<name>[@<version>].",
+        help="Remote package spec: <cargo|pypi|npm|lean>:<name>[@<version>].",
     )
     p_dexp.add_argument(
         "--out",
@@ -955,7 +970,8 @@ def _parse_ecosystems_arg(raw: str) -> tuple[deps.Ecosystem, ...]:
     for part in parts:
         if part not in deps.VALID_ECOSYSTEMS:
             raise ValueError(
-                f"Unknown ecosystem {part!r}; expected a comma-separated subset of cargo,pypi,npm."
+                f"Unknown ecosystem {part!r}; "
+                "expected a comma-separated subset of cargo,pypi,npm,lean."
             )
         eco: deps.Ecosystem = part
         if eco not in result:
@@ -981,6 +997,7 @@ def _deps_options_from_args(args: argparse.Namespace) -> deps.DepsOptions:
         auto_exempt=not bool(getattr(args, "no_auto_exempt", False)),
         cache_dir=args.cache_dir.resolve() if args.cache_dir is not None else None,
         use_cargo_metadata=bool(args.cargo_metadata),
+        use_local_git=bool(args.local_git),
     )
 
 
