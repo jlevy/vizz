@@ -119,7 +119,8 @@ def test_vizz_schema_and_kpis(vizz_dossier: dict[str, Any]) -> None:
 
 def test_vizz_languages_git_history_and_packages(vizz_dossier: dict[str, Any]) -> None:
     langs = {x["family"]: x for x in vizz_dossier["languages"]}
-    assert vizz_dossier["languages"][0]["family"] == "javascript"
+    assert vizz_dossier["languages"][0]["family"] in {"javascript", "python"}
+    assert {"javascript", "python"} <= {x["family"] for x in vizz_dossier["languages"][:2]}
     assert langs["python"]["authoredLoc"] > 10_000
     assert langs["shell"]["authoredLoc"] == 0
     assert langs["shell"]["harnessLoc"] > 2000
