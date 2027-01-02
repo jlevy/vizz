@@ -75,6 +75,7 @@ REQUIRED_WHEEL_MODULES: tuple[str, ...] = (
     "vizz/deps/parsers_python.py",
     "vizz/deps/parsers_rust.py",
     "vizz/deps/tier2.py",
+    "vizz/deps/walk.py",
     "vizz/deps/yaml_subset.py",
     "vizz/extract_dossier.py",
     "vizz/extract_fdu_graph.py",
