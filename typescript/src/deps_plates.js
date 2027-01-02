@@ -1,7 +1,7 @@
-// Cross-Ecosystem Dependency Visualization — Six Canvas2D PlateRegistry Plates.
+// Cross-Ecosystem Dependency Visualization — Seven Canvas2D PlateRegistry Plates.
 // Zero-dependency ES2020 UMD/CJS module (`window.VizzDepsPlates` / `module.exports`).
-// Plates: deps_treemap, deps_bowtie, deps_radial, deps_watershed (watershed|hive),
-// deps_matrix, deps_terrain.
+// Plates: deps_flow, deps_treemap, deps_bowtie, deps_radial, deps_watershed
+// (watershed|hive), deps_matrix, deps_terrain.
 (function () {
   "use strict";
 
@@ -84,10 +84,53 @@
     }),
   });
 
+  // Perceptual 6-stop OKLCH release-age temperature scale:
+  //   0 cooloff (< coolOffDays) | 1 recent (coolOff..90d) | 2 mature (3mo..2y)
+  //   3 aging (2y..5y)          | 4 legacy (>= 5y)        | 5 unknown
   const AGE_RAMPS = Object.freeze({
-    light: Object.freeze(["#c46d12", "#b87408", "#6d8822", "#3a7f6c", "#6b7280"]),
-    dark: Object.freeze(["#f3a74d", "#e6c34c", "#a3c959", "#58c4a7", "#9aa3ae"]),
+    light: Object.freeze([
+      "#d4462a",
+      "#d48218",
+      "#2d8a72",
+      "#4b6fa5",
+      "#7a538f",
+      "#8b919c",
+    ]),
+    dark: Object.freeze([
+      "#ff7a5c",
+      "#f4b152",
+      "#4ec9a8",
+      "#7aa4e0",
+      "#b88fd4",
+      "#7c8492",
+    ]),
   });
+
+  const AGE_BUCKETS = Object.freeze([
+    Object.freeze({ id: "cooloff", label: "< 14d (Cool-off)", shortLabel: "<14d", index: 0 }),
+    Object.freeze({ id: "recent", label: "14d–3mo (Recent)", shortLabel: "14d–3m", index: 1 }),
+    Object.freeze({ id: "mature", label: "3mo–2y (Mature)", shortLabel: "3m–2y", index: 2 }),
+    Object.freeze({ id: "aging", label: "2y–5y (Aging)", shortLabel: "2y–5y", index: 3 }),
+    Object.freeze({ id: "legacy", label: "> 5y (Legacy)", shortLabel: ">5y", index: 4 }),
+    Object.freeze({ id: "unknown", label: "Unknown", shortLabel: "Unknown", index: 5 }),
+  ]);
+
+  function classifyReleaseAge(ageDays, coolOffDays) {
+    if (typeof ageDays !== "number" || !Number.isFinite(ageDays)) {
+      return AGE_BUCKETS[5];
+    }
+    const cool =
+      typeof coolOffDays === "number" && Number.isFinite(coolOffDays) && coolOffDays > 0
+        ? coolOffDays
+        : 14;
+    // Clamp clock-skewed negative release ages to 0 so fresh releases classify as cool-off.
+    const d = ageDays < 0 ? 0 : ageDays;
+    if (d < cool) return AGE_BUCKETS[0];
+    if (d < 90) return AGE_BUCKETS[1];
+    if (d < 730) return AGE_BUCKETS[2];
+    if (d < 1825) return AGE_BUCKETS[3];
+    return AGE_BUCKETS[4];
+  }
 
   const SCORECARD_RAMPS = Object.freeze({
     light: Object.freeze(["#c93b2b", "#c46d12", "#008491", "#157a4c", "#77808a"]),
@@ -354,13 +397,8 @@
     }
     if (key === "age") {
       const ramp = AGE_RAMPS[mode];
-      const age = node.releaseAgeDays;
-      if (typeof age !== "number" || !Number.isFinite(age)) return ramp[4];
-      if (age < getCoolOffDays(payload)) return ramp[0];
-      if (age < 45) return ramp[1];
-      if (age < 180) return ramp[2];
-      if (age < 540) return ramp[3];
-      return ramp[4];
+      const bucket = classifyReleaseAge(node.releaseAgeDays, getCoolOffDays(payload));
+      return ramp[bucket.index];
     }
     if (key === "scorecard") {
       const ramp = SCORECARD_RAMPS[mode];
@@ -608,6 +646,25 @@
     ctx.restore();
   }
 
+  function traceRoundedRect(ctx, x, y, w, h, r) {
+    const rr = Math.max(0, Math.min(r, w * 0.5, h * 0.5));
+    ctx.beginPath();
+    if (rr <= 0) {
+      ctx.rect(x, y, w, h);
+      return;
+    }
+    ctx.moveTo(x + rr, y);
+    ctx.lineTo(x + w - rr, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+    ctx.lineTo(x + w, y + h - rr);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+    ctx.lineTo(x + rr, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+    ctx.lineTo(x, y + rr);
+    ctx.quadraticCurveTo(x, y, x + rr, y);
+    ctx.closePath();
+  }
+
   function drawClippedText(VC, ctx, text, x, y, maxW, font, fill, align, baseline) {
     if (!(maxW > 4) || text == null || text === "") return;
     ctx.save();
@@ -717,6 +774,1757 @@
       }
     }
     return out;
+  }
+
+  // ── Plate 0 (Flagship): Transitive Dependency Flow Graph (`deps_flow`) ───
+
+  const FLOW_RULER_H = 26;
+  const FLOW_PAD_L = 16;
+  const FLOW_PAD_R = 16;
+  const FLOW_PAD_TOP = 6;
+  const FLOW_PAD_BOT = 10;
+  const FLOW_LANE_HDR_H = 22;
+  const FLOW_LANE_GAP = 10;
+  const FLOW_LANE_BODY_PAD_Y = 6;
+  const FLOW_MIN_LANE_BODY_H = 68;
+  const FLOW_EXPANDED_STEP_Y = 21;
+  const FLOW_MAX_EXPANDED_H = 7600;
+  const FLOW_EXACT_TR_LIMIT = 1200;
+
+  const FLOW_SCOPE_RANK = Object.freeze({
+    runtime: 0,
+    optional: 1,
+    peer: 2,
+    build: 3,
+    dev: 4,
+  });
+
+  function flowNodeMatchesRisk(node, risk, idx, payload) {
+    if (!risk || risk === "all") return true;
+    if (!node || node.isRoot || node.isWorkspace) return false;
+    if (risk === "cve") return Array.isArray(node.advisoryIds) && node.advisoryIds.length > 0;
+    if (risk === "cooloff") return isCoolOffHit(node, payload);
+    if (risk === "duplicates") return idx.dupPurls.has(node.purl);
+    if (risk === "compile") return !!(node.procMacro || node.customBuild || node.hasInstallScript);
+    if (risk === "yanked") return !!(node.yanked || node.deprecated);
+    if (risk === "outdated") return !!(node.latestVersion && node.latestVersion !== node.version);
+    return true;
+  }
+
+  function flowNodeMatchesQuery(node, queryLower, payload) {
+    if (!queryLower) return true;
+    if (!node) return false;
+    const advMap = payload && payload.advisories && typeof payload.advisories === "object"
+      ? payload.advisories
+      : {};
+    const advParts = [];
+    if (Array.isArray(node.advisoryIds)) {
+      for (let i = 0; i < node.advisoryIds.length; i++) {
+        const aid = node.advisoryIds[i];
+        const adv = Object.prototype.hasOwnProperty.call(advMap, aid) ? advMap[aid] : null;
+        advParts.push(aid);
+        if (adv && adv.summary) advParts.push(adv.summary);
+      }
+    }
+    const hay = [
+      node.name || "",
+      node.version || "",
+      formatDepVersion(node.version),
+      node.purl || "",
+      node.ecosystem || "",
+      node.leanToolchain || "",
+      ...(Array.isArray(node.licenses) ? node.licenses : []),
+      ...advParts,
+    ]
+      .join(" ")
+      .toLowerCase();
+    return hay.includes(queryLower);
+  }
+
+  function buildFlowTopology(data, state) {
+    const idx = buildGraphIndex(data);
+    const st = state && typeof state === "object" ? state : {};
+    const ecoFilter = st.ecosystem && st.ecosystem !== "all" ? String(st.ecosystem) : null;
+    const allowedScopes = normalizeScopesFilter(st.scopes);
+    const scopesRestricted = allowedScopes.size < ALL_SCOPES_SET.size;
+    const risk = st.risk && st.risk !== "all" ? String(st.risk) : "all";
+    const queryLower = typeof st.query === "string" ? st.query.trim().toLowerCase() : "";
+    const hasNarrowFilter = risk !== "all" || queryLower !== "";
+
+    if (idx.allNodes.length === 0) {
+      return {
+        idx,
+        lanes: [],
+        globalMaxCol: 0,
+        numCols: 0,
+        hasNarrowFilter,
+        matchedCount: 0,
+      };
+    }
+
+    // 1. Ecosystem + scope filter across external nodes & workspace roots
+    const eligibleExtSet = new Set();
+    const eligibleRootSet = new Set();
+    for (let i = 0; i < idx.allNodes.length; i++) {
+      const n = idx.allNodes[i];
+      if (ecoFilter && n.ecosystem !== ecoFilter) continue;
+      if (n.isRoot || n.isWorkspace) {
+        eligibleRootSet.add(n.purl);
+      } else if (nodeMatchesFilters(n, st)) {
+        eligibleExtSet.add(n.purl);
+      }
+    }
+
+    if (eligibleExtSet.size === 0) {
+      return {
+        idx,
+        lanes: [],
+        globalMaxCol: 0,
+        numCols: 0,
+        hasNarrowFilter,
+        matchedCount: 0,
+      };
+    }
+
+    const baseNodeSet = new Set([...eligibleRootSet, ...eligibleExtSet]);
+
+    // Deduplicated active edges within ecosystem + scope filters
+    const candEdgeMap = new Map();
+    for (let i = 0; i < idx.edges.length; i++) {
+      const e = idx.edges[i];
+      if (e.source === e.target) continue;
+      if (!baseNodeSet.has(e.source) || !baseNodeSet.has(e.target)) continue;
+      const dst = idx.nodesMap.get(e.target);
+      const isWsTarget = !!(dst && (dst.isRoot || dst.isWorkspace));
+      if (scopesRestricted && !isWsTarget && !allowedScopes.has(e.scope)) continue;
+      const key = `${e.source}\0${e.target}`;
+      const prev = candEdgeMap.get(key);
+      const rNew = FLOW_SCOPE_RANK[e.scope] != null ? FLOW_SCOPE_RANK[e.scope] : 9;
+      const rOld = prev && FLOW_SCOPE_RANK[prev.scope] != null ? FLOW_SCOPE_RANK[prev.scope] : 9;
+      if (!prev || rNew < rOld) {
+        candEdgeMap.set(key, {
+          source: e.source,
+          target: e.target,
+          scope: e.scope || "runtime",
+        });
+      }
+    }
+
+    const candAdjOut = new Map();
+    const candAdjIn = new Map();
+    for (const e of candEdgeMap.values()) {
+      if (!candAdjOut.has(e.source)) candAdjOut.set(e.source, []);
+      candAdjOut.get(e.source).push(e);
+      if (!candAdjIn.has(e.target)) candAdjIn.set(e.target, []);
+      candAdjIn.get(e.target).push(e);
+    }
+
+    // Keep workspace roots that reach at least one active external dep (or all roots
+    // in an ecosystem whose externals have no edges from any root).
+    const rootsReachingExt = new Set();
+    const revSeen = new Set();
+    const revQ = [];
+    for (const ep of eligibleExtSet) {
+      revSeen.add(ep);
+      revQ.push(ep);
+    }
+    let rqHead = 0;
+    while (rqHead < revQ.length) {
+      const cur = revQ[rqHead++];
+      const inc = candAdjIn.get(cur);
+      if (!inc) continue;
+      for (let i = 0; i < inc.length; i++) {
+        const src = inc[i].source;
+        if (!revSeen.has(src)) {
+          revSeen.add(src);
+          if (eligibleRootSet.has(src)) rootsReachingExt.add(src);
+          revQ.push(src);
+        }
+      }
+    }
+    const ecosWithReachingRoot = new Set();
+    for (const rp of rootsReachingExt) {
+      const rn = idx.nodesMap.get(rp);
+      if (rn) ecosWithReachingRoot.add(rn.ecosystem || "unknown");
+    }
+    const ecosWithExt = new Set();
+    for (const ep of eligibleExtSet) {
+      const en = idx.nodesMap.get(ep);
+      if (en) ecosWithExt.add(en.ecosystem || "unknown");
+    }
+    const activeRootSet = new Set();
+    for (const rp of eligibleRootSet) {
+      const rn = idx.nodesMap.get(rp);
+      const eco = (rn && rn.ecosystem) || "unknown";
+      if (!ecosWithExt.has(eco)) continue;
+      if (rootsReachingExt.has(rp) || !ecosWithReachingRoot.has(eco)) {
+        activeRootSet.add(rp);
+      }
+    }
+
+    // 2. Risk & Query narrow filter + backward ancestor context chains back to roots
+    const matchedPurls = new Set();
+    let finalPurls;
+    if (hasNarrowFilter) {
+      for (const ep of eligibleExtSet) {
+        const n = idx.nodesMap.get(ep);
+        if (
+          flowNodeMatchesRisk(n, risk, idx, data) &&
+          flowNodeMatchesQuery(n, queryLower, data)
+        ) {
+          matchedPurls.add(ep);
+        }
+      }
+      if (risk === "all" && queryLower) {
+        for (const rp of activeRootSet) {
+          const n = idx.nodesMap.get(rp);
+          if (flowNodeMatchesQuery(n, queryLower, data)) {
+            matchedPurls.add(rp);
+          }
+        }
+      }
+      if (matchedPurls.size === 0) {
+        return {
+          idx,
+          lanes: [],
+          globalMaxCol: 0,
+          numCols: 0,
+          hasNarrowFilter,
+          matchedCount: 0,
+        };
+      }
+      finalPurls = new Set(matchedPurls);
+      const ancQ = Array.from(matchedPurls);
+      let aqHead = 0;
+      while (aqHead < ancQ.length) {
+        const cur = ancQ[aqHead++];
+        const inc = candAdjIn.get(cur);
+        if (!inc) continue;
+        for (let i = 0; i < inc.length; i++) {
+          const src = inc[i].source;
+          if (!finalPurls.has(src)) {
+            finalPurls.add(src);
+            ancQ.push(src);
+          }
+        }
+      }
+    } else {
+      finalPurls = new Set([...activeRootSet, ...eligibleExtSet]);
+      for (const ep of eligibleExtSet) matchedPurls.add(ep);
+    }
+
+    // 3. Group into parallel ecosystem swimlanes
+    const byEco = new Map();
+    for (const purl of finalPurls) {
+      const n = idx.nodesMap.get(purl);
+      if (!n) continue;
+      const eco = n.ecosystem || "unknown";
+      let g = byEco.get(eco);
+      if (!g) {
+        g = { id: eco, nodes: [], externalCount: 0 };
+        byEco.set(eco, g);
+      }
+      g.nodes.push(n);
+      if (!n.isRoot && !n.isWorkspace) g.externalCount += 1;
+    }
+
+    const rawLanes = Array.from(byEco.values())
+      .filter((g) => g.nodes.length > 0 && (g.externalCount > 0 || (hasNarrowFilter && g.nodes.some((n) => matchedPurls.has(n.purl)))))
+      .sort((a, b) => b.externalCount - a.externalCount || cmpText(a.id, b.id));
+
+    if (rawLanes.length === 0) {
+      return {
+        idx,
+        lanes: [],
+        globalMaxCol: 0,
+        numCols: 0,
+        hasNarrowFilter,
+        matchedCount: matchedPurls.size,
+      };
+    }
+
+    // 4. Shortest-path BFS depth layering per swimlane (col 0 = Workspace Roots, col 1 = Direct)
+    let globalMaxCol = 0;
+    const lanes = [];
+    for (let li = 0; li < rawLanes.length; li++) {
+      const rl = rawLanes[li];
+      const laneSet = new Set(rl.nodes.map((n) => n.purl));
+      const laneEdges = [];
+      const laneOut = new Map();
+      for (const e of candEdgeMap.values()) {
+        if (!laneSet.has(e.source) || !laneSet.has(e.target)) continue;
+        laneEdges.push(e);
+        if (!laneOut.has(e.source)) laneOut.set(e.source, []);
+        laneOut.get(e.source).push(e.target);
+      }
+
+      const colMap = new Map();
+      const bfsQ = [];
+      const laneRoots = rl.nodes
+        .filter((n) => n.isRoot || n.isWorkspace)
+        .sort((a, b) => cmpText(a.purl, b.purl));
+      for (let i = 0; i < laneRoots.length; i++) {
+        colMap.set(laneRoots[i].purl, 0);
+        bfsQ.push(laneRoots[i].purl);
+      }
+      let bHead = 0;
+      while (bHead < bfsQ.length) {
+        const u = bfsQ[bHead++];
+        const d = colMap.get(u);
+        const outs = laneOut.get(u);
+        if (!outs) continue;
+        for (let i = 0; i < outs.length; i++) {
+          const v = outs[i];
+          if (!colMap.has(v)) {
+            colMap.set(v, d + 1);
+            bfsQ.push(v);
+          }
+        }
+      }
+
+      // Orphan fallback for external nodes unreachable from a workspace root
+      let laneMaxCol = 0;
+      for (let i = 0; i < rl.nodes.length; i++) {
+        const n = rl.nodes[i];
+        let c = colMap.get(n.purl);
+        if (c === undefined) {
+          c = (n.isRoot || n.isWorkspace)
+            ? 0
+            : Math.max(
+                1,
+                typeof n.depth === "number" && Number.isFinite(n.depth) && n.depth > 0
+                  ? Math.round(n.depth)
+                  : 1
+              );
+          colMap.set(n.purl, c);
+        }
+        if (c > laneMaxCol) laneMaxCol = c;
+      }
+      if (laneMaxCol > globalMaxCol) globalMaxCol = laneMaxCol;
+
+      const colCounts = new Array(laneMaxCol + 1).fill(0);
+      for (let i = 0; i < rl.nodes.length; i++) {
+        colCounts[colMap.get(rl.nodes[i].purl)] += 1;
+      }
+      let peakColCount = 1;
+      for (let c = 0; c < colCounts.length; c++) {
+        if (colCounts[c] > peakColCount) peakColCount = colCounts[c];
+      }
+
+      lanes.push({
+        id: rl.id,
+        nodes: rl.nodes,
+        edges: laneEdges,
+        colMap,
+        maxCol: laneMaxCol,
+        peakColCount,
+        externalCount: rl.externalCount,
+        totalCount: rl.nodes.length,
+        matchedPurls,
+      });
+    }
+
+    if (globalMaxCol === 0 && lanes.some((l) => l.externalCount > 0)) {
+      globalMaxCol = 1;
+    }
+
+    return {
+      idx,
+      lanes,
+      globalMaxCol,
+      numCols: globalMaxCol + 1,
+      hasNarrowFilter,
+      matchedCount: matchedPurls.size,
+    };
+  }
+
+  function computeFlowDesiredHeight(payload, state, dims) {
+    const topo = buildFlowTopology(payload, state);
+    if (!topo.lanes || topo.lanes.length === 0) return 320;
+    const st = state && typeof state === "object" ? state : {};
+    const density = st.density === "expanded" ? "expanded" : "fit";
+    const nLanes = topo.lanes.length;
+    const laneChrome =
+      FLOW_RULER_H +
+      FLOW_PAD_TOP +
+      FLOW_PAD_BOT +
+      nLanes * (FLOW_LANE_HDR_H + FLOW_LANE_BODY_PAD_Y * 2) +
+      Math.max(0, nLanes - 1) * FLOW_LANE_GAP;
+
+    // Fit mode: compact 340-440px for small repos, 540-660px for 250-450 node repos
+    let sumPeak = 0;
+    for (let i = 0; i < nLanes; i++) sumPeak += topo.lanes[i].peakColCount;
+
+    let targetFitH;
+    if (sumPeak <= 16) {
+      targetFitH = clamp(laneChrome + sumPeak * 24, 340, 440);
+    } else if (sumPeak <= 55) {
+      targetFitH = 440 + ((sumPeak - 16) / 39) * 120;
+    } else {
+      const t = clamp((sumPeak - 55) / 100, 0, 1);
+      targetFitH = clamp(560 + t * 100 + Math.max(0, nLanes - 2) * 20, 560, 680);
+    }
+    const maxFitH =
+      dims && typeof dims.maxFitHeight === "number" && Number.isFinite(dims.maxFitHeight) && dims.maxFitHeight > 0
+        ? dims.maxFitHeight
+        : 720;
+    const fitH = Math.round(clamp(targetFitH, 340, Math.max(340, maxFitH)));
+
+    if (density === "expanded") {
+      let bodySum = 0;
+      for (let i = 0; i < nLanes; i++) {
+        bodySum += Math.max(
+          FLOW_MIN_LANE_BODY_H,
+          topo.lanes[i].peakColCount * FLOW_EXPANDED_STEP_Y
+        );
+      }
+      return Math.round(clamp(Math.max(fitH, laneChrome + bodySum), 340, FLOW_MAX_EXPANDED_H));
+    }
+
+    return fitH;
+  }
+
+  function makeDepsFlowPlate(VC) {
+    if (!VC) throw new Error("makeDepsFlowPlate requires VizCanvas");
+
+    function computeLaneTransitiveReduction(lane) {
+      const nodes = lane.nodes;
+      const N = nodes.length;
+      const colMap = lane.colMap;
+      const nodeIdxMap = new Map();
+      for (let i = 0; i < N; i++) nodeIdxMap.set(nodes[i].purl, i);
+
+      // Classify edges: forward, same_col, cycle
+      const classified = [];
+      const sameColOut = new Array(N);
+      const sameColInDeg = new Int32Array(N);
+      for (let i = 0; i < N; i++) sameColOut[i] = [];
+
+      for (let i = 0; i < lane.edges.length; i++) {
+        const e = lane.edges[i];
+        const cu = colMap.get(e.source);
+        const cv = colMap.get(e.target);
+        const ui = nodeIdxMap.get(e.source);
+        const vi = nodeIdxMap.get(e.target);
+        if (ui === undefined || vi === undefined) continue;
+        let kind;
+        if (cv > cu) kind = "forward";
+        else if (cv === cu) {
+          kind = "same_col";
+          sameColOut[ui].push(vi);
+          sameColInDeg[vi] += 1;
+        } else {
+          kind = "cycle";
+        }
+        classified.push({
+          source: e.source,
+          target: e.target,
+          scope: e.scope,
+          kind,
+          ui,
+          vi,
+          cu,
+          cv,
+          redundant: false,
+        });
+      }
+
+      // Acyclic topological rank within each column so same_col edges never form cycles
+      const topoRankInCol = new Int32Array(N);
+      const colBuckets = new Array(lane.maxCol + 1);
+      for (let c = 0; c <= lane.maxCol; c++) colBuckets[c] = [];
+      for (let i = 0; i < N; i++) colBuckets[colMap.get(nodes[i].purl)].push(i);
+
+      for (let c = 0; c <= lane.maxCol; c++) {
+        const members = colBuckets[c];
+        if (members.length <= 1) {
+          if (members.length === 1) topoRankInCol[members[0]] = 0;
+          continue;
+        }
+        members.sort(
+          (a, b) =>
+            (nodes[b].exclusiveSubtreeNodes || 0) - (nodes[a].exclusiveSubtreeNodes || 0) ||
+            cmpText(nodes[a].name, nodes[b].name) ||
+            cmpText(nodes[a].purl, nodes[b].purl)
+        );
+        const placed = new Uint8Array(N);
+        const remDeg = new Int32Array(N);
+        const q = [];
+        for (let k = 0; k < members.length; k++) {
+          const u = members[k];
+          remDeg[u] = sameColInDeg[u];
+          if (remDeg[u] === 0) q.push(u);
+        }
+        let rank = 0;
+        let qHead = 0;
+        while (rank < members.length) {
+          if (qHead >= q.length) {
+            // Break same-column cycle deterministically by picking min remaining in-degree
+            let bestU = -1;
+            let bestDeg = Infinity;
+            for (let k = 0; k < members.length; k++) {
+              const cand = members[k];
+              if (placed[cand]) continue;
+              if (remDeg[cand] < bestDeg) {
+                bestDeg = remDeg[cand];
+                bestU = cand;
+              }
+            }
+            if (bestU < 0) break;
+            q.push(bestU);
+          }
+          const u = q[qHead++];
+          if (placed[u]) continue;
+          placed[u] = 1;
+          topoRankInCol[u] = rank++;
+          const outs = sameColOut[u];
+          for (let k = 0; k < outs.length; k++) {
+            const v = outs[k];
+            if (!placed[v]) {
+              remDeg[v] -= 1;
+              if (remDeg[v] === 0) q.push(v);
+            }
+          }
+        }
+      }
+
+      // Build acyclic DAG adjacency strictly increasing in (col, topoRankInCol)
+      const dagOut = new Array(N);
+      for (let i = 0; i < N; i++) dagOut[i] = [];
+      for (let i = 0; i < classified.length; i++) {
+        const ce = classified[i];
+        if (ce.kind === "forward") {
+          dagOut[ce.ui].push(ce.vi);
+        } else if (ce.kind === "same_col" && topoRankInCol[ce.ui] < topoRankInCol[ce.vi]) {
+          dagOut[ce.ui].push(ce.vi);
+        }
+      }
+
+      // Global topological order: col ascending, then topoRankInCol ascending
+      const topoOrder = new Int32Array(N);
+      let cursor = 0;
+      for (let c = 0; c <= lane.maxCol; c++) {
+        const members = colBuckets[c].slice().sort((a, b) => topoRankInCol[a] - topoRankInCol[b]);
+        for (let k = 0; k < members.length; k++) topoOrder[cursor++] = members[k];
+      }
+
+      if (N <= FLOW_EXACT_TR_LIMIT) {
+        // Exact bitset forward reachability in reverse topological order: O(E * N / 32)
+        const words = (N + 31) >>> 5;
+        const strictReach = new Uint32Array(N * words);
+        const indirectReach = new Uint32Array(N * words);
+
+        for (let ti = N - 1; ti >= 0; ti--) {
+          const u = topoOrder[ti];
+          const outs = dagOut[u];
+          if (outs.length === 0) continue;
+          const uOff = u * words;
+          for (let k = 0; k < outs.length; k++) {
+            const w = outs[k];
+            const wOff = w * words;
+            // strictReach[u] |= {w} | strictReach[w]
+            strictReach[uOff + (w >>> 5)] |= 1 << (w & 31);
+            for (let b = 0; b < words; b++) {
+              const bits = strictReach[wOff + b];
+              if (bits !== 0) {
+                strictReach[uOff + b] |= bits;
+                indirectReach[uOff + b] |= bits;
+              }
+            }
+          }
+        }
+
+        for (let i = 0; i < classified.length; i++) {
+          const ce = classified[i];
+          if (ce.kind === "cycle") continue;
+          if (ce.kind === "same_col" && topoRankInCol[ce.ui] >= topoRankInCol[ce.vi]) continue;
+          // Preserve all explicit Workspace -> Direct edges (col 0 -> col 1)
+          if (ce.cu === 0 && ce.cv === 1) continue;
+          const uOff = ce.ui * words;
+          if ((indirectReach[uOff + (ce.vi >>> 5)] & (1 << (ce.vi & 31))) !== 0) {
+            ce.redundant = true;
+          }
+        }
+      } else {
+        // Fast 2-hop reduction fallback for N > 1200
+        const dagSets = new Array(N);
+        for (let i = 0; i < N; i++) dagSets[i] = new Set(dagOut[i]);
+        for (let i = 0; i < classified.length; i++) {
+          const ce = classified[i];
+          if (ce.kind === "cycle") continue;
+          if (ce.kind === "same_col" && topoRankInCol[ce.ui] >= topoRankInCol[ce.vi]) continue;
+          if (ce.cu === 0 && ce.cv === 1) continue;
+          const outs = dagOut[ce.ui];
+          for (let k = 0; k < outs.length; k++) {
+            const w = outs[k];
+            if (w !== ce.vi && dagSets[w].has(ce.vi)) {
+              ce.redundant = true;
+              break;
+            }
+          }
+        }
+      }
+
+      return classified;
+    }
+
+    function orderLaneColumnsBarycenter(lane, classifiedEdges) {
+      const colNodes = new Array(lane.maxCol + 1);
+      for (let c = 0; c <= lane.maxCol; c++) colNodes[c] = [];
+      for (let i = 0; i < lane.nodes.length; i++) {
+        const n = lane.nodes[i];
+        colNodes[lane.colMap.get(n.purl)].push(n);
+      }
+
+      // Build forward neighbor maps (prefer non-redundant forward edges; fall back to all forward)
+      const fwdInReduced = new Map();
+      const fwdOutReduced = new Map();
+      const fwdInAll = new Map();
+      const fwdOutAll = new Map();
+      const outDegMap = new Map();
+      for (let i = 0; i < classifiedEdges.length; i++) {
+        const ce = classifiedEdges[i];
+        outDegMap.set(ce.source, (outDegMap.get(ce.source) || 0) + 1);
+        if (ce.kind !== "forward") continue;
+        if (!fwdInAll.has(ce.target)) fwdInAll.set(ce.target, []);
+        fwdInAll.get(ce.target).push(ce.source);
+        if (!fwdOutAll.has(ce.source)) fwdOutAll.set(ce.source, []);
+        fwdOutAll.get(ce.source).push(ce.target);
+        if (!ce.redundant) {
+          if (!fwdInReduced.has(ce.target)) fwdInReduced.set(ce.target, []);
+          fwdInReduced.get(ce.target).push(ce.source);
+          if (!fwdOutReduced.has(ce.source)) fwdOutReduced.set(ce.source, []);
+          fwdOutReduced.get(ce.source).push(ce.target);
+        }
+      }
+
+      const nodeByPurl = new Map();
+      for (let i = 0; i < lane.nodes.length; i++) nodeByPurl.set(lane.nodes[i].purl, lane.nodes[i]);
+
+      const pos = new Map();
+      function writeColPositions(c) {
+        const arr = colNodes[c];
+        const len = arr.length;
+        for (let i = 0; i < len; i++) {
+          pos.set(arr[i].purl, (i + 0.5) / len);
+        }
+      }
+
+      // Deterministic initialization
+      if (colNodes[0]) {
+        colNodes[0].sort(
+          (a, b) =>
+            (outDegMap.get(b.purl) || b.outDegree || 0) -
+              (outDegMap.get(a.purl) || a.outDegree || 0) ||
+            cmpText(a.name, b.name) ||
+            cmpText(a.purl, b.purl)
+        );
+        writeColPositions(0);
+      }
+      for (let c = 1; c <= lane.maxCol; c++) {
+        const arr = colNodes[c];
+        const parentScore = new Map();
+        for (let i = 0; i < arr.length; i++) {
+          const p = arr[i].purl;
+          const pars = fwdInReduced.get(p) || fwdInAll.get(p) || [];
+          let best = 0.5;
+          if (pars.length > 0) {
+            best = Infinity;
+            for (let k = 0; k < pars.length; k++) {
+              const v = pos.has(pars[k]) ? pos.get(pars[k]) : 0.5;
+              if (v < best) best = v;
+            }
+          }
+          parentScore.set(p, best);
+        }
+        arr.sort(
+          (a, b) =>
+            parentScore.get(a.purl) - parentScore.get(b.purl) ||
+            (b.exclusiveSubtreeNodes || 0) - (a.exclusiveSubtreeNodes || 0) ||
+            (b.inDegree || 0) - (a.inDegree || 0) ||
+            cmpText(a.name, b.name) ||
+            cmpText(a.purl, b.purl)
+        );
+        writeColPositions(c);
+      }
+
+      function neighborWeight(purl) {
+        const n = nodeByPurl.get(purl);
+        const sub = n && typeof n.exclusiveSubtreeNodes === "number" ? n.exclusiveSubtreeNodes : 0;
+        return 1 + Math.min(2.4, Math.log1p(Math.max(0, sub)) * 0.35);
+      }
+
+      function sortColByBarycenter(c, useIncoming) {
+        const arr = colNodes[c];
+        if (!arr || arr.length <= 1) return;
+        const scores = new Map();
+        for (let i = 0; i < arr.length; i++) {
+          const p = arr[i].purl;
+          const nbs = useIncoming
+            ? fwdInReduced.get(p) || fwdInAll.get(p)
+            : fwdOutReduced.get(p) || fwdOutAll.get(p);
+          if (!nbs || nbs.length === 0) {
+            scores.set(p, pos.has(p) ? pos.get(p) : 0.5);
+            continue;
+          }
+          let sumW = 0;
+          let sumWP = 0;
+          for (let k = 0; k < nbs.length; k++) {
+            const nb = nbs[k];
+            const nbPos = pos.has(nb) ? pos.get(nb) : 0.5;
+            const w = neighborWeight(nb);
+            sumWP += w * nbPos;
+            sumW += w;
+          }
+          scores.set(p, sumW > 0 ? sumWP / sumW : 0.5);
+        }
+        arr.sort(
+          (a, b) =>
+            scores.get(a.purl) - scores.get(b.purl) ||
+            (b.exclusiveSubtreeNodes || 0) - (a.exclusiveSubtreeNodes || 0) ||
+            (b.inDegree || 0) - (a.inDegree || 0) ||
+            cmpText(a.name, b.name) ||
+            cmpText(a.purl, b.purl)
+        );
+        writeColPositions(c);
+      }
+
+      // 5 alternating forward & backward barycenter sweeps
+      const minBackCol = colNodes[0] && colNodes[0].length > 1 ? 0 : 1;
+      for (let sweep = 0; sweep < 5; sweep++) {
+        for (let c = 1; c <= lane.maxCol; c++) sortColByBarycenter(c, true);
+        for (let c = lane.maxCol - 1; c >= minBackCol; c--) sortColByBarycenter(c, false);
+      }
+
+      return colNodes;
+    }
+
+    function drawFlowEdgeCurve(ctx, ed, colGap, strokeStyle, lineWidth, alpha, arrowSize, cyOverrideMap) {
+      const src = ed.srcItem;
+      const dst = ed.dstItem;
+      if (!src || !dst) return;
+      const srcCy = cyOverrideMap && cyOverrideMap.has(src.purl) ? cyOverrideMap.get(src.purl) : src.cy;
+      const dstCy = cyOverrideMap && cyOverrideMap.has(dst.purl) ? cyOverrideMap.get(dst.purl) : dst.cy;
+
+      ctx.save();
+      ctx.strokeStyle = strokeStyle;
+      ctx.lineWidth = lineWidth;
+      ctx.globalAlpha = alpha;
+      if (ed.kind === "cycle") {
+        ctx.setLineDash([3.5, 3]);
+      }
+
+      ctx.beginPath();
+      let tipX;
+      let tipY;
+      let tanX;
+      let tanY;
+
+      if (ed.kind === "forward") {
+        const x0 = src.x + src.w;
+        const y0 = srcCy;
+        const x1 = dst.x;
+        const y1 = dstCy;
+        const gap = Math.max(8, x1 - x0);
+        const cx1 = x0 + gap * 0.45;
+        const cx2 = x1 - gap * 0.45;
+        ctx.moveTo(x0, y0);
+        ctx.bezierCurveTo(cx1, y0, cx2, y1, x1, y1);
+        tipX = x1;
+        tipY = y1;
+        tanX = x1 - cx2;
+        tanY = 0;
+      } else if (ed.kind === "same_col") {
+        const x0 = src.x + src.w;
+        const y0 = srcCy;
+        const x1 = dst.x + dst.w;
+        const y1 = dstCy;
+        const bow = clamp(9 + Math.abs(y1 - y0) * 0.06, 9, Math.max(9, Math.min(22, colGap * 0.45)));
+        const cpx = x0 + bow;
+        const cpy = (y0 + y1) * 0.5;
+        ctx.moveTo(x0, y0);
+        ctx.quadraticCurveTo(cpx, cpy, x1, y1);
+        tipX = x1;
+        tipY = y1;
+        tanX = x1 - cpx;
+        tanY = y1 - cpy;
+      } else {
+        // Cycle back-edge: dst.col < src.col
+        const x0 = src.x;
+        const y0 = srcCy;
+        const x1 = dst.x + dst.w;
+        const y1 = dstCy;
+        const span = Math.max(24, Math.abs(x0 - x1));
+        const arcDrop = clamp(16 + span * 0.08, 16, 42);
+        const midX = (x0 + x1) * 0.5;
+        const midY = Math.max(y0, y1) + arcDrop;
+        ctx.moveTo(x0, y0);
+        ctx.quadraticCurveTo(midX, midY, x1, y1);
+        tipX = x1;
+        tipY = y1;
+        tanX = x1 - midX;
+        tanY = y1 - midY;
+      }
+      ctx.stroke();
+
+      if (arrowSize > 0) {
+        const tLen = Math.hypot(tanX, tanY);
+        if (tLen > 1e-4) {
+          const ux = tanX / tLen;
+          const uy = tanY / tLen;
+          const cosA = 0.898794;
+          const sinA = 0.438371;
+          const ax = tipX - arrowSize * (ux * cosA - uy * sinA);
+          const ay = tipY - arrowSize * (uy * cosA + ux * sinA);
+          const bx = tipX - arrowSize * (ux * cosA + uy * sinA);
+          const by = tipY - arrowSize * (uy * cosA - ux * sinA);
+          ctx.setLineDash([]);
+          ctx.fillStyle = strokeStyle;
+          ctx.beginPath();
+          ctx.moveTo(tipX, tipY);
+          ctx.lineTo(ax, ay);
+          ctx.lineTo(bx, by);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+
+    function paintFlowNodePill(ctx, item, drawY, drawH, layout, pal, opts) {
+      const o = opts || {};
+      const n = item.node;
+      const mode = pal.isDark ? "dark" : "light";
+      const nodeCol = item.isRoot
+        ? pal.isDark
+          ? "#8f9db2"
+          : "#475569"
+        : resolveDepNodeColor(n, layout.colorAxis, pal.isDark, layout.payload);
+      const isCompact = drawH < 14;
+      const rad = isCompact ? 2 : 3;
+      const x = item.x;
+      const w = item.w;
+      const cy = drawY + drawH * 0.5;
+
+      ctx.save();
+      if (o.alpha != null && o.alpha < 1) ctx.globalAlpha = o.alpha;
+
+      // Opaque base surface + soft semantic tint
+      traceRoundedRect(ctx, x, drawY, w, drawH, rad);
+      ctx.fillStyle = item.isRoot ? pal.surfaceRaised : pal.surface;
+      ctx.fill();
+      if (!item.isRoot) {
+        ctx.fillStyle = VC.hexWithAlpha(
+          nodeCol,
+          o.prominent ? (pal.isDark ? 0.24 : 0.16) : pal.isDark ? 0.16 : 0.11
+        );
+        ctx.fill();
+      }
+
+      // Crisp border (dashed for dev-only unless promoted focus)
+      const strokeCol = o.focusRing
+        ? pal.accent
+        : item.isCve || n.yanked
+          ? pal.statusError
+          : item.isRoot
+            ? pal.borderStrong
+            : VC.hexWithAlpha(nodeCol, o.prominent ? (pal.isDark ? 0.85 : 0.78) : pal.isDark ? 0.56 : 0.46);
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = o.focusRing ? 2 : item.isCve || n.yanked ? 1.25 : 0.9;
+      if (item.isDevOnly && !o.focusRing && !item.isCve) {
+        ctx.setLineDash([3, 2]);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Left color stripe clipped cleanly inside rounded card
+      const stripeW = isCompact ? 3 : 3.5;
+      ctx.save();
+      traceRoundedRect(ctx, x + 0.5, drawY + 0.5, Math.max(1, w - 1), Math.max(1, drawH - 1), Math.max(0, rad - 0.5));
+      ctx.clip();
+      ctx.fillStyle = nodeCol;
+      ctx.fillRect(x, drawY, stripeW, drawH);
+      ctx.restore();
+
+      // Right micro-markers & compact age/version chip
+      let rightReserve = 5;
+      if (item.isCve || n.yanked) {
+        ctx.fillStyle = pal.statusError;
+        ctx.beginPath();
+        ctx.arc(x + w - 5.5, cy, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        rightReserve = 12;
+      } else if (item.isDup) {
+        if (!isCompact && w >= 112 && item.dupCount > 1) {
+          const dupTxt = `×${item.dupCount}`;
+          drawClippedText(
+            VC,
+            ctx,
+            dupTxt,
+            x + w - 4,
+            cy,
+            24,
+            `${pal.weightBold} 8.5px ${pal.fontSans}`,
+            pal.statusWarn,
+            "right",
+            "middle"
+          );
+          rightReserve = 22;
+        } else {
+          // Subtle double-tick marker on narrow pills
+          ctx.strokeStyle = pal.statusWarn;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(x + w - 5.5, drawY + 3);
+          ctx.lineTo(x + w - 5.5, drawY + drawH - 3);
+          ctx.moveTo(x + w - 3, drawY + 3);
+          ctx.lineTo(x + w - 3, drawY + drawH - 3);
+          ctx.stroke();
+          rightReserve = 9;
+        }
+      }
+
+      if (!isCompact && !item.isRoot && w >= 98) {
+        const ageStr = fmtAgeDays(n.releaseAgeDays);
+        const chipStr =
+          layout.colorAxis === "age" && ageStr !== "—"
+            ? ageStr
+            : formatDepVersion(n.version);
+        if (chipStr) {
+          const chipW = Math.min(34, Math.max(20, chipStr.length * 5.2 + 4));
+          drawClippedText(
+            VC,
+            ctx,
+            chipStr,
+            x + w - rightReserve,
+            cy,
+            chipW,
+            `${pal.weightRegular} 8.5px ${pal.fontSans}`,
+            item.isCoolOff && layout.colorAxis === "age" ? AGE_RAMPS[mode][0] : pal.textMuted,
+            "right",
+            "middle"
+          );
+          rightReserve += chipW + 4;
+        }
+      }
+
+      // Package name label
+      const fontPx = isCompact ? 9 : drawH >= 19 ? 10.5 : 9.8;
+      const fontWeight = item.isRoot || o.focusRing ? pal.weightBold : pal.weightMedium;
+      drawClippedText(
+        VC,
+        ctx,
+        n.name,
+        x + stripeW + 3.5,
+        cy,
+        Math.max(8, w - stripeW - 4 - rightReserve),
+        `${fontWeight} ${fontPx}px ${pal.fontSans}`,
+        item.isCve || n.yanked ? pal.statusError : pal.text,
+        "left",
+        "middle"
+      );
+
+      ctx.restore();
+    }
+
+    return {
+      id: "deps_flow",
+      title: "Transitive Dependency Flow Graph",
+      category: "supply-chain",
+      maturity: "core",
+      badge: "Flow Graph",
+      description:
+        "Left-to-right layered transitive dependency graph with ecosystem swimlanes, perceptual 6-stop release-age temperature, transitive shortcut reduction, and zero-click hover hourglass cones.",
+
+      layoutKey(data, state, dims) {
+        const st = state && typeof state === "object" ? state : {};
+        const scopesKey = Array.from(normalizeScopesFilter(st.scopes)).sort().join(",");
+        return JSON.stringify([
+          objId(data),
+          Math.round(fin(dims && dims.w, 860)),
+          Math.round(fin(dims && dims.h, 540)),
+          st.ecosystem || "all",
+          scopesKey,
+          st.risk || "all",
+          typeof st.query === "string" ? st.query.trim().toLowerCase() : "",
+          st.colorAxis || "age",
+          st.density === "expanded" ? "expanded" : "fit",
+          st.edgeMode === "all" ? "all" : "reduced",
+        ]);
+      },
+
+      computeLayout(data, state, dims) {
+        const w = Math.max(1, fin(dims && dims.w, 860));
+        const h = Math.max(1, fin(dims && dims.h, 540));
+        const st = state && typeof state === "object" ? state : {};
+        const colorAxis = st.colorAxis || "age";
+        const density = st.density === "expanded" ? "expanded" : "fit";
+        const edgeMode = st.edgeMode === "all" ? "all" : "reduced";
+
+        const topo = buildFlowTopology(data, st);
+        if (!topo.lanes || topo.lanes.length === 0) {
+          return {
+            w,
+            h,
+            payload: data,
+            rulerH: FLOW_RULER_H,
+            colGap: 16,
+            items: [],
+            itemByPurl: new Map(),
+            lanes: [],
+            columns: [],
+            allEdges: [],
+            baseEdges: [],
+            adjOutMap: new Map(),
+            adjInMap: new Map(),
+            totalEdgeCount: 0,
+            hiddenShortcutCount: 0,
+            redundantEdgeCount: 0,
+            matchedCount: 0,
+            hasNarrowFilter: topo.hasNarrowFilter,
+            density,
+            colorAxis,
+            edgeMode,
+          };
+        }
+
+        const idx = topo.idx;
+        const numCols = Math.max(1, topo.numCols);
+
+        // Horizontal column geometry (shared across all swimlanes)
+        const availW = Math.max(80, w - FLOW_PAD_L - FLOW_PAD_R);
+        const colSlotW = availW / numCols;
+        const maxSafeNodeW =
+          numCols > 1
+            ? Math.max(24, Math.floor(colSlotW * 0.78))
+            : Math.min(156, Math.floor(availW));
+        const rawNodeW = clamp(Math.floor(colSlotW * 0.66), 54, 156);
+        const nodeW = numCols > 1 ? Math.min(maxSafeNodeW, rawNodeW) : rawNodeW;
+        const colStepX = numCols > 1 ? (availW - nodeW) / (numCols - 1) : 0;
+        const colGap = numCols > 1 ? Math.max(6, colStepX - nodeW) : 16;
+
+        const columns = [];
+        for (let c = 0; c < numCols; c++) {
+          columns.push({
+            col: c,
+            label: c === 0 ? "Workspace" : c === 1 ? "Direct" : `Depth ${c}`,
+            x: Math.round(FLOW_PAD_L + c * colStepX),
+            w: nodeW,
+            count: 0,
+          });
+        }
+
+        // Vertical swimlane allocation strictly inside [FLOW_RULER_H + FLOW_PAD_TOP .. h - FLOW_PAD_BOT]
+        const nLanes = topo.lanes.length;
+        const totalChrome =
+          FLOW_RULER_H +
+          FLOW_PAD_TOP +
+          FLOW_PAD_BOT +
+          nLanes * (FLOW_LANE_HDR_H + FLOW_LANE_BODY_PAD_Y * 2) +
+          Math.max(0, nLanes - 1) * FLOW_LANE_GAP;
+        const availBodyH = Math.max(24 * nLanes, h - totalChrome);
+
+        const weights = topo.lanes.map((l) => Math.max(3, l.peakColCount));
+        let weightSum = 0;
+        for (let i = 0; i < weights.length; i++) weightSum += weights[i];
+        const minPerLane = Math.min(FLOW_MIN_LANE_BODY_H, availBodyH / nLanes);
+
+        const laneBodyHeights = new Array(nLanes);
+        let allocated = 0;
+        for (let i = 0; i < nLanes; i++) {
+          const share = Math.max(minPerLane, (weights[i] / weightSum) * availBodyH);
+          laneBodyHeights[i] = share;
+          allocated += share;
+        }
+        if (allocated > availBodyH + 0.5) {
+          const scale = availBodyH / allocated;
+          for (let i = 0; i < nLanes; i++) laneBodyHeights[i] *= scale;
+        }
+
+        const items = [];
+        const itemByPurl = new Map();
+        const lanes = [];
+        const allEdges = [];
+        const baseEdges = [];
+        const adjOutMap = new Map();
+        const adjInMap = new Map();
+        let redundantEdgeCount = 0;
+
+        let yCursor = FLOW_RULER_H + FLOW_PAD_TOP;
+
+        for (let li = 0; li < nLanes; li++) {
+          const lane = topo.lanes[li];
+          const headerY = yCursor;
+          const bodyY = headerY + FLOW_LANE_HDR_H + FLOW_LANE_BODY_PAD_Y;
+          const bodyH = Math.max(20, laneBodyHeights[li]);
+
+          const classifiedEdges = computeLaneTransitiveReduction(lane);
+          const colNodes = orderLaneColumnsBarycenter(lane, classifiedEdges);
+
+          let laneRedundant = 0;
+          let laneBaseEdges = 0;
+
+          // Position nodes column by column
+          for (let c = 0; c <= lane.maxCol; c++) {
+            const list = colNodes[c];
+            const k = list.length;
+            if (k === 0) continue;
+            columns[c].count += k;
+
+            const stepY = bodyH / k;
+            let nodeH;
+            let renderStyle;
+            if (density === "expanded" && stepY >= 19) {
+              nodeH = 17;
+              renderStyle = "pill";
+            } else if (stepY >= 19) {
+              nodeH = Math.min(22, stepY - 3);
+              renderStyle = "pill";
+            } else if (stepY >= 12) {
+              nodeH = Math.max(10, stepY - 2);
+              renderStyle = "compact";
+            } else {
+              nodeH = Math.max(2.2, stepY - 0.8);
+              renderStyle = "strata";
+            }
+
+            const colX = columns[c].x;
+            const colItems = [];
+            for (let i = 0; i < k; i++) {
+              const n = list[i];
+              const y = bodyY + i * stepY + (stepY - nodeH) * 0.5;
+              const dupGroup = idx.dupByKey.get(`${n.ecosystem}:${n.name}`);
+              const item = {
+                type: "package",
+                purl: n.purl,
+                node: n,
+                laneId: lane.id,
+                laneBodyY: bodyY,
+                laneBodyH: bodyH,
+                col: c,
+                x: colX,
+                y,
+                w: nodeW,
+                h: nodeH,
+                cx: colX + nodeW * 0.5,
+                cy: y + nodeH * 0.5,
+                renderStyle,
+                showRestLabel: renderStyle !== "strata",
+                isFilterMatch: topo.hasNarrowFilter ? lane.matchedPurls.has(n.purl) : true,
+                isRoot: !!(n.isRoot || n.isWorkspace),
+                isCve: Array.isArray(n.advisoryIds) && n.advisoryIds.length > 0,
+                isCoolOff: isCoolOffHit(n, data),
+                isDup: idx.dupPurls.has(n.purl),
+                dupCount: dupGroup ? dupGroup.versions.length : 0,
+                isDevOnly: isDevOnlyNode(n),
+              };
+              items.push(item);
+              itemByPurl.set(n.purl, item);
+              colItems.push(item);
+            }
+
+            // Select non-overlapping priority callout labels for strata columns (min spacing 14px)
+            if (renderStyle === "strata" && colItems.length > 0) {
+              const ranked = colItems.slice().sort((a, b) => {
+                const prio = (it) => {
+                  let s = 0;
+                  if (it.isCve || it.node.yanked || it.node.deprecated) s += 10000;
+                  if (it.isCoolOff) s += 5000;
+                  if (topo.hasNarrowFilter && it.isFilterMatch) s += 4000;
+                  if (it.col <= 1) s += 2000;
+                  s += (Number(it.node.inDegree) || 0) * 12;
+                  s += (Number(it.node.exclusiveSubtreeNodes) || 0) * 4;
+                  return s;
+                };
+                const d = prio(b) - prio(a);
+                return d !== 0 ? d : cmpText(a.node.name, b.node.name);
+              });
+              const chosenYs = [];
+              for (let i = 0; i < ranked.length; i++) {
+                const cand = ranked[i];
+                if (cand.cy < bodyY + 5 || cand.cy > bodyY + bodyH - 5) continue;
+                let ok = true;
+                for (let j = 0; j < chosenYs.length; j++) {
+                  if (Math.abs(cand.cy - chosenYs[j]) < 14) {
+                    ok = false;
+                    break;
+                  }
+                }
+                if (ok) {
+                  cand.showRestLabel = true;
+                  chosenYs.push(cand.cy);
+                }
+              }
+            }
+          }
+
+          // Wire edge records to positioned items
+          for (let i = 0; i < classifiedEdges.length; i++) {
+            const ce = classifiedEdges[i];
+            const srcItem = itemByPurl.get(ce.source);
+            const dstItem = itemByPurl.get(ce.target);
+            if (!srcItem || !dstItem) continue;
+            const ed = {
+              source: ce.source,
+              target: ce.target,
+              scope: ce.scope,
+              kind: ce.kind,
+              redundant: ce.redundant,
+              srcItem,
+              dstItem,
+            };
+            allEdges.push(ed);
+            if (!adjOutMap.has(ed.source)) adjOutMap.set(ed.source, []);
+            adjOutMap.get(ed.source).push(ed);
+            if (!adjInMap.has(ed.target)) adjInMap.set(ed.target, []);
+            adjInMap.get(ed.target).push(ed);
+
+            if (ce.redundant) {
+              laneRedundant += 1;
+              redundantEdgeCount += 1;
+            }
+            if (edgeMode === "all" || !ce.redundant) {
+              baseEdges.push(ed);
+              laneBaseEdges += 1;
+            }
+          }
+
+          lanes.push({
+            id: lane.id,
+            externalCount: lane.externalCount,
+            totalCount: lane.totalCount,
+            maxCol: lane.maxCol,
+            peakColCount: lane.peakColCount,
+            headerY,
+            bodyY,
+            bodyH,
+            totalEdgeCount: classifiedEdges.length,
+            baseEdgeCount: laneBaseEdges,
+            hiddenShortcutCount: edgeMode === "reduced" ? laneRedundant : 0,
+          });
+
+          yCursor = bodyY + bodyH + FLOW_LANE_BODY_PAD_Y + FLOW_LANE_GAP;
+        }
+
+        return {
+          w,
+          h,
+          payload: data,
+          rulerH: FLOW_RULER_H,
+          colGap,
+          items,
+          itemByPurl,
+          lanes,
+          columns,
+          allEdges,
+          baseEdges,
+          adjOutMap,
+          adjInMap,
+          totalEdgeCount: allEdges.length,
+          hiddenShortcutCount: allEdges.length - baseEdges.length,
+          redundantEdgeCount,
+          matchedCount: topo.matchedCount,
+          hasNarrowFilter: topo.hasNarrowFilter,
+          density,
+          colorAxis,
+          edgeMode,
+        };
+      },
+
+      paintBase(ctx, layout, rawPal) {
+        const pal = normPal(rawPal);
+        if (!layout || !layout.items || layout.items.length === 0) {
+          paintEmptyNotice(
+            ctx,
+            layout ? layout.w : 860,
+            layout ? layout.h : 540,
+            pal,
+            "No external dependencies match the active filter."
+          );
+          return;
+        }
+
+        const mode = pal.isDark ? "dark" : "light";
+        ctx.save();
+        ctx.fillStyle = pal.surface;
+        ctx.fillRect(0, 0, layout.w, layout.h);
+
+        // 1. Top column ruler & whisper-quiet vertical column guides
+        ctx.fillStyle = pal.surfaceRaised;
+        ctx.fillRect(0, 0, layout.w, layout.rulerH);
+        ctx.strokeStyle = pal.border;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(0, layout.rulerH - 0.5);
+        ctx.lineTo(layout.w, layout.rulerH - 0.5);
+        ctx.stroke();
+
+        for (let c = 0; c < layout.columns.length; c++) {
+          const col = layout.columns[c];
+          if (c > 0) {
+            const guideX = Math.round(col.x - layout.colGap * 0.5) + 0.5;
+            ctx.save();
+            ctx.strokeStyle = pal.borderSubtle;
+            ctx.globalAlpha = 0.38;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(guideX, layout.rulerH);
+            ctx.lineTo(guideX, layout.h);
+            ctx.stroke();
+            ctx.restore();
+          }
+          const showCount = col.w >= 68;
+          drawClippedText(
+            VC,
+            ctx,
+            col.label,
+            col.x + 2,
+            layout.rulerH * 0.5,
+            showCount ? col.w - 26 : col.w - 4,
+            `${pal.weightBold} 10px ${pal.fontSans}`,
+            c === 0 ? pal.text : pal.textMeta,
+            "left",
+            "middle"
+          );
+          if (showCount) {
+            drawClippedText(
+              VC,
+              ctx,
+              String(col.count),
+              col.x + col.w - 2,
+              layout.rulerH * 0.5,
+              24,
+              `${pal.weightMedium} 9.5px ${pal.fontSans}`,
+              pal.textMuted,
+              "right",
+              "middle"
+            );
+          }
+        }
+
+        // 2. Ecosystem horizontal swimlane header bars
+        for (let li = 0; li < layout.lanes.length; li++) {
+          const lane = layout.lanes[li];
+          const ecoCol = ECOSYSTEM_COLORS[mode][lane.id] || ECOSYSTEM_COLORS[mode].unknown;
+
+          ctx.save();
+          ctx.fillStyle = pal.surfaceRaised;
+          ctx.globalAlpha = 0.72;
+          ctx.fillRect(0, lane.headerY, layout.w, FLOW_LANE_HDR_H);
+          ctx.restore();
+
+          if (li > 0) {
+            ctx.strokeStyle = pal.borderSubtle;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(0, Math.round(lane.headerY) + 0.5);
+            ctx.lineTo(layout.w, Math.round(lane.headerY) + 0.5);
+            ctx.stroke();
+          }
+
+          // Square --swatch-radius color swatch
+          ctx.fillStyle = ecoCol;
+          ctx.fillRect(FLOW_PAD_L, Math.round(lane.headerY + 7), 8, 8);
+
+          const laneTitle = `${lane.id.toUpperCase()} · ${lane.externalCount} pkg${lane.externalCount === 1 ? "" : "s"} · ${lane.maxCol} hop${lane.maxCol === 1 ? "" : "s"}`;
+          const rightMeta =
+            lane.hiddenShortcutCount > 0
+              ? `${lane.baseEdgeCount} edges · ${lane.hiddenShortcutCount} shortcuts hidden`
+              : `${lane.baseEdgeCount} edge${lane.baseEdgeCount === 1 ? "" : "s"}`;
+          const reserveRight = layout.w >= 460 ? 190 : 0;
+
+          drawClippedText(
+            VC,
+            ctx,
+            laneTitle,
+            FLOW_PAD_L + 13,
+            lane.headerY + FLOW_LANE_HDR_H * 0.5,
+            Math.max(80, layout.w - FLOW_PAD_L - FLOW_PAD_R - 18 - reserveRight),
+            `${pal.weightBold} 9.5px ${pal.fontSans}`,
+            pal.textMeta,
+            "left",
+            "middle"
+          );
+          if (reserveRight > 0) {
+            drawClippedText(
+              VC,
+              ctx,
+              rightMeta,
+              layout.w - FLOW_PAD_R,
+              lane.headerY + FLOW_LANE_HDR_H * 0.5,
+              reserveRight - 6,
+              `${pal.weightRegular} 9px ${pal.fontSans}`,
+              pal.textMuted,
+              "right",
+              "middle"
+            );
+          }
+        }
+
+        // 3. At-rest edges (baseEdges: neutral hairlines first, soft risk/cycle tint on top)
+        const baseEdgeCount = layout.baseEdges.length;
+        const baseAlpha =
+          baseEdgeCount > 350 ? 0.09 : baseEdgeCount > 160 ? 0.12 : 0.14;
+        const cycleCol = pal.isDark ? "#e07aa8" : "#a83268";
+        const coolCol = AGE_RAMPS[mode][0];
+
+        const riskEdges = [];
+        for (let i = 0; i < baseEdgeCount; i++) {
+          const ed = layout.baseEdges[i];
+          if (ed.kind === "cycle" || ed.dstItem.isCve || ed.dstItem.node.yanked || ed.dstItem.isCoolOff) {
+            riskEdges.push(ed);
+            continue;
+          }
+          const matchedPair =
+            !layout.hasNarrowFilter || (ed.srcItem.isFilterMatch && ed.dstItem.isFilterMatch);
+          const a = matchedPair ? baseAlpha : baseAlpha * 0.65;
+          drawFlowEdgeCurve(
+            ctx,
+            ed,
+            layout.colGap,
+            pal.textMuted,
+            ed.kind === "same_col" ? 0.7 : 0.75,
+            a,
+            0
+          );
+        }
+
+        for (let i = 0; i < riskEdges.length; i++) {
+          const ed = riskEdges[i];
+          if (ed.kind === "cycle") {
+            drawFlowEdgeCurve(ctx, ed, layout.colGap, cycleCol, 1.05, 0.42, 0);
+          } else if (ed.dstItem.isCve || ed.dstItem.node.yanked) {
+            drawFlowEdgeCurve(ctx, ed, layout.colGap, pal.statusError, 0.95, 0.24, 0);
+          } else {
+            drawFlowEdgeCurve(ctx, ed, layout.colGap, coolCol, 0.9, 0.24, 0);
+          }
+        }
+
+        // 4. Nodes (Pass 1: all pills, compact bars, and strata micro-bars)
+        const strataCallouts = [];
+        for (let i = 0; i < layout.items.length; i++) {
+          const item = layout.items[i];
+          const dimmed = layout.hasNarrowFilter && !item.isFilterMatch;
+
+          if (item.renderStyle === "strata") {
+            const nodeCol = item.isRoot
+              ? pal.textMuted
+              : resolveDepNodeColor(item.node, layout.colorAxis, pal.isDark, layout.payload);
+            ctx.save();
+            ctx.globalAlpha = dimmed ? 0.25 : 0.88;
+            ctx.fillStyle = nodeCol;
+            ctx.fillRect(item.x, item.y, item.w, item.h);
+            if (item.isCve || item.node.yanked) {
+              ctx.globalAlpha = dimmed ? 0.5 : 1;
+              ctx.strokeStyle = pal.statusError;
+              ctx.lineWidth = 1;
+              ctx.strokeRect(item.x + 0.5, item.y + 0.5, Math.max(1, item.w - 1), Math.max(1, item.h - 1));
+              ctx.fillStyle = pal.statusError;
+              ctx.beginPath();
+              ctx.arc(item.x + item.w - 2.5, item.cy, 2.2, 0, Math.PI * 2);
+              ctx.fill();
+            } else if (item.isDup) {
+              ctx.globalAlpha = dimmed ? 0.4 : 0.9;
+              ctx.fillStyle = pal.statusWarn;
+              ctx.fillRect(item.x + item.w - 3, item.y, 2, item.h);
+            }
+            ctx.restore();
+            if (item.showRestLabel) strataCallouts.push(item);
+          } else {
+            paintFlowNodePill(ctx, item, item.y, item.h, layout, pal, {
+              alpha: dimmed ? 0.36 : 1,
+            });
+          }
+        }
+
+        // 5. Pass 2: non-overlapping opaque priority callout chips over strata columns
+        for (let i = 0; i < strataCallouts.length; i++) {
+          const item = strataCallouts[i];
+          const chipH = 13;
+          const minY = item.laneBodyY + 1;
+          const maxY = Math.max(minY, item.laneBodyY + item.laneBodyH - chipH - 1);
+          const chipY = clamp(item.cy - chipH * 0.5, minY, maxY);
+          const dimmed = layout.hasNarrowFilter && !item.isFilterMatch;
+          paintFlowNodePill(ctx, item, chipY, chipH, layout, pal, {
+            alpha: dimmed ? 0.45 : 0.96,
+          });
+        }
+
+        ctx.restore();
+      },
+
+      paintOverlay(ctx, layout, hoverState, rawPal) {
+        if (!layout || !hoverState || !layout.itemByPurl) return;
+        const pal = normPal(rawPal);
+        const hoveredPurl =
+          hoverState.purl || (hoverState.hit && hoverState.hit.purl) || null;
+        const selectedPurl = hoverState.selectedPurl || null;
+        const activePurl = hoveredPurl || selectedPurl;
+        if (!activePurl) return;
+
+        const focusItem = layout.itemByPurl.get(activePurl);
+        if (!focusItem) return;
+
+        // 1. Exact upstream (ancestors) & downstream (descendants) BFS over ALL edges
+        const ancestors = new Set();
+        const upQueue = [activePurl];
+        let uHead = 0;
+        while (uHead < upQueue.length) {
+          const cur = upQueue[uHead++];
+          const inc = layout.adjInMap.get(cur);
+          if (!inc) continue;
+          for (let i = 0; i < inc.length; i++) {
+            const src = inc[i].source;
+            if (src !== activePurl && !ancestors.has(src)) {
+              ancestors.add(src);
+              upQueue.push(src);
+            }
+          }
+        }
+
+        const descendants = new Set();
+        const downQueue = [activePurl];
+        let dHead = 0;
+        while (dHead < downQueue.length) {
+          const cur = downQueue[dHead++];
+          const out = layout.adjOutMap.get(cur);
+          if (!out) continue;
+          for (let i = 0; i < out.length; i++) {
+            const dst = out[i].target;
+            if (dst !== activePurl && !descendants.has(dst)) {
+              descendants.add(dst);
+              downQueue.push(dst);
+            }
+          }
+        }
+
+        const upEdges = [];
+        const downEdges = [];
+        for (let i = 0; i < layout.allEdges.length; i++) {
+          const ed = layout.allEdges[i];
+          const srcIsAnc = ancestors.has(ed.source);
+          const dstIsAncOrFocus = ed.target === activePurl || ancestors.has(ed.target);
+          if (srcIsAnc && dstIsAncOrFocus) {
+            upEdges.push(ed);
+          }
+          const srcIsDescOrFocus = ed.source === activePurl || descendants.has(ed.source);
+          const dstIsDesc = descendants.has(ed.target);
+          if (srcIsDescOrFocus && dstIsDesc) {
+            downEdges.push(ed);
+          }
+        }
+
+        let rootCount = 0;
+        for (const ap of ancestors) {
+          const it = layout.itemByPurl.get(ap);
+          if (it && it.isRoot) rootCount += 1;
+        }
+        if (focusItem.isRoot) rootCount += 1;
+
+        ctx.save();
+
+        // 2. Crisp translucent veil dimming unrelated nodes & edges (ruler stays crisp!)
+        ctx.fillStyle = VC.hexWithAlpha(pal.surface, 0.78);
+        ctx.fillRect(0, layout.rulerH, layout.w, Math.max(0, layout.h - layout.rulerH));
+
+        // 3. Pre-compute promoted cone slots & vertical de-overlapping so edges anchor dead-center on pills
+        const coneSet = new Set([activePurl]);
+        for (const p of ancestors) coneSet.add(p);
+        for (const p of descendants) coneSet.add(p);
+
+        const colGroups = new Map();
+        for (const p of coneSet) {
+          const it = layout.itemByPurl.get(p);
+          if (!it) continue;
+          const gKey = `${it.laneId}:${it.col}`;
+          if (!colGroups.has(gKey)) colGroups.set(gKey, []);
+          colGroups.get(gKey).push(it);
+        }
+
+        const promotedToPaint = [];
+        const overflowBars = [];
+        const slotCyMap = new Map();
+
+        for (const group of colGroups.values()) {
+          const laneTop = group[0].laneBodyY + 1;
+          const laneBot = group[0].laneBodyY + group[0].laneBodyH - 1;
+          const availH = Math.max(16, laneBot - laneTop);
+          const maxPills = Math.max(1, Math.floor(availH / 18));
+
+          let pillItems = group;
+          if (group.length > maxPills) {
+            const ranked = group.slice().sort((a, b) => {
+              const prio = (it) => {
+                if (it.purl === activePurl) return 1e9;
+                let s = 0;
+                if (it.isCve || it.node.yanked) s += 10000;
+                if (it.isCoolOff) s += 5000;
+                if (it.isRoot) s += 3000;
+                s += (Number(it.node.inDegree) || 0) * 10;
+                s -= Math.abs(it.cy - focusItem.cy) * 0.05;
+                return s;
+              };
+              return prio(b) - prio(a);
+            });
+            pillItems = ranked.slice(0, maxPills);
+            for (let i = maxPills; i < ranked.length; i++) overflowBars.push(ranked[i]);
+          }
+
+          // Promote each selected cone item to >= 16px and nudge vertically so zero pills overlap
+          const slots = pillItems
+            .map((it) => {
+              const promoH = Math.max(it.h, 16);
+              return {
+                item: it,
+                h: promoH,
+                y: clamp(it.cy - promoH * 0.5, laneTop, Math.max(laneTop, laneBot - promoH)),
+              };
+            })
+            .sort((a, b) => a.item.cy - b.item.cy);
+
+          for (let i = 1; i < slots.length; i++) {
+            const prev = slots[i - 1];
+            const cur = slots[i];
+            const minNext = prev.y + prev.h + 2;
+            if (cur.y < minNext) cur.y = minNext;
+          }
+          if (slots.length > 0) {
+            const last = slots[slots.length - 1];
+            if (last.y + last.h > laneBot) {
+              last.y = Math.max(laneTop, laneBot - last.h);
+            }
+            for (let i = slots.length - 2; i >= 0; i--) {
+              const cur = slots[i];
+              const next = slots[i + 1];
+              if (cur.y + cur.h + 2 > next.y) {
+                cur.y = Math.max(laneTop, next.y - cur.h - 2);
+              }
+            }
+          }
+
+          for (let i = 0; i < slots.length; i++) {
+            promotedToPaint.push(slots[i]);
+            slotCyMap.set(slots[i].item.purl, slots[i].y + slots[i].h * 0.5);
+          }
+        }
+
+        // 4. Downstream cone edges first ("what does this pull in?")
+        for (let i = 0; i < downEdges.length; i++) {
+          const ed = downEdges[i];
+          const dstCol =
+            layout.colorAxis === "age"
+              ? resolveDepNodeColor(ed.dstItem.node, "age", pal.isDark, layout.payload)
+              : pal.textMeta;
+          drawFlowEdgeCurve(ctx, ed, layout.colGap, dstCol, 1.4, 0.72, 4.5, slotCyMap);
+        }
+
+        // 5. Upstream cone edges on top ("why is this in my repo?")
+        for (let i = 0; i < upEdges.length; i++) {
+          drawFlowEdgeCurve(ctx, upEdges[i], layout.colGap, pal.accent, 1.6, 0.82, 5, slotCyMap);
+        }
+
+        // 6. Paint overflow cone bars, then promoted cone pills, then focusItem on top
+        for (let i = 0; i < overflowBars.length; i++) {
+          const it = overflowBars[i];
+          const col = it.isRoot
+            ? pal.textMeta
+            : resolveDepNodeColor(it.node, layout.colorAxis, pal.isDark, layout.payload);
+          ctx.fillStyle = col;
+          ctx.fillRect(it.x, it.y, it.w, Math.max(2.5, it.h));
+        }
+
+        let focusSlot = null;
+        for (let i = 0; i < promotedToPaint.length; i++) {
+          const sl = promotedToPaint[i];
+          if (sl.item.purl === activePurl) {
+            focusSlot = sl;
+            continue;
+          }
+          paintFlowNodePill(ctx, sl.item, sl.y, sl.h, layout, pal, { prominent: true });
+        }
+
+        // Mark pinned node subtly if hovering a different node
+        if (selectedPurl && selectedPurl !== activePurl) {
+          const selItem = layout.itemByPurl.get(selectedPurl);
+          if (selItem) {
+            ctx.save();
+            ctx.strokeStyle = pal.accent;
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([3, 2]);
+            traceRoundedRect(ctx, selItem.x - 1.5, selItem.y - 1.5, selItem.w + 3, Math.max(selItem.h, 8) + 3, 3.5);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+
+        if (focusSlot) {
+          paintFlowNodePill(ctx, focusSlot.item, focusSlot.y, focusSlot.h, layout, pal, {
+            prominent: true,
+            focusRing: true,
+          });
+          // Subtle pinned indicator dot when active focus is pinned
+          if (selectedPurl === activePurl) {
+            ctx.fillStyle = pal.accent;
+            ctx.beginPath();
+            ctx.arc(focusSlot.item.x - 3, focusSlot.y + focusSlot.h * 0.5, 2.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        // 7. Compact top-right HUD summary badge inside ruler strip
+        const upText = focusItem.isRoot
+          ? "Workspace root"
+          : `↑ ${rootCount} root${rootCount === 1 ? "" : "s"} · ${ancestors.size} ancestor${ancestors.size === 1 ? "" : "s"}`;
+        const downText = `↓ ${descendants.size} transitive dep${descendants.size === 1 ? "" : "s"}`;
+        const ageDisp = fmtAgeDays(focusItem.node.releaseAgeDays);
+        const hudLabel =
+          focusItem.isRoot && ageDisp === "—"
+            ? `${upText}  |  ${downText}`
+            : `${upText}  |  ${downText}  |  Age ${ageDisp}`;
+
+        const hudFont = `${pal.weightMedium} 10px ${pal.fontSans}`;
+        ctx.font = hudFont;
+        const measured = ctx.measureText(hudLabel).width;
+        const pillW = Math.min(layout.w - 20, Math.max(160, Math.ceil(measured) + 18));
+        VC.drawPill(ctx, layout.w - pillW - 10, 3, pillW, layout.rulerH - 6, {
+          radius: 3,
+          fillStyle: pal.surface,
+          strokeStyle: focusItem.isCve || focusItem.node.yanked ? pal.statusError : pal.accent,
+          lineWidth: 1,
+          label: hudLabel,
+          font: hudFont,
+          textColor: focusItem.isCve || focusItem.node.yanked ? pal.statusError : pal.text,
+        });
+
+        ctx.restore();
+      },
+
+      hitTest(layout, x, y) {
+        if (!layout || !layout.items || layout.items.length === 0) return null;
+        if (x < 0 || x > layout.w || y < layout.rulerH || y > layout.h) return null;
+
+        let best = null;
+        let bestDist = Infinity;
+        for (let i = 0; i < layout.items.length; i++) {
+          const it = layout.items[i];
+          if (x < it.x || x > it.x + it.w) continue;
+          const tol = it.h < 8 ? 3 : 0;
+          if (y >= it.y - tol && y <= it.y + it.h + tol) {
+            const dist = Math.abs(y - it.cy);
+            if (dist < bestDist) {
+              bestDist = dist;
+              best = it;
+            }
+          }
+        }
+        return best;
+      },
+
+      onClick(_layout, hit) {
+        if (!hit) return null;
+        return { action: "select", purl: hit.purl, node: hit.node };
+      },
+    };
   }
 
   // ── Plate 1: Squarified Drillable Dependency Treemap (`deps_treemap`) ────
@@ -1067,10 +2875,15 @@
         for (let i = 0; i < layout.cells.length; i++) {
           const c = layout.cells[i];
           const baseCol = resolveDepNodeColor(c.node, layout.colorAxis, pal.isDark, layout.payload);
-          const fillCol = VC.hexWithAlpha(baseCol, pal.isDark ? 0.34 : 0.22);
+          // Paint opaque surface base first so group framing never muddies tile tint contrast
+          VC.drawCrispRect(ctx, c.x, c.y, c.w, c.h, {
+            fillStyle: pal.surface,
+            lineWidth: 0,
+          });
+          const fillCol = VC.hexWithAlpha(baseCol, pal.isDark ? 0.28 : 0.18);
           VC.drawCrispRect(ctx, c.x, c.y, c.w, c.h, {
             fillStyle: fillCol,
-            strokeStyle: VC.hexWithAlpha(baseCol, pal.isDark ? 0.72 : 0.58),
+            strokeStyle: VC.hexWithAlpha(baseCol, pal.isDark ? 0.76 : 0.62),
             lineWidth: 1,
           });
           if (c.devOnly) {
@@ -1093,7 +2906,7 @@
             ctx.arc(c.x + c.w - 6, c.y + 6, 2.5, 0, Math.PI * 2);
             ctx.fill();
           }
-          // Tile label + metric
+          // Tile label + metric (high-contrast pal.text / pal.textMeta over opaque tinted tile)
           if (c.w >= 42 && c.h >= 18) {
             const px = c.w >= 110 && c.h >= 44 ? 11.5 : 10;
             drawClippedText(
@@ -1109,7 +2922,11 @@
             if (c.h >= 32 && c.w >= 56) {
               const verDisp = formatDepVersion(c.node.version);
               const measDisp = fmtTreemapMeasure(c.value, layout.measure, layout.hasByteData);
-              const sub = verDisp ? `${verDisp} · ${measDisp}` : measDisp;
+              const ageExtra =
+                layout.colorAxis === "age" && c.w >= 116 && fmtAgeDays(c.node.releaseAgeDays) !== "—"
+                  ? ` · ${fmtAgeDays(c.node.releaseAgeDays)}`
+                  : "";
+              const sub = verDisp ? `${verDisp} · ${measDisp}${ageExtra}` : `${measDisp}${ageExtra}`;
               drawClippedText(
                 VC,
                 ctx,
@@ -1118,7 +2935,7 @@
                 c.y + 17,
                 c.w - 10,
                 `${pal.weightRegular} 9.5px ${pal.fontSans}`,
-                pal.textMuted
+                pal.textMeta
               );
             }
           }
@@ -2113,20 +3930,49 @@
           ctx.fill();
         }
 
-        // Ring key legend (top-left)
+        // Compact inline ring-key indicators (top-left, square swatches matching design tokens)
+        const mode = pal.isDark ? "dark" : "light";
         const coolDays = getCoolOffDays(layout.payload);
-        const ringNames = ["R1 Eco", "R2 Scope", "R3 License", `R4 Age/<${coolDays}d`, "R5 CVE/Score"];
-        for (let i = 0; i < ringNames.length; i++) {
-          drawClippedText(
-            VC,
-            ctx,
-            ringNames[i],
-            10,
-            10 + i * 13,
-            110,
-            `${pal.weightMedium} 9.5px ${pal.fontSans}`,
-            pal.textMuted
-          );
+        const ringKeys = [
+          { label: "R1 Eco", swatch: ECOSYSTEM_COLORS[mode].cargo },
+          { label: "R2 Scope", swatch: SCOPE_COLORS[mode].runtime },
+          { label: "R3 License", swatch: LICENSE_COLORS[mode].permissive },
+          { label: `R4 Age/<${coolDays}d`, ramp: AGE_RAMPS[mode] },
+          { label: "R5 CVE/Score", swatch: SEVERITY_COLORS[mode].CRITICAL },
+        ];
+        for (let i = 0; i < ringKeys.length; i++) {
+          const rk = ringKeys[i];
+          const ry = 10 + i * 14;
+          if (rk.ramp) {
+            // Compact 6-stop inline age temperature strip
+            for (let b = 0; b < rk.ramp.length; b++) {
+              ctx.fillStyle = rk.ramp[b];
+              ctx.fillRect(10 + b * 3, ry + 2.5, 3, 6);
+            }
+            drawClippedText(
+              VC,
+              ctx,
+              rk.label,
+              32,
+              ry,
+              96,
+              `${pal.weightMedium} 9.5px ${pal.fontSans}`,
+              pal.textMeta
+            );
+          } else {
+            ctx.fillStyle = rk.swatch;
+            ctx.fillRect(10, ry + 2.5, 6, 6);
+            drawClippedText(
+              VC,
+              ctx,
+              rk.label,
+              20,
+              ry,
+              106,
+              `${pal.weightMedium} 9.5px ${pal.fontSans}`,
+              pal.textMeta
+            );
+          }
         }
         if (layout.dupChords.length > 0) {
           drawClippedText(
@@ -3119,11 +4965,54 @@
 
         const gridW = layout.cols.length * layout.cellW;
         const gridH = layout.rows.length * layout.cellH;
+
+        function highlightRowBand(rowObj) {
+          if (!rowObj) return;
+          ctx.fillStyle = VC.hexWithAlpha(pal.accent, pal.isDark ? 0.16 : 0.11);
+          ctx.fillRect(rowObj.x, rowObj.y, layout.gridX - rowObj.x + gridW, rowObj.h);
+          ctx.fillStyle = pal.accent;
+          ctx.fillRect(rowObj.x, rowObj.y, 2.5, rowObj.h);
+          drawClippedText(
+            VC,
+            ctx,
+            rowObj.node.name,
+            rowObj.x + rowObj.w - 4,
+            rowObj.y + rowObj.h * 0.5,
+            rowObj.w - 6,
+            `${pal.weightBold} 10px ${pal.fontSans}`,
+            pal.accent,
+            "right",
+            "middle"
+          );
+        }
+
+        function highlightColBand(colObj) {
+          if (!colObj) return;
+          const colTone = colObj.hasCve ? pal.statusError : pal.accent;
+          ctx.fillStyle = VC.hexWithAlpha(colTone, pal.isDark ? 0.16 : 0.11);
+          ctx.fillRect(colObj.x, colObj.y, colObj.w, layout.gridY - colObj.y + gridH);
+          ctx.fillStyle = colTone;
+          ctx.fillRect(colObj.x, layout.gridY - 2, colObj.w, 2);
+          const lbl = colObj.isDup
+            ? `${colObj.node.name}@${formatDepVersion(colObj.node.version)}`
+            : colObj.node.name;
+          ctx.save();
+          ctx.translate(colObj.x + colObj.w * 0.5, layout.gridY - 5);
+          if (typeof ctx.rotate === "function") ctx.rotate(-Math.PI * 0.32);
+          ctx.font = `${pal.weightBold} 9.5px ${pal.fontSans}`;
+          ctx.fillStyle = colTone;
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          ctx.fillText(VC.truncateLabel(ctx, lbl, 72), 0, 0);
+          ctx.restore();
+        }
+
         ctx.save();
         if (hit.type === "cell") {
-          ctx.fillStyle = VC.hexWithAlpha(pal.accent, 0.1);
-          ctx.fillRect(layout.gridX, hit.y, gridW, hit.h);
-          ctx.fillRect(hit.x, layout.gridY, hit.w, gridH);
+          const rowObj = layout.rows[hit.row];
+          const colObj = layout.cols[hit.col];
+          highlightRowBand(rowObj);
+          highlightColBand(colObj);
           VC.drawCrispRect(ctx, hit.x, hit.y, hit.w, hit.h, {
             strokeStyle: hit.isVuln ? pal.statusError : pal.accent,
             lineWidth: 2,
@@ -3140,11 +5029,9 @@
             textColor: hit.isVuln ? pal.statusError : pal.text,
           });
         } else if (hit.role === "row") {
-          ctx.fillStyle = VC.hexWithAlpha(pal.accent, 0.12);
-          ctx.fillRect(layout.gridX, hit.y, gridW, hit.h);
+          highlightRowBand(hit);
         } else if (hit.role === "col") {
-          ctx.fillStyle = VC.hexWithAlpha(pal.accent, 0.12);
-          ctx.fillRect(hit.x, layout.gridY, hit.w, gridH);
+          highlightColBand(hit);
         }
         ctx.restore();
       },
@@ -3212,10 +5099,10 @@
         const idx = buildGraphIndex(data);
         const filtered = idx.externalNodes.filter((n) => nodeMatchesFilters(n, st));
 
-        const padL = 54;
+        const padL = 56;
         const padR = 20;
         const padT = 24;
-        const padB = 36;
+        const padB = 38;
         const plotW = Math.max(40, w - padL - padR);
         const plotH = Math.max(40, h - padT - padB);
 
@@ -3231,6 +5118,10 @@
             padT,
             plotW,
             plotH,
+            minX: 0,
+            maxX: 1,
+            minY: 0,
+            maxY: 100,
             gridCols: 0,
             gridRows: 0,
             grid: [],
@@ -3341,6 +5232,10 @@
           padT,
           plotW,
           plotH,
+          minX,
+          maxX,
+          minY,
+          maxY,
           gridCols,
           gridRows,
           grid,
@@ -3409,11 +5304,91 @@
           }
         }
 
-        // Plot frame & axis labels
+        // Subtle quadrant midpoint crosshairs & 4 corner guide labels (0.45 opacity)
+        ctx.save();
+        ctx.strokeStyle = pal.borderSubtle;
+        ctx.globalAlpha = 0.55;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+        const midX = layout.padL + layout.plotW * 0.5;
+        const midY = layout.padT + layout.plotH * 0.5;
+        ctx.beginPath();
+        ctx.moveTo(midX, layout.padT);
+        ctx.lineTo(midX, layout.padT + layout.plotH);
+        ctx.moveTo(layout.padL, midY);
+        ctx.lineTo(layout.padL + layout.plotW, midY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.globalAlpha = 0.45;
+        const quadFont = `${pal.weightBold} 9.5px ${pal.fontSans}`;
+        const qMaxW = Math.max(40, layout.plotW * 0.44);
+        drawClippedText(VC, ctx, "Watchlist", layout.padL + 8, layout.padT + 6, qMaxW, quadFont, pal.textMeta, "left", "top");
+        drawClippedText(VC, ctx, "Critical Hotspots", layout.padL + layout.plotW - 8, layout.padT + 6, qMaxW, quadFont, pal.textMeta, "right", "top");
+        drawClippedText(VC, ctx, "Quiet Bedrock", layout.padL + 8, layout.padT + layout.plotH - 6, qMaxW, quadFont, pal.textMeta, "left", "bottom");
+        drawClippedText(VC, ctx, "Shared Hubs", layout.padL + layout.plotW - 8, layout.padT + layout.plotH - 6, qMaxW, quadFont, pal.textMeta, "right", "bottom");
+        ctx.restore();
+
+        // Plot frame, formatted X/Y axis ticks & titles
         VC.drawCrispRect(ctx, layout.padL, layout.padT, layout.plotW, layout.plotH, {
           strokeStyle: pal.borderStrong,
           lineWidth: 1,
         });
+
+        function formatTerrainXTick(rawVal) {
+          if (layout.xAxis === "depth") return String(Math.max(0, Math.round(rawVal)));
+          return String(Math.max(0, Math.round(Math.expm1(Math.max(0, rawVal)))));
+        }
+
+        function formatTerrainYTick(rawVal) {
+          if (layout.yAxis === "exclusiveBytes") {
+            return fmtBytes(Math.max(0, Math.expm1(Math.max(0, rawVal))));
+          }
+          if (layout.yAxis === "releaseAge") {
+            const age = Math.max(0, Math.expm1(clamp(1 - rawVal, 0, 1) * Math.log1p(1500)));
+            return fmtAgeDays(age);
+          }
+          return String(Math.round(clamp(rawVal, 0, 100)));
+        }
+
+        const tickFont = `${pal.weightRegular} 9px ${pal.fontSans}`;
+        const tickFracs = [0, 0.5, 1];
+        const minXVal = fin(layout.minX, 0);
+        const maxXVal = fin(layout.maxX, 1);
+        const minYVal = fin(layout.minY, 0);
+        const maxYVal = fin(layout.maxY, 100);
+        for (let i = 0; i < tickFracs.length; i++) {
+          const f = tickFracs[i];
+          const tx = layout.padL + f * layout.plotW;
+          const xLbl = formatTerrainXTick(minXVal + f * (maxXVal - minXVal));
+          drawClippedText(
+            VC,
+            ctx,
+            xLbl,
+            tx,
+            layout.padT + layout.plotH + 4,
+            52,
+            tickFont,
+            pal.textMuted,
+            f === 0 ? "left" : f === 1 ? "right" : "center",
+            "top"
+          );
+
+          const ty = layout.padT + (1 - f) * layout.plotH;
+          const yLbl = formatTerrainYTick(minYVal + f * (maxYVal - minYVal));
+          drawClippedText(
+            VC,
+            ctx,
+            yLbl,
+            layout.padL - 6,
+            ty,
+            layout.padL - 10,
+            tickFont,
+            pal.textMuted,
+            "right",
+            "middle"
+          );
+        }
 
         const coolDays = getCoolOffDays(layout.payload);
         const xTitle = layout.xAxis === "depth" ? "TRANSITIVE DEPTH ->" : "FAN-IN (LOG SCALE) ->";
@@ -3428,7 +5403,7 @@
           ctx,
           xTitle,
           layout.padL + layout.plotW * 0.5,
-          layout.h - 16,
+          layout.h - 14,
           220,
           `${pal.weightBold} 9.5px ${pal.fontSans}`,
           pal.textMuted,
@@ -3586,6 +5561,7 @@
       throw new Error("registerDepsPlates requires VizCanvas dependency");
     }
     const plates = [
+      makeDepsFlowPlate(VC),
       makeDepsTreemapPlate(VC),
       makeDepsBowtiePlate(VC),
       makeDepsRadialPlate(VC),
@@ -3601,6 +5577,10 @@
     SCOPE_COLORS,
     SEVERITY_COLORS,
     LICENSE_COLORS,
+    AGE_RAMPS,
+    AGE_BUCKETS,
+    classifyReleaseAge,
+    computeFlowDesiredHeight,
     formatDepVersion,
     classifyLicenseFamily,
     maxNodeSeverity,
@@ -3609,6 +5589,7 @@
     squarify,
     paintDevHatch,
     registerDepsPlates,
+    makeDepsFlowPlate,
     makeDepsTreemapPlate,
     makeDepsBowtiePlate,
     makeDepsRadialPlate,
