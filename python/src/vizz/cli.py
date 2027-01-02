@@ -20,6 +20,7 @@ from vizz import (
     fonts,
     serve,
 )
+from vizz.build_deps import build_deps_html
 from vizz.build_dossier import build_dossier_html
 from vizz.extract_dossier import ContentMode, extract_dossier
 
@@ -654,7 +655,10 @@ def _add_common_deps_flags(p: argparse.ArgumentParser) -> None:
 def _add_deps_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     p_deps = sub.add_parser(
         "deps",
-        help="Extract, cache, audit, and export cross-ecosystem dependency graphs (Rust, Python, Node).",
+        help=(
+            "Extract, build, serve, cache, audit, and export cross-ecosystem dependency graphs "
+            "(Rust, Python, Node)."
+        ),
     )
     deps_sub = p_deps.add_subparsers(dest="deps_command", required=True)
 
@@ -683,6 +687,104 @@ def _add_deps_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]
         help="Output format: 'vizz' (vizz.deps/1, default), 'cyclonedx' (1.6), or 'spdx' (2.3).",
     )
     _add_common_deps_flags(p_dext)
+
+    p_dbuild = deps_sub.add_parser(
+        "build",
+        help="Build a standalone offline interactive Dependency Graph Workbench HTML file.",
+    )
+    p_dbuild.add_argument(
+        "path",
+        nargs="?",
+        type=Path,
+        default=Path.cwd(),
+        help="Repository or folder root to scan for lockfiles (defaults to current directory).",
+    )
+    p_dbuild.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="Output standalone HTML path (defaults to dist/<repo>-deps.html).",
+    )
+    p_dbuild.add_argument(
+        "--deps-json",
+        type=Path,
+        default=None,
+        help="Optional pre-extracted vizz.deps/1 JSON file to render without re-extracting.",
+    )
+    p_dbuild.add_argument(
+        "--fontset",
+        type=str,
+        default=None,
+        help="Fontset ID or .fontset.json/.yml path (defaults to VIZZ_FONTSET or 'public').",
+    )
+    p_dbuild.add_argument(
+        "--font-cache",
+        type=Path,
+        default=None,
+        help="Optional local font cache directory.",
+    )
+    p_dbuild.add_argument(
+        "--fonts-dir",
+        type=Path,
+        default=None,
+        help="Deprecated KPress-only WOFF2 fallback directory.",
+    )
+    _add_common_deps_flags(p_dbuild)
+
+    p_dserve = deps_sub.add_parser(
+        "serve",
+        help="Launch a live local HTTP server for the Dependency Graph Workbench.",
+    )
+    p_dserve.add_argument(
+        "path",
+        nargs="?",
+        type=Path,
+        default=Path.cwd(),
+        help="Repository or folder root to visualize (defaults to current directory).",
+    )
+    p_dserve.add_argument(
+        "--host",
+        type=str,
+        default=serve.DEFAULT_HOST,
+        help="Bind host address (defaults to loopback 127.0.0.1).",
+    )
+    p_dserve.add_argument(
+        "--port",
+        type=int,
+        default=serve.DEFAULT_PORT,
+        help="Bind port (defaults to 0 for an ephemeral free port).",
+    )
+    p_dserve.add_argument(
+        "--deps-json",
+        type=Path,
+        default=None,
+        help="Optional pre-extracted vizz.deps/1 JSON file to serve without re-extracting.",
+    )
+    p_dserve.add_argument(
+        "--fontset",
+        type=str,
+        default=None,
+        help="Initial fontset ID or .fontset.json/.yml path (defaults to VIZZ_FONTSET or 'public').",
+    )
+    p_dserve.add_argument(
+        "--font-cache",
+        type=Path,
+        default=None,
+        help="Optional local font cache directory.",
+    )
+    p_dserve.add_argument(
+        "--fonts-dir",
+        type=Path,
+        default=None,
+        help="Deprecated KPress-only WOFF2 fallback directory.",
+    )
+    p_dserve.add_argument(
+        "--open",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Open the local server URL in your default browser (pass --no-open to disable).",
+    )
+    _add_common_deps_flags(p_dserve)
 
     p_daudit = deps_sub.add_parser(
         "audit",
@@ -869,6 +971,63 @@ def _run_deps_command(args: argparse.Namespace) -> int:
             print(f"error: {exc}", file=sys.stderr)
             return 2
         return 0
+
+    if cmd == "build":
+        try:
+            repo_root = args.path.resolve()
+            out_path = (
+                args.out.resolve()
+                if args.out is not None
+                else (Path.cwd() / "dist" / f"{repo_root.name}-deps.html").resolve()
+            )
+            opts = _deps_options_from_args(args)
+            built_payload = build_deps_html(
+                repo_root,
+                out_path,
+                deps_json_path=(args.deps_json.resolve() if args.deps_json is not None else None),
+                options=opts,
+                fontset=args.fontset,
+                font_cache=args.font_cache.resolve() if args.font_cache is not None else None,
+                fonts_dir=args.fonts_dir.resolve() if args.fonts_dir is not None else None,
+            )
+        except (ValueError, FileNotFoundError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        size_kib = out_path.stat().st_size / 1024.0
+        metrics_raw = built_payload.get("metrics")
+        metrics_d: dict[str, Any] = (
+            cast("dict[str, Any]", metrics_raw) if isinstance(metrics_raw, dict) else {}
+        )
+        lockfiles_raw = built_payload.get("lockfiles")
+        lockfile_cnt = (
+            len(cast("list[Any]", lockfiles_raw)) if isinstance(lockfiles_raw, list) else 0
+        )
+        print(
+            f"Built {out_path} ({size_kib:.1f} KiB, "
+            f"{metrics_d.get('externalNodes', 0)} external pkgs, "
+            f"{metrics_d.get('totalEdges', 0)} edges, "
+            f"{lockfile_cnt} lockfile(s))"
+        )
+        return 0
+
+    if cmd == "serve":
+        try:
+            opts = _deps_options_from_args(args)
+            return serve.serve_repository(
+                repo_root=args.path.resolve(),
+                host=args.host,
+                port=args.port,
+                mode="deps",
+                deps_options=opts,
+                deps_json=args.deps_json.resolve() if args.deps_json is not None else None,
+                fontset=args.fontset,
+                font_cache=args.font_cache.resolve() if args.font_cache is not None else None,
+                fonts_dir=args.fonts_dir.resolve() if args.fonts_dir is not None else None,
+                open_browser=bool(args.open),
+            )
+        except (ValueError, FileNotFoundError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
 
     if cmd == "audit":
         try:
