@@ -7,6 +7,7 @@ third-party runtime dependencies beyond Python 3.12+ standard library.
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -14,11 +15,13 @@ from typing import Any, cast
 from vizz.deps.analytics import (
     SKIP_DISCOVERY_DIRS,
     compute_graph_analytics,
+    discover_first_party_exemptions,
     discover_lockfiles,
     discover_unlocked_manifests,
 )
 from vizz.deps.cache import CacheEntry, DepsCache, default_cache_dir
 from vizz.deps.enrich import EnrichStats, enrich_graph_tier1
+from vizz.deps.explore import parse_remote_spec, resolve_remote_package
 from vizz.deps.export import export_cyclonedx, export_spdx
 from vizz.deps.http_pool import (
     DEFAULT_HOST_CONFIGS,
@@ -50,9 +53,28 @@ from vizz.deps.models import (
     normalize_severity,
     parse_purl,
 )
-from vizz.deps.parsers_node import parse_package_lock, parse_pnpm_lock
-from vizz.deps.parsers_python import parse_uv_lock
-from vizz.deps.parsers_rust import parse_cargo_workspace
+from vizz.deps.parsers_node import (
+    parse_bun_lock,
+    parse_package_lock,
+    parse_pnpm_lock,
+    parse_yarn_lock,
+    read_pnpm_cool_off_exemptions,
+    strip_jsonc,
+)
+from vizz.deps.parsers_python import (
+    parse_pdm_lock,
+    parse_poetry_lock,
+    parse_uv_lock,
+    read_uv_cool_off_exemptions,
+)
+from vizz.deps.parsers_rust import parse_cargo_workspace, read_deny_cool_off_exemptions
+from vizz.deps.tier2 import (
+    Tier2Stats,
+    cargo_sparse_index_url,
+    enrich_graph_tier2,
+    fetch_wheel_metadata_via_range,
+    parse_core_metadata,
+)
 
 _DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smhdw]?)\s*$", re.IGNORECASE)
 _DURATION_MULTIPLIERS: dict[str, float] = {
@@ -170,6 +192,18 @@ def extract_deps(
                     repo_root=root,
                     target_platform=opts.target_platform,
                 )
+            elif kind == "poetry":
+                roots, nodes, edges, warnings = parse_poetry_lock(
+                    lock_path,
+                    repo_root=root,
+                    target_platform=opts.target_platform,
+                )
+            elif kind == "pdm":
+                roots, nodes, edges, warnings = parse_pdm_lock(
+                    lock_path,
+                    repo_root=root,
+                    target_platform=opts.target_platform,
+                )
             elif kind == "pnpm":
                 roots, nodes, edges, warnings = parse_pnpm_lock(
                     lock_path,
@@ -178,6 +212,18 @@ def extract_deps(
                 )
             elif kind == "npm":
                 roots, nodes, edges, warnings = parse_package_lock(
+                    lock_path,
+                    repo_root=root,
+                    target_platform=opts.target_platform,
+                )
+            elif kind == "bun":
+                roots, nodes, edges, warnings = parse_bun_lock(
+                    lock_path,
+                    repo_root=root,
+                    target_platform=opts.target_platform,
+                )
+            elif kind == "yarn":
+                roots, nodes, edges, warnings = parse_yarn_lock(
                     lock_path,
                     repo_root=root,
                     target_platform=opts.target_platform,
@@ -224,27 +270,52 @@ def extract_deps(
                 "No supported lockfiles found; returning an empty dependency graph."
             )
 
-    cache = DepsCache(opts.cache_dir)
-    owns_pool = pool is None and not opts.offline and bool(graph.nodes)
+    effective_opts = opts
+    if opts.auto_exempt:
+        auto_exemptions = discover_first_party_exemptions(root)
+        if auto_exemptions:
+            merged_exemptions = tuple(
+                dict.fromkeys([*opts.first_party_exceptions, *auto_exemptions])
+            )
+            effective_opts = replace(opts, first_party_exceptions=merged_exemptions)
+
+    cache = DepsCache(effective_opts.cache_dir)
+    owns_pool = pool is None and not effective_opts.offline and bool(graph.nodes)
     active_pool = pool if pool is not None else (RateLimitedHttpPool() if owns_pool else None)
+    tier2_stats: Tier2Stats | None = None
     try:
         stats: EnrichStats = enrich_graph_tier1(
             graph,
             cache=cache,
             pool=active_pool,
-            options=opts,
+            options=effective_opts,
         )
+        if (
+            effective_opts.enrich_sizes
+            or effective_opts.check_updates
+            or effective_opts.check_yanked
+        ):
+            tier2_stats = enrich_graph_tier2(
+                graph,
+                cache=cache,
+                pool=active_pool,
+                options=effective_opts,
+            )
     finally:
         if owns_pool and active_pool is not None:
             active_pool.close()
 
-    compute_graph_analytics(graph, options=opts, now=ts_now)
+    compute_graph_analytics(graph, options=effective_opts, now=ts_now)
     graph.metrics["parseFailures"] = parse_failures
-    graph.metrics["enrichmentStats"] = {
+    enrichment_summary: dict[str, Any] = {
         **stats.to_dict(),
-        "httpRequests": stats.http_calls,
-        "offline": opts.offline,
+        "httpRequests": stats.http_calls + (tier2_stats.http_calls if tier2_stats else 0),
+        "offline": effective_opts.offline,
     }
+    if tier2_stats is not None:
+        enrichment_summary["tier2"] = tier2_stats.to_dict()
+        graph.metrics["tier2Stats"] = tier2_stats.to_dict()
+    graph.metrics["enrichmentStats"] = enrichment_summary
     return graph
 
 
@@ -379,22 +450,38 @@ __all__ = [
     "KeepAliveHttpsTransport",
     "RateLimitedHttpPool",
     "SeverityLevel",
+    "Tier2Stats",
     "TokenBucket",
     "Transport",
+    "cargo_sparse_index_url",
     "compute_graph_analytics",
     "default_cache_dir",
+    "discover_first_party_exemptions",
     "discover_lockfiles",
     "discover_unlocked_manifests",
     "enrich_graph_tier1",
+    "enrich_graph_tier2",
     "evaluate_audit",
     "export_cyclonedx",
     "export_spdx",
     "extract_deps",
+    "fetch_wheel_metadata_via_range",
     "make_purl",
     "normalize_iso_microseconds",
     "normalize_pkg_name",
     "normalize_pypi_name",
     "normalize_severity",
+    "parse_bun_lock",
+    "parse_core_metadata",
     "parse_duration_seconds",
+    "parse_pdm_lock",
+    "parse_poetry_lock",
     "parse_purl",
+    "parse_remote_spec",
+    "parse_yarn_lock",
+    "read_deny_cool_off_exemptions",
+    "read_pnpm_cool_off_exemptions",
+    "read_uv_cool_off_exemptions",
+    "resolve_remote_package",
+    "strip_jsonc",
 ]

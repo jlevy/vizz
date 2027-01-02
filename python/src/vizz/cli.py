@@ -20,7 +20,7 @@ from vizz import (
     fonts,
     serve,
 )
-from vizz.build_deps import build_deps_html
+from vizz.build_deps import build_deps_html, render_deps_html
 from vizz.build_dossier import build_dossier_html
 from vizz.extract_dossier import ContentMode, extract_dossier
 
@@ -365,7 +365,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 font_cache=args.font_cache.resolve() if args.font_cache is not None else None,
                 fonts_dir=args.fonts_dir.resolve() if args.fonts_dir is not None else None,
             )
-        except (ValueError, FileNotFoundError, OSError) as exc:
+        except (ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
         size_kib = out_path.stat().st_size / 1024.0
@@ -404,7 +404,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 json.dumps(dossier, separators=(",", ":"), ensure_ascii=False) + "\n",
                 encoding="utf-8",
             )
-        except (ValueError, FileNotFoundError, OSError) as exc:
+        except (ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
         kpis_raw = dossier.get("kpis")
@@ -451,7 +451,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 fonts_dir=args.fonts_dir,
                 open_browser=bool(args.open),
             )
-        except (ValueError, FileNotFoundError, OSError) as exc:
+        except (ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
 
@@ -643,6 +643,26 @@ def _add_common_deps_flags(p: argparse.ArgumentParser) -> None:
         action="append",
         default=[],
         help="Exempt a first-party package name or PURL from cool-off checks (repeatable).",
+    )
+    p.add_argument(
+        "--sizes",
+        action="store_true",
+        help="Enable Tier-2 immutable package byte-size enrichment (npm /<pkg>/<ver>, PyPI wheel metadata).",
+    )
+    p.add_argument(
+        "--check-updates",
+        action="store_true",
+        help="Enable Tier-2 ETag-cached registry latest-version checks.",
+    )
+    p.add_argument(
+        "--check-yanked",
+        action="store_true",
+        help="Enable Tier-2 registry yank checks (Cargo Sparse Index and PyPI versioned JSON).",
+    )
+    p.add_argument(
+        "--no-auto-exempt",
+        action="store_true",
+        help="Disable automatic cool-off exemption discovery from uv.toml, deny.toml, and pnpm-workspace.yaml.",
     )
     p.add_argument(
         "--cache-dir",
@@ -855,6 +875,77 @@ def _add_deps_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]
     )
     p_dc_clear.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON output.")
 
+    p_dexp = deps_sub.add_parser(
+        "explore",
+        help="Resolve and visualize a remote package without a local repository (e.g., cargo:clap, pypi:fastapi, npm:express).",
+    )
+    p_dexp.add_argument(
+        "spec",
+        type=str,
+        help="Remote package spec: <cargo|pypi|npm>:<name>[@<version>].",
+    )
+    p_dexp.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="Output standalone HTML path (or JSON path when paired with --json).",
+    )
+    p_dexp_mode = p_dexp.add_mutually_exclusive_group()
+    p_dexp_mode.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="Emit vizz.deps/1 JSON instead of building an HTML workbench.",
+    )
+    p_dexp_mode.add_argument(
+        "--serve",
+        dest="launch_serve",
+        action="store_true",
+        help="Launch a live local HTTP server for the resolved remote package.",
+    )
+    p_dexp.add_argument(
+        "--host",
+        type=str,
+        default=serve.DEFAULT_HOST,
+        help="Bind host address when --serve is set (default: 127.0.0.1).",
+    )
+    p_dexp.add_argument(
+        "--port",
+        type=int,
+        default=serve.DEFAULT_PORT,
+        help="Bind port when --serve is set (default: 0 for ephemeral).",
+    )
+    p_dexp.add_argument(
+        "--open",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Open browser when --serve is set (pass --no-open to disable).",
+    )
+    p_dexp.add_argument(
+        "--no-uv",
+        action="store_true",
+        help="Skip invoking `uv lock` for PyPI specs and use direct PyPI PEP 508 BFS.",
+    )
+    p_dexp.add_argument(
+        "--fontset",
+        type=str,
+        default=None,
+        help="Fontset ID or .fontset.json/.yml path (defaults to VIZZ_FONTSET or 'public').",
+    )
+    p_dexp.add_argument(
+        "--font-cache",
+        type=Path,
+        default=None,
+        help="Optional local font cache directory.",
+    )
+    p_dexp.add_argument(
+        "--fonts-dir",
+        type=Path,
+        default=None,
+        help="Deprecated KPress-only WOFF2 fallback directory.",
+    )
+    _add_common_deps_flags(p_dexp)
+
 
 def _parse_ecosystems_arg(raw: str) -> tuple[deps.Ecosystem, ...]:
     parts = [p.strip().lower() for p in raw.split(",") if p.strip()]
@@ -881,9 +972,13 @@ def _deps_options_from_args(args: argparse.Namespace) -> deps.DepsOptions:
         offline=bool(args.offline),
         refresh=bool(args.refresh),
         refresh_advisories=bool(args.refresh_advisories),
+        check_updates=bool(getattr(args, "check_updates", False)),
+        check_yanked=bool(getattr(args, "check_yanked", False)),
+        enrich_sizes=bool(getattr(args, "sizes", False)),
         include_scorecard=not bool(args.no_scorecard),
         cool_off_days=int(args.cool_off_days),
         first_party_exceptions=tuple(str(x) for x in exempt_raw if str(x).strip()),
+        auto_exempt=not bool(getattr(args, "no_auto_exempt", False)),
         cache_dir=args.cache_dir.resolve() if args.cache_dir is not None else None,
         use_cargo_metadata=bool(args.cargo_metadata),
     )
@@ -967,7 +1062,7 @@ def _run_deps_command(args: argparse.Namespace) -> int:
                     f"{m.get('totalEdges', 0)} edges, "
                     f"{len(graph.lockfiles)} lockfile(s))"
                 )
-        except (ValueError, FileNotFoundError, OSError) as exc:
+        except (ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
         return 0
@@ -990,7 +1085,7 @@ def _run_deps_command(args: argparse.Namespace) -> int:
                 font_cache=args.font_cache.resolve() if args.font_cache is not None else None,
                 fonts_dir=args.fonts_dir.resolve() if args.fonts_dir is not None else None,
             )
-        except (ValueError, FileNotFoundError, OSError) as exc:
+        except (ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
         size_kib = out_path.stat().st_size / 1024.0
@@ -1025,7 +1120,7 @@ def _run_deps_command(args: argparse.Namespace) -> int:
                 fonts_dir=args.fonts_dir.resolve() if args.fonts_dir is not None else None,
                 open_browser=bool(args.open),
             )
-        except (ValueError, FileNotFoundError, OSError) as exc:
+        except (ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
 
@@ -1039,7 +1134,7 @@ def _run_deps_command(args: argparse.Namespace) -> int:
                 fail_on_cool_off=bool(args.fail_on_cool_off),
                 allow_incomplete=bool(args.allow_incomplete),
             )
-        except (ValueError, FileNotFoundError, OSError) as exc:
+        except (ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
         for w in graph.warnings:
@@ -1068,6 +1163,94 @@ def _run_deps_command(args: argparse.Namespace) -> int:
                     f"published={item['publishedAt']}"
                 )
         return 0 if passed else 1
+
+    if cmd == "explore":
+        import re
+        import tempfile
+
+        try:
+            opts = _deps_options_from_args(args)
+            graph = deps.resolve_remote_package(
+                str(args.spec),
+                options=opts,
+                use_uv_cli=not bool(args.no_uv),
+            )
+            payload_dict = graph.to_dict()
+            if args.as_json:
+                serialized = json.dumps(payload_dict, indent=2, ensure_ascii=False) + "\n"
+                if args.out is None or str(args.out) == "-":
+                    sys.stdout.write(serialized)
+                else:
+                    out_path = args.out.resolve()
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    atomic_write.write_text_atomic(out_path, serialized, encoding="utf-8")
+                    print(
+                        f"Wrote {out_path} ({payload_dict['schema']}, "
+                        f"{payload_dict['metrics'].get('totalNodes', 0)} nodes, "
+                        f"{payload_dict['metrics'].get('totalEdges', 0)} edges)"
+                    )
+                return 0
+            if args.launch_serve:
+                with tempfile.TemporaryDirectory(prefix="vizz-deps-explore-") as tmp_dir:
+                    tmp_json = Path(tmp_dir) / "deps.json"
+                    atomic_write.write_text_atomic(
+                        tmp_json,
+                        json.dumps(payload_dict, separators=(",", ":"), ensure_ascii=False) + "\n",
+                        encoding="utf-8",
+                    )
+                    explore_spec = str(args.spec)
+                    explore_use_uv = not bool(args.no_uv)
+
+                    def _refresh_explore(
+                        _root: Path, refresh_opts: deps.DepsOptions
+                    ) -> deps.DepsGraph:
+                        return deps.resolve_remote_package(
+                            explore_spec,
+                            options=refresh_opts,
+                            use_uv_cli=explore_use_uv,
+                        )
+
+                    return serve.serve_repository(
+                        repo_root=Path(tmp_dir),
+                        host=args.host,
+                        port=args.port,
+                        mode="deps",
+                        deps_options=opts,
+                        deps_json=tmp_json,
+                        deps_refresher=_refresh_explore,
+                        fontset=args.fontset,
+                        font_cache=(
+                            args.font_cache.resolve() if args.font_cache is not None else None
+                        ),
+                        fonts_dir=(
+                            args.fonts_dir.resolve() if args.fonts_dir is not None else None
+                        ),
+                        open_browser=bool(args.open),
+                    )
+            safe_slug = re.sub(r"[^A-Za-z0-9._-]+", "-", str(args.spec)).strip("-") or "remote"
+            out_html = (
+                args.out.resolve()
+                if args.out is not None
+                else (Path.cwd() / "dist" / f"{safe_slug}-deps.html").resolve()
+            )
+            html_text = render_deps_html(
+                payload_dict,
+                fontset=args.fontset,
+                font_cache=args.font_cache.resolve() if args.font_cache is not None else None,
+                fonts_dir=args.fonts_dir.resolve() if args.fonts_dir is not None else None,
+            )
+            out_html.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write.write_text_atomic(out_html, html_text, encoding="utf-8")
+            size_kib = out_html.stat().st_size / 1024.0
+            print(
+                f"Built {out_html} ({size_kib:.1f} KiB, "
+                f"{payload_dict['metrics'].get('totalNodes', 0)} nodes, "
+                f"{payload_dict['metrics'].get('totalEdges', 0)} edges)"
+            )
+            return 0
+        except (ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
 
     return 2
 

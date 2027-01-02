@@ -1,11 +1,21 @@
-"""Python / uv lockfile dependency graph extractor.
+"""Python lockfile dependency graph extractors (``uv.lock``, ``poetry.lock``, ``pdm.lock``).
 
-Parses ``uv.lock`` (``version = 1``) plus sibling ``pyproject.toml`` using stdlib
-``tomllib``. Handles dynamic-version editable roots omitting ``version``, PEP 503
-name normalization, multi-version universal forks, exact three-way root scope
-separation (``runtime`` / ``optional[extra]`` / ``dev`` or ``build``), PEP 508
-markers, upload timestamps, wheel URLs, and single target-platform wheel size
-selection.
+- ``parse_uv_lock``: Parses ``uv.lock`` (``version = 1``) plus sibling
+  ``pyproject.toml`` using stdlib ``tomllib``. Handles dynamic-version editable
+  roots omitting ``version``, PEP 503 name normalization, multi-version universal
+  forks, exact three-way root scope separation (``runtime`` / ``optional[extra]`` /
+  ``dev`` or ``build``), PEP 508 markers, upload timestamps, wheel URLs, and
+  single target-platform wheel size selection.
+- ``parse_poetry_lock``: Parses Poetry 1.x (``category``) and Poetry 2.x
+  (``groups``) ``poetry.lock`` plus sibling ``pyproject.toml`` (both
+  ``[tool.poetry.*]`` and PEP 621 ``[project.*]``), resolving
+  ``[package.dependencies]`` and ``[package.extras]`` with PEP 503 normalization.
+- ``parse_pdm_lock``: Parses PDM ``pdm.lock`` plus sibling ``pyproject.toml``,
+  extracting PEP 508 dependency targets, extras, environment markers, and exact
+  runtime/dev/build/optional scopes.
+- ``read_uv_cool_off_exemptions``: Scans ``uv.toml`` and ``pyproject.toml`` for
+  ``exclude-newer-package`` keys, returning canonical ``pkg:pypi/<norm_name>``
+  exemptions.
 """
 
 from __future__ import annotations
@@ -26,12 +36,28 @@ from vizz.deps.models import (
     normalize_iso_microseconds,
     normalize_pypi_name,
 )
-from vizz.deps.walk import MAX_LOCKFILE_BYTES, read_contained_text, safe_contained_path
+from vizz.deps.versions import (
+    PEP508_HEAD_RE as _PEP508_HEAD_RE,
+)
+from vizz.deps.versions import (
+    extract_marker_extras,
+    matches_python_spec,
+    parse_pep508_requirement,
+)
+from vizz.deps.walk import (
+    DEFAULT_SKIP_DIRS,
+    MAX_LOCKFILE_BYTES,
+    read_contained_text,
+    safe_contained_path,
+    walk_non_ignored_repo,
+)
 
-_PEP508_HEAD_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*(.*)$")
 _SYS_PLATFORM_EQ_RE = re.compile(r"""sys_platform\s*==\s*['"]([A-Za-z0-9_.-]+)['"]""")
 _SYS_PLATFORM_NE_RE = re.compile(r"""sys_platform\s*!=\s*['"]([A-Za-z0-9_.-]+)['"]""")
 _OS_NAME_EQ_RE = re.compile(r"""os_name\s*==\s*['"]([A-Za-z0-9_.-]+)['"]""")
+
+_parse_pep508_requirement = parse_pep508_requirement
+_version_matches_spec = matches_python_spec
 
 
 def _as_dict(val: Any) -> dict[str, Any]:
@@ -186,7 +212,7 @@ def _select_wheel(
     best_wheel: dict[str, Any] | None = None
     best_score = -10_000
     for w in wheels:
-        url = str(w.get("url") or "")
+        url = str(w.get("url") or w.get("filename") or "")
         score = _score_wheel(url, os_fam=os_fam, arch=arch, prefer_musl=prefer_musl)
         if score > best_score:
             best_score = score
@@ -220,7 +246,7 @@ def _extract_pyproject_info(
             if not m:
                 continue
             norm = normalize_pypi_name(m.group(1))
-            spec = m.group(2).strip()
+            spec = m.group(3).strip()
             if spec and norm not in reqs:
                 reqs[norm] = spec
 
@@ -580,4 +606,802 @@ def parse_uv_lock(
     return sorted(set(roots)), nodes, list(edges_by_key.values()), warnings
 
 
-__all__ = ["parse_uv_lock"]
+def _resolve_python_candidates(
+    by_name: dict[str, list[tuple[str, dict[str, Any]]]],
+    norm_name: str,
+    *,
+    spec: str | None = None,
+    marker: str | None = None,
+) -> list[str]:
+    """Resolve a normalized Python dependency name against locked package candidates."""
+    cands = by_name.get(norm_name, [])
+    if len(cands) <= 1:
+        return [p for p, _ in cands]
+
+    narrowed = cands
+    if spec:
+        ver_matched = [
+            (p, pk)
+            for p, pk in narrowed
+            if _version_matches_spec(str(pk.get("version") or ""), spec)
+        ]
+        if ver_matched:
+            narrowed = ver_matched
+
+    if len(narrowed) > 1 and marker:
+        m_clean = marker.strip()
+        marker_matched = [
+            (p, pk)
+            for p, pk in narrowed
+            if str(pk.get("markers") or pk.get("marker") or "").strip() == m_clean
+        ]
+        if marker_matched:
+            narrowed = marker_matched
+
+    return [p for p, _ in narrowed]
+
+
+def _load_pyproject_toml(pyproject_path: Path, *, boundary: Path) -> dict[str, Any]:
+    text = read_contained_text(pyproject_path, boundary=boundary, max_bytes=MAX_LOCKFILE_BYTES)
+    if text is None:
+        return {}
+    try:
+        loaded = tomllib.loads(text)
+        return _as_dict(loaded)
+    except (tomllib.TOMLDecodeError, RecursionError):
+        return {}
+
+
+def _extract_pyproject_root_metadata(
+    pyproject: dict[str, Any],
+    *,
+    lock_path: Path,
+    repo_root: Path,
+    fallback_requires_python: str | None = None,
+) -> tuple[str, str, list[str], str | None, str | None, str | None]:
+    """Extract ``(norm_name, version, licenses, description, source_repo, requires_python)``."""
+    project = _as_dict(pyproject.get("project"))
+    poetry_tbl = _as_dict(_as_dict(pyproject.get("tool")).get("poetry"))
+
+    name_raw = project.get("name") or poetry_tbl.get("name")
+    norm_name = normalize_pypi_name(
+        str(name_raw).strip()
+        if isinstance(name_raw, str) and name_raw.strip()
+        else (lock_path.parent.name or repo_root.name or "root")
+    )
+
+    ver_raw = project.get("version") or poetry_tbl.get("version")
+    version = str(ver_raw).strip() if isinstance(ver_raw, str) and ver_raw.strip() else "local"
+
+    licenses: list[str] = []
+    lic_raw = project.get("license") or poetry_tbl.get("license")
+    if isinstance(lic_raw, str) and lic_raw.strip():
+        licenses = [lic_raw.strip()]
+    elif isinstance(lic_raw, dict):
+        lic_text = cast(dict[str, Any], lic_raw).get("text")
+        if isinstance(lic_text, str) and lic_text.strip():
+            licenses = [lic_text.strip()]
+
+    desc_raw = project.get("description") or poetry_tbl.get("description")
+    description = str(desc_raw).strip() if isinstance(desc_raw, str) and desc_raw.strip() else None
+
+    source_repo: str | None = None
+    urls = _as_dict(project.get("urls"))
+    for key in ("Repository", "Source", "Homepage", "repository", "source", "homepage"):
+        uval = urls.get(key)
+        if isinstance(uval, str) and uval.strip():
+            source_repo = uval.strip()
+            break
+    if source_repo is None:
+        for key in ("repository", "homepage"):
+            uval = poetry_tbl.get(key)
+            if isinstance(uval, str) and uval.strip():
+                source_repo = uval.strip()
+                break
+
+    req_py_raw = project.get("requires-python")
+    if not isinstance(req_py_raw, str):
+        poetry_deps = _as_dict(poetry_tbl.get("dependencies"))
+        py_dep = poetry_deps.get("python")
+        if isinstance(py_dep, str):
+            req_py_raw = py_dep
+        elif isinstance(py_dep, dict):
+            req_py_raw = cast(dict[str, Any], py_dep).get("version")
+    requires_python = (
+        str(req_py_raw).strip()
+        if isinstance(req_py_raw, str) and req_py_raw.strip()
+        else fallback_requires_python
+    )
+
+    return norm_name, version, licenses, description, source_repo, requires_python
+
+
+def _iter_poetry_dep_specs(
+    raw_val: Any,
+) -> list[tuple[str | None, bool, str | None, list[str]]]:
+    """Normalize a Poetry dependency entry into ``[(spec, optional, markers, extras), ...]``."""
+    if isinstance(raw_val, str):
+        s = raw_val.strip()
+        return [(s or None, False, None, [])]
+    if isinstance(raw_val, dict):
+        d = cast(dict[str, Any], raw_val)
+        ver_raw = d.get("version")
+        spec = str(ver_raw).strip() if isinstance(ver_raw, str) and ver_raw.strip() else None
+        is_opt = bool(d.get("optional", False))
+        markers_raw = d.get("markers")
+        markers = (
+            str(markers_raw).strip()
+            if isinstance(markers_raw, str) and markers_raw.strip()
+            else None
+        )
+        extras = [
+            normalize_pypi_name(str(e))
+            for e in _as_list(d.get("extras"))
+            if isinstance(e, str) and e.strip()
+        ]
+        return [(spec, is_opt, markers, extras)]
+    if isinstance(raw_val, list):
+        out: list[tuple[str | None, bool, str | None, list[str]]] = []
+        for item in _as_list(raw_val):
+            out.extend(_iter_poetry_dep_specs(item))
+        return out
+    return []
+
+
+def _classify_poetry_source(source: dict[str, Any]) -> str:
+    stype = str(source.get("type") or "").strip().lower()
+    if stype == "git":
+        return "git"
+    if stype in ("directory", "file"):
+        return "path"
+    if stype == "url":
+        return "url"
+    return "registry"
+
+
+def parse_poetry_lock(
+    lock_path: Path,
+    *,
+    repo_root: Path,
+    target_platform: str | None = None,
+) -> tuple[list[str], dict[str, DepNode], list[DepEdge], list[str]]:
+    """Parse Poetry 1.x/2.x ``poetry.lock`` and sibling ``pyproject.toml`` into a graph."""
+    warnings: list[str] = []
+    rel_lock = _rel_lockfile(lock_path, repo_root)
+    os_fam, _, _ = _resolve_target_platform(target_platform)
+
+    lock_text = read_contained_text(lock_path, boundary=repo_root, max_bytes=MAX_LOCKFILE_BYTES)
+    if lock_text is None:
+        raise ValueError(
+            f"Refusing to read poetry.lock at {rel_lock}: outside repository boundary, "
+            f"unreadable, or exceeds {MAX_LOCKFILE_BYTES} bytes"
+        )
+    lock_data = tomllib.loads(lock_text)
+
+    meta_tbl = _as_dict(lock_data.get("metadata"))
+    fallback_py = (
+        str(meta_tbl["python-versions"]).strip()
+        if isinstance(meta_tbl.get("python-versions"), str)
+        and str(meta_tbl["python-versions"]).strip()
+        else None
+    )
+
+    safe_pyproject = safe_contained_path(lock_path.parent, "pyproject.toml", boundary=repo_root)
+    pyproject = (
+        _load_pyproject_toml(safe_pyproject, boundary=repo_root)
+        if safe_pyproject is not None
+        else {}
+    )
+    root_name, root_ver, root_lic, root_desc, root_repo, root_req_py = (
+        _extract_pyproject_root_metadata(
+            pyproject,
+            lock_path=lock_path,
+            repo_root=repo_root,
+            fallback_requires_python=fallback_py,
+        )
+    )
+    root_purl = make_purl("pypi", root_name, root_ver)
+
+    nodes: dict[str, DepNode] = {
+        root_purl: DepNode(
+            purl=root_purl,
+            ecosystem="pypi",
+            name=root_name,
+            version=root_ver,
+            is_root=True,
+            is_workspace=True,
+            licenses=root_lic,
+            source_repo=root_repo,
+            source_kind="workspace",
+            lockfiles=[rel_lock],
+            description=root_desc,
+            requires_python=root_req_py,
+        )
+    }
+    roots: list[str] = [root_purl]
+
+    raw_packages: list[dict[str, Any]] = [
+        cast(dict[str, Any], p)
+        for p in _as_list(lock_data.get("package"))
+        if isinstance(p, dict) and cast(dict[str, Any], p).get("name")
+    ]
+    by_name: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
+
+    for pkg in raw_packages:
+        norm_name = normalize_pypi_name(str(pkg["name"]))
+        raw_ver = pkg.get("version")
+        version = str(raw_ver).strip() if isinstance(raw_ver, str) and raw_ver.strip() else "local"
+        purl = make_purl("pypi", norm_name, version)
+
+        pkg_markers_raw = pkg.get("markers")
+        active = True
+        if isinstance(pkg_markers_raw, str) and pkg_markers_raw.strip():
+            active = _marker_allows_target(pkg_markers_raw.strip(), os_fam)
+
+        desc_raw = pkg.get("description")
+        description = (
+            str(desc_raw).strip() if isinstance(desc_raw, str) and desc_raw.strip() else None
+        )
+        req_py_raw = pkg.get("python-versions")
+        req_py = (
+            str(req_py_raw).strip() if isinstance(req_py_raw, str) and req_py_raw.strip() else None
+        )
+        src_kind = _classify_poetry_source(_as_dict(pkg.get("source")))
+
+        existing = nodes.get(purl)
+        if existing is None:
+            nodes[purl] = DepNode(
+                purl=purl,
+                ecosystem="pypi",
+                name=norm_name,
+                version=version,
+                active_platform=active,
+                source_kind=src_kind,
+                lockfiles=[rel_lock],
+                description=description,
+                requires_python=req_py,
+            )
+        else:
+            existing.active_platform = existing.active_platform or active
+        by_name[norm_name].append((purl, pkg))
+
+    edges_by_key: dict[tuple[str, str, EdgeScope, str, str], DepEdge] = {}
+
+    def add_edge(edge: DepEdge) -> None:
+        key = edge.dedup_key()
+        prev = edges_by_key.get(key)
+        if prev is None:
+            edges_by_key[key] = edge
+        else:
+            if prev.requirement is None and edge.requirement is not None:
+                prev.requirement = edge.requirement
+            if prev.extra is None and edge.extra is not None:
+                prev.extra = edge.extra
+
+    # 1. Emit transitive [package.dependencies] and [package.extras] edges
+    referenced_by_pkg: set[str] = set()
+    for pkg in raw_packages:
+        src_name = normalize_pypi_name(str(pkg["name"]))
+        raw_ver = pkg.get("version")
+        src_ver = str(raw_ver).strip() if isinstance(raw_ver, str) and raw_ver.strip() else "local"
+        src_purl = make_purl("pypi", src_name, src_ver)
+
+        # Map dep_norm -> extra_name(s) from [package.extras]
+        extras_tbl = _as_dict(pkg.get("extras"))
+        dep_extra_lookup: dict[str, str] = {}
+        parsed_extras: list[tuple[str, str, str | None, str | None]] = []
+        for extra_name_raw, req_items in extras_tbl.items():
+            extra_name = str(extra_name_raw).strip()
+            for req_item in _as_list(req_items):
+                if not isinstance(req_item, str):
+                    continue
+                parsed = _parse_pep508_requirement(req_item)
+                if parsed is None:
+                    continue
+                dep_norm, _, spec, marker = parsed
+                dep_extra_lookup.setdefault(dep_norm, extra_name)
+                parsed_extras.append((extra_name, dep_norm, spec, marker))
+
+        emitted_opt_targets: set[tuple[str, str | None]] = set()
+        pkg_deps = _as_dict(pkg.get("dependencies"))
+        for dep_key, dep_val in pkg_deps.items():
+            dep_norm = normalize_pypi_name(str(dep_key))
+            if dep_norm == "python":
+                continue
+            for spec, is_opt, markers, dep_extras in _iter_poetry_dep_specs(dep_val):
+                scope: EdgeScope = "optional" if is_opt else "runtime"
+                edge_extra: str | None = None
+                if is_opt and dep_norm in dep_extra_lookup:
+                    edge_extra = dep_extra_lookup[dep_norm]
+                elif dep_extras:
+                    edge_extra = ",".join(dep_extras)
+                for tgt_purl in _resolve_python_candidates(
+                    by_name, dep_norm, spec=spec, marker=markers
+                ):
+                    referenced_by_pkg.add(tgt_purl)
+                    if scope == "optional":
+                        emitted_opt_targets.add((tgt_purl, edge_extra))
+                    add_edge(
+                        DepEdge(
+                            source=src_purl,
+                            target=tgt_purl,
+                            scope=scope,
+                            requirement=spec,
+                            condition=markers,
+                            extra=edge_extra,
+                        )
+                    )
+
+        # Emit any [package.extras] edges not already covered by optional [package.dependencies]
+        for extra_name, dep_norm, spec, marker in parsed_extras:
+            ex_val = extra_name or None
+            for tgt_purl in _resolve_python_candidates(by_name, dep_norm, spec=spec, marker=marker):
+                referenced_by_pkg.add(tgt_purl)
+                if (tgt_purl, ex_val) in emitted_opt_targets:
+                    continue
+                add_edge(
+                    DepEdge(
+                        source=src_purl,
+                        target=tgt_purl,
+                        scope="optional",
+                        requirement=spec,
+                        condition=marker,
+                        extra=ex_val,
+                    )
+                )
+
+    # 2. Emit root edges from sibling pyproject.toml ([tool.poetry.*] and PEP 621 [project])
+    declared_root_edges = 0
+    project_tbl = _as_dict(pyproject.get("project"))
+    poetry_tbl = _as_dict(_as_dict(pyproject.get("tool")).get("poetry"))
+
+    def emit_pep508_list(
+        items: Any,
+        *,
+        scope: EdgeScope,
+        extra_name: str | None = None,
+    ) -> None:
+        nonlocal declared_root_edges
+        for item in _as_list(items):
+            if not isinstance(item, str):
+                continue
+            parsed = _parse_pep508_requirement(item)
+            if parsed is None:
+                continue
+            dep_norm, req_extras, spec, marker = parsed
+            edge_extra = extra_name or (",".join(req_extras) if req_extras else None)
+            for tgt_purl in _resolve_python_candidates(by_name, dep_norm, spec=spec, marker=marker):
+                declared_root_edges += 1
+                add_edge(
+                    DepEdge(
+                        source=root_purl,
+                        target=tgt_purl,
+                        scope=scope,
+                        requirement=spec,
+                        condition=marker,
+                        extra=edge_extra,
+                    )
+                )
+
+    # PEP 621 [project] + [dependency-groups]
+    emit_pep508_list(project_tbl.get("dependencies"), scope="runtime")
+    for extra_key, dep_list in _as_dict(project_tbl.get("optional-dependencies")).items():
+        emit_pep508_list(dep_list, scope="optional", extra_name=str(extra_key))
+    for grp_key, dep_list in _as_dict(pyproject.get("dependency-groups")).items():
+        grp = str(grp_key)
+        grp_scope: EdgeScope = "build" if grp.lower() == "build" else "dev"
+        grp_extra = grp if grp.lower() not in ("dev", "build") else None
+        emit_pep508_list(dep_list, scope=grp_scope, extra_name=grp_extra)
+
+    # [tool.poetry.extras] map dep_norm -> extra_name
+    poetry_extra_lookup: dict[str, str] = {}
+    for extra_key, extra_deps in _as_dict(poetry_tbl.get("extras")).items():
+        for dep_name in _as_list(extra_deps):
+            if isinstance(dep_name, str) and dep_name.strip():
+                poetry_extra_lookup.setdefault(normalize_pypi_name(dep_name), str(extra_key))
+
+    def emit_poetry_dep_table(
+        dep_table: dict[str, Any],
+        *,
+        default_scope: EdgeScope,
+        group_extra: str | None = None,
+    ) -> None:
+        nonlocal declared_root_edges
+        for dep_key, dep_val in dep_table.items():
+            dep_norm = normalize_pypi_name(str(dep_key))
+            if dep_norm == "python":
+                continue
+            for spec, is_opt, markers, dep_extras in _iter_poetry_dep_specs(dep_val):
+                if default_scope == "runtime" and is_opt:
+                    scope: EdgeScope = "optional"
+                    edge_extra = poetry_extra_lookup.get(dep_norm) or (
+                        ",".join(dep_extras) if dep_extras else None
+                    )
+                else:
+                    scope = default_scope
+                    edge_extra = group_extra or (",".join(dep_extras) if dep_extras else None)
+                for tgt_purl in _resolve_python_candidates(
+                    by_name, dep_norm, spec=spec, marker=markers
+                ):
+                    declared_root_edges += 1
+                    add_edge(
+                        DepEdge(
+                            source=root_purl,
+                            target=tgt_purl,
+                            scope=scope,
+                            requirement=spec,
+                            condition=markers,
+                            extra=edge_extra,
+                        )
+                    )
+
+    emit_poetry_dep_table(_as_dict(poetry_tbl.get("dependencies")), default_scope="runtime")
+    emit_poetry_dep_table(_as_dict(poetry_tbl.get("dev-dependencies")), default_scope="dev")
+    for grp_key, grp_val in _as_dict(poetry_tbl.get("group")).items():
+        grp = str(grp_key)
+        grp_deps = _as_dict(_as_dict(grp_val).get("dependencies"))
+        if grp.lower() == "main":
+            emit_poetry_dep_table(grp_deps, default_scope="runtime")
+        elif grp.lower() == "build":
+            emit_poetry_dep_table(grp_deps, default_scope="build")
+        else:
+            grp_extra = grp if grp.lower() != "dev" else None
+            emit_poetry_dep_table(grp_deps, default_scope="dev", group_extra=grp_extra)
+
+    # 3. Fallback root edges from Poetry v1 `category` / v2 `groups` when pyproject.toml is absent
+    if declared_root_edges == 0 and raw_packages:
+        for pkg in raw_packages:
+            norm_name = normalize_pypi_name(str(pkg["name"]))
+            raw_ver = pkg.get("version")
+            ver = str(raw_ver).strip() if isinstance(raw_ver, str) and raw_ver.strip() else "local"
+            tgt_purl = make_purl("pypi", norm_name, ver)
+            if tgt_purl in referenced_by_pkg:
+                continue
+            groups_raw = pkg.get("groups")
+            if isinstance(groups_raw, list) and groups_raw:
+                groups = [str(g).strip() for g in _as_list(groups_raw) if isinstance(g, str)]
+            else:
+                cat_raw = pkg.get("category")
+                groups = (
+                    [str(cat_raw).strip()] if isinstance(cat_raw, str) and cat_raw else ["main"]
+                )
+            is_opt = bool(pkg.get("optional", False))
+            for grp in groups:
+                grp_low = grp.lower()
+                if grp_low == "main":
+                    fb_scope: EdgeScope = "optional" if is_opt else "runtime"
+                    fb_extra: str | None = None
+                elif grp_low == "build":
+                    fb_scope = "build"
+                    fb_extra = None
+                else:
+                    fb_scope = "dev"
+                    fb_extra = grp if grp_low != "dev" else None
+                add_edge(
+                    DepEdge(
+                        source=root_purl,
+                        target=tgt_purl,
+                        scope=fb_scope,
+                        extra=fb_extra,
+                    )
+                )
+
+    return sorted(set(roots)), nodes, list(edges_by_key.values()), warnings
+
+
+def parse_pdm_lock(
+    lock_path: Path,
+    *,
+    repo_root: Path,
+    target_platform: str | None = None,
+) -> tuple[list[str], dict[str, DepNode], list[DepEdge], list[str]]:
+    """Parse PDM ``pdm.lock`` and sibling ``pyproject.toml`` into a normalized graph."""
+    warnings: list[str] = []
+    rel_lock = _rel_lockfile(lock_path, repo_root)
+    os_fam, _, _ = _resolve_target_platform(target_platform)
+
+    lock_text = read_contained_text(lock_path, boundary=repo_root, max_bytes=MAX_LOCKFILE_BYTES)
+    if lock_text is None:
+        raise ValueError(
+            f"Refusing to read pdm.lock at {rel_lock}: outside repository boundary, "
+            f"unreadable, or exceeds {MAX_LOCKFILE_BYTES} bytes"
+        )
+    lock_data = tomllib.loads(lock_text)
+
+    safe_pyproject = safe_contained_path(lock_path.parent, "pyproject.toml", boundary=repo_root)
+    pyproject = (
+        _load_pyproject_toml(safe_pyproject, boundary=repo_root)
+        if safe_pyproject is not None
+        else {}
+    )
+    root_name, root_ver, root_lic, root_desc, root_repo, root_req_py = (
+        _extract_pyproject_root_metadata(
+            pyproject,
+            lock_path=lock_path,
+            repo_root=repo_root,
+        )
+    )
+    root_purl = make_purl("pypi", root_name, root_ver)
+
+    nodes: dict[str, DepNode] = {
+        root_purl: DepNode(
+            purl=root_purl,
+            ecosystem="pypi",
+            name=root_name,
+            version=root_ver,
+            is_root=True,
+            is_workspace=True,
+            licenses=root_lic,
+            source_repo=root_repo,
+            source_kind="workspace",
+            lockfiles=[rel_lock],
+            description=root_desc,
+            requires_python=root_req_py,
+        )
+    }
+    roots: list[str] = [root_purl]
+
+    raw_packages: list[dict[str, Any]] = [
+        cast(dict[str, Any], p)
+        for p in _as_list(lock_data.get("package"))
+        if isinstance(p, dict) and cast(dict[str, Any], p).get("name")
+    ]
+    by_name: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
+
+    for pkg in raw_packages:
+        norm_name = normalize_pypi_name(str(pkg["name"]))
+        raw_ver = pkg.get("version")
+        version = str(raw_ver).strip() if isinstance(raw_ver, str) and raw_ver.strip() else "local"
+        purl = make_purl("pypi", norm_name, version)
+
+        marker_raw = pkg.get("marker")
+        active = True
+        if isinstance(marker_raw, str) and marker_raw.strip():
+            active = _marker_allows_target(marker_raw.strip(), os_fam)
+
+        summary_raw = pkg.get("summary")
+        description = (
+            str(summary_raw).strip()
+            if isinstance(summary_raw, str) and summary_raw.strip()
+            else None
+        )
+        req_py_raw = pkg.get("requires_python")
+        req_py = (
+            str(req_py_raw).strip() if isinstance(req_py_raw, str) and req_py_raw.strip() else None
+        )
+
+        if "git" in pkg:
+            src_kind = "git"
+        elif "path" in pkg:
+            src_kind = "path"
+        elif "url" in pkg:
+            src_kind = "url"
+        else:
+            src_kind = "registry"
+
+        existing = nodes.get(purl)
+        if existing is None:
+            nodes[purl] = DepNode(
+                purl=purl,
+                ecosystem="pypi",
+                name=norm_name,
+                version=version,
+                active_platform=active,
+                source_kind=src_kind,
+                lockfiles=[rel_lock],
+                description=description,
+                requires_python=req_py,
+            )
+        else:
+            existing.active_platform = existing.active_platform or active
+        by_name[norm_name].append((purl, pkg))
+
+    edges_by_key: dict[tuple[str, str, EdgeScope, str, str], DepEdge] = {}
+
+    def add_edge(edge: DepEdge) -> None:
+        key = edge.dedup_key()
+        prev = edges_by_key.get(key)
+        if prev is None:
+            edges_by_key[key] = edge
+        else:
+            if prev.requirement is None and edge.requirement is not None:
+                prev.requirement = edge.requirement
+            if prev.extra is None and edge.extra is not None:
+                prev.extra = edge.extra
+
+    # 1. Emit transitive PEP 508 dependency edges from locked [[package]] entries
+    referenced_by_pkg: set[str] = set()
+    for pkg in raw_packages:
+        src_name = normalize_pypi_name(str(pkg["name"]))
+        raw_ver = pkg.get("version")
+        src_ver = str(raw_ver).strip() if isinstance(raw_ver, str) and raw_ver.strip() else "local"
+        src_purl = make_purl("pypi", src_name, src_ver)
+
+        for dep_raw in _as_list(pkg.get("dependencies")):
+            if not isinstance(dep_raw, str):
+                continue
+            parsed = _parse_pep508_requirement(dep_raw)
+            if parsed is None:
+                continue
+            dep_norm, req_extras, spec, marker = parsed
+            marker_extras = extract_marker_extras(marker) if marker else []
+            if marker_extras:
+                scope: EdgeScope = "optional"
+                edge_extra: str | None = marker_extras[0]
+            else:
+                scope = "runtime"
+                edge_extra = ",".join(req_extras) if req_extras else None
+
+            for tgt_purl in _resolve_python_candidates(by_name, dep_norm, spec=spec, marker=marker):
+                referenced_by_pkg.add(tgt_purl)
+                add_edge(
+                    DepEdge(
+                        source=src_purl,
+                        target=tgt_purl,
+                        scope=scope,
+                        requirement=spec,
+                        condition=marker,
+                        extra=edge_extra,
+                    )
+                )
+
+    # 2. Emit root edges from sibling pyproject.toml ([project], [dependency-groups], [tool.pdm])
+    declared_root_edges = 0
+    project_tbl = _as_dict(pyproject.get("project"))
+    optional_dep_names: set[str] = set()
+    declared_groups: set[str] = set()
+
+    def emit_root_pep508(
+        items: Any,
+        *,
+        scope: EdgeScope,
+        extra_name: str | None = None,
+    ) -> None:
+        nonlocal declared_root_edges
+        for item in _as_list(items):
+            if not isinstance(item, str):
+                continue
+            parsed = _parse_pep508_requirement(item)
+            if parsed is None:
+                continue
+            dep_norm, req_extras, spec, marker = parsed
+            edge_extra = extra_name or (",".join(req_extras) if req_extras else None)
+            for tgt_purl in _resolve_python_candidates(by_name, dep_norm, spec=spec, marker=marker):
+                declared_root_edges += 1
+                add_edge(
+                    DepEdge(
+                        source=root_purl,
+                        target=tgt_purl,
+                        scope=scope,
+                        requirement=spec,
+                        condition=marker,
+                        extra=edge_extra,
+                    )
+                )
+
+    if project_tbl.get("dependencies"):
+        declared_groups.add("default")
+    emit_root_pep508(project_tbl.get("dependencies"), scope="runtime")
+
+    for extra_key, dep_list in _as_dict(project_tbl.get("optional-dependencies")).items():
+        ek = str(extra_key)
+        optional_dep_names.add(ek)
+        declared_groups.add(ek)
+        emit_root_pep508(dep_list, scope="optional", extra_name=ek)
+
+    for grp_key, dep_list in _as_dict(pyproject.get("dependency-groups")).items():
+        grp = str(grp_key)
+        declared_groups.add(grp)
+        grp_scope: EdgeScope = "build" if grp.lower() == "build" else "dev"
+        grp_extra = grp if grp.lower() not in ("dev", "build") else None
+        emit_root_pep508(dep_list, scope=grp_scope, extra_name=grp_extra)
+
+    pdm_dev = _as_dict(_as_dict(_as_dict(pyproject.get("tool")).get("pdm")).get("dev-dependencies"))
+    for grp_key, dep_list in pdm_dev.items():
+        grp = str(grp_key)
+        declared_groups.add(grp)
+        grp_scope = "build" if grp.lower() == "build" else "dev"
+        grp_extra = grp if grp.lower() not in ("dev", "build") else None
+        emit_root_pep508(dep_list, scope=grp_scope, extra_name=grp_extra)
+
+    # 3. Fallback root edges from PDM package `groups` when pyproject.toml is absent or omits groups
+    if raw_packages:
+        for pkg in raw_packages:
+            norm_name = normalize_pypi_name(str(pkg["name"]))
+            raw_ver = pkg.get("version")
+            ver = str(raw_ver).strip() if isinstance(raw_ver, str) and raw_ver.strip() else "local"
+            tgt_purl = make_purl("pypi", norm_name, ver)
+            if tgt_purl in referenced_by_pkg:
+                continue
+            groups_raw = pkg.get("groups")
+            groups = (
+                [str(g).strip() for g in _as_list(groups_raw) if isinstance(g, str) and g.strip()]
+                if isinstance(groups_raw, list) and groups_raw
+                else ["default"]
+            )
+            for grp in groups:
+                if grp in declared_groups:
+                    continue
+                grp_low = grp.lower()
+                if grp_low == "default":
+                    scope = "runtime"
+                    edge_extra = None
+                elif grp in optional_dep_names:
+                    scope = "optional"
+                    edge_extra = grp
+                elif grp_low == "build":
+                    scope = "build"
+                    edge_extra = None
+                else:
+                    scope = "dev"
+                    edge_extra = grp if grp_low != "dev" else None
+                add_edge(
+                    DepEdge(
+                        source=root_purl,
+                        target=tgt_purl,
+                        scope=scope,
+                        extra=edge_extra,
+                    )
+                )
+
+    return sorted(set(roots)), nodes, list(edges_by_key.values()), warnings
+
+
+def read_uv_cool_off_exemptions(repo_root: Path) -> list[str]:
+    """Scan ``uv.toml`` and ``pyproject.toml`` for ``exclude-newer-package`` exemptions.
+
+    Walks ``repo_root`` and subdirectories (skipping build/cache directories) up to
+    depth 4, returning deduplicated, sorted canonical ``pkg:pypi/<norm_name>`` strings.
+    """
+    resolved_root = repo_root.resolve()
+    if not resolved_root.exists() or not resolved_root.is_dir():
+        return []
+
+    found: set[str] = set()
+
+    def record_table(table: dict[str, Any]) -> None:
+        for pkg_key, val in table.items():
+            if val is None:
+                continue
+            norm = normalize_pypi_name(str(pkg_key))
+            if norm:
+                found.add(f"pkg:pypi/{norm}")
+
+    for cur, filenames in walk_non_ignored_repo(
+        resolved_root,
+        max_depth=4,
+        skip_dirs=DEFAULT_SKIP_DIRS,
+    ):
+        if "uv.toml" in filenames:
+            uv_path = cur / "uv.toml"
+            uv_raw = read_contained_text(
+                uv_path, boundary=resolved_root, max_bytes=MAX_LOCKFILE_BYTES
+            )
+            try:
+                uv_data = tomllib.loads(uv_raw) if uv_raw is not None else {}
+            except (tomllib.TOMLDecodeError, RecursionError):
+                uv_data = {}
+            record_table(_as_dict(uv_data.get("exclude-newer-package")))
+            record_table(_as_dict(_as_dict(uv_data.get("options")).get("exclude-newer-package")))
+
+        if "pyproject.toml" in filenames:
+            pj_path = cur / "pyproject.toml"
+            pj_raw = read_contained_text(
+                pj_path, boundary=resolved_root, max_bytes=MAX_LOCKFILE_BYTES
+            )
+            try:
+                pj_data = tomllib.loads(pj_raw) if pj_raw is not None else {}
+            except (tomllib.TOMLDecodeError, RecursionError):
+                pj_data = {}
+            uv_tool = _as_dict(_as_dict(pj_data.get("tool")).get("uv"))
+            record_table(_as_dict(uv_tool.get("exclude-newer-package")))
+
+    return sorted(found)
+
+
+__all__ = [
+    "parse_pdm_lock",
+    "parse_poetry_lock",
+    "parse_uv_lock",
+    "read_uv_cool_off_exemptions",
+]

@@ -629,3 +629,115 @@ def test_cli_deps_cache_readonly_status_and_oserror_exit_2(
         rc_err = cli.main(["deps", "cache", "clear", "--cache-dir", str(absent)])
     assert rc_err == 2
     assert "read-only cache filesystem" in err.getvalue()
+
+
+def test_extract_deps_dispatches_extra_lockfiles_and_auto_exempt(tmp_path: Path) -> None:
+    repo = tmp_path / "extra"
+    repo.mkdir()
+    (repo / "uv.toml").write_text(
+        '[exclude-newer-package]\nhttpx = "2026-12-30T00:00:00Z"\n',
+        encoding="utf-8",
+    )
+    (repo / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = ["httpx>=0.27"]\n',
+        encoding="utf-8",
+    )
+    (repo / "uv.lock").write_text(
+        "version = 1\nrevision = 5\n\n"
+        '[[package]]\nname = "demo"\nversion = "0.1.0"\nsource = { editable = "." }\n'
+        'dependencies = [{ name = "httpx" }]\n\n'
+        '[[package]]\nname = "httpx"\nversion = "0.27.2"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+        'wheels = [{ url = "https://files.pythonhosted.org/httpx-0.27.2-py3-none-any.whl", '
+        'hash = "sha256:abc", size = 76000, upload-time = "2026-12-30T10:00:00Z" }]\n',
+        encoding="utf-8",
+    )
+    (repo / "bun.lock").write_text(
+        '{\n  "lockfileVersion": 1,\n  "workspaces": { "": { "name": "web", "dependencies": { "ms": "^2.1.3" } } },\n'
+        '  "packages": { "ms": ["ms@2.1.3", "", {}, "sha512-abc"] }\n}\n',
+        encoding="utf-8",
+    )
+
+    now = datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
+    cache_dir = tmp_path / "cache"
+    g_auto = deps.extract_deps(
+        repo,
+        options=DepsOptions(offline=True, cache_dir=cache_dir, auto_exempt=True),
+        now=now,
+    )
+    assert "pkg:npm/ms@2.1.3" in g_auto.nodes
+    assert g_auto.metrics["coolOffViolationsCount"] == 0
+
+    g_no_auto = deps.extract_deps(
+        repo,
+        options=DepsOptions(offline=True, cache_dir=cache_dir, auto_exempt=False),
+        now=now,
+    )
+    assert g_no_auto.metrics["coolOffViolationsCount"] == 1
+
+
+def test_cli_deps_explore_json_and_html(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    purl = make_purl("npm", "express", "5.3.0")
+    fake_graph = DepsGraph(
+        generated_at="2026-12-31T00:00:00Z",
+        repo_name="npm:express@5.3.0",
+        ecosystems=["npm"],
+        roots=[purl],
+        nodes={
+            purl: DepNode(
+                purl=purl,
+                ecosystem="npm",
+                name="express",
+                version="5.3.0",
+                is_root=True,
+                depth=0,
+                runtime_reachable=True,
+                scopes=["runtime"],
+                licenses=["MIT"],
+            )
+        },
+        metrics={"totalNodes": 1, "externalNodes": 1, "totalEdges": 0},
+    )
+
+    def _fake_resolve(spec: str, **_kwargs: Any) -> DepsGraph:
+        assert spec == "npm:express@5.3.0"
+        return fake_graph
+
+    monkeypatch.setattr(deps, "resolve_remote_package", _fake_resolve)
+
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        rc = cli.main(["deps", "explore", "npm:express@5.3.0", "--json", "--offline"])
+    assert rc == 0
+    parsed = json.loads(buf.getvalue())
+    assert parsed["schema"] == "vizz.deps/1"
+    assert purl in parsed["nodes"]
+
+    out_html = tmp_path / "express-deps.html"
+    buf_html = io.StringIO()
+    with redirect_stdout(buf_html):
+        rc = cli.main(
+            [
+                "deps",
+                "explore",
+                "npm:express@5.3.0",
+                "--out",
+                str(out_html),
+                "--offline",
+                "--sizes",
+                "--check-updates",
+            ]
+        )
+    assert rc == 0
+    assert out_html.is_file()
+    assert "vizz-deps-data" in out_html.read_text(encoding="utf-8")
+
+
+def test_cli_deps_explore_rejects_json_and_serve_together() -> None:
+    """A17: --json and --serve are mutually exclusive on `vizz deps explore`."""
+    err = io.StringIO()
+    with redirect_stderr(err), pytest.raises(SystemExit) as exc_info:
+        cli.main(["deps", "explore", "npm:express@5.3.0", "--json", "--serve"])
+    assert exc_info.value.code == 2
+    assert "--serve" in err.getvalue()
+    assert "--json" in err.getvalue()
