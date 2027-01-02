@@ -112,7 +112,7 @@ Live empirical spikes run against public repositories (`jlevy/fdu`, `jlevy/vizz`
 
 ## Executive Summary of Empirical Findings
 
-Live measurements across 482 external packages (`179` Cargo, `70` PyPI, `233` npm across
+Live measurements across 482 external packages (`179` Cargo, `80` PyPI, `223` npm across
 six lockfiles, plus remote single-package probes) exposed seven behaviors that diverge
 sharply from documentation summaries and common assumptions:
 
@@ -125,8 +125,8 @@ sharply from documentation summaries and common assumptions:
    Clients that ignore `nextPageToken` silently drop every package past `#100` while
    receiving HTTP `200` and an empty error list.
    With pagination enabled, `versionbatch` achieved **100.0% hits** across all three
-   ecosystems (`179/179` Cargo in `814 ms`, `70/70` PyPI in `222 ms`, `223/223` npm in
-   `863 ms`) at `93.6%–93.8%` gzip compression.
+   ecosystems (`179/179` Cargo in `814 ms`, `70/70` single-repo PyPI in `222 ms`,
+   `223/223` npm in `863 ms`) at `93.6%–93.8%` gzip compression.
 2. **`deps.dev :dependencies` is not a reliable universal graph resolver.**
    - **Cargo:** `5` of `7` mainstream crates from `jlevy/fdu` (`clap`, `notify`,
      `thiserror`, `serde_json`, `pyo3`) returned HTTP `200` with **zero nodes** and an
@@ -289,7 +289,7 @@ structural realities that raw `Cargo.lock` parsing misses:
 | **`deps.dev` `GET .../v3/...:dependencies`** | `7` crates (`clap`, `notify`, `pyo3`, ...) | `165–295 ms` each | `93–614 B` gzip | **Broken for Rust:** `5/7` returned `0` nodes (`no candidates found`); `2/7` drifted badly (`pulldown-cmark`: `20` remote vs `4` local). | Do not use for Cargo graphs. |
 | **`osv.dev` `POST /v1/querybatch`** | All `179` external crates (1 POST) | **588.1 ms** (`+523 ms` for 1 detail) | **627 B** (`2.2 KB` detail) | Caught `RUSTSEC-2026-0486` (`GHSA-jh2m-fhpj-3vr7`) on `rustix@1.1.4`, matching `deps.dev`. | `1,000` queries/batch cap; batch returns `{id, modified}` stubs only. |
 | **`crates.io` REST API (`/api/v1/crates/...`)** | `clap`, `thiserror`, `thiserror/2.0.19` | `409–778 ms` (`+1.1 s` sleep) | All vers: `104 KB` (`clap`), `20 KB` (`thiserror`); Single ver: **`934 B`** | Exclusive fields: `downloads`, `recent_downloads`, `crate_size`, `published_by`, `yank_message`, `linecounts`, `trustpub_data` (OIDC), `categories`, `keywords`. | **Strict `<= 1 req/s`** crawler limit and mandatory `User-Agent`; no `ETag`; `179` crates takes `>= 3 min`. |
-| **Daily DB Dump (`static.crates.io/db-dump.tar.gz`)** | `HEAD` probe | `457.3 ms` | **2.75 GiB** (`2,879,363,323 B`) | Full daily PostgreSQL CSV export. | Bulk server indexing only; unsuitable for a local CLI. |
+| **Daily DB Dump (`static.crates.io/db-dump.tar.gz`)** | `HEAD` probe | `457.3 ms` | **2.68 GiB** (`2,879,363,323 B`) | Full daily PostgreSQL CSV export. | Bulk server indexing only; unsuitable for a local CLI. |
 
 #### Direct Registry Protocol Notes and Existing Rust Tools
 
@@ -450,7 +450,7 @@ Node projects split across four lockfile families:
 | Repo / Fixture | Format (Size) | Pure-Python Wall (med) | Unique `name@ver` (Edges) | Runtime / Opt-RT / Dev-Only | Dup-Ver Pkgs (Peer Splits) | Package-Manager CLI (`--lockfile-only` / `--package-lock-only`) | Speedup |
 | --- | --- | ---: | --- | --- | --- | --- | ---: |
 | `jlevy/vizz` (`typescript/`) | `pnpm-lock.yaml` v9 (`439 B`) | **0.19 ms** | `1` (`1`) | `0 / 0 / 1` | `0` (`0`) | `pnpm list`: `624 ms` (w/ `node_modules`), `930 ms` (without) | **`3,284×–4,895×`** |
-| `jlevy/fdu` | `package-lock.json` v3 (`24.5 KB`) | **0.83 ms** | `48` (`53`) | `0 / 0 / 48` | `1` (`commander` ×2) | `npm ls --package-lock-only`: `575 ms` (no nm) / `827 ms` (w/ nm) | **`693×–2,051×`** |
+| `jlevy/fdu` | `package-lock.json` v3 (`24.5 KB`) | **0.83 ms** | `48` (`53`) | `0 / 0 / 48` | `1` (`commander` ×2) | `npm ls --package-lock-only`: `575 ms` (no nm) / `827 ms` (w/ nm) | **`693×–996×`** |
 | `jlevy/metabrowser` | `package-lock.json` v3 (`83.1 KB`) | **2.04 ms** | `188` (`251`) | `0 / 0 / 188` | `7` (`commander` ×3, `d3-*`) | `npm ls --package-lock-only`: `618 ms` (no nm) / `1,113 ms` (w/ nm); plain `npm ls` **exited `1`** (`12` stub visits!) | **`303×–546×`** |
 | `get-tbd` (public OSS) | `pnpm-lock.yaml` v9 (`115.2 KB`) | **45.10 ms** | `397` (`607`) | `66 / 1 / 330` | `27` (`0`) | `pnpm list -r --lockfile-only`: `644 ms`, **`1.26 MB`**, **`3,288` tree visits** | **`14.3×`** |
 | `tryscript` (public OSS) | `pnpm-lock.yaml` v9 (`97.4 KB`) | **33.15 ms** | `317` (`491`) | `14 / 27 / 276` | `10` (`0`) | n/a | n/a |
@@ -917,9 +917,10 @@ All existing plates register via `PlateRegistry` (`computeLayout`, `paintBase`,
    (`1.5 s` per 15 crates on HTTP/1.1 keep-alive for opt-in `--check-updates`) or offer
    an optional `vizz[http2]` extra (`httpx[http2]`, `0.74 s` per 15 crates)?
 4. **Cool-off exemption sourcing:** Should `vizz deps` automatically read first-party
-   exemptions from existing repository configs (`uv.toml` `[options.exclude-newer-package]`,
-   `deny.toml`, or `pnpm-workspace.yaml` `minimumReleaseAgeExclude`) alongside CLI
-   flags?
+   exemptions from existing repository configs (`uv.toml` `[exclude-newer-package]`,
+   `pyproject.toml` `[tool.uv.exclude-newer-package]`, `uv.lock`
+   `[options.exclude-newer-package]`, `deny.toml`, or `pnpm-workspace.yaml`
+   `minimumReleaseAgeExclude`) alongside CLI flags?
 
 ### Phased Implementation Plan
 
