@@ -844,6 +844,13 @@ def _extract_cached_osv_stubs(data: dict[str, Any]) -> list[dict[str, str | None
     return stubs
 
 
+def _is_osv_queryable_node(node: DepNode) -> bool:
+    """Return True if ``node`` has a query shape supported by ``api.osv.dev/v1/querybatch``."""
+    if node.ecosystem == "lean":
+        return node.source_kind == "git" and is_hex40_rev(node.version)
+    return not node.purl.startswith(("pkg:github/", "pkg:generic/"))
+
+
 def _fetch_osv_querybatch(
     nodes: list[DepNode],
     *,
@@ -856,14 +863,15 @@ def _fetch_osv_querybatch(
 
     Returns ``(advisories_by_purl, incomplete_purls)``.
     """
-    if not nodes:
+    queryable_nodes = [node for node in nodes if _is_osv_queryable_node(node)]
+    if not queryable_nodes:
         return {}, set()
 
     advisories_by_purl: dict[str, list[dict[str, str | None]]] = {}
     all_incomplete_purls: set[str] = set()
 
-    for start in range(0, len(nodes), OSV_BATCH_LIMIT):
-        chunk = nodes[start : start + OSV_BATCH_LIMIT]
+    for start in range(0, len(queryable_nodes), OSV_BATCH_LIMIT):
+        chunk = queryable_nodes[start : start + OSV_BATCH_LIMIT]
         collected: dict[str, dict[str, str | None]] = {node.purl: {} for node in chunk}
         seen_tokens: dict[str, set[str]] = {node.purl: set() for node in chunk}
         pending: list[tuple[DepNode, str | None]] = [(node, None) for node in chunk]
@@ -1080,6 +1088,7 @@ def _enrich_lean_tier1_reservoir(
     skip_network: bool,
     graph: DepsGraph,
     stats: EnrichStats,
+    refreshed_reservoir: set[tuple[str, str, str]] | None = None,
 ) -> set[str]:
     """Enrich Lean 4 git nodes via Reservoir static index + GitHub commit-date fallback.
 
@@ -1090,6 +1099,10 @@ def _enrich_lean_tier1_reservoir(
         return enriched_purls
 
     effective_opts = replace(options, offline=True) if skip_network else options
+    no_refresh_opts = replace(effective_opts, refresh=False)
+    already_refreshed: frozenset[tuple[str, str, str]] = (
+        frozenset(refreshed_reservoir) if refreshed_reservoir is not None else frozenset()
+    )
     active_pool = None if skip_network else pool
 
     # 1. Deduplicate unique Reservoir (owner_lo, pkg_lo) targets
@@ -1122,11 +1135,21 @@ def _enrich_lean_tier1_reservoir(
             str | None,
         ]:
             key, owner, pkg = item
+            m_opts = (
+                no_refresh_opts
+                if (key[0], key[1], "metadata") in already_refreshed
+                else effective_opts
+            )
+            v_opts = (
+                no_refresh_opts
+                if (key[0], key[1], "versions") in already_refreshed
+                else effective_opts
+            )
             m_doc, m_hit, m_warn = fetch_reservoir_json(
-                owner, pkg, "metadata", cache=cache, pool=active_pool, options=effective_opts
+                owner, pkg, "metadata", cache=cache, pool=active_pool, options=m_opts
             )
             v_doc, v_hit, v_warn = fetch_reservoir_json(
-                owner, pkg, "versions", cache=cache, pool=active_pool, options=effective_opts
+                owner, pkg, "versions", cache=cache, pool=active_pool, options=v_opts
             )
             return key, m_doc, m_hit, m_warn, v_doc, v_hit, v_warn
 
@@ -1142,15 +1165,19 @@ def _enrich_lean_tier1_reservoir(
                 stats.cache_hits += 1
             if m_warn:
                 _append_warning(graph, stats, m_warn)
+            elif refreshed_reservoir is not None and not skip_network:
+                refreshed_reservoir.add((key[0], key[1], "metadata"))
             if v_warn:
                 _append_warning(graph, stats, v_warn)
+            elif refreshed_reservoir is not None and not skip_network:
+                refreshed_reservoir.add((key[0], key[1], "versions"))
             if m_doc is not None:
                 meta_by_key[key] = m_doc
             if v_doc is not None:
                 vers_by_key[key] = v_doc
 
     # Apply Reservoir metadata & versions onto Lean nodes
-    missing_date_nodes: list[tuple[DepNode, str, str]] = []
+    commit_targets: dict[tuple[str, str, str], tuple[str, str, str, list[DepNode]]] = {}
     for node in lean_nodes:
         key = node_pkg_key.get(node.purl)
         if key is not None:
@@ -1183,7 +1210,8 @@ def _enrich_lean_tier1_reservoir(
                     enriched_purls.add(node.purl)
                     node.latest_version = latest_rev
                     node.is_default = node.version == latest_rev
-                hit = by_rev.get(node.version)
+                ver_lookup = node.version.lower() if is_hex40_rev(node.version) else node.version
+                hit = by_rev.get(ver_lookup)
                 if hit is not None:
                     enriched_purls.add(node.purl)
                     raw_date = hit.get("date")
@@ -1194,40 +1222,52 @@ def _enrich_lean_tier1_reservoir(
                         node.lean_toolchain = raw_tc.strip()
 
         # 2. Fallback to api.github.com/repos/<o>/<r>/commits/<rev> ONLY on versions.json miss
+        # Deduplicated by (owner_lo, repo_lo, rev_lo) so monorepo subpackages share 1 request.
         if not node.published_at and is_hex40_rev(node.version):
             gh = parse_github_owner_repo(node.source_repo)
             if gh is not None:
-                missing_date_nodes.append((node, gh[0], gh[1]))
+                rev_clean = node.version.strip().lower()
+                ckey = (gh[0].lower(), gh[1].lower(), rev_clean)
+                if ckey not in commit_targets:
+                    commit_targets[ckey] = (gh[0], gh[1], rev_clean, [node])
+                else:
+                    commit_targets[ckey][3].append(node)
 
-    if missing_date_nodes:
+    if commit_targets:
+        commit_items = [
+            (ckey, commit_targets[ckey][0], commit_targets[ckey][1], commit_targets[ckey][2])
+            for ckey in sorted(commit_targets)
+        ]
 
         def _fetch_commit(
-            item: tuple[DepNode, str, str],
-        ) -> tuple[DepNode, str | None, bool, str | None]:
-            nd, gh_owner, gh_repo = item
+            item: tuple[tuple[str, str, str], str, str, str],
+        ) -> tuple[tuple[str, str, str], str | None, bool, str | None]:
+            ckey, gh_owner, gh_repo, rev_clean = item
             iso_date, was_hit, warn = fetch_github_commit_date(
                 gh_owner,
                 gh_repo,
-                nd.version,
+                rev_clean,
                 cache=cache,
                 pool=active_pool,
                 offline=skip_network,
             )
-            return nd, iso_date, was_hit, warn
+            return ckey, iso_date, was_hit, warn
 
         commit_results = (
-            active_pool.map_tasks(_fetch_commit, missing_date_nodes, max_workers=2)
+            active_pool.map_tasks(_fetch_commit, commit_items, max_workers=2)
             if active_pool is not None
-            else [_fetch_commit(it) for it in missing_date_nodes]
+            else [_fetch_commit(it) for it in commit_items]
         )
-        for nd, iso_date, was_hit, warn in commit_results:
+        for ckey, iso_date, was_hit, warn in commit_results:
             if was_hit:
                 stats.cache_hits += 1
             if warn:
                 _append_warning(graph, stats, warn)
-            if iso_date and not nd.published_at:
-                nd.published_at = iso_date
-                enriched_purls.add(nd.purl)
+            if iso_date:
+                for nd in commit_targets[ckey][3]:
+                    if not nd.published_at:
+                        nd.published_at = iso_date
+                        enriched_purls.add(nd.purl)
 
     return enriched_purls
 
@@ -1331,6 +1371,7 @@ def enrich_graph_tier1(
     cache: DepsCache,
     pool: RateLimitedHttpPool | None,
     options: DepsOptions,
+    refreshed_reservoir: set[tuple[str, str, str]] | None = None,
 ) -> EnrichStats:
     """Enrich ``graph`` in place using Tier-1 batch endpoints (``deps.dev`` + ``osv.dev``).
 
@@ -1434,6 +1475,7 @@ def enrich_graph_tier1(
             skip_network=skip_deps_dev_network,
             graph=graph,
             stats=stats,
+            refreshed_reservoir=refreshed_reservoir,
         )
 
         # ── 2. Project Scorecard & stars (cache + deps.dev projectbatch) ───────
@@ -1488,13 +1530,14 @@ def enrich_graph_tier1(
                 project_records.update(fetched_projects)
 
         # ── 3. OSV batch query + microsecond-normalized detail hydration ───────
+        osv_queryable_nodes = [n for n in enrichable if _is_osv_queryable_node(n)]
         osv_stubs_by_purl: dict[str, list[dict[str, str | None]]] = {}
         osv_checked_purls: set[str] = set()
         osv_failed_purls: set[str] = set()
         uncached_osv: list[DepNode] = []
         force_osv = (options.refresh or options.refresh_advisories) and not options.offline
 
-        for node in enrichable:
+        for node in osv_queryable_nodes:
             key = f"{node.name}@{node.version}"
             if options.offline:
                 entry = cache.get(
@@ -1590,7 +1633,9 @@ def enrich_graph_tier1(
                 osv_checked_purls.discard(purl)
 
         stats.osv_failed_count = len(osv_failed_purls)
-        stats.osv_unchecked_count = sum(1 for n in enrichable if n.purl not in osv_checked_purls)
+        stats.osv_unchecked_count = sum(
+            1 for n in osv_queryable_nodes if n.purl not in osv_checked_purls
+        )
 
         # ── 4. Apply enriched metadata onto DepNode instances ──────────────────
         now_dt = parse_iso_timestamp(graph.generated_at) or datetime.now(UTC)

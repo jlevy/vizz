@@ -2316,6 +2316,32 @@ test("Lean 4 / Lake graph integrates with buildTreeModel, findReversePathsToRoot
   assert.ok(spec.html.includes("Lean Toolchain"), "tooltip HTML renders Lean Toolchain label");
   assert.ok(spec.html.includes(toolchain), "tooltip HTML renders toolchain value");
 
+  // 3b. A12: Avoid double `v` prefix on v-prefixed tags, branches, and `local`; keep `v` on bare semver
+  const tagSpec = DepsApp.buildPackageTooltipSpec(
+    { ...fx.nodes[mathlibPurl], version: "v4.38.0-rc2", latestVersion: "v4.39.0" },
+    fx
+  );
+  assert.equal(tagSpec.subtitle.includes("vv4.38.0-rc2"), false, "no double v prefix on tag");
+  assert.equal(tagSpec.subtitle.includes("vv4.39.0"), false, "no double v prefix on latest tag");
+  assert.ok(tagSpec.subtitle.includes("v4.38.0-rc2 -> latest v4.39.0"));
+
+  const branchSpec = DepsApp.buildPackageTooltipSpec(
+    { ...fx.nodes[mathlibPurl], version: "master", latestVersion: null },
+    fx
+  );
+  assert.equal(branchSpec.subtitle.includes("vmaster"), false, "no v prefix on branch ref");
+  assert.ok(branchSpec.subtitle.includes("master"));
+
+  const localSpec = DepsApp.buildPackageTooltipSpec(fx.nodes[rootPurl], fx);
+  assert.equal(localSpec.subtitle.includes("vlocal"), false, "no v prefix on local version");
+  assert.ok(localSpec.subtitle.includes("local"));
+
+  const semverSpec = DepsApp.buildPackageTooltipSpec(
+    { ...fx.nodes[mathlibPurl], ecosystem: "cargo", name: "serde", version: "1.0.210", latestVersion: "1.0.215" },
+    fx
+  );
+  assert.ok(semverSpec.subtitle.includes("v1.0.210 -> latest v1.0.215"), "bare semver keeps v prefix");
+
   // 4. buildDepsSearchIndex: preserves full 40-char rev & indexes short SHA + toolchain
   const index = DepsApp.buildDepsSearchIndex(fx);
   const mathlibItem = index.find((i) => i.type === "package" && i.purl === mathlibPurl);

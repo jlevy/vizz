@@ -24,6 +24,7 @@ import re
 import subprocess
 import tomllib
 import urllib.parse
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -45,6 +46,7 @@ RAW_GITHUB_BASE = "https://raw.githubusercontent.com"
 GITHUB_API_BASE = "https://api.github.com"
 
 RESERVOIR_TTL_SECONDS = 24.0 * 3600.0
+MAX_LAKE_CONFIG_BYTES = 4 * 1024 * 1024  # 4 MiB ceiling on lakefile.{toml,lean} reads
 
 _HEX40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 _SAFE_GIT_REV_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
@@ -234,16 +236,19 @@ def _parse_lakefile_toml_text(text: str) -> dict[str, Any]:
         if git_dict is not None:
             git_url = git_dict.get("url") if isinstance(git_dict.get("url"), str) else None
             git_sub = git_dict.get("subDir") if isinstance(git_dict.get("subDir"), str) else None
+            git_rev = git_dict.get("rev") if isinstance(git_dict.get("rev"), str) else None
         else:
             git_url = git_field if isinstance(git_field, str) else None
             git_sub = None
+            git_rev = None
         sub_dir = req.get("subDir") if isinstance(req.get("subDir"), str) else git_sub
+        rev_val = req.get("rev") if isinstance(req.get("rev"), str) else git_rev
         requires.append(
             {
                 "name": name_raw.strip(),
                 "scope": str(req.get("scope") or "").strip(),
                 "version": req.get("version") if isinstance(req.get("version"), str) else None,
-                "rev": req.get("rev") if isinstance(req.get("rev"), str) else None,
+                "rev": rev_val,
                 "git": git_url,
                 "path": req.get("path") if isinstance(req.get("path"), str) else None,
                 "subDir": sub_dir,
@@ -283,6 +288,7 @@ def _parse_lakefile_lean_text(text: str) -> dict[str, Any]:
     meta_if_indent = 0
     meta_cond: str | None = None
     meta_used_same_indent = False
+    meta_saw_indented = False
 
     idx = 0
     n_lines = len(raw_lines)
@@ -336,6 +342,7 @@ def _parse_lakefile_lean_text(text: str) -> dict[str, Any]:
                 in_meta_if = False
                 meta_cond = None
                 meta_used_same_indent = False
+                meta_saw_indented = False
                 idx = j
                 continue
 
@@ -343,18 +350,26 @@ def _parse_lakefile_lean_text(text: str) -> dict[str, Any]:
             meta_if_indent = indent
             meta_cond = cond
             meta_used_same_indent = False
+            meta_saw_indented = False
             idx += 1
             continue
 
         # Determine if an active `meta if` block still governs this line
-        if in_meta_if and indent <= meta_if_indent:
-            if stripped.startswith("require ") and not meta_used_same_indent:
+        if in_meta_if:
+            if indent > meta_if_indent:
+                meta_saw_indented = True
+            elif (
+                stripped.startswith("require ")
+                and not meta_saw_indented
+                and not meta_used_same_indent
+            ):
                 # Single-statement unindented `meta if ... then\nrequire ...`
                 meta_used_same_indent = True
             else:
                 in_meta_if = False
                 meta_cond = None
                 meta_used_same_indent = False
+                meta_saw_indented = False
 
         if stripped.startswith("require "):
             stmt_parts = [stripped]
@@ -383,6 +398,7 @@ def _parse_lakefile_lean_text(text: str) -> dict[str, Any]:
                 in_meta_if = False
                 meta_cond = None
                 meta_used_same_indent = False
+                meta_saw_indented = False
             idx = j
             continue
 
@@ -433,8 +449,25 @@ def parse_lake_config(
     if config_text is None:
         if config_path is None or not config_path.is_file():
             return empty
-        text = config_path.read_text(encoding="utf-8", errors="replace")
+        st = config_path.stat()
+        if st.st_size > MAX_LAKE_CONFIG_BYTES:
+            raise ValueError(
+                f"Lake config {config_path.name} exceeds {MAX_LAKE_CONFIG_BYTES} bytes limit "
+                f"({st.st_size} bytes)"
+            )
+        with config_path.open("rb") as handle:
+            raw_bytes = handle.read(MAX_LAKE_CONFIG_BYTES + 1)
+        if len(raw_bytes) > MAX_LAKE_CONFIG_BYTES:
+            raise ValueError(
+                f"Lake config {config_path.name} exceeds {MAX_LAKE_CONFIG_BYTES} bytes limit"
+            )
+        text = raw_bytes.decode("utf-8", errors="replace")
     else:
+        if (
+            len(config_text) > MAX_LAKE_CONFIG_BYTES
+            or len(config_text.encode("utf-8")) > MAX_LAKE_CONFIG_BYTES
+        ):
+            raise ValueError(f"Lake config text exceeds {MAX_LAKE_CONFIG_BYTES} bytes limit")
         text = config_text
 
     if not text.strip():
@@ -567,12 +600,13 @@ def parse_lake_manifest_entries(
     return root_name, packages_dir, entries
 
 
-def _read_lean_toolchain(directory: Path) -> str | None:
-    tc_path = directory / "lean-toolchain"
-    if not tc_path.is_file():
+def _read_lean_toolchain(directory: Path, *, boundary: Path) -> str | None:
+    tc_path = _safe_contained_path(directory, "lean-toolchain", boundary=boundary)
+    if tc_path is None or not tc_path.is_file():
         return None
     try:
-        raw = tc_path.read_text(encoding="utf-8", errors="replace").strip()
+        with tc_path.open("rb") as handle:
+            raw = handle.read(4096).decode("utf-8", errors="replace").strip()
     except OSError:
         return None
     if not raw:
@@ -582,6 +616,10 @@ def _read_lean_toolchain(directory: Path) -> str | None:
 
 _SAFE_GH_IDENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _SAFE_GH_REF_RE = re.compile(r"^[A-Za-z0-9._/+~^-]+$")
+
+
+def _is_safe_gh_ident(value: str) -> bool:
+    return bool(value and value not in (".", "..") and _SAFE_GH_IDENT_RE.fullmatch(value))
 
 
 def _safe_contained_path(base: Path, *parts: str, boundary: Path) -> Path | None:
@@ -611,28 +649,27 @@ def build_safe_raw_github_url(owner: str, repo: str, git_ref: str, rel_path: str
     r = repo.strip()
     ref = git_ref.strip()
     if (
-        not o
-        or not r
+        not _is_safe_gh_ident(o)
+        or not _is_safe_gh_ident(r)
         or not ref
-        or o in (".", "..")
-        or r in (".", "..")
-        or not _SAFE_GH_IDENT_RE.fullmatch(o)
-        or not _SAFE_GH_IDENT_RE.fullmatch(r)
         or not _SAFE_GH_REF_RE.fullmatch(ref)
         or ".." in ref
     ):
         return None
-    raw_segments = [seg for seg in rel_path.replace("\\", "/").lstrip("/").split("/") if seg]
-    if not raw_segments:
+    ref_segments = [s for s in ref.split("/") if s]
+    if not ref_segments or any(s in (".", "..") for s in ref_segments):
         return None
+    raw_segments = [seg for seg in rel_path.replace("\\", "/").lstrip("/").split("/") if seg]
     encoded_segments: list[str] = []
     for seg in raw_segments:
-        if seg in (".", "..") or "?" in seg or "#" in seg or "\x00" in seg:
+        if seg == ".":
+            continue
+        if seg == ".." or "?" in seg or "#" in seg or "\x00" in seg:
             return None
         encoded_segments.append(urllib.parse.quote(seg, safe=""))
-    enc_ref = "/".join(urllib.parse.quote(s, safe="") for s in ref.split("/") if s)
-    if not enc_ref:
+    if not encoded_segments:
         return None
+    enc_ref = "/".join(urllib.parse.quote(s, safe="") for s in ref_segments)
     return (
         f"{RAW_GITHUB_BASE}/{urllib.parse.quote(o, safe='')}/"
         f"{urllib.parse.quote(r, safe='')}/{enc_ref}/{'/'.join(encoded_segments)}"
@@ -640,24 +677,18 @@ def build_safe_raw_github_url(owner: str, repo: str, git_ref: str, rel_path: str
 
 
 def _sanitized_git_env() -> dict[str, str]:
-    blocked_exact = frozenset(
-        {
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            "GIT_COMMON_DIR",
-            "GIT_CONFIG",
-            "GIT_CONFIG_PARAMETERS",
-        }
-    )
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k not in blocked_exact and not k.startswith("GIT_CONFIG_")
+    """Build a minimal allowlisted environment for ``git show`` without ambient secrets."""
+    env: dict[str, str] = {
+        "LC_ALL": "C",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_NO_LAZY_FETCH": "1",
+        "GIT_ALLOW_PROTOCOL": "",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
     }
-    env["GIT_TERMINAL_PROMPT"] = "0"
+    path_val = os.environ.get("PATH")
+    if path_val is not None:
+        env["PATH"] = path_val
     return env
 
 
@@ -669,7 +700,23 @@ def _read_local_git_commit_date(repo_dir: Path, rev: str) -> str | None:
         return None
     try:
         proc = subprocess.run(
-            ["git", "-C", str(repo_dir), "show", "-s", "--format=%cI", rev, "--"],
+            [
+                "git",
+                "--no-pager",
+                "-c",
+                "protocol.allow=never",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.sshCommand=false",
+                "-C",
+                str(repo_dir),
+                "show",
+                "-s",
+                "--format=%cI",
+                rev,
+                "--",
+            ],
             capture_output=True,
             text=True,
             check=False,
@@ -791,58 +838,71 @@ def _fetch_remote_dep_children(
             return name, cache_key, children, "manifest", None
 
     if resp.status == 404:
-        c_rel = _join_subdir(entry.get("subDir"), str(entry.get("configFile") or "lakefile.lean"))
-        c_url = build_safe_raw_github_url(owner, repo, rev, c_rel)
-        if c_url is None:
-            return (
-                name,
-                cache_key,
-                None,
-                None,
-                f"Skipping unsafe Lean config URL components for {name}",
-            )
-        try:
-            resp2 = pool.request("GET", c_url)
-        except _NETWORK_ERRORS as exc:
-            return (
-                name,
-                cache_key,
-                None,
-                None,
-                f"Lean config fallback fetch failed for {name}@{rev[:12]}: {exc}",
-            )
-        if resp2.status == 200 and resp2.body:
-            try:
-                cfg = parse_lake_config(
-                    None,
-                    resp2.body.decode("utf-8", errors="replace"),
-                    is_toml=c_rel.lower().endswith(".toml"),
-                )
-            except ValueError as exc:
+        primary_cfg = str(entry.get("configFile") or "lakefile.lean").strip() or "lakefile.lean"
+        cfg_candidates: list[str] = [primary_cfg]
+        if primary_cfg.lower() == "lakefile.lean":
+            cfg_candidates.append("lakefile.toml")
+        elif primary_cfg.lower() == "lakefile.toml":
+            cfg_candidates.append("lakefile.lean")
+        else:
+            for alt_cfg in ("lakefile.toml", "lakefile.lean"):
+                if alt_cfg not in cfg_candidates:
+                    cfg_candidates.append(alt_cfg)
+
+        for cfg_name in cfg_candidates:
+            c_rel = _join_subdir(entry.get("subDir"), cfg_name)
+            c_url = build_safe_raw_github_url(owner, repo, rev, c_rel)
+            if c_url is None:
                 return (
                     name,
                     cache_key,
                     None,
                     None,
-                    f"Lean config fallback parse failed for {name}@{rev[:12]}: {exc}",
+                    f"Skipping unsafe Lean config URL components for {name}",
                 )
-            children = [
-                str(req_d["name"])
-                for raw_req in _as_list(cfg.get("requires"))
-                if (req_d := _as_dict(raw_req)) is not None
-                and not req_d.get("conditional")
-                and req_d.get("name")
-            ]
-            return name, cache_key, children, "config-fallback", None
-        if resp2.status == 404:
-            return name, cache_key, [], "missing", None
-        return (
-            name,
-            cache_key,
-            None,
-            None,
-            f"Lean config fallback returned HTTP {resp2.status} for {name}@{rev[:12]}",
-        )
+            try:
+                resp2 = pool.request("GET", c_url)
+            except _NETWORK_ERRORS as exc:
+                return (
+                    name,
+                    cache_key,
+                    None,
+                    None,
+                    f"Lean config fallback fetch failed for {name}@{rev[:12]}: {exc}",
+                )
+            if resp2.status == 200 and resp2.body:
+                try:
+                    cfg = parse_lake_config(
+                        None,
+                        resp2.body.decode("utf-8", errors="replace"),
+                        is_toml=c_rel.lower().endswith(".toml"),
+                    )
+                except ValueError as exc:
+                    return (
+                        name,
+                        cache_key,
+                        None,
+                        None,
+                        f"Lean config fallback parse failed for {name}@{rev[:12]}: {exc}",
+                    )
+                children = [
+                    str(req_d["name"])
+                    for raw_req in _as_list(cfg.get("requires"))
+                    if (req_d := _as_dict(raw_req)) is not None
+                    and not req_d.get("conditional")
+                    and req_d.get("name")
+                ]
+                return name, cache_key, children, "config-fallback", None
+            if resp2.status == 404:
+                continue
+            return (
+                name,
+                cache_key,
+                None,
+                None,
+                f"Lean config fallback returned HTTP {resp2.status} for {name}@{rev[:12]}",
+            )
+        return name, cache_key, [], "missing", None
 
     return (
         name,
@@ -860,7 +920,8 @@ def parse_lake_workspace(
     offline: bool = False,
     cache: DepsCache | None = None,
     pool: RateLimitedHttpPool | None = None,
-    use_local_git: bool = True,
+    use_local_git: bool = False,
+    root_name_fallback: str | None = None,
 ) -> tuple[list[str], dict[str, DepNode], list[DepEdge], list[str]]:
     """Parse a Lean 4 ``lake-manifest.json`` workspace and reconstruct its transitive DAG."""
     raw_doc: Any = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -873,29 +934,38 @@ def parse_lake_workspace(
     warnings: list[str] = []
 
     manifest_root_name, packages_dir, entries = parse_lake_manifest_entries(doc)
-    toolchain = _read_lean_toolchain(manifest_dir)
+    toolchain = _read_lean_toolchain(manifest_dir, boundary=boundary_root)
 
+    root_toml = _safe_contained_path(manifest_dir, "lakefile.toml", boundary=boundary_root)
+    root_lean = _safe_contained_path(manifest_dir, "lakefile.lean", boundary=boundary_root)
     lakefile_info: dict[str, Any]
-    if (manifest_dir / "lakefile.toml").is_file():
+    if root_toml is not None and root_toml.is_file():
         try:
-            lakefile_info = parse_lake_config(manifest_dir / "lakefile.toml", is_toml=True)
+            lakefile_info = parse_lake_config(root_toml, is_toml=True)
         except (OSError, ValueError) as exc:
             warnings.append(f"Failed to parse lakefile.toml: {exc}")
             lakefile_info = parse_lake_config(None)
-    elif (manifest_dir / "lakefile.lean").is_file():
+    elif root_lean is not None and root_lean.is_file():
         try:
-            lakefile_info = parse_lake_config(manifest_dir / "lakefile.lean", is_toml=False)
+            lakefile_info = parse_lake_config(root_lean, is_toml=False)
         except (OSError, ValueError) as exc:
             warnings.append(f"Failed to parse lakefile.lean: {exc}")
             lakefile_info = parse_lake_config(None)
     else:
         lakefile_info = parse_lake_config(None)
 
+    lakefile_name = (
+        lakefile_info["name"].strip()
+        if isinstance(lakefile_info.get("name"), str) and lakefile_info["name"].strip()
+        else None
+    )
+    fallback_name = (
+        root_name_fallback.strip()
+        if isinstance(root_name_fallback, str) and root_name_fallback.strip()
+        else None
+    )
     root_name = (
-        manifest_root_name
-        or (lakefile_info.get("name") if isinstance(lakefile_info.get("name"), str) else None)
-        or manifest_dir.name
-        or repo_root.name
+        manifest_root_name or lakefile_name or fallback_name or manifest_dir.name or repo_root.name
     )
     root_version = (
         str(lakefile_info["version"]).strip()
@@ -944,7 +1014,11 @@ def parse_lake_workspace(
                 if isinstance(rel_dir, str)
                 else None
             )
-            sub_tc = _read_lean_toolchain(pkg_dir) if pkg_dir and pkg_dir.is_dir() else None
+            sub_tc = (
+                _read_lean_toolchain(pkg_dir, boundary=boundary_root)
+                if pkg_dir and pkg_dir.is_dir()
+                else None
+            )
             sub_ver = "local"
             sub_lics: list[str] = []
             sub_desc: str | None = None
@@ -990,6 +1064,8 @@ def parse_lake_workspace(
             url_str = raw_url.strip() if isinstance(raw_url, str) and raw_url.strip() else None
             rev_raw = entry.get("rev")
             rev = rev_raw.strip() if isinstance(rev_raw, str) and rev_raw.strip() else "local"
+            if is_hex40_rev(rev):
+                rev = rev.lower()
             sub_dir = entry.get("subDir") if isinstance(entry.get("subDir"), str) else None
 
             gh = parse_github_owner_repo(url_str)
@@ -1117,6 +1193,8 @@ def parse_lake_workspace(
         )
         if base_pkg_dir is not None and pkg_root is not None and pkg_root.is_dir():
             rev_str = str(entry.get("rev") or "").strip()
+            if is_hex40_rev(rev_str):
+                rev_str = rev_str.lower()
             if use_local_git and rev_str and not node.published_at:
                 git_date = _read_local_git_commit_date(base_pkg_dir, rev_str)
                 if git_date is None and pkg_root != base_pkg_dir:
@@ -1124,7 +1202,9 @@ def parse_lake_workspace(
                 if git_date is not None:
                     node.published_at = git_date
             if not node.lean_toolchain:
-                sub_tc = _read_lean_toolchain(pkg_root)
+                sub_tc = _read_lean_toolchain(pkg_root, boundary=boundary_root)
+                if sub_tc is None and pkg_root != base_pkg_dir:
+                    sub_tc = _read_lean_toolchain(base_pkg_dir, boundary=boundary_root)
                 if sub_tc is not None:
                     node.lean_toolchain = sub_tc
             local_children = _extract_direct_children_from_dir(
@@ -1140,6 +1220,8 @@ def parse_lake_workspace(
         # Path C: cache lookup (permanent `immutable` only for 40-hex SHAs!) + remote fetch on miss
         gh = parse_github_owner_repo(entry.get("url"))
         rev_str = str(entry.get("rev") or "").strip()
+        if is_hex40_rev(rev_str):
+            rev_str = rev_str.lower()
         if gh is None or not rev_str or rev_str == "local":
             continue
         owner, repo = gh
@@ -1284,7 +1366,7 @@ def fetch_reservoir_json(
     """
     owner_lo = owner.strip().lower()
     pkg_lo = pkg.strip().lower()
-    if not owner_lo or not pkg_lo:
+    if not _is_safe_gh_ident(owner_lo) or not _is_safe_gh_ident(pkg_lo):
         return None, False, None
 
     cache_key = f"reservoir:{owner_lo}/{pkg_lo}/{kind}"
@@ -1419,8 +1501,10 @@ def select_reservoir_latest_version(
     by_rev: dict[str, dict[str, Any]] = {}
     for row in vlist:
         rev = row.get("revision")
-        if isinstance(rev, str) and rev.strip() and rev.strip() not in by_rev:
-            by_rev[rev.strip()] = row
+        if isinstance(rev, str) and rev.strip():
+            rev_norm = rev.strip().lower() if is_hex40_rev(rev) else rev.strip()
+            if rev_norm not in by_rev:
+                by_rev[rev_norm] = row
 
     if not vlist:
         return None, by_rev
@@ -1438,7 +1522,8 @@ def select_reservoir_latest_version(
 
     latest_rev = best_row.get("revision")
     if isinstance(latest_rev, str) and latest_rev.strip():
-        return latest_rev.strip(), by_rev
+        latest_clean = latest_rev.strip()
+        return (latest_clean.lower() if is_hex40_rev(latest_clean) else latest_clean), by_rev
     latest_tag = best_row.get("tag")
     if isinstance(latest_tag, str) and latest_tag.strip():
         return latest_tag.strip(), by_rev
@@ -1446,6 +1531,16 @@ def select_reservoir_latest_version(
     if isinstance(latest_ver, str) and latest_ver.strip():
         return latest_ver.strip(), by_rev
     return None, by_rev
+
+
+def _reservoir_build_timestamp(row: dict[str, Any]) -> datetime | None:
+    for field_name in ("date", "builtAt", "createdAt"):
+        raw = row.get(field_name)
+        if isinstance(raw, str) and raw.strip():
+            dt = parse_iso_timestamp(raw)
+            if dt is not None:
+                return dt
+    return None
 
 
 def select_reservoir_build(
@@ -1459,7 +1554,9 @@ def select_reservoir_build(
     Priority:
     1. ``(revision == rev, toolchain == root_toolchain, built == True)``
     2. ``(revision == rev, built == True)``
-    3. Latest ``built == True`` row with an integer ``archiveSize``
+    3. Latest ``built == True`` row with a non-negative integer ``archiveSize``
+       (preferring rows matching ``root_toolchain`` when available, ordered by
+       newest build timestamp with original order as tie-breaker).
     """
     valid = [
         b
@@ -1468,17 +1565,41 @@ def select_reservoir_build(
         and b.get("built") is True
         and not isinstance(b.get("archiveSize"), bool)
         and isinstance(b.get("archiveSize"), int)
+        and b["archiveSize"] >= 0
     ]
     if not valid:
         return None
+    rev_norm = rev.strip().lower() if is_hex40_rev(rev) else rev.strip()
+
+    def _matches_rev(row: dict[str, Any]) -> bool:
+        raw_r = row.get("revision")
+        if not isinstance(raw_r, str):
+            return False
+        r_clean = raw_r.strip()
+        return (r_clean.lower() if is_hex40_rev(r_clean) else r_clean) == rev_norm
+
     if root_toolchain:
         for row in valid:
-            if row.get("revision") == rev and row.get("toolchain") == root_toolchain:
+            if _matches_rev(row) and row.get("toolchain") == root_toolchain:
                 return row
     for row in valid:
-        if row.get("revision") == rev:
+        if _matches_rev(row):
             return row
-    return valid[0]
+
+    candidates = valid
+    if root_toolchain:
+        tc_matches = [row for row in valid if row.get("toolchain") == root_toolchain]
+        if tc_matches:
+            candidates = tc_matches
+
+    best_row = candidates[0]
+    best_dt = _reservoir_build_timestamp(best_row)
+    for row in candidates[1:]:
+        dt = _reservoir_build_timestamp(row)
+        if dt is not None and (best_dt is None or dt > best_dt):
+            best_dt = dt
+            best_row = row
+    return best_row
 
 
 def fetch_github_commit_date(
@@ -1495,10 +1616,17 @@ def fetch_github_commit_date(
     Honors ``GITHUB_TOKEN`` in the environment when present.
     Returns ``(iso_date_or_none, was_cache_hit, warning_or_none)``.
     """
-    if not owner or not repo or not rev:
+    owner_clean = owner.strip()
+    repo_clean = repo.strip()
+    rev_clean = rev.strip().lower()
+    if (
+        not _is_safe_gh_ident(owner_clean)
+        or not _is_safe_gh_ident(repo_clean)
+        or not is_hex40_rev(rev_clean)
+    ):
         return None, False, None
 
-    cache_key = f"gh-commit:{owner}/{repo}@{rev}"
+    cache_key = f"gh-commit:{owner_clean}/{repo_clean}@{rev_clean}"
     cached = cache.get("immutable", cache_key, ecosystem="lean", ttl_seconds=None)
     cached_data = _as_dict(cached.data) if cached is not None else None
     if cached_data is not None:
@@ -1509,8 +1637,8 @@ def fetch_github_commit_date(
         return None, False, None
 
     url = (
-        f"{GITHUB_API_BASE}/repos/{urllib.parse.quote(owner, safe='')}/"
-        f"{urllib.parse.quote(repo, safe='')}/commits/{urllib.parse.quote(rev, safe='')}"
+        f"{GITHUB_API_BASE}/repos/{urllib.parse.quote(owner_clean, safe='')}/"
+        f"{urllib.parse.quote(repo_clean, safe='')}/commits/{urllib.parse.quote(rev_clean, safe='')}"
     )
     headers: dict[str, str] = {"Accept": "application/vnd.github+json"}
     gh_token = os.environ.get("GITHUB_TOKEN", "").strip()
@@ -1520,7 +1648,11 @@ def fetch_github_commit_date(
     try:
         status, _hdrs, raw_doc = pool.get_json(url, headers=headers)
     except _NETWORK_ERRORS as exc:
-        return None, False, f"GitHub commit date fetch failed for {owner}/{repo}@{rev[:12]}: {exc}"
+        return (
+            None,
+            False,
+            f"GitHub commit date fetch failed for {owner_clean}/{repo_clean}@{rev_clean[:12]}: {exc}",
+        )
 
     doc = _as_dict(raw_doc)
     if status == 200 and doc is not None:
@@ -1540,16 +1672,18 @@ def fetch_github_commit_date(
     return (
         None,
         False,
-        f"GitHub commit date returned HTTP {status} for {owner}/{repo}@{rev[:12]}",
+        f"GitHub commit date returned HTTP {status} for {owner_clean}/{repo_clean}@{rev_clean[:12]}",
     )
 
 
 __all__ = [
     "GITHUB_API_BASE",
+    "MAX_LAKE_CONFIG_BYTES",
     "RAW_GITHUB_BASE",
     "RESERVOIR_INDEX_BASE",
     "RESERVOIR_MIRROR_BASE",
     "RESERVOIR_TTL_SECONDS",
+    "build_safe_raw_github_url",
     "fetch_github_commit_date",
     "fetch_reservoir_json",
     "is_hex40_rev",

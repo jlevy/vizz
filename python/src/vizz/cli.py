@@ -633,6 +633,15 @@ def _add_common_deps_flags(p: argparse.ArgumentParser) -> None:
         ),
     )
     p.add_argument(
+        "--local-git",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Invoke `git show` on materialized local Lean .lake/packages checkouts to read "
+            "commit timestamps (default: --no-local-git; opt in only for trusted repositories)."
+        ),
+    )
+    p.add_argument(
         "--cool-off-days",
         type=int,
         default=14,
@@ -647,7 +656,10 @@ def _add_common_deps_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--sizes",
         action="store_true",
-        help="Enable Tier-2 immutable package byte-size enrichment (npm /<pkg>/<ver>, PyPI wheel metadata).",
+        help=(
+            "Enable Tier-2 package byte-size enrichment "
+            "(npm /<pkg>/<ver>, PyPI wheel metadata, Lean Reservoir builds.json)."
+        ),
     )
     p.add_argument(
         "--check-updates",
@@ -985,6 +997,7 @@ def _deps_options_from_args(args: argparse.Namespace) -> deps.DepsOptions:
         auto_exempt=not bool(getattr(args, "no_auto_exempt", False)),
         cache_dir=args.cache_dir.resolve() if args.cache_dir is not None else None,
         use_cargo_metadata=bool(args.cargo_metadata),
+        use_local_git=bool(args.local_git),
     )
 
 

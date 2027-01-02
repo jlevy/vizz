@@ -307,11 +307,13 @@ def extract_deps(
 
         graph.ecosystems = sorted(seen_ecosystems)
 
+        refreshed_reservoir: set[tuple[str, str, str]] = set()
         stats: EnrichStats = enrich_graph_tier1(
             graph,
             cache=cache,
             pool=active_pool,
             options=effective_opts,
+            refreshed_reservoir=refreshed_reservoir,
         )
         if (
             effective_opts.enrich_sizes
@@ -323,6 +325,7 @@ def extract_deps(
                 cache=cache,
                 pool=active_pool,
                 options=effective_opts,
+                refreshed_reservoir=refreshed_reservoir,
             )
     finally:
         if owns_pool and active_pool is not None:

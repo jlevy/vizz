@@ -19,7 +19,7 @@ import struct
 import urllib.parse
 import zlib
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from vizz.deps.cache import DepsCache
@@ -1795,6 +1795,7 @@ def _enrich_lean_tier2(
     options: DepsOptions,
     graph: DepsGraph,
     stats: Tier2Stats,
+    refreshed_reservoir: set[tuple[str, str, str]] | None = None,
 ) -> None:
     if not nodes or not (options.enrich_sizes or options.check_updates):
         return
@@ -1870,20 +1871,27 @@ def _enrich_lean_tier2(
             )
             if chosen is not None:
                 raw_sz = chosen.get("archiveSize")
-                if not isinstance(raw_sz, bool) and isinstance(raw_sz, int):
+                if not isinstance(raw_sz, bool) and isinstance(raw_sz, int) and raw_sz >= 0:
                     node.artifact_bytes = raw_sz
                     node.active_platform_bytes = raw_sz if node.active_platform else 0
                     stats.sizes_enriched += 1
 
     # ── 2. Reservoir versions.json refresh for latestVersion / isDefault ──────
     if options.check_updates:
+        already_refreshed: frozenset[tuple[str, str, str]] = (
+            frozenset(refreshed_reservoir) if refreshed_reservoir is not None else frozenset()
+        )
+        no_refresh_opts = replace(options, refresh=False)
 
         def _fetch_versions(
             item: tuple[tuple[str, str], str, str],
         ) -> tuple[tuple[str, str], dict[str, Any] | None, bool, str | None]:
             key, owner, pkg = item
+            v_opts = (
+                no_refresh_opts if (key[0], key[1], "versions") in already_refreshed else options
+            )
             doc, was_hit, warn = fetch_reservoir_json(
-                owner, pkg, "versions", cache=cache, pool=pool, options=options
+                owner, pkg, "versions", cache=cache, pool=pool, options=v_opts
             )
             return key, doc, was_hit, warn
 
@@ -1924,6 +1932,7 @@ def enrich_graph_tier2(
     cache: DepsCache,
     pool: RateLimitedHttpPool | None,
     options: DepsOptions,
+    refreshed_reservoir: set[tuple[str, str, str]] | None = None,
 ) -> Tier2Stats:
     """Enrich ``graph`` in place using Tier-2 direct registry endpoints.
 
@@ -1989,6 +1998,7 @@ def enrich_graph_tier2(
             options=options,
             graph=graph,
             stats=stats,
+            refreshed_reservoir=refreshed_reservoir,
         )
     finally:
         if active_pool is not None:

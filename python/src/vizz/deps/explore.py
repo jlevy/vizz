@@ -46,6 +46,7 @@ from vizz.deps.models import (
     parse_github_owner_repo,
 )
 from vizz.deps.parsers_lean import (
+    RESERVOIR_TTL_SECONDS,
     build_safe_raw_github_url,
     fetch_reservoir_json,
     is_hex40_rev,
@@ -1582,18 +1583,32 @@ def _fetch_raw_github_text(
     cache: DepsCache,
     pool: RateLimitedHttpPool | None,
     offline: bool,
+    refresh: bool = False,
 ) -> tuple[int, str | None]:
     immutable_ref = is_hex40_rev(git_ref)
     cache_key = f"raw:{gh_owner}/{gh_repo}@{git_ref}:{rel_path}"
-    if immutable_ref:
-        cached = cache.get("immutable", cache_key, ecosystem="lean", ttl_seconds=None)
-        cached_data = _as_dict(cached.data) if cached is not None else None
-        if cached_data is not None:
-            if cached_data.get("status") == 404:
-                return 404, None
-            text_val = cached_data.get("text")
-            if isinstance(text_val, str):
-                return 200, text_val
+    cached = (
+        cache.get("immutable", cache_key, ecosystem="lean", ttl_seconds=None)
+        if immutable_ref
+        else (
+            None
+            if (refresh and not offline)
+            else cache.get(
+                "packages",
+                cache_key,
+                ecosystem="lean",
+                ttl_seconds=RESERVOIR_TTL_SECONDS,
+                allow_stale=offline,
+            )
+        )
+    )
+    cached_data = _as_dict(cached.data) if cached is not None else None
+    if cached_data is not None:
+        if cached_data.get("status") == 404:
+            return 404, None
+        text_val = cached_data.get("text")
+        if isinstance(text_val, str):
+            return 200, text_val
 
     if offline or pool is None:
         return 0, None
@@ -1606,19 +1621,19 @@ def _fetch_raw_github_text(
     except _NETWORK_ERRORS:
         return 0, None
 
+    cache_ns = "immutable" if immutable_ref else "packages"
     if resp.status == 200:
         decoded = resp.body.decode("utf-8", errors="replace")
-        if immutable_ref:
-            cache.put(
-                "immutable",
-                cache_key,
-                {"status": 200, "text": decoded},
-                ecosystem="lean",
-            )
+        cache.put(
+            cache_ns,
+            cache_key,
+            {"status": 200, "text": decoded},
+            ecosystem="lean",
+        )
         return 200, decoded
 
-    if resp.status == 404 and immutable_ref:
-        cache.put("immutable", cache_key, {"status": 404}, ecosystem="lean")
+    if resp.status == 404:
+        cache.put(cache_ns, cache_key, {"status": 404}, ecosystem="lean")
     return resp.status, None
 
 
@@ -1629,6 +1644,7 @@ def _resolve_remote_lean(
     cache: DepsCache,
     pool: RateLimitedHttpPool | None,
     options: DepsOptions,
+    refreshed_reservoir: set[tuple[str, str, str]] | None = None,
 ) -> tuple[str, str, dict[str, DepNode], list[DepEdge], list[str], str]:
     warnings: list[str] = []
     owner, pkg = pkg_spec.split("/", 1)
@@ -1639,6 +1655,8 @@ def _resolve_remote_lean(
     )
     if meta_warn:
         warnings.append(meta_warn)
+    elif refreshed_reservoir is not None and not options.offline:
+        refreshed_reservoir.add((owner.strip().lower(), pkg.strip().lower(), "metadata"))
 
     gh_owner = owner
     gh_repo = pkg
@@ -1682,6 +1700,8 @@ def _resolve_remote_lean(
             )
             if vwarn:
                 warnings.append(vwarn)
+            elif refreshed_reservoir is not None and not options.offline:
+                refreshed_reservoir.add((owner.strip().lower(), pkg.strip().lower(), "versions"))
             if vdoc is not None:
                 for raw_row in _as_list(vdoc.get("data")):
                     row = _as_dict(raw_row)
@@ -1710,6 +1730,7 @@ def _resolve_remote_lean(
         cache=cache,
         pool=pool,
         offline=options.offline,
+        refresh=options.refresh,
     )
     if manifest_text is None and req_ref is None and default_branch is None and git_ref == "main":
         m_status, manifest_text = _fetch_raw_github_text(
@@ -1720,6 +1741,7 @@ def _resolve_remote_lean(
             cache=cache,
             pool=pool,
             offline=options.offline,
+            refresh=options.refresh,
         )
         if manifest_text is not None:
             git_ref = "master"
@@ -1742,6 +1764,7 @@ def _resolve_remote_lean(
             cache=cache,
             pool=pool,
             offline=options.offline,
+            refresh=options.refresh,
         )
         return fname, txt
 
@@ -1750,6 +1773,15 @@ def _resolve_remote_lean(
         if pool is not None
         else [_fetch_opt(fn) for fn in optional_files]
     )
+
+    meta_name = (
+        meta_doc["name"].strip()
+        if meta_doc is not None
+        and isinstance(meta_doc.get("name"), str)
+        and meta_doc["name"].strip()
+        else None
+    )
+    fallback_root_name = meta_name or pkg
 
     with tempfile.TemporaryDirectory(prefix="vizz-explore-lean-") as tmp_str:
         tmp_dir = Path(tmp_str)
@@ -1765,6 +1797,8 @@ def _resolve_remote_lean(
             offline=options.offline,
             cache=cache,
             pool=pool,
+            use_local_git=False,
+            root_name_fallback=fallback_root_name,
         )
     warnings.extend(parse_warnings)
 
@@ -1846,6 +1880,7 @@ def resolve_remote_package(
         None if opts.offline else (pool if pool is not None else RateLimitedHttpPool())
     )
 
+    refreshed_reservoir: set[tuple[str, str, str]] = set()
     try:
         if ecosystem == "npm":
             resolved_ver, root_purl, nodes, edges, res_warnings, res_path = _resolve_remote_npm(
@@ -1875,6 +1910,7 @@ def resolve_remote_package(
                 cache=cache,
                 pool=active_pool,
                 options=opts,
+                refreshed_reservoir=refreshed_reservoir,
             )
         else:
             resolved_ver, root_purl, nodes, edges, res_warnings, res_path = _resolve_remote_cargo(
@@ -1908,6 +1944,7 @@ def resolve_remote_package(
             cache=cache,
             pool=active_pool,
             options=opts,
+            refreshed_reservoir=refreshed_reservoir,
         )
 
         t2_stats: Tier2Stats | None = None
@@ -1917,6 +1954,7 @@ def resolve_remote_package(
                 cache=cache,
                 pool=active_pool,
                 options=opts,
+                refreshed_reservoir=refreshed_reservoir,
             )
     finally:
         if owns_pool and active_pool is not None:

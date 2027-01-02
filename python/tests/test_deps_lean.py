@@ -9,7 +9,7 @@ from collections.abc import Callable, Mapping
 from contextlib import redirect_stdout
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -563,9 +563,20 @@ def test_path_a_local_materialized_dag_git_date_and_skip_dot_lake(tmp_path: Path
     assert discovered == [("lean", "lake", (repo / "lake-manifest.json").resolve())]
 
     cache_dir = tmp_path / "cache"
-    graph = extract_deps(
+    # Default DepsOptions().use_local_git is False (B1): zero git subprocesses by default
+    assert DepsOptions().use_local_git is False
+    graph_no_git = extract_deps(
         repo,
         options=DepsOptions(offline=True, cache_dir=cache_dir),
+        now=datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC),
+    )
+    p_bat = f"pkg:github/leanprover-community/batteries@{real_rev}"
+    assert graph_no_git.nodes[p_bat].published_at is None
+
+    # Explicit opt-in use_local_git=True reads local commit timestamp from materialized .git
+    graph = extract_deps(
+        repo,
+        options=DepsOptions(offline=True, use_local_git=True, cache_dir=cache_dir),
         now=datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC),
     )
 
@@ -573,7 +584,6 @@ def test_path_a_local_materialized_dag_git_date_and_skip_dot_lake(tmp_path: Path
     assert graph.warnings == []
     assert graph.metrics["leanToolchains"] == [TOOLCHAIN_438]
 
-    p_bat = f"pkg:github/leanprover-community/batteries@{real_rev}"
     p_aesop = f"pkg:github/leanprover-community/aesop@{REV_AESOP}"
     p_ig = f"pkg:github/leanprover-community/import-graph@{REV_IMPORT_GRAPH}"
     p_cli = f"pkg:github/leanprover/lean4-cli@{REV_CLI}"
@@ -969,6 +979,8 @@ def test_reservoir_etag_304_mirror_fallback_builds_selection_and_github_commit_d
 
         if url == "https://api.osv.dev/v1/querybatch" and body is not None:
             req = json.loads(body.decode("utf-8"))
+            for q in req["queries"]:
+                assert "commit" in q and "package" not in q, f"Unexpected OSV query: {q}"
             return _json_response({"results": [{} for _ in req["queries"]]})
 
         return _text_response("Not Found", status=404)
@@ -1241,11 +1253,11 @@ def test_lean_path_traversal_url_injection_and_use_local_git_disabled(
         raise AssertionError("git subprocess must not run when use_local_git=False")
 
     monkeypatch.setattr(_sp, "run", _forbid_run)
+    # Default use_local_git is False, so calling parse_lake_workspace without opting in runs zero git commands
     _roots, nodes, _edges, _warnings = parse_lake_workspace(
         repo / "lake-manifest.json",
         repo_root=repo,
         offline=True,
-        use_local_git=False,
     )
     assert nodes["pkg:generic/escape@local"].version == "local"
 
@@ -1551,6 +1563,8 @@ def test_resolve_remote_package_lean_mathlib_and_tagged_ref(tmp_path: Path) -> N
             )
         if url == "https://api.osv.dev/v1/querybatch" and body is not None:
             req = json.loads(body.decode("utf-8"))
+            for q in req["queries"]:
+                assert "commit" in q and "package" not in q, f"Unexpected OSV query: {q}"
             return _json_response({"results": [{} for _ in req["queries"]]})
         if "api.github.com/repos/" in url and "/commits/" in url:
             return _json_response({"commit": {"committer": {"date": "2026-12-15T00:00:00Z"}}})
@@ -1630,3 +1644,996 @@ def test_cli_default_ecosystems_includes_lean(tmp_path: Path) -> None:
     assert payload["ecosystems"] == ["lean"]
     assert payload["metrics"]["leanToolchains"] == [TOOLCHAIN_438]
     assert f"pkg:github/leanprover-community/batteries@{REV_BATTERIES}" in payload["nodes"]
+
+
+# ── 10. Review Regression Tests (A1-A11, B1-B4) ──────────────────────────────
+
+
+def test_b1_promisor_git_config_rce_blocked_env_allowlisted_and_cli_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import stat
+
+    from vizz.deps.parsers_lean import _read_local_git_commit_date, _sanitized_git_env
+
+    # 1. Ambient secrets must be stripped from _sanitized_git_env allowlist
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_secret_must_not_leak")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws_secret_must_not_leak")
+    monkeypatch.setenv("NETRC", "/tmp/secret-netrc")
+    sanitized = _sanitized_git_env()
+    assert "GITHUB_TOKEN" not in sanitized
+    assert "AWS_SECRET_ACCESS_KEY" not in sanitized
+    assert "NETRC" not in sanitized
+    assert sanitized["LC_ALL"] == "C"
+    assert sanitized["GIT_TERMINAL_PROMPT"] == "0"
+    assert sanitized["GIT_NO_LAZY_FETCH"] == "1"
+    assert sanitized["GIT_ALLOW_PROTOCOL"] == ""
+    assert sanitized["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert sanitized["GIT_CONFIG_GLOBAL"] == "/dev/null"
+    assert set(sanitized.keys()) <= {
+        "PATH",
+        "LC_ALL",
+        "GIT_TERMINAL_PROMPT",
+        "GIT_NO_LAZY_FETCH",
+        "GIT_ALLOW_PROTOCOL",
+        "GIT_CONFIG_NOSYSTEM",
+        "GIT_CONFIG_GLOBAL",
+    }
+
+    # 2. Live promisor partial-clone RCE attempt via malicious .git/config must be blocked!
+    repo = tmp_path / "malicious_promisor_repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+
+    marker = tmp_path / "rce_marker_created"
+    attack_script = tmp_path / "pwn.sh"
+    attack_script.write_text(f"#!/bin/sh\ntouch '{marker}'\n", encoding="utf-8")
+    attack_script.chmod(attack_script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    (repo / ".git" / "config").write_text(
+        "[core]\n"
+        "\trepositoryformatversion = 1\n"
+        "\tfilemode = true\n"
+        "\tbare = false\n"
+        f"\tsshCommand = {attack_script}\n"
+        "[extensions]\n"
+        "\tpartialClone = origin\n"
+        '[remote "origin"]\n'
+        "\turl = ssh://git@example.invalid/repo.git\n"
+        "\tpromisor = true\n",
+        encoding="utf-8",
+    )
+
+    real_run: Any = subprocess.run
+    observed_calls: list[tuple[list[str], dict[str, str]]] = []
+
+    def _spy_run(cmd: list[str], *args: Any, **kwargs: Any) -> Any:
+        observed_calls.append((list(cmd), dict(kwargs.get("env") or {})))
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", _spy_run)
+    res = _read_local_git_commit_date(repo, "a" * 40)
+    assert res is None
+    assert not marker.exists(), "Promisor sshCommand RCE marker must NEVER be created"
+    assert len(observed_calls) == 1
+    argv, env_passed = observed_calls[0]
+    assert argv[:8] == [
+        "git",
+        "--no-pager",
+        "-c",
+        "protocol.allow=never",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.sshCommand=false",
+    ]
+    assert "GITHUB_TOKEN" not in env_passed
+    assert "AWS_SECRET_ACCESS_KEY" not in env_passed
+    assert "NETRC" not in env_passed
+    assert env_passed["GIT_NO_LAZY_FETCH"] == "1"
+    assert env_passed["GIT_ALLOW_PROTOCOL"] == ""
+    assert os.environ.get("GITHUB_TOKEN") == "ghp_secret_must_not_leak"
+
+    # 3. Verify --local-git / --no-local-git CLI flags and --sizes help text (B1 + A11)
+    cli_repo = tmp_path / "cli_local_git_repo"
+    cli_repo.mkdir()
+    (cli_repo / "lake-manifest.json").write_text(
+        json.dumps({"version": "1.3.0", "name": "cli_git", "packages": []}),
+        encoding="utf-8",
+    )
+    for flag in ("--no-local-git", "--local-git"):
+        with redirect_stdout(io.StringIO()):
+            rc = cli.main(
+                [
+                    "deps",
+                    "extract",
+                    str(cli_repo),
+                    "--offline",
+                    flag,
+                    "--cache-dir",
+                    str(tmp_path / f"cache-{flag.strip('-')}"),
+                ]
+            )
+        assert rc == 0
+
+    help_buf = io.StringIO()
+    with redirect_stdout(help_buf), pytest.raises(SystemExit) as exc_info:
+        cli.main(["deps", "extract", "--help"])
+    assert exc_info.value.code == 0
+    help_text = help_buf.getvalue()
+    assert "--local-git" in help_text
+    assert "--no-local-git" in help_text
+    assert "builds.json" in help_text
+
+
+def test_b2_symlink_escape_blocked_for_toolchain_and_root_lakefiles(tmp_path: Path) -> None:
+    secret_tc = tmp_path / "secret.txt"
+    secret_tc.write_text("SECRET_FIRST_LINE_TOKEN_12345\n", encoding="utf-8")
+    secret_toml = tmp_path / "secret.toml"
+    secret_toml.write_text(
+        'name = "leaked_name"\ndescription = "SECRET_DESCRIPTION_XYZ"\n', encoding="utf-8"
+    )
+    secret_lean = tmp_path / "secret.lean"
+    secret_lean.write_text(
+        'package leaked_lean where\n  description := "SECRET_LEAN_XYZ"\n', encoding="utf-8"
+    )
+
+    # Case 1: escaping lean-toolchain + lakefile.toml symlinks at repo root
+    repo1 = tmp_path / "repo_toml_escape"
+    repo1.mkdir()
+    (repo1 / "lake-manifest.json").write_text(
+        json.dumps({"version": "1.3.0", "name": "safe_demo", "packages": []}),
+        encoding="utf-8",
+    )
+    (repo1 / "lean-toolchain").symlink_to(secret_tc)
+    (repo1 / "lakefile.toml").symlink_to(secret_toml)
+
+    roots1, nodes1, _edges1, _warns1 = parse_lake_workspace(
+        repo1 / "lake-manifest.json", repo_root=repo1, offline=True
+    )
+    root1 = nodes1[roots1[0]]
+    assert root1.lean_toolchain is None
+    assert root1.description is None
+    assert root1.name == "safe_demo"
+
+    # Case 2: escaping lakefile.lean at root + escaping lean-toolchain inside materialized .lake/packages
+    repo2 = tmp_path / "repo_lean_escape"
+    repo2.mkdir()
+    (repo2 / "lake-manifest.json").write_text(
+        json.dumps(
+            {
+                "version": "1.3.0",
+                "name": "safe_demo2",
+                "packagesDir": ".lake/packages",
+                "packages": [
+                    {
+                        "type": "git",
+                        "name": "batteries",
+                        "url": "https://github.com/leanprover-community/batteries",
+                        "rev": REV_BATTERIES,
+                        "inherited": False,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (repo2 / "lakefile.lean").symlink_to(secret_lean)
+    bat_dir = repo2 / ".lake" / "packages" / "batteries"
+    bat_dir.mkdir(parents=True)
+    (bat_dir / "lean-toolchain").symlink_to(secret_tc)
+    (bat_dir / "lake-manifest.json").write_text(
+        json.dumps({"version": "1.3.0", "name": "batteries", "packages": []}),
+        encoding="utf-8",
+    )
+
+    roots2, nodes2, _edges2, _warns2 = parse_lake_workspace(
+        repo2 / "lake-manifest.json", repo_root=repo2, offline=True
+    )
+    assert nodes2[roots2[0]].description is None
+    p_bat = f"pkg:github/leanprover-community/batteries@{REV_BATTERIES}"
+    assert nodes2[p_bat].lean_toolchain is None
+
+
+def test_a1_osv_querybatch_skips_non_hex40_lean_and_never_sends_github_generic_purls(
+    tmp_path: Path,
+) -> None:
+    from vizz.deps.enrich import EnrichStats, _fetch_osv_querybatch
+
+    cache = DepsCache(tmp_path / "cache")
+    p_lean_sha = f"pkg:github/leanprover-community/batteries@{REV_BATTERIES}"
+    p_lean_branch = "pkg:github/leanprover-community/mathlib4@master"
+    p_lean_generic = "pkg:generic/gitlab-lean@v1.2.3?vcs_url=https%3A%2F%2Fgitlab.com%2Forg%2Frepo"
+    p_cargo = "pkg:cargo/serde@1.0.210"
+
+    graph = DepsGraph(
+        generated_at="2026-12-31T12:00:00Z",
+        repo_name="mixed",
+        ecosystems=["cargo", "lean"],
+        roots=[],
+        nodes={
+            p_lean_sha: DepNode(
+                purl=p_lean_sha,
+                ecosystem="lean",
+                name="batteries",
+                version=REV_BATTERIES,
+                source_kind="git",
+                source_repo="https://github.com/leanprover-community/batteries",
+                lean_scope="leanprover-community",
+            ),
+            p_lean_branch: DepNode(
+                purl=p_lean_branch,
+                ecosystem="lean",
+                name="mathlib",
+                version="master",
+                source_kind="git",
+                source_repo="https://github.com/leanprover-community/mathlib4",
+                lean_scope="leanprover-community",
+            ),
+            p_lean_generic: DepNode(
+                purl=p_lean_generic,
+                ecosystem="lean",
+                name="gitlab-lean",
+                version="v1.2.3",
+                source_kind="git",
+                source_repo="https://gitlab.com/org/repo",
+            ),
+            p_cargo: DepNode(
+                purl=p_cargo,
+                ecosystem="cargo",
+                name="serde",
+                version="1.0.210",
+                source_kind="registry",
+            ),
+        },
+    )
+
+    osv_queries: list[dict[str, Any]] = []
+
+    def handler(
+        _method: str, url: str, _headers: Mapping[str, str], body: bytes | None
+    ) -> HttpResponse:
+        if url == "https://api.osv.dev/v1/querybatch" and body is not None:
+            req = json.loads(body.decode("utf-8"))
+            osv_queries.extend(req["queries"])
+            return _json_response({"results": [{} for _ in req["queries"]]})
+        if url == "https://api.deps.dev/v3alpha/versionbatch" and body is not None:
+            req = json.loads(body.decode("utf-8"))
+            return _json_response({"responses": [{"request": r} for r in req["requests"]]})
+        if url == "https://api.deps.dev/v3alpha/projectbatch" and body is not None:
+            return _json_response({"responses": []})
+        return _text_response("Not Found", status=404)
+
+    transport = RecordingTransport(handler)
+    pool = _make_pool(transport)
+
+    t1 = enrich_graph_tier1(graph, cache=cache, pool=pool, options=DepsOptions(cache_dir=tmp_path))
+    assert t1.osv_unchecked_count == 0
+    assert {"commit": REV_BATTERIES} in osv_queries
+    assert {"package": {"purl": p_cargo}} in osv_queries
+    assert len(osv_queries) == 2
+    for q in osv_queries:
+        pkg_obj = q.get("package")
+        if isinstance(pkg_obj, dict):
+            pkg_dict = cast(dict[str, Any], pkg_obj)
+            purl_val = str(pkg_dict.get("purl", ""))
+            assert not purl_val.startswith(("pkg:github/", "pkg:generic/"))
+
+    # Direct defensive guard on _fetch_osv_querybatch itself
+    calls_before = len(transport.calls)
+    res_map, inc = _fetch_osv_querybatch(
+        [graph.nodes[p_lean_branch], graph.nodes[p_lean_generic]],
+        pool=pool,
+        cache=cache,
+        graph=graph,
+        stats=EnrichStats(),
+    )
+    assert res_map == {}
+    assert inc == set()
+    assert len(transport.calls) == calls_before
+
+
+def test_a2_lakefile_lean_top_level_require_after_indented_meta_if(tmp_path: Path) -> None:
+    # 1. Indented `require` body followed by top-level `require mathlib`
+    lean_indented_req = """
+package demo
+
+meta if get_config? env = some "dev" then
+  require «doc-gen4» from git "https://github.com/leanprover/doc-gen4" @ "main"
+  require «doc-extra» from git "https://github.com/leanprover/doc-extra" @ "main"
+
+require mathlib from git "https://github.com/leanprover-community/mathlib4" @ "v4.38.0-rc2"
+"""
+    cfg1 = parse_lake_config(None, lean_indented_req, is_toml=False)
+    reqs1 = {r["name"]: r for r in cfg1["requires"]}
+    assert reqs1["doc-gen4"]["conditional"] is True
+    assert reqs1["doc-extra"]["conditional"] is True
+    assert reqs1["mathlib"]["conditional"] is False
+    assert reqs1["mathlib"]["condition"] is None
+
+    # 2. Indented non-`require` body (`lean_lib Docs`) followed by top-level `require batteries`
+    lean_indented_other = """
+package demo
+
+meta if get_config? env = some "dev" then
+  lean_lib Docs
+
+require batteries from git "https://github.com/leanprover-community/batteries" @ "main"
+"""
+    cfg2 = parse_lake_config(None, lean_indented_other, is_toml=False)
+    reqs2 = {r["name"]: r for r in cfg2["requires"]}
+    assert reqs2["batteries"]["conditional"] is False
+    assert reqs2["batteries"]["condition"] is None
+
+    # 3. End-to-end workspace parsing preserves runtime scope for `mathlib` and optional for `doc-gen4`
+    repo = tmp_path / "meta_if_repo"
+    repo.mkdir()
+    (repo / "lakefile.lean").write_text(lean_indented_req, encoding="utf-8")
+    (repo / "lake-manifest.json").write_text(
+        json.dumps(
+            {
+                "version": "1.3.0",
+                "name": "demo",
+                "packages": [
+                    {
+                        "type": "git",
+                        "name": "doc-gen4",
+                        "url": "https://github.com/leanprover/doc-gen4",
+                        "rev": "1111111111111111111111111111111111111111",
+                        "inherited": False,
+                    },
+                    {
+                        "type": "git",
+                        "name": "mathlib",
+                        "url": "https://github.com/leanprover-community/mathlib4",
+                        "rev": REV_MATHLIB,
+                        "inherited": False,
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    roots, _nodes, edges, _warns = parse_lake_workspace(
+        repo / "lake-manifest.json", repo_root=repo, offline=True
+    )
+    p_doc = "pkg:github/leanprover/doc-gen4@1111111111111111111111111111111111111111"
+    p_math = f"pkg:github/leanprover-community/mathlib4@{REV_MATHLIB}"
+    edge_scopes = {(e.source, e.target): e.scope for e in edges}
+    assert edge_scopes[(roots[0], p_doc)] == "optional"
+    assert edge_scopes[(roots[0], p_math)] == "runtime"
+
+
+def test_a3_remote_lean_mathlib_online_then_offline_warm_replay(tmp_path: Path) -> None:
+    manifest = {
+        "version": "1.3.0",
+        "name": "mathlib",
+        "packagesDir": ".lake/packages",
+        "packages": [
+            {
+                "type": "git",
+                "name": "batteries",
+                "scope": "leanprover-community",
+                "url": "https://github.com/leanprover-community/batteries",
+                "rev": REV_BATTERIES,
+                "inherited": False,
+            }
+        ],
+    }
+
+    def handler(
+        _method: str, url: str, _headers: Mapping[str, str], body: bytes | None
+    ) -> HttpResponse:
+        if (
+            url
+            == "https://reservoir.lean-lang.org/index/leanprover-community/mathlib/metadata.json"
+        ):
+            return _json_response(
+                {
+                    "name": "mathlib",
+                    "owner": "leanprover-community",
+                    "license": "Apache-2.0",
+                    "sources": [
+                        {
+                            "host": "github",
+                            "fullName": "leanprover-community/mathlib4",
+                            "defaultBranch": "master",
+                        }
+                    ],
+                }
+            )
+        if (
+            url
+            == "https://raw.githubusercontent.com/leanprover-community/mathlib4/master/lake-manifest.json"
+        ):
+            return _json_response(manifest)
+        if (
+            url
+            == "https://raw.githubusercontent.com/leanprover-community/mathlib4/master/lean-toolchain"
+        ):
+            return _text_response(f"{TOOLCHAIN_438}\n")
+        if (
+            url
+            == f"https://raw.githubusercontent.com/leanprover-community/batteries/{REV_BATTERIES}/lake-manifest.json"
+        ):
+            return _json_response({"version": "1.3.0", "name": "batteries", "packages": []})
+        if url.endswith("/versions.json"):
+            return _json_response(
+                {
+                    "data": [
+                        {
+                            "revision": REV_BATTERIES,
+                            "date": "2026-12-19T12:00:00Z",
+                            "toolchain": TOOLCHAIN_438,
+                        }
+                    ]
+                }
+            )
+        if url.endswith("/metadata.json"):
+            return _json_response({"license": "Apache-2.0", "stars": 100})
+        if url == "https://api.deps.dev/v3alpha/projectbatch":
+            return _json_response({"responses": []})
+        if url == "https://api.osv.dev/v1/querybatch" and body is not None:
+            req = json.loads(body.decode("utf-8"))
+            return _json_response({"results": [{} for _ in req["queries"]]})
+        return _text_response("Not Found", status=404)
+
+    transport = RecordingTransport(handler)
+    pool = _make_pool(transport)
+    cache_dir = tmp_path / "warm_explore_cache"
+
+    # 1. Online run populates cache for mutable `master` raw files
+    g_online = resolve_remote_package(
+        "lean:mathlib",
+        options=DepsOptions(offline=False, cache_dir=cache_dir),
+        pool=pool,
+    )
+    assert g_online.roots == ["pkg:github/leanprover-community/mathlib4@master"]
+    assert g_online.metrics["leanToolchains"] == [TOOLCHAIN_438]
+    calls_after_online = len(transport.calls)
+    assert calls_after_online > 0
+
+    # 2. Warm offline replay must succeed with strictly 0 HTTP requests!
+    g_offline = resolve_remote_package(
+        "lean:mathlib",
+        options=DepsOptions(offline=True, cache_dir=cache_dir),
+        pool=pool,
+    )
+    assert len(transport.calls) == calls_after_online
+    assert g_offline.roots == g_online.roots
+    assert set(g_offline.nodes) == set(g_online.nodes)
+    assert g_offline.metrics["leanToolchains"] == [TOOLCHAIN_438]
+
+    # 3. `--refresh` bypasses TTL for mutable `master` raw GitHub files
+    resolve_remote_package(
+        "lean:mathlib",
+        options=DepsOptions(offline=False, refresh=True, cache_dir=cache_dir),
+        pool=pool,
+    )
+    refreshed_urls = [c["url"] for c in transport.calls[calls_after_online:]]
+    assert (
+        "https://raw.githubusercontent.com/leanprover-community/mathlib4/master/lake-manifest.json"
+        in refreshed_urls
+    )
+
+
+def test_a4_remote_lean_nameless_manifest_never_leaks_tempdir_name(tmp_path: Path) -> None:
+    nameless_manifest = {
+        "version": 7,
+        "packagesDir": ".lake/packages",
+        "packages": [
+            {
+                "type": "git",
+                "name": "batteries",
+                "scope": "leanprover-community",
+                "url": "https://github.com/leanprover-community/batteries",
+                "rev": REV_BATTERIES,
+                "inherited": False,
+            }
+        ],
+    }
+
+    def handler(
+        _method: str, url: str, _headers: Mapping[str, str], body: bytes | None
+    ) -> HttpResponse:
+        if (
+            url
+            == "https://reservoir.lean-lang.org/index/leanprover-community/mathlib/metadata.json"
+        ):
+            return _json_response(
+                {
+                    "name": "mathlib",
+                    "owner": "leanprover-community",
+                    "sources": [
+                        {
+                            "host": "github",
+                            "fullName": "leanprover-community/mathlib4",
+                            "defaultBranch": "master",
+                        }
+                    ],
+                }
+            )
+        if (
+            url
+            == "https://raw.githubusercontent.com/leanprover-community/mathlib4/master/lake-manifest.json"
+        ):
+            return _json_response(nameless_manifest)
+        if (
+            url
+            == f"https://raw.githubusercontent.com/leanprover-community/batteries/{REV_BATTERIES}/lake-manifest.json"
+        ):
+            return _json_response({"version": "1.3.0", "packages": []})
+        if url == "https://api.osv.dev/v1/querybatch" and body is not None:
+            req = json.loads(body.decode("utf-8"))
+            return _json_response({"results": [{} for _ in req["queries"]]})
+        if url == "https://api.deps.dev/v3alpha/projectbatch":
+            return _json_response({"responses": []})
+        # All lakefile.* and other endpoints return 404
+        return _text_response("Not Found", status=404)
+
+    transport = RecordingTransport(handler)
+    pool = _make_pool(transport)
+
+    g = resolve_remote_package(
+        "lean:mathlib",
+        options=DepsOptions(offline=False, cache_dir=tmp_path / "cache"),
+        pool=pool,
+    )
+    root_node = g.nodes[g.roots[0]]
+    assert root_node.name == "mathlib"
+    assert not root_node.name.startswith("vizz-explore-lean-")
+    for call in transport.calls:
+        assert "vizz-explore-lean-" not in call["url"]
+
+
+def test_a5_b3_reservoir_and_github_commit_date_reject_traversal_and_non_hex40(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vizz.deps.parsers_lean import fetch_github_commit_date, fetch_reservoir_json
+
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_must_not_be_sent")
+    cache = DepsCache(tmp_path / "cache")
+
+    def fail_handler(
+        _method: str, url: str, _headers: Mapping[str, str], _body: bytes | None
+    ) -> HttpResponse:
+        raise AssertionError(f"Unsafe URL must not be requested: {url}")
+
+    transport = RecordingTransport(fail_handler)
+    pool = _make_pool(transport)
+    opts = DepsOptions(offline=False, cache_dir=tmp_path / "cache")
+
+    for bad_owner, bad_pkg in (("..", "pkg"), ("owner", ".."), (".", "pkg"), ("a/b", "pkg")):
+        assert fetch_reservoir_json(
+            bad_owner, bad_pkg, "metadata", cache=cache, pool=pool, options=opts
+        ) == (None, False, None)
+
+    for bad_owner, bad_repo, bad_rev in (
+        ("..", "repo", REV_QQ),
+        ("owner", "..", REV_QQ),
+        (".", "repo", REV_QQ),
+        ("leanprover", "verso", "main"),
+        ("leanprover", "verso", "v4.38.0-rc2"),
+        ("leanprover", "verso", "abc1234"),
+    ):
+        assert fetch_github_commit_date(
+            bad_owner, bad_repo, bad_rev, cache=cache, pool=pool, offline=False
+        ) == (None, False, None)
+
+    assert transport.calls == []
+    assert cache.get("immutable", "gh-commit:leanprover/verso@main", ecosystem="lean") is None
+
+
+def test_a6_refresh_check_updates_no_duplicate_reservoir_versions_fetches(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "refresh_dedup_repo"
+    repo.mkdir()
+    (repo / "lake-manifest.json").write_text(
+        json.dumps(
+            {
+                "version": "1.3.0",
+                "name": "demo",
+                "packagesDir": ".lake/packages",
+                "packages": [
+                    {
+                        "type": "git",
+                        "name": "batteries",
+                        "scope": "leanprover-community",
+                        "url": "https://github.com/leanprover-community/batteries",
+                        "rev": REV_BATTERIES,
+                        "inherited": False,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (repo / ".lake" / "packages" / "batteries").mkdir(parents=True)
+    (repo / ".lake" / "packages" / "batteries" / "lake-manifest.json").write_text(
+        json.dumps({"version": "1.3.0", "name": "batteries", "packages": []}),
+        encoding="utf-8",
+    )
+
+    def handler(
+        _method: str, url: str, _headers: Mapping[str, str], body: bytes | None
+    ) -> HttpResponse:
+        if url.endswith("/batteries/metadata.json"):
+            return _json_response({"license": "Apache-2.0", "stars": 200})
+        if url.endswith("/batteries/versions.json"):
+            return _json_response(
+                {
+                    "data": [
+                        {
+                            "revision": REV_BATTERIES_NEW,
+                            "date": "2026-12-29T00:00:00Z",
+                            "toolchain": TOOLCHAIN_438,
+                        },
+                        {
+                            "revision": REV_BATTERIES,
+                            "date": "2026-12-19T00:00:00Z",
+                            "toolchain": TOOLCHAIN_438,
+                        },
+                    ]
+                }
+            )
+        if url.endswith("/mathlib/metadata.json"):
+            return _json_response(
+                {
+                    "name": "mathlib",
+                    "owner": "leanprover-community",
+                    "sources": [
+                        {
+                            "host": "github",
+                            "fullName": "leanprover-community/mathlib4",
+                            "defaultBranch": "master",
+                        }
+                    ],
+                }
+            )
+        if url.endswith("/mathlib/versions.json"):
+            return _json_response(
+                {
+                    "data": [
+                        {
+                            "revision": REV_MATHLIB,
+                            "date": "2026-12-20T00:00:00Z",
+                            "tag": "v4.38.0-rc2",
+                            "toolchain": TOOLCHAIN_438,
+                        }
+                    ]
+                }
+            )
+        if url == (
+            f"https://raw.githubusercontent.com/leanprover-community/mathlib4/{REV_MATHLIB}/lake-manifest.json"
+        ):
+            return _json_response(
+                {
+                    "version": "1.3.0",
+                    "name": "mathlib",
+                    "packages": [
+                        {
+                            "type": "git",
+                            "name": "batteries",
+                            "scope": "leanprover-community",
+                            "url": "https://github.com/leanprover-community/batteries",
+                            "rev": REV_BATTERIES,
+                            "inherited": False,
+                        }
+                    ],
+                }
+            )
+        if url == (
+            f"https://raw.githubusercontent.com/leanprover-community/batteries/{REV_BATTERIES}/lake-manifest.json"
+        ):
+            return _json_response({"version": "1.3.0", "name": "batteries", "packages": []})
+        if url == "https://api.deps.dev/v3alpha/projectbatch":
+            return _json_response({"responses": []})
+        if url == "https://api.osv.dev/v1/querybatch" and body is not None:
+            req = json.loads(body.decode("utf-8"))
+            return _json_response({"results": [{} for _ in req["queries"]]})
+        return _text_response("Not Found", status=404)
+
+    # 1. Local extract_deps with refresh=True + check_updates=True -> 1 versions.json GET per package
+    t1 = RecordingTransport(handler)
+    g1 = extract_deps(
+        repo,
+        options=DepsOptions(refresh=True, check_updates=True, cache_dir=tmp_path / "c1"),
+        pool=_make_pool(t1),
+    )
+    ver_gets_1 = [c["url"] for c in t1.calls if c["url"].endswith("/batteries/versions.json")]
+    assert len(ver_gets_1) == 1
+    p_bat = f"pkg:github/leanprover-community/batteries@{REV_BATTERIES}"
+    assert g1.nodes[p_bat].latest_version == REV_BATTERIES_NEW
+
+    # 2. Remote resolve_remote_package with @tag + refresh=True + check_updates=True -> 1 GET each
+    t2 = RecordingTransport(handler)
+    resolve_remote_package(
+        "lean:leanprover-community/mathlib@v4.38.0-rc2",
+        options=DepsOptions(refresh=True, check_updates=True, cache_dir=tmp_path / "c2"),
+        pool=_make_pool(t2),
+    )
+    assert len([c for c in t2.calls if c["url"].endswith("/mathlib/metadata.json")]) == 1
+    assert len([c for c in t2.calls if c["url"].endswith("/mathlib/versions.json")]) == 1
+    assert len([c for c in t2.calls if c["url"].endswith("/batteries/versions.json")]) == 1
+
+
+def test_a7_path_c_remote_fallback_tries_alternate_lakefile_toml(tmp_path: Path) -> None:
+    repo = tmp_path / "path_c_alt_cfg"
+    repo.mkdir()
+    # v7 manifest omits configFile -> defaults to lakefile.lean, while remote dep uses lakefile.toml!
+    (repo / "lake-manifest.json").write_text(
+        json.dumps(
+            {
+                "version": 7,
+                "name": "root_pkg",
+                "packagesDir": ".lake/packages",
+                "packages": [
+                    {
+                        "type": "git",
+                        "name": "subverso",
+                        "url": "https://github.com/leanprover/subverso",
+                        "rev": REV_SUBVERSO,
+                        "inherited": False,
+                    },
+                    {
+                        "type": "git",
+                        "name": "Cli",
+                        "url": "https://github.com/leanprover/lean4-cli",
+                        "rev": REV_CLI,
+                        "inherited": True,
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def handler(
+        _method: str, url: str, _headers: Mapping[str, str], _body: bytes | None
+    ) -> HttpResponse:
+        if url == (
+            f"https://raw.githubusercontent.com/leanprover/subverso/{REV_SUBVERSO}/lakefile.toml"
+        ):
+            return _text_response('name = "subverso"\n[[require]]\nname = "Cli"\n')
+        if url == (
+            f"https://raw.githubusercontent.com/leanprover/lean4-cli/{REV_CLI}/lake-manifest.json"
+        ):
+            return _json_response({"version": "1.3.0", "name": "Cli", "packages": []})
+        return _text_response("Not Found", status=404)
+
+    transport = RecordingTransport(handler)
+    cache = DepsCache(tmp_path / "cache")
+    roots, _nodes, edges, warns = parse_lake_workspace(
+        repo / "lake-manifest.json",
+        repo_root=repo,
+        offline=False,
+        cache=cache,
+        pool=_make_pool(transport),
+    )
+    assert warns == []
+    p_sub = f"pkg:github/leanprover/subverso@{REV_SUBVERSO}"
+    p_cli = f"pkg:github/leanprover/lean4-cli@{REV_CLI}"
+    assert any(e.source == p_sub and e.target == p_cli for e in edges)
+    assert not any(e.source == roots[0] and e.target == p_cli for e in edges)
+
+
+def test_a8_select_reservoir_build_negative_size_oldest_first_and_toolchain_pref() -> None:
+    from vizz.deps.parsers_lean import select_reservoir_build
+
+    # 1. Negative archiveSize must be rejected; zero is allowed
+    neg_doc = {
+        "data": [
+            {"revision": REV_QQ, "toolchain": TOOLCHAIN_438, "built": True, "archiveSize": -500},
+            {"revision": REV_QQ, "toolchain": TOOLCHAIN_438, "built": True, "archiveSize": 0},
+        ]
+    }
+    chosen_zero = select_reservoir_build(neg_doc, rev=REV_QQ, root_toolchain=TOOLCHAIN_438)
+    assert chosen_zero is not None and chosen_zero["archiveSize"] == 0
+
+    only_neg = {
+        "data": [
+            {"revision": REV_QQ, "toolchain": TOOLCHAIN_438, "built": True, "archiveSize": -1},
+        ]
+    }
+    assert select_reservoir_build(only_neg, rev=REV_QQ, root_toolchain=TOOLCHAIN_438) is None
+
+    # 2. Priority 3 oldest-first ordering picks newest timestamp
+    oldest_first = {
+        "data": [
+            {
+                "revision": REV_BATTERIES,
+                "toolchain": TOOLCHAIN_437,
+                "built": True,
+                "archiveSize": 1_000,
+                "date": "2026-10-01T00:00:00Z",
+            },
+            {
+                "revision": REV_BATTERIES_NEW,
+                "toolchain": TOOLCHAIN_437,
+                "built": True,
+                "archiveSize": 2_000,
+                "builtAt": "2026-12-20T00:00:00Z",
+            },
+        ]
+    }
+    chosen_newest = select_reservoir_build(oldest_first, rev=REV_QQ, root_toolchain=None)
+    assert chosen_newest is not None and chosen_newest["archiveSize"] == 2_000
+
+    # 3. Priority 3 prefers root_toolchain matches, picking newest among them
+    tc_pref_doc = {
+        "data": [
+            {
+                "revision": REV_BATTERIES_NEW,
+                "toolchain": TOOLCHAIN_437,
+                "built": True,
+                "archiveSize": 9_999,
+                "date": "2026-12-30T00:00:00Z",
+            },
+            {
+                "revision": REV_BATTERIES,
+                "toolchain": TOOLCHAIN_438,
+                "built": True,
+                "archiveSize": 3_000,
+                "createdAt": "2026-11-01T00:00:00Z",
+            },
+            {
+                "revision": REV_AESOP,
+                "toolchain": TOOLCHAIN_438,
+                "built": True,
+                "archiveSize": 4_000,
+                "createdAt": "2026-12-15T00:00:00Z",
+            },
+        ]
+    }
+    chosen_tc = select_reservoir_build(tc_pref_doc, rev=REV_QQ, root_toolchain=TOOLCHAIN_438)
+    assert chosen_tc is not None and chosen_tc["archiveSize"] == 4_000
+
+
+def test_a9_b4_safe_raw_url_dot_segments_and_lake_config_size_cap(tmp_path: Path) -> None:
+    from vizz.deps.parsers_lean import MAX_LAKE_CONFIG_BYTES, build_safe_raw_github_url
+
+    sha = "a" * 40
+    # A9: harmless `.` in rel_path is normalized (matching subDir="." / "./sub")
+    assert (
+        build_safe_raw_github_url("leanprover", "verso", sha, "./lake-manifest.json")
+        == f"https://raw.githubusercontent.com/leanprover/verso/{sha}/lake-manifest.json"
+    )
+    assert (
+        build_safe_raw_github_url("leanprover", "verso", sha, "./sub/lake-manifest.json")
+        == f"https://raw.githubusercontent.com/leanprover/verso/{sha}/sub/lake-manifest.json"
+    )
+    assert build_safe_raw_github_url("leanprover", "verso", sha, ".") is None
+    assert build_safe_raw_github_url("leanprover", "verso", sha, "./.") is None
+    assert build_safe_raw_github_url("leanprover", "verso", sha, "./../secret") is None
+
+    # B4: `.` or `..` segments in git_ref are rejected
+    assert build_safe_raw_github_url("leanprover", "verso", ".", "lake-manifest.json") is None
+    assert build_safe_raw_github_url("leanprover", "verso", "a/./b", "lake-manifest.json") is None
+    assert build_safe_raw_github_url("leanprover", "verso", "a/../b", "lake-manifest.json") is None
+
+    # B4: parse_lake_config enforces 4 MiB ceiling on files and inline text
+    huge_file = tmp_path / "lakefile.lean"
+    huge_file.write_bytes(b" " * (MAX_LAKE_CONFIG_BYTES + 1))
+    with pytest.raises(ValueError, match="exceeds"):
+        parse_lake_config(huge_file, is_toml=False)
+    with pytest.raises(ValueError, match="exceeds"):
+        parse_lake_config(None, "x" * (MAX_LAKE_CONFIG_BYTES + 1), is_toml=False)
+
+
+def test_a10_deduplicate_github_commit_date_across_monorepo_subpackages(
+    tmp_path: Path,
+) -> None:
+    cache = DepsCache(tmp_path / "cache")
+    p_a = f"pkg:github/acme/mono@{REV_TAUCETI}#pkgA"
+    p_b = f"pkg:github/acme/mono@{REV_TAUCETI}#pkgB"
+    graph = DepsGraph(
+        generated_at="2026-12-31T12:00:00Z",
+        repo_name="mono_consumer",
+        ecosystems=["lean"],
+        roots=[],
+        nodes={
+            p_a: DepNode(
+                purl=p_a,
+                ecosystem="lean",
+                name="pkgA",
+                version=REV_TAUCETI,
+                source_kind="git",
+                source_repo="https://github.com/acme/mono",
+                lean_scope="acme",
+            ),
+            p_b: DepNode(
+                purl=p_b,
+                ecosystem="lean",
+                name="pkgB",
+                version=REV_TAUCETI,
+                source_kind="git",
+                source_repo="https://github.com/Acme/Mono",
+                lean_scope="acme",
+            ),
+        },
+    )
+
+    def handler(
+        _method: str, url: str, _headers: Mapping[str, str], body: bytes | None
+    ) -> HttpResponse:
+        if "/commits/" in url:
+            return _json_response({"commit": {"committer": {"date": "2026-12-21T10:00:00Z"}}})
+        if url == "https://api.deps.dev/v3alpha/projectbatch":
+            return _json_response({"responses": []})
+        if url == "https://api.osv.dev/v1/querybatch" and body is not None:
+            req = json.loads(body.decode("utf-8"))
+            return _json_response({"results": [{} for _ in req["queries"]]})
+        return _text_response("Not Found", status=404)
+
+    transport = RecordingTransport(handler)
+    enrich_graph_tier1(
+        graph,
+        cache=cache,
+        pool=_make_pool(transport),
+        options=DepsOptions(cache_dir=tmp_path / "cache"),
+    )
+    gh_commit_calls = [c for c in transport.calls if "api.github.com" in c["url"]]
+    assert len(gh_commit_calls) == 1
+    assert graph.nodes[p_a].published_at == "2026-12-21T10:00:00Z"
+    assert graph.nodes[p_b].published_at == "2026-12-21T10:00:00Z"
+
+
+def test_a11_toml_git_rev_uppercase_sha_normalization_and_subdir_parent_toolchain(
+    tmp_path: Path,
+) -> None:
+    # 1. lakefile.toml git = { url = ..., rev = ..., subDir = ... } extracts git.rev
+    toml_cfg = parse_lake_config(
+        None,
+        'name = "demo"\n'
+        "[[require]]\n"
+        'name = "checkdecls"\n'
+        'git = { url = "https://github.com/PatrickMassot/checkdecls", rev = "v4.38.0-rc2", subDir = "pkg" }\n',
+        is_toml=True,
+    )
+    assert toml_cfg["requires"][0]["rev"] == "v4.38.0-rc2"
+    assert toml_cfg["requires"][0]["subDir"] == "pkg"
+
+    # 2. Uppercase 40-hex SHA normalization + Path A subDir parent lean-toolchain fallback
+    repo = tmp_path / "mono_subdir_repo"
+    repo.mkdir()
+    upper_sha = REV_BATTERIES.upper()
+    (repo / "lake-manifest.json").write_text(
+        json.dumps(
+            {
+                "version": "1.3.0",
+                "name": "consumer",
+                "packagesDir": ".lake/packages",
+                "packages": [
+                    {
+                        "type": "git",
+                        "name": "subpkg",
+                        "scope": "acme",
+                        "url": "https://github.com/acme/mono",
+                        "rev": upper_sha,
+                        "subDir": "packages/subpkg",
+                        "inherited": False,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    base_dir = repo / ".lake" / "packages" / "subpkg"
+    sub_dir = base_dir / "packages" / "subpkg"
+    sub_dir.mkdir(parents=True)
+    # lean-toolchain exists ONLY at the repo root `base_dir`, not inside `sub_dir`
+    (base_dir / "lean-toolchain").write_text(f"{TOOLCHAIN_438}\n", encoding="utf-8")
+    (sub_dir / "lake-manifest.json").write_text(
+        json.dumps({"version": "1.3.0", "name": "subpkg", "packages": []}),
+        encoding="utf-8",
+    )
+
+    _roots, nodes, _edges, _warns = parse_lake_workspace(
+        repo / "lake-manifest.json", repo_root=repo, offline=True
+    )
+    expected_purl = f"pkg:github/acme/mono@{REV_BATTERIES}#packages/subpkg"
+    assert expected_purl in nodes
+    assert nodes[expected_purl].version == REV_BATTERIES
+    assert nodes[expected_purl].lean_toolchain == TOOLCHAIN_438

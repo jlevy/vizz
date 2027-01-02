@@ -726,10 +726,11 @@
     const rawVer = node.version || "local";
     const verIsSha = isGitCommitSha(rawVer);
     const latestIsSha = isGitCommitSha(node.latestVersion);
-    const verLabel = verIsSha ? `commit ${formatDepVersion(rawVer)}` : `v${rawVer}`;
+    const fmtNonShaVer = (v) => (/^\d/.test(String(v)) ? `v${v}` : String(v));
+    const verLabel = verIsSha ? `commit ${formatDepVersion(rawVer)}` : fmtNonShaVer(rawVer);
     const latestLabel = latestIsSha
       ? formatDepVersion(node.latestVersion)
-      : `v${node.latestVersion}`;
+      : fmtNonShaVer(node.latestVersion);
     const verSummary =
       node.latestVersion && node.latestVersion !== node.version
         ? `${verLabel} -> latest ${latestLabel}`
