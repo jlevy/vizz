@@ -5,7 +5,7 @@ title: Cross-ecosystem dependency graph extraction, caching, and visualization (
 kind: epic
 status: in_progress
 priority: 2
-version: 10
+version: 11
 spec_path: docs/specs/plan-2026-12-31-cross-ecosystem-dependency-visualization.md
 delegate: antigravity-c080debd@spud10
 labels: []
@@ -21,10 +21,10 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-31T17:03:43.345Z
-updated_at: 2026-12-31T19:47:16.560Z
+updated_at: 2027-01-02T01:08:09.316Z
 started_at: 2026-12-31T17:03:58.612Z
 ---
 
 ## Notes
 
-Formal GitHub stack #55 (PRs #48-#54) submitted and 49/49 CI checks green (7/7 per layer). Full local verification passed (672/672 tests: 436 pytest + 236 Node UI; make verify-package green). Holding for user merge confirmation (github-merge: confirm-session).
+Formal GitHub stack #55 (PRs #48-#54) submitted, end-to-end tested on fdu/metabrowser/vizz, dogfooding fixes (.gitignore pruning in walk.py, Hive/Matrix/KPI/license visual polish, test_dossier rollover fix) pushed and verified (673/673 tests, make verify-package, PR #54 7/7 CI green). Holding for user merge confirmation (github-merge: confirm-session).
