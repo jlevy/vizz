@@ -13,6 +13,7 @@ import pytest
 
 from vizz import cli, deps
 from vizz.deps.cache import DepsCache
+from vizz.deps.http_pool import HttpResponse, RateLimitedHttpPool
 from vizz.deps.models import Advisory, DepNode, DepsGraph, DepsOptions, make_purl
 
 
@@ -124,7 +125,8 @@ def test_extract_deps_polyglot_offline(tmp_path: Path) -> None:
     # httpx uploaded 2026-12-30 -> 1.08 days old -> cool-off violation!
     assert data["metrics"]["coolOffViolationsCount"] == 1
     assert data["metrics"]["enrichmentStats"]["httpRequests"] == 0
-    assert (cache_dir / "CACHEDIR.TAG").is_file()
+    # Offline mode must not lazily create cache directory or CACHEDIR.TAG (A14 & PR #54 A5)
+    assert not cache_dir.exists()
 
 
 def test_cli_deps_extract_formats_and_stdout(tmp_path: Path) -> None:
@@ -240,7 +242,7 @@ def test_cli_deps_audit_thresholds_and_cool_off(tmp_path: Path) -> None:
     _write_polyglot_fixture(repo)
     cache_dir = tmp_path / "cache"
 
-    # Pre-seed a cached HIGH advisory for serde@1.0.210 so --offline picks it up.
+    # Pre-seed complete offline cache so --offline audit verifies all 4 external packages.
     cache = DepsCache(cache_dir)
     cache.put(
         "advisories",
@@ -248,6 +250,20 @@ def test_cli_deps_audit_thresholds_and_cool_off(tmp_path: Path) -> None:
         {"vulns": [{"id": "RUSTSEC-2026-9999", "modifiedUs": "2026-12-01T00:00:00.000000Z"}]},
         ecosystem="cargo",
     )
+    cache.put("advisories", "tempfile@3.10.1", {"vulns": []}, ecosystem="cargo")
+    cache.put("advisories", "httpx@0.27.2", {"vulns": []}, ecosystem="pypi")
+    cache.put("advisories", "commander@14.0.2", {"vulns": []}, ecosystem="npm")
+    for eco, key in (
+        ("cargo", "serde@1.0.210"),
+        ("cargo", "tempfile@3.10.1"),
+        ("npm", "commander@14.0.2"),
+    ):
+        cache.put(
+            "versions",
+            key,
+            {"found": True, "publishedAt": "2025-01-01T00:00:00Z"},
+            ecosystem=eco,
+        )
     cache.put(
         "advisories/osv",
         "RUSTSEC-2026-9999",
@@ -402,7 +418,8 @@ def test_graceful_fallback_without_lockfiles(tmp_path: Path) -> None:
     assert payload["warnings"]
 
     buf_aud = io.StringIO()
-    with redirect_stdout(buf_aud):
+    err_aud = io.StringIO()
+    with redirect_stdout(buf_aud), redirect_stderr(err_aud):
         rc = cli.main(
             [
                 "deps",
@@ -417,4 +434,198 @@ def test_graceful_fallback_without_lockfiles(tmp_path: Path) -> None:
             ]
         )
     assert rc == 0
-    assert json.loads(buf_aud.getvalue())["passed"] is True
+    aud_rep = json.loads(buf_aud.getvalue())
+    assert aud_rep["passed"] is True
+    assert aud_rep["incomplete"] is False
+    assert aud_rep["warnings"]
+    assert "unlocked manifest(s)" in err_aud.getvalue()
+
+
+def test_cli_deps_audit_fails_closed_on_corrupt_lockfile_and_incomplete_enrichment(
+    tmp_path: Path,
+) -> None:
+    """A2 & B4: audit fails closed on corrupt lockfiles, cold offline cache, and network errors."""
+    # 1. Corrupt package-lock.json must fail closed and emit warnings to JSON + stderr
+    corrupt_repo = tmp_path / "corrupt"
+    corrupt_repo.mkdir()
+    (corrupt_repo / "package-lock.json").write_text("{CORRUPT JSON", encoding="utf-8")
+    out_c = io.StringIO()
+    err_c = io.StringIO()
+    with redirect_stdout(out_c), redirect_stderr(err_c):
+        rc = cli.main(
+            [
+                "deps",
+                "audit",
+                str(corrupt_repo),
+                "--offline",
+                "--fail-on",
+                "low",
+                "--cache-dir",
+                str(tmp_path / "cache-corrupt"),
+                "--json",
+            ]
+        )
+    assert rc == 1
+    rep_c = json.loads(out_c.getvalue())
+    assert rep_c["passed"] is False
+    assert rep_c["incomplete"] is True
+    assert rep_c["incompleteReasons"]
+    assert any("Failed to parse package-lock.json" in w for w in rep_c["warnings"])
+    assert "Failed to parse package-lock.json" in err_c.getvalue()
+
+    # 2. Cold offline cache fails closed on --fail-on and --fail-on-cool-off; --allow-incomplete overrides
+    repo = tmp_path / "poly"
+    repo.mkdir()
+    _write_polyglot_fixture(repo)
+    cold_cache = tmp_path / "cold-cache"
+
+    out_cold = io.StringIO()
+    err_cold = io.StringIO()
+    with redirect_stdout(out_cold), redirect_stderr(err_cold):
+        rc_cold = cli.main(
+            [
+                "deps",
+                "audit",
+                str(repo),
+                "--offline",
+                "--fail-on",
+                "high",
+                "--cache-dir",
+                str(cold_cache),
+                "--json",
+            ]
+        )
+    assert rc_cold == 1
+    rep_cold = json.loads(out_cold.getvalue())
+    assert rep_cold["passed"] is False
+    assert rep_cold["incomplete"] is True
+    assert not cold_cache.exists()
+
+    out_allow = io.StringIO()
+    with redirect_stdout(out_allow), redirect_stderr(io.StringIO()):
+        rc_allow = cli.main(
+            [
+                "deps",
+                "audit",
+                str(repo),
+                "--offline",
+                "--fail-on",
+                "high",
+                "--allow-incomplete",
+                "--cache-dir",
+                str(cold_cache),
+                "--json",
+            ]
+        )
+    assert rc_allow == 0
+    rep_allow = json.loads(out_allow.getvalue())
+    assert rep_allow["passed"] is True
+    assert rep_allow["incomplete"] is True
+
+    # 3. Simulated upstream OSV + deps.dev HTTP 500 fails closed
+    class _FailingTransport:
+        def request(
+            self,
+            method: str,
+            url: str,
+            *,
+            headers: Any,
+            body: bytes | None,
+            timeout: float,
+        ) -> HttpResponse:
+            del method, url, headers, body, timeout
+            return HttpResponse(status=500, headers={}, body=b"down", wire_bytes=4)
+
+    pool = RateLimitedHttpPool(
+        transport=_FailingTransport(), max_retries=0, sleep_fn=lambda _s: None
+    )
+    g_fail = deps.extract_deps(
+        repo,
+        options=DepsOptions(offline=False, cache_dir=tmp_path / "fail-cache"),
+        pool=pool,
+    )
+    passed_osv, rep_osv = deps.evaluate_audit(g_fail, fail_on="high")
+    assert passed_osv is False
+    assert rep_osv["incomplete"] is True
+    passed_cool, rep_cool = deps.evaluate_audit(g_fail, fail_on_cool_off=True)
+    assert passed_cool is False
+    assert rep_cool["incomplete"] is True
+
+    # 4. `vizz deps extract --out <path>` prints warnings to stderr
+    out_file = tmp_path / "extracted.json"
+    err_ext = io.StringIO()
+    with redirect_stdout(io.StringIO()), redirect_stderr(err_ext):
+        rc_ext = cli.main(
+            [
+                "deps",
+                "extract",
+                str(corrupt_repo),
+                "--out",
+                str(out_file),
+                "--offline",
+                "--cache-dir",
+                str(tmp_path / "ext-cache"),
+            ]
+        )
+    assert rc_ext == 0
+    assert "warning:" in err_ext.getvalue()
+
+    # 5. Verify --cargo-metadata and --no-cargo-metadata BooleanOptionalAction flags (B1)
+    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        rc_opt_out = cli.main(
+            [
+                "deps",
+                "extract",
+                str(repo),
+                "--offline",
+                "--no-cargo-metadata",
+                "--cache-dir",
+                str(tmp_path / "flag-cache-1"),
+            ]
+        )
+        rc_opt_in = cli.main(
+            [
+                "deps",
+                "extract",
+                str(repo),
+                "--offline",
+                "--cargo-metadata",
+                "--cache-dir",
+                str(tmp_path / "flag-cache-2"),
+            ]
+        )
+    assert rc_opt_out == 0
+    assert rc_opt_in == 0
+
+    # 6. Deeply nested YAML lockfile triggers ValueError caught cleanly as parse failure (B5)
+    nested_repo = tmp_path / "nested-yaml"
+    nested_repo.mkdir()
+    (nested_repo / "pnpm-lock.yaml").write_text("a: " + "[" * 200 + "]" * 200, encoding="utf-8")
+    g_nested = deps.extract_deps(
+        nested_repo, options=DepsOptions(offline=True, cache_dir=tmp_path / "nested-cache")
+    )
+    assert g_nested.metrics["parseFailures"] == 1
+    assert any("Failed to parse pnpm-lock.yaml" in w for w in g_nested.warnings)
+
+
+def test_cli_deps_cache_readonly_status_and_oserror_exit_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A14: cache status does not create missing dir; OSError returns exit 2."""
+    absent = tmp_path / "does-not-exist"
+    out = io.StringIO()
+    with redirect_stdout(out):
+        rc = cli.main(["deps", "cache", "status", "--cache-dir", str(absent), "--json"])
+    assert rc == 0
+    assert json.loads(out.getvalue())["totalFiles"] == 0
+    assert not absent.exists()
+
+    def boom(_self: DepsCache) -> dict[str, Any]:
+        raise PermissionError("read-only cache filesystem")
+
+    monkeypatch.setattr(DepsCache, "clear", boom)
+    err = io.StringIO()
+    with redirect_stderr(err):
+        rc_err = cli.main(["deps", "cache", "clear", "--cache-dir", str(absent)])
+    assert rc_err == 2
+    assert "read-only cache filesystem" in err.getvalue()

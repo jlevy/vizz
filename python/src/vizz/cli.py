@@ -623,9 +623,13 @@ def _add_common_deps_flags(p: argparse.ArgumentParser) -> None:
         help="Skip optional deps.dev OpenSSF Scorecard projectbatch lookups.",
     )
     p.add_argument(
-        "--no-cargo-metadata",
-        action="store_true",
-        help="Parse Cargo.lock and Cargo.toml directly without invoking `cargo metadata`.",
+        "--cargo-metadata",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Invoke `cargo metadata --locked --offline` for Rust workspaces "
+            "(default: --no-cargo-metadata; opt in only for trusted repositories)."
+        ),
     )
     p.add_argument(
         "--cool-off-days",
@@ -703,6 +707,11 @@ def _add_deps_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]
         help="Exit with code 1 if any non-exempt package is newer than --cool-off-days.",
     )
     p_daudit.add_argument(
+        "--allow-incomplete",
+        action="store_true",
+        help="Allow audit to pass even when lockfile parsing or enrichment checks are incomplete.",
+    )
+    p_daudit.add_argument(
         "--json",
         dest="as_json",
         action="store_true",
@@ -774,7 +783,7 @@ def _deps_options_from_args(args: argparse.Namespace) -> deps.DepsOptions:
         cool_off_days=int(args.cool_off_days),
         first_party_exceptions=tuple(str(x) for x in exempt_raw if str(x).strip()),
         cache_dir=args.cache_dir.resolve() if args.cache_dir is not None else None,
-        use_cargo_metadata=not bool(args.no_cargo_metadata),
+        use_cargo_metadata=bool(args.cargo_metadata),
     )
 
 
@@ -782,53 +791,53 @@ def _run_deps_command(args: argparse.Namespace) -> int:
     cmd = str(args.deps_command)
 
     if cmd == "cache":
-        cache_cmd = str(args.cache_command)
-        cache_dir = args.cache_dir.resolve() if args.cache_dir is not None else None
-        cache = deps.DepsCache(cache_dir)
-        if cache_cmd == "status":
-            st = cache.status()
-            if args.as_json:
-                print(json.dumps(st, indent=2, ensure_ascii=False))
+        try:
+            cache_cmd = str(args.cache_command)
+            cache_dir = args.cache_dir.resolve() if args.cache_dir is not None else None
+            cache = deps.DepsCache(cache_dir)
+            if cache_cmd == "status":
+                st = cache.status()
+                if args.as_json:
+                    print(json.dumps(st, indent=2, ensure_ascii=False))
+                    return 0
+                print(f"Cache: {st['root']}")
+                print(f"Files: {st['totalFiles']} ({_fmt_font_bytes(int(st['totalBytes']))})")
+                ns_map_raw = st.get("namespaces")
+                if isinstance(ns_map_raw, dict):
+                    ns_map = cast("dict[str, Any]", ns_map_raw)
+                    for ns, info_raw in sorted(ns_map.items()):
+                        if isinstance(info_raw, dict):
+                            info = cast("dict[str, Any]", info_raw)
+                            print(
+                                f"  {ns:16s} {int(info.get('files', 0)):5d} files  "
+                                f"{_fmt_font_bytes(int(info.get('bytes', 0))):>10s}"
+                            )
                 return 0
-            print(f"Cache: {st['root']}")
-            print(f"Files: {st['totalFiles']} ({_fmt_font_bytes(int(st['totalBytes']))})")
-            ns_map_raw = st.get("namespaces")
-            if isinstance(ns_map_raw, dict):
-                ns_map = cast("dict[str, Any]", ns_map_raw)
-                for ns, info_raw in sorted(ns_map.items()):
-                    if isinstance(info_raw, dict):
-                        info = cast("dict[str, Any]", info_raw)
-                        print(
-                            f"  {ns:16s} {int(info.get('files', 0)):5d} files  "
-                            f"{_fmt_font_bytes(int(info.get('bytes', 0))):>10s}"
-                        )
-            return 0
-        if cache_cmd == "prune":
-            try:
+            if cache_cmd == "prune":
                 secs = deps.parse_duration_seconds(str(args.older_than))
-            except ValueError as exc:
-                print(f"error: {exc}", file=sys.stderr)
-                return 2
-            res = cache.prune(secs)
-            if args.as_json:
-                print(json.dumps(res, indent=2, ensure_ascii=False))
+                res = cache.prune(secs)
+                if args.as_json:
+                    print(json.dumps(res, indent=2, ensure_ascii=False))
+                    return 0
+                print(
+                    f"Pruned {res['removedFiles']} file(s) "
+                    f"({_fmt_font_bytes(int(res['removedBytes']))}) older than {args.older_than}"
+                )
                 return 0
-            print(
-                f"Pruned {res['removedFiles']} file(s) "
-                f"({_fmt_font_bytes(int(res['removedBytes']))}) older than {args.older_than}"
-            )
-            return 0
-        if cache_cmd == "clear":
-            res = cache.clear()
-            if args.as_json:
-                print(json.dumps(res, indent=2, ensure_ascii=False))
+            if cache_cmd == "clear":
+                res = cache.clear()
+                if args.as_json:
+                    print(json.dumps(res, indent=2, ensure_ascii=False))
+                    return 0
+                print(
+                    f"Cleared {res['removedFiles']} file(s) "
+                    f"({_fmt_font_bytes(int(res['removedBytes']))}) from {cache.root}"
+                )
                 return 0
-            print(
-                f"Cleared {res['removedFiles']} file(s) "
-                f"({_fmt_font_bytes(int(res['removedBytes']))}) from {cache.root}"
-            )
-            return 0
-        return 2
+            return 2
+        except (ValueError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
 
     if cmd == "extract":
         try:
@@ -847,6 +856,8 @@ def _run_deps_command(args: argparse.Namespace) -> int:
                 out_path = args.out.resolve()
                 out_path.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write.write_text_atomic(out_path, serialized, encoding="utf-8")
+                for w in graph.warnings:
+                    print(f"warning: {w}", file=sys.stderr)
                 m = graph.metrics
                 print(
                     f"Wrote {out_path} ({args.export_format}, "
@@ -867,10 +878,13 @@ def _run_deps_command(args: argparse.Namespace) -> int:
                 graph,
                 fail_on=args.fail_on,
                 fail_on_cool_off=bool(args.fail_on_cool_off),
+                allow_incomplete=bool(args.allow_incomplete),
             )
         except (ValueError, FileNotFoundError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+        for w in graph.warnings:
+            print(f"warning: {w}", file=sys.stderr)
         if args.as_json:
             print(json.dumps(report, indent=2, ensure_ascii=False))
         else:
@@ -881,6 +895,8 @@ def _run_deps_command(args: argparse.Namespace) -> int:
                 f"{report['matchingVulnerabilitiesCount']} matching advisories, "
                 f"{report['coolOffViolationsCount']} cool-off violation(s))"
             )
+            for reason in report["incompleteReasons"]:
+                print(f"  [INCOMPLETE] {reason}")
             for item in report["matchingVulnerabilities"]:
                 scope_lbl = "runtime" if item["runtimeReachable"] else "dev-only"
                 print(

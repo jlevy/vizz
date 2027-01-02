@@ -27,28 +27,11 @@ from vizz.deps.models import (
     make_purl,
     normalize_pypi_name,
     parse_iso_timestamp,
+    parse_purl,
 )
-from vizz.deps.walk import walk_non_ignored_repo
+from vizz.deps.walk import DEFAULT_SKIP_DIRS, walk_non_ignored_repo
 
-SKIP_DISCOVERY_DIRS: frozenset[str] = frozenset(
-    {
-        ".git",
-        "node_modules",
-        "target",
-        ".venv",
-        "venv",
-        "dist",
-        "build",
-        "__pycache__",
-        ".pytest_cache",
-        ".mypy_cache",
-        ".ruff_cache",
-        ".tox",
-        ".eggs",
-        ".next",
-        ".nuxt",
-    }
-)
+SKIP_DISCOVERY_DIRS: frozenset[str] = DEFAULT_SKIP_DIRS
 
 _LOCKFILE_MAP: dict[str, tuple[Ecosystem, str]] = {
     "Cargo.lock": ("cargo", "cargo"),
@@ -57,16 +40,12 @@ _LOCKFILE_MAP: dict[str, tuple[Ecosystem, str]] = {
     "package-lock.json": ("npm", "npm"),
 }
 
-_UNLOCKED_MANIFEST_NAMES: frozenset[str] = frozenset(
-    {
-        "Cargo.toml",
-        "pyproject.toml",
-        "requirements.txt",
-        "package.json",
-        "lakefile.toml",
-        "lakefile.lean",
-    }
-)
+_UNLOCKED_MANIFEST_MAP: dict[str, Ecosystem] = {
+    "Cargo.toml": "cargo",
+    "pyproject.toml": "pypi",
+    "requirements.txt": "pypi",
+    "package.json": "npm",
+}
 
 _SEVERITY_ORDER: tuple[SeverityLevel, ...] = (
     "CRITICAL",
@@ -118,10 +97,12 @@ def discover_lockfiles(
 
 def discover_unlocked_manifests(
     root: Path,
+    ecosystems: tuple[Ecosystem, ...] = VALID_ECOSYSTEMS,
     *,
     max_depth: int = 4,
 ) -> list[str]:
     """Return sorted relative POSIX paths of unlocked package manifests under ``root``."""
+    allowed = set(ecosystems)
     resolved_root = root.resolve()
     if not resolved_root.exists() or not resolved_root.is_dir():
         return []
@@ -132,7 +113,8 @@ def discover_unlocked_manifests(
         skip_dirs=SKIP_DISCOVERY_DIRS,
     ):
         for fname in filenames:
-            if fname in _UNLOCKED_MANIFEST_NAMES:
+            eco = _UNLOCKED_MANIFEST_MAP.get(fname)
+            if eco is not None and eco in allowed:
                 found.append((cur / fname).relative_to(resolved_root).as_posix())
     found.sort()
     return found
@@ -315,7 +297,7 @@ def _tarjan_cycles(node_ids: list[str], adj: dict[str, list[str]]) -> list[list[
 
 
 def _is_exempt_from_cool_off(node: DepNode, exceptions: tuple[str, ...]) -> bool:
-    """Match a node against exact PURL, ``pkg:<eco>/<name>``, ``<eco>:<name>``, or bare name."""
+    """Match a node against exact/unversioned PURL, ``<eco>:<name>``, or bare name."""
     if not exceptions:
         return False
     encoded_unversioned = make_purl(node.ecosystem, node.name, "0").rsplit("@", 1)[0]
@@ -327,16 +309,22 @@ def _is_exempt_from_cool_off(node: DepNode, exceptions: tuple[str, ...]) -> bool
             continue
         if exc in (node.purl, encoded_unversioned, raw_unversioned, eco_colon, node.name):
             return True
+        if exc.startswith("pkg:"):
+            try:
+                exc_eco, exc_name, exc_ver = parse_purl(exc)
+            except ValueError:
+                continue
+            if (
+                exc_eco == node.ecosystem
+                and exc_name == node.name
+                and (not exc_ver or exc_ver == node.version)
+            ):
+                return True
+            continue
         if node.ecosystem == "pypi":
             if normalize_pypi_name(exc) == node.name:
                 return True
             if exc.lower().startswith("pypi:") and normalize_pypi_name(exc[5:]) == node.name:
-                return True
-            if (
-                exc.startswith("pkg:pypi/")
-                and "@" not in exc
-                and normalize_pypi_name(exc[len("pkg:pypi/") :]) == node.name
-            ):
                 return True
     return False
 
@@ -420,7 +408,7 @@ def compute_graph_analytics(
         u = rt_q.popleft()
         for edge in adj_edges.get(u, []):
             if (
-                edge.scope in ("runtime", "optional")
+                edge.scope in ("runtime", "optional", "peer")
                 and nodes[edge.target].active_platform
                 and edge.target not in rt_active
             ):
@@ -512,6 +500,7 @@ def compute_graph_analytics(
     cool_off_violations: list[dict[str, Any]] = []
     for node in nodes.values():
         dt = parse_iso_timestamp(node.published_at)
+        age_days: float | None = None
         if dt is not None:
             age_days = max(0.0, (ref_now - dt).total_seconds() / 86400.0)
             node.release_age_days = round(age_days, 2)
@@ -521,8 +510,8 @@ def compute_graph_analytics(
         if (
             not node.is_root
             and not node.is_workspace
-            and node.release_age_days is not None
-            and node.release_age_days < float(options.cool_off_days)
+            and age_days is not None
+            and age_days < float(options.cool_off_days)
             and not _is_exempt_from_cool_off(node, options.first_party_exceptions)
         ):
             cool_off_violations.append(
@@ -728,4 +717,5 @@ __all__ = [
     "SKIP_DISCOVERY_DIRS",
     "compute_graph_analytics",
     "discover_lockfiles",
+    "discover_unlocked_manifests",
 ]

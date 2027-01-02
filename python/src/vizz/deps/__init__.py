@@ -153,6 +153,7 @@ def extract_deps(
 
     seen_roots: set[str] = set()
     seen_ecosystems: set[Ecosystem] = set()
+    parse_failures = 0
     for eco, kind, lock_path in discovered:
         rel_lock = lock_path.relative_to(root).as_posix()
         try:
@@ -184,7 +185,8 @@ def extract_deps(
             else:
                 graph.warnings.append(f"Skipping unsupported lockfile kind {kind!r}: {rel_lock}")
                 continue
-        except (OSError, ValueError, KeyError) as exc:
+        except (OSError, ValueError, KeyError, RecursionError) as exc:
+            parse_failures += 1
             graph.warnings.append(f"Failed to parse {rel_lock}: {exc}")
             continue
 
@@ -208,7 +210,7 @@ def extract_deps(
     graph.ecosystems = sorted(seen_ecosystems)
 
     if not discovered:
-        unlocked = discover_unlocked_manifests(root)
+        unlocked = discover_unlocked_manifests(root, ecosystems=opts.ecosystems)
         if unlocked:
             shown = ", ".join(unlocked[:8])
             if len(unlocked) > 8:
@@ -237,6 +239,7 @@ def extract_deps(
             active_pool.close()
 
     compute_graph_analytics(graph, options=opts, now=ts_now)
+    graph.metrics["parseFailures"] = parse_failures
     graph.metrics["enrichmentStats"] = {
         **stats.to_dict(),
         "httpRequests": stats.http_calls,
@@ -250,9 +253,12 @@ def evaluate_audit(
     *,
     fail_on: str | None = None,
     fail_on_cool_off: bool = False,
+    allow_incomplete: bool = False,
 ) -> tuple[bool, dict[str, Any]]:
     """Evaluate vulnerability severity and cool-off policy gates against ``graph``.
 
+    Fails closed when lockfiles fail to parse or required OSV / release-age checks
+    were incomplete, unless ``allow_incomplete=True`` is explicitly requested.
     Returns ``(passed, report_dict)``.
     """
     threshold_rank: int | None = None
@@ -295,21 +301,57 @@ def evaluate_audit(
             if isinstance(entry, dict):
                 cool_off_violations.append(cast("dict[str, Any]", entry))
 
+    incomplete_reasons: list[str] = []
+    parse_failures = int(graph.metrics.get("parseFailures", 0) or 0)
+    if parse_failures > 0:
+        incomplete_reasons.append(f"{parse_failures} lockfile(s) failed to parse")
+
+    enrich_raw = graph.metrics.get("enrichmentStats")
+    enrich_stats: dict[str, Any] = (
+        cast("dict[str, Any]", enrich_raw) if isinstance(enrich_raw, dict) else {}
+    )
+    osv_unchecked = int(enrich_stats.get("osvUncheckedCount", 0) or 0)
+    osv_failed = int(enrich_stats.get("osvFailedCount", 0) or 0)
+    ver_unchecked = int(enrich_stats.get("versionMetadataUncheckedCount", 0) or 0)
+    ver_failed = int(enrich_stats.get("versionFailedCount", 0) or 0)
+
+    if threshold_rank is not None and (osv_unchecked > 0 or osv_failed > 0):
+        incomplete_reasons.append(
+            f"OSV advisory verification incomplete ({osv_unchecked} unchecked, {osv_failed} failed)"
+        )
+
+    missing_published = sum(
+        1
+        for node in graph.nodes.values()
+        if not node.is_root and not node.is_workspace and node.published_at is None
+    )
+    if fail_on_cool_off and missing_published > 0 and (ver_unchecked > 0 or ver_failed > 0):
+        incomplete_reasons.append(
+            f"release-age cool-off verification incomplete ({missing_published} external "
+            f"package(s) missing publishedAt; {ver_unchecked} unchecked, {ver_failed} failed)"
+        )
+
+    incomplete = bool(incomplete_reasons)
     vuln_failed = threshold_rank is not None and len(matching_vulns) > 0
     cool_off_failed = fail_on_cool_off and len(cool_off_violations) > 0
-    passed = not (vuln_failed or cool_off_failed)
+    incomplete_failed = incomplete and not allow_incomplete
+    passed = not (vuln_failed or cool_off_failed or incomplete_failed)
 
     report: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
         "passed": passed,
         "failOn": fail_on,
         "failOnCoolOff": fail_on_cool_off,
+        "allowIncomplete": allow_incomplete,
+        "incomplete": incomplete,
+        "incompleteReasons": incomplete_reasons,
         "matchingVulnerabilitiesCount": len(matching_vulns),
         "matchingVulnerabilities": matching_vulns,
         "coolOffViolationsCount": len(cool_off_violations),
         "coolOffViolations": cool_off_violations,
         "totalExternalNodes": int(graph.metrics.get("externalNodes", 0)),
         "lockfiles": list(graph.lockfiles),
+        "warnings": list(graph.warnings),
     }
     return passed, report
 
@@ -342,6 +384,7 @@ __all__ = [
     "compute_graph_analytics",
     "default_cache_dir",
     "discover_lockfiles",
+    "discover_unlocked_manifests",
     "enrich_graph_tier1",
     "evaluate_audit",
     "export_cyclonedx",

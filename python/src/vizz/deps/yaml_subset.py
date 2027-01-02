@@ -21,6 +21,8 @@ _BLOCK_SCALAR_RE = re.compile(
     r"(?:(?P<chomp1>[-+])(?P<ind1>[1-9])?|(?P<ind2>[1-9])(?P<chomp2>[-+])?)?$"
 )
 
+DEFAULT_MAX_DEPTH = 64
+
 
 def _is_seq_line(content: str) -> bool:
     return content == "-" or content.startswith("- ") or content.startswith("-\t")
@@ -114,11 +116,15 @@ def _is_unclosed_quoted(text: str) -> bool:
     return True
 
 
-def _flow_bracket_depth(text: str) -> int:
-    """Compute net open ``{}`` / ``[]`` bracket depth ignoring quoted strings."""
-    in_single = False
-    in_double = False
-    depth = 0
+def _advance_flow_state(
+    text: str,
+    *,
+    depth: int = 0,
+    in_single: bool = False,
+    in_double: bool = False,
+    strip_comment: bool = False,
+) -> tuple[str, int, bool, bool]:
+    """Incrementally advance flow bracket depth and quote state across a single line."""
     i = 0
     n = len(text)
     while i < n:
@@ -140,12 +146,41 @@ def _flow_bracket_depth(text: str) -> int:
                 in_single = True
             elif ch == '"':
                 in_double = True
+            elif strip_comment and ch == "#" and (i == 0 or text[i - 1] in (" ", "\t")):
+                return text[:i].rstrip(), depth, in_single, in_double
             elif ch in ("{", "["):
                 depth += 1
             elif ch in ("}", "]"):
                 depth -= 1
         i += 1
-    return depth
+    return (text.rstrip() if strip_comment else text), depth, in_single, in_double
+
+
+def _scan_quoted_continuation(chunk: str, quote: str) -> tuple[str, bool]:
+    """Scan one continuation line inside an open quoted scalar without stripping in-quote ``#``."""
+    i = 0
+    n = len(chunk)
+    if quote == "'":
+        while i < n:
+            if chunk[i] == "'":
+                if i + 1 < n and chunk[i + 1] == "'":
+                    i += 2
+                    continue
+                after = _strip_comment(chunk[i + 1 :]).strip()
+                return (chunk[: i + 1] + after if after else chunk[: i + 1]), True
+            i += 1
+        return chunk.rstrip(), False
+
+    while i < n:
+        ch = chunk[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == '"':
+            after = _strip_comment(chunk[i + 1 :]).strip()
+            return (chunk[: i + 1] + after if after else chunk[: i + 1]), True
+        i += 1
+    return chunk.rstrip(), False
 
 
 def _decode_double_quoted(raw: str) -> str:
@@ -215,6 +250,22 @@ def _decode_double_quoted(raw: str) -> str:
     return "".join(out)
 
 
+def _parse_key(raw: str) -> str:
+    """Decode a YAML mapping key, unquoting quoted strings while preserving plain keys verbatim."""
+    s = raw.strip()
+    if not s:
+        return ""
+    if s[0] == "'":
+        if len(s) >= 2 and s[-1] == "'":
+            return s[1:-1].replace("''", "'")
+        return s
+    if s[0] == '"':
+        if len(s) >= 2 and s[-1] == '"':
+            return _decode_double_quoted(s)
+        return s
+    return s
+
+
 def _parse_scalar(raw: str) -> Any:
     """Parse a YAML 1.2 Core schema scalar (quoted, bool, null, int, float, or plain)."""
     s = raw.strip()
@@ -245,7 +296,7 @@ def _parse_scalar(raw: str) -> Any:
     return s
 
 
-def _parse_flow(text: str) -> Any:
+def _parse_flow(text: str, *, max_depth: int = DEFAULT_MAX_DEPTH) -> Any:
     """Parse an inline YAML flow mapping ``{...}`` or flow sequence ``[...]``."""
     s = text.strip()
     n = len(s)
@@ -256,16 +307,20 @@ def _parse_flow(text: str) -> Any:
         while pos < n and s[pos] in (" ", "\t", "\r", "\n"):
             pos += 1
 
-    def parse_val(stop_chars: str) -> Any:
+    def parse_val(stop_chars: str, depth: int, *, as_key: bool = False) -> Any:
         nonlocal pos
         skip_ws()
         if pos >= n:
-            return None
+            return "" if as_key else None
         ch = s[pos]
         if ch == "{":
-            return parse_map()
+            if depth >= max_depth:
+                raise ValueError(f"YAML nesting depth exceeds limit ({max_depth})")
+            return parse_map(depth + 1)
         if ch == "[":
-            return parse_seq()
+            if depth >= max_depth:
+                raise ValueError(f"YAML nesting depth exceeds limit ({max_depth})")
+            return parse_seq(depth + 1)
         if ch == "'":
             start = pos
             pos += 1
@@ -277,7 +332,8 @@ def _parse_flow(text: str) -> Any:
                     pos += 1
                     break
                 pos += 1
-            return _parse_scalar(s[start:pos])
+            token = s[start:pos]
+            return _parse_key(token) if as_key else _parse_scalar(token)
         if ch == '"':
             start = pos
             pos += 1
@@ -289,7 +345,8 @@ def _parse_flow(text: str) -> Any:
                     pos += 1
                     break
                 pos += 1
-            return _parse_scalar(s[start:pos])
+            token = s[start:pos]
+            return _parse_key(token) if as_key else _parse_scalar(token)
         start = pos
         while pos < n:
             c = s[pos]
@@ -299,9 +356,10 @@ def _parse_flow(text: str) -> Any:
                     continue
                 break
             pos += 1
-        return _parse_scalar(s[start:pos])
+        token = s[start:pos]
+        return _parse_key(token) if as_key else _parse_scalar(token)
 
-    def parse_map() -> dict[str, Any]:
+    def parse_map(depth: int) -> dict[str, Any]:
         nonlocal pos
         pos += 1  # skip '{'
         out: dict[str, Any] = {}
@@ -312,20 +370,20 @@ def _parse_flow(text: str) -> Any:
             if s[pos] == "}":
                 pos += 1
                 break
-            key = parse_val(":,}")
+            key = parse_val(":,}", depth, as_key=True)
             skip_ws()
             if pos < n and s[pos] == ":":
                 pos += 1
-                val = parse_val(",}")
+                val = parse_val(",}", depth)
             else:
                 val = None
-            out["" if key is None else str(key)] = val
+            out[key if isinstance(key, str) else ("" if key is None else str(key))] = val
             skip_ws()
             if pos < n and s[pos] == ",":
                 pos += 1
         return out
 
-    def parse_seq() -> list[Any]:
+    def parse_seq(depth: int) -> list[Any]:
         nonlocal pos
         pos += 1  # skip '['
         out: list[Any] = []
@@ -336,13 +394,13 @@ def _parse_flow(text: str) -> Any:
             if s[pos] == "]":
                 pos += 1
                 break
-            out.append(parse_val(",]"))
+            out.append(parse_val(",]", depth))
             skip_ws()
             if pos < n and s[pos] == ",":
                 pos += 1
         return out
 
-    return parse_val("")
+    return parse_val("", 0)
 
 
 def _fold_block_lines(lines: list[str]) -> str:
@@ -380,10 +438,14 @@ def _fold_block_lines(lines: list[str]) -> str:
     return "".join(out)
 
 
-def _parse_yaml_chunk(raw_lines: list[str]) -> Any:
+def _parse_yaml_chunk(raw_lines: list[str], *, max_depth: int = DEFAULT_MAX_DEPTH) -> Any:
     """Parse a single YAML document chunk into Python values."""
     n = len(raw_lines)
     idx = 0
+
+    def check_depth(depth: int) -> None:
+        if depth > max_depth:
+            raise ValueError(f"YAML nesting depth exceeds limit ({max_depth})")
 
     def skip_ignored() -> None:
         nonlocal idx
@@ -458,8 +520,9 @@ def _parse_yaml_chunk(raw_lines: list[str]) -> Any:
             return body + "\n" + ("\n" * trailing_blanks)
         return body + "\n" if content_lines else ""
 
-    def resolve_value(v_raw: str, parent_indent: int) -> Any:
+    def resolve_value(v_raw: str, parent_indent: int, depth: int) -> Any:
         nonlocal idx
+        check_depth(depth)
         if not v_raw:
             nxt = peek()
             if nxt is None:
@@ -468,39 +531,82 @@ def _parse_yaml_chunk(raw_lines: list[str]) -> Any:
             if next_ind > parent_indent or (
                 next_ind == parent_indent and _is_seq_line(next_content)
             ):
-                return parse_block(next_ind)
+                return parse_block(next_ind, depth + 1)
             return None
 
         if _BLOCK_SCALAR_RE.match(v_raw):
             return parse_block_scalar(v_raw, parent_indent)
 
         if v_raw[0] in ("{", "["):
-            buf = v_raw
-            while _flow_bracket_depth(buf) > 0:
-                nxt = peek()
-                if nxt is None:
-                    break
-                buf += " " + nxt[1]
-                idx += 1
-            return _parse_flow(buf)
+            parts: list[str] = [v_raw]
+            _, fdepth, in_s, in_d = _advance_flow_state(v_raw)
+            while fdepth > 0:
+                if in_s or in_d:
+                    if idx >= n:
+                        break
+                    raw_line = raw_lines[idx]
+                    idx += 1
+                    cont, fdepth, in_s, in_d = _advance_flow_state(
+                        raw_line.lstrip(" "),
+                        depth=fdepth,
+                        in_single=in_s,
+                        in_double=in_d,
+                        strip_comment=True,
+                    )
+                    if cont:
+                        parts.append(cont)
+                else:
+                    nxt = peek()
+                    if nxt is None:
+                        break
+                    cont = nxt[1]
+                    idx += 1
+                    _, fdepth, in_s, in_d = _advance_flow_state(
+                        cont, depth=fdepth, in_single=in_s, in_double=in_d
+                    )
+                    parts.append(cont)
+            rem_depth = max_depth - depth
+            if rem_depth <= 0:
+                raise ValueError(f"YAML nesting depth exceeds limit ({max_depth})")
+            return _parse_flow(" ".join(parts), max_depth=rem_depth)
 
         if _is_unclosed_quoted(v_raw):
-            buf = v_raw
-            while _is_unclosed_quoted(buf):
-                nxt = peek()
-                if nxt is None or nxt[0] <= parent_indent:
+            quote = v_raw[0]
+            q_parts: list[str] = [v_raw]
+            still_open = True
+            while still_open and idx < n:
+                raw_line = raw_lines[idx]
+                stripped_left = raw_line.lstrip(" ")
+                ind = len(raw_line) - len(stripped_left)
+                if not stripped_left.strip():
+                    idx += 1
+                    continue
+                if ind <= parent_indent:
                     break
-                if buf[0] == '"' and buf.endswith("\\"):
-                    buf = buf[:-1] + nxt[1]
-                else:
-                    buf += " " + nxt[1]
                 idx += 1
-            return _parse_scalar(buf)
+                cont_text, closed = _scan_quoted_continuation(stripped_left.rstrip("\r\n"), quote)
+                if quote == '"' and q_parts[-1].endswith("\\"):
+                    prev = q_parts[-1]
+                    bs = 0
+                    k = len(prev) - 1
+                    while k >= 0 and prev[k] == "\\":
+                        bs += 1
+                        k -= 1
+                    if bs % 2 == 1:
+                        q_parts[-1] = prev[:-1]
+                        q_parts.append(cont_text)
+                    else:
+                        q_parts.append(" " + cont_text)
+                else:
+                    q_parts.append(" " + cont_text)
+                still_open = not closed
+            return _parse_scalar("".join(q_parts))
 
         return _parse_scalar(v_raw)
 
-    def parse_seq(base_indent: int) -> list[Any]:
+    def parse_seq(base_indent: int, depth: int) -> list[Any]:
         nonlocal idx
+        check_depth(depth)
         out: list[Any] = []
         while True:
             nxt = peek()
@@ -514,7 +620,7 @@ def _parse_yaml_chunk(raw_lines: list[str]) -> Any:
             if not rest:
                 child = peek()
                 if child is not None and child[0] > base_indent:
-                    out.append(parse_block(child[0]))
+                    out.append(parse_block(child[0], depth + 1))
                 else:
                     out.append(None)
                 continue
@@ -522,35 +628,35 @@ def _parse_yaml_chunk(raw_lines: list[str]) -> Any:
                 out.append(parse_block_scalar(rest, base_indent))
                 continue
             if rest[0] in ("{", "["):
-                out.append(resolve_value(rest, base_indent))
+                out.append(resolve_value(rest, base_indent, depth))
                 continue
             if _is_seq_line(rest):
                 # Nested inline sequence item: "- - a"
                 inner_rest = rest[2:].strip() if len(rest) > 1 else ""
-                inner_list: list[Any] = [resolve_value(inner_rest, base_indent + 2)]
+                inner_list: list[Any] = [resolve_value(inner_rest, base_indent + 2, depth + 1)]
                 child = peek()
                 if child is not None and child[0] > base_indent and _is_seq_line(child[1]):
-                    inner_list.extend(parse_seq(child[0]))
+                    inner_list.extend(parse_seq(child[0], depth + 1))
                 out.append(inner_list)
                 continue
             kv = _split_key_value(rest)
             if kv is not None:
                 k_raw, v_raw = kv
                 item_map: dict[str, Any] = {}
-                key_val = _parse_scalar(k_raw)
-                key_str = "" if key_val is None else str(key_val)
-                item_map[key_str] = resolve_value(v_raw, base_indent + 2)
+                key_str = _parse_key(k_raw)
+                item_map[key_str] = resolve_value(v_raw, base_indent + 2, depth + 1)
                 child = peek()
                 if child is not None and child[0] > base_indent:
-                    more = parse_map(child[0])
+                    more = parse_map(child[0], depth + 1)
                     item_map.update(more)
                 out.append(item_map)
             else:
-                out.append(resolve_value(rest, base_indent))
+                out.append(resolve_value(rest, base_indent, depth))
         return out
 
-    def parse_map(base_indent: int) -> dict[str, Any]:
+    def parse_map(base_indent: int, depth: int) -> dict[str, Any]:
         nonlocal idx
+        check_depth(depth)
         out: dict[str, Any] = {}
         while True:
             nxt = peek()
@@ -570,32 +676,32 @@ def _parse_yaml_chunk(raw_lines: list[str]) -> Any:
                 idx += 1
                 continue
             k_raw, v_raw = kv
-            key_val = _parse_scalar(k_raw)
-            key_str = "" if key_val is None else str(key_val)
+            key_str = _parse_key(k_raw)
             idx += 1
-            out[key_str] = resolve_value(v_raw, base_indent)
+            out[key_str] = resolve_value(v_raw, base_indent, depth)
         return out
 
-    def parse_block(min_indent: int) -> Any:
+    def parse_block(min_indent: int, depth: int) -> Any:
+        check_depth(depth)
         nxt = peek()
         if nxt is None or nxt[0] < min_indent:
             return None
         base_indent, content = nxt
         if _is_seq_line(content):
-            return parse_seq(base_indent)
+            return parse_seq(base_indent, depth)
         if content[0] in ("{", "["):
             nonlocal idx
             idx += 1
-            return resolve_value(content, base_indent)
+            return resolve_value(content, base_indent, depth)
         if _split_key_value(content) is not None:
-            return parse_map(base_indent)
+            return parse_map(base_indent, depth)
         idx += 1
-        return resolve_value(content, base_indent)
+        return resolve_value(content, base_indent, depth)
 
-    return parse_block(0)
+    return parse_block(0, 0)
 
 
-def parse_yaml_documents(text: str) -> list[Any]:
+def parse_yaml_documents(text: str, *, max_depth: int = DEFAULT_MAX_DEPTH) -> list[Any]:
     """Parse a single- or multi-document (``---``) YAML stream into Python values."""
     chunks: list[list[str]] = [[]]
     for line in text.splitlines():
@@ -620,15 +726,15 @@ def parse_yaml_documents(text: str) -> list[Any]:
 
     docs: list[Any] = []
     for chunk in chunks:
-        doc = _parse_yaml_chunk(chunk)
+        doc = _parse_yaml_chunk(chunk, max_depth=max_depth)
         if doc is not None:
             docs.append(doc)
     return docs
 
 
-def parse_yaml_mapping(text: str) -> dict[str, Any]:
+def parse_yaml_mapping(text: str, *, max_depth: int = DEFAULT_MAX_DEPTH) -> dict[str, Any]:
     """Parse a YAML document expected to contain a top-level mapping."""
-    docs = parse_yaml_documents(text)
+    docs = parse_yaml_documents(text, max_depth=max_depth)
     if not docs:
         return {}
     first = docs[0]
@@ -637,4 +743,4 @@ def parse_yaml_mapping(text: str) -> dict[str, Any]:
     return cast(dict[str, Any], first)
 
 
-__all__ = ["parse_yaml_documents", "parse_yaml_mapping"]
+__all__ = ["DEFAULT_MAX_DEPTH", "parse_yaml_documents", "parse_yaml_mapping"]

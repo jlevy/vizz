@@ -8,6 +8,7 @@ import http.server
 import json
 import os
 import re
+import socket
 import threading
 import urllib.parse
 from collections.abc import Callable, Mapping
@@ -37,6 +38,7 @@ from vizz.deps.http_pool import (
     KeepAliveHttpsTransport,
     RateLimitedHttpPool,
     TokenBucket,
+    is_non_public_host,
     parse_retry_after,
 )
 from vizz.deps.models import (
@@ -184,12 +186,67 @@ def test_default_cache_dir_resolution(
 
 
 def test_cache_init_creates_cachedir_tag_and_namespaces(tmp_path: Path) -> None:
+    """A14 & PR #54 A5: lazy initialization creates directories/CACHEDIR.TAG only on write."""
     cache = DepsCache(tmp_path / "deps-cache")
     tag_file = cache.root / "CACHEDIR.TAG"
+    assert not cache.root.exists()
+    assert not tag_file.exists()
+    assert cache.get("versions", "missing@1.0.0", ecosystem="cargo") is None
+    assert cache.status()["totalFiles"] == 0
+    assert cache.prune(3600.0) == {"removedFiles": 0, "removedBytes": 0}
+    assert cache.clear() == {"removedFiles": 0, "removedBytes": 0}
+    assert not cache.root.exists()
+
+    # First write initializes namespaces and CACHEDIR.TAG
+    cache.put("versions", "serde@1.0.0", {"ok": True}, ecosystem="cargo")
     assert tag_file.is_file()
     assert tag_file.read_text(encoding="utf-8") == CACHEDIR_TAG_CONTENT
     for ns in DEFAULT_NAMESPACES:
         assert (cache.v1_dir / ns).is_dir()
+
+
+def test_cache_readonly_root_and_o_excl_temp_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A14, PR #54 A5, and B7: read-only offline cache works without writes; atomic temp uses O_EXCL."""
+    ro_dir = tmp_path / "ro-cache"
+    ro_dir.mkdir()
+    os.chmod(ro_dir, 0o555)
+    try:
+        cache_ro = DepsCache(ro_dir)
+        assert cache_ro.status()["totalFiles"] == 0
+        node = _make_node("cargo", "serde", "1.0.210")
+        graph = DepsGraph(generated_at="2026-06-01T00:00:00Z", nodes={node.purl: node})
+        stats = enrich_graph_tier1(
+            graph, cache=cache_ro, pool=None, options=DepsOptions(offline=True)
+        )
+        assert stats.http_calls == 0
+        assert not (ro_dir / "CACHEDIR.TAG").exists()
+    finally:
+        os.chmod(ro_dir, 0o755)
+
+    # Verify O_EXCL ("xb") refuses to follow a pre-planted temp symlink and retries with fresh token
+    cache = DepsCache(tmp_path / "excl-cache")
+    target_path = cache.entry_path("projects", "github.com/org/excl")
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    outside_victim = tmp_path / "victim.txt"
+    outside_victim.write_text("UNTOUCHED", encoding="utf-8")
+    planted_tmp = (
+        target_path.parent
+        / f".{target_path.name}.tmp.{os.getpid()}.{threading.get_ident()}.deadbeef0001"
+    )
+    planted_tmp.symlink_to(outside_victim)
+
+    tokens = iter(["deadbeef0001", "cafebabe0002"])
+
+    def _next_token(_n: int) -> str:
+        return next(tokens)
+
+    monkeypatch.setattr("vizz.deps.cache.secrets.token_hex", _next_token)
+    cache.put("projects", "github.com/org/excl", {"safe": True})
+    assert outside_victim.read_text(encoding="utf-8") == "UNTOUCHED"
+    entry = cache.get("projects", "github.com/org/excl")
+    assert entry is not None and entry.data == {"safe": True}
 
 
 def test_cache_path_safe_and_case_collision_safe_keys(tmp_path: Path) -> None:
@@ -1390,3 +1447,338 @@ def test_export_spdx_schema_and_relationships() -> None:
     assert empty_cdx["vulnerabilities"] == []
     assert empty_spdx["packages"] == []
     assert urllib.parse.urlsplit(str(empty_spdx["documentNamespace"])).scheme == "https"
+
+
+# ── Regression tests for B3, A11, A4, B6, B7, A7 ─────────────────────────────
+
+
+def test_http_transport_wire_limit_and_gzip_bomb_blocked() -> None:
+    """B3: KeepAliveHttpsTransport enforces wire and incremental gzip decoded caps."""
+    gzip_bomb = gzip.compress(b"\x00" * (2 * 1024 * 1024))
+    assert len(gzip_bomb) < 16_384
+
+    class BombHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self) -> None:
+            if self.path == "/wire-big":
+                payload = b"A" * 4096
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+            elif self.path == "/gzip-bomb":
+                self.send_response(200)
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Content-Length", str(len(gzip_bomb)))
+                self.end_headers()
+                self.wfile.write(gzip_bomb)
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def log_message(self, format: str, *args: Any) -> None:
+            _ = (format, args)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), BombHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    transport_wire = KeepAliveHttpsTransport(max_wire_bytes=1024, max_decoded_bytes=1024)
+    transport_bomb = KeepAliveHttpsTransport(max_wire_bytes=65536, max_decoded_bytes=65536)
+    try:
+        with pytest.raises(ValueError, match="max wire limit"):
+            transport_wire.request(
+                "GET", f"http://127.0.0.1:{port}/wire-big", headers={}, body=None, timeout=5.0
+            )
+        with pytest.raises(ValueError, match="max decoded limit"):
+            transport_bomb.request(
+                "GET", f"http://127.0.0.1:{port}/gzip-bomb", headers={}, body=None, timeout=5.0
+            )
+    finally:
+        transport_wire.close()
+        transport_bomb.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_is_non_public_host_hardening_and_dns_ssrf(monkeypatch: pytest.MonkeyPatch) -> None:
+    """B3: trailing dots, non-canonical IPv4 literals, IPv4-mapped IPv6, and DNS resolution."""
+    for blocked in (
+        "localhost.",
+        "foo.localhost.",
+        "127.1",
+        "0x7f000001",
+        "2130706433",
+        "0177.0.0.1",
+        "::ffff:127.0.0.1",
+        "::ffff:169.254.169.254",
+    ):
+        assert is_non_public_host(blocked) is True, f"expected {blocked!r} to be blocked"
+
+    def fake_getaddrinfo(host: str, *_args: Any, **_kwargs: Any) -> list[Any]:
+        if host == "rebind-v4.example":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 0))]
+        if host == "rebind-v6.example":
+            return [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::ffff:127.0.0.1", 0, 0, 0))]
+        if host == "public.example":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+        raise socket.gaierror("offline synthetic host")
+
+    monkeypatch.setattr("vizz.deps.http_pool.socket.getaddrinfo", fake_getaddrinfo)
+    assert is_non_public_host("rebind-v4.example") is True
+    assert is_non_public_host("rebind-v6.example") is True
+    assert is_non_public_host("public.example") is False
+    assert is_non_public_host("unresolvable-mock.example") is False
+
+
+def test_http_pool_post_to_get_redirect_strips_entity_headers() -> None:
+    """A11: 301/302/303 POST->GET redirect strips Content-Type and body entity headers."""
+    seen: list[tuple[str, dict[str, str], bytes | None]] = []
+
+    def handler(
+        method: str, url: str, headers: Mapping[str, str], body: bytes | None
+    ) -> HttpResponse:
+        seen.append((method, {k.lower(): v for k, v in headers.items()}, body))
+        if url.endswith("/start"):
+            return HttpResponse(
+                status=303,
+                headers={"location": "https://api.deps.dev/final"},
+                body=b"",
+                wire_bytes=0,
+            )
+        return _json_response({"ok": True})
+
+    pool = _make_pool(FakeTransport(handler))
+    st, _hdrs, doc = pool.post_json(
+        "https://api.deps.dev/start",
+        {"hello": "world"},
+        headers={
+            "Content-Length": "17",
+            "Content-Encoding": "identity",
+            "Transfer-Encoding": "chunked",
+            "X-Keep": "1",
+        },
+    )
+    assert st == 200 and doc == {"ok": True}
+    assert seen[0][0] == "POST"
+    assert seen[1][0] == "GET"
+    assert seen[1][2] is None
+    for dropped in ("content-type", "content-length", "content-encoding", "transfer-encoding"):
+        assert dropped not in seen[1][1]
+    assert seen[1][1]["x-keep"] == "1"
+
+
+def test_enrich_osv_repeated_token_truncated_results_and_max_pages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A4 & B7: incomplete OSV pagination never caches, tracks failures, and bounds pages."""
+    monkeypatch.setattr("vizz.deps.enrich.MAX_PAGINATION_PAGES", 3)
+
+    # 1. Repeated next_page_token must NOT cache partial page-1 snapshot
+    cache1 = DepsCache(tmp_path / "c1")
+    n1 = _make_node("cargo", "foo", "1.0.0")
+    g1 = DepsGraph(generated_at="2026-06-01T00:00:00Z", nodes={n1.purl: n1})
+
+    def repeat_handler(
+        _m: str, url: str, _h: Mapping[str, str], body: bytes | None
+    ) -> HttpResponse:
+        if "versionbatch" in url:
+            assert body is not None
+            reqs = json.loads(body.decode("utf-8"))["requests"]
+            return _json_response({"responses": [{"request": r, "version": {}} for r in reqs]})
+        if "querybatch" in url:
+            return _json_response(
+                {
+                    "results": [
+                        {
+                            "vulns": [{"id": "GHSA-1", "modified": "2026-01-01T00:00:00Z"}],
+                            "next_page_token": "loop-tok",
+                        }
+                    ]
+                }
+            )
+        return _json_response({"id": "GHSA-1", "summary": "x"})
+
+    st1 = enrich_graph_tier1(
+        g1, cache=cache1, pool=_make_pool(FakeTransport(repeat_handler)), options=DepsOptions()
+    )
+    assert cache1.get("advisories", "foo@1.0.0", ecosystem="cargo") is None
+    assert st1.osv_failed_count == 1
+    assert st1.osv_unchecked_count == 1
+
+    # 2. Truncated results[] warns and does not cache omitted node
+    cache2 = DepsCache(tmp_path / "c2")
+    na = _make_node("cargo", "alpha", "1.0.0")
+    nb = _make_node("cargo", "beta", "1.0.0")
+    g2 = DepsGraph(generated_at="2026-06-01T00:00:00Z", nodes={na.purl: na, nb.purl: nb})
+
+    def trunc_handler(_m: str, url: str, _h: Mapping[str, str], body: bytes | None) -> HttpResponse:
+        if "versionbatch" in url:
+            assert body is not None
+            reqs = json.loads(body.decode("utf-8"))["requests"]
+            return _json_response({"responses": [{"request": r, "version": {}} for r in reqs]})
+        if "querybatch" in url:
+            # Return only 1 result for 2 queries!
+            return _json_response({"results": [{"vulns": []}]})
+        return _json_response({}, status=404)
+
+    st2 = enrich_graph_tier1(
+        g2, cache=cache2, pool=_make_pool(FakeTransport(trunc_handler)), options=DepsOptions()
+    )
+    assert cache2.get("advisories", "alpha@1.0.0", ecosystem="cargo") is not None
+    assert cache2.get("advisories", "beta@1.0.0", ecosystem="cargo") is None
+    assert st2.osv_failed_count == 1
+    assert st2.osv_unchecked_count == 1
+    assert any("returned 1 result(s) for 2 query(ies)" in w for w in st2.warnings)
+
+    # 3. Unique incrementing page tokens capped at MAX_PAGINATION_PAGES (3) across all 3 endpoints
+    cache3 = DepsCache(tmp_path / "c3")
+    n3 = _make_node("cargo", "gamma", "1.0.0")
+    g3 = DepsGraph(generated_at="2026-06-01T00:00:00Z", nodes={n3.purl: n3})
+    page_counts = {"vb": 0, "pb": 0, "osv": 0}
+
+    def endless_handler(
+        _m: str, url: str, _h: Mapping[str, str], body: bytes | None
+    ) -> HttpResponse:
+        if "versionbatch" in url:
+            page_counts["vb"] += 1
+            assert body is not None
+            reqs = json.loads(body.decode("utf-8"))["requests"]
+            return _json_response(
+                {
+                    "responses": [
+                        {
+                            "request": reqs[0],
+                            "version": {
+                                "relatedProjects": [
+                                    {
+                                        "projectKey": {"id": "github.com/org/endless"},
+                                        "relationType": "SOURCE_REPO",
+                                    }
+                                ]
+                            },
+                        }
+                    ]
+                    if page_counts["vb"] == 1
+                    else [],
+                    "nextPageToken": f"vb-tok-{page_counts['vb']}",
+                }
+            )
+        if "projectbatch" in url:
+            page_counts["pb"] += 1
+            return _json_response({"responses": [], "nextPageToken": f"pb-tok-{page_counts['pb']}"})
+        if "querybatch" in url:
+            page_counts["osv"] += 1
+            return _json_response(
+                {"results": [{"next_page_token": f"osv-tok-{page_counts['osv']}"}]}
+            )
+        return _json_response({}, status=404)
+
+    st3 = enrich_graph_tier1(
+        g3, cache=cache3, pool=_make_pool(FakeTransport(endless_handler)), options=DepsOptions()
+    )
+    assert page_counts == {"vb": 3, "pb": 3, "osv": 3}
+    assert any("max pagination limit" in w for w in st3.warnings)
+    assert cache3.get("advisories", "gamma@1.0.0", ecosystem="cargo") is None
+
+
+def test_enrich_source_repo_rejects_non_http_schemes(tmp_path: Path) -> None:
+    """B6: malicious links[].url schemes (javascript:, data:, file:) are rejected."""
+    n_js = _make_node("npm", "evil-link", "1.0.0")
+    n_fb = _make_node("npm", "fallback-link", "1.0.0")
+    graph = DepsGraph(generated_at="2026-06-01T00:00:00Z", nodes={n_js.purl: n_js, n_fb.purl: n_fb})
+
+    def handler(_m: str, url: str, _h: Mapping[str, str], body: bytes | None) -> HttpResponse:
+        if "versionbatch" in url:
+            assert body is not None
+            reqs = json.loads(body.decode("utf-8"))["requests"]
+            responses: list[dict[str, Any]] = []
+            for req in reqs:
+                name = req["versionKey"]["name"]
+                if name == "evil-link":
+                    responses.append(
+                        {
+                            "request": req,
+                            "version": {
+                                "links": [{"label": "SOURCE_REPO", "url": "javascript:alert(1)"}]
+                            },
+                        }
+                    )
+                else:
+                    responses.append(
+                        {
+                            "request": req,
+                            "version": {
+                                "links": [{"label": "SOURCE_REPO", "url": "data:text/html,xss"}],
+                                "relatedProjects": [
+                                    {
+                                        "projectKey": {"id": "github.com/safe/repo"},
+                                        "relationType": "SOURCE_REPO",
+                                    }
+                                ],
+                            },
+                        }
+                    )
+            return _json_response({"responses": responses})
+        if "querybatch" in url:
+            assert body is not None
+            queries = json.loads(body.decode("utf-8"))["queries"]
+            return _json_response({"results": [{} for _ in queries]})
+        return _json_response({"responses": []})
+
+    enrich_graph_tier1(
+        graph,
+        cache=DepsCache(tmp_path / "cache"),
+        pool=_make_pool(FakeTransport(handler)),
+        options=DepsOptions(include_scorecard=False),
+    )
+    assert n_js.source_repo is None
+    assert n_fb.source_repo == "https://github.com/safe/repo"
+
+
+def test_export_sbom_license_precedence_cdx_validity_and_vcs_urls() -> None:
+    """A7 & B6: SPDX OR parenthesization, valid CDX 1.6 licenses, and VCS/HTTP URL normalization."""
+    n1 = _make_node("npm", "pkg-compound", "1.0.0")
+    n1.licenses = ["Apache-2.0 OR MIT", "BSD-3-Clause"]
+    n1.source_repo = "git@github.com:org/foo.git"
+
+    n2 = _make_node("npm", "pkg-freeform", "1.0.0")
+    n2.licenses = ["SEE LICENSE IN LICENSE"]
+    n2.source_repo = "git://github.com/org/bar.git"
+
+    n3 = _make_node("npm", "pkg-ssh-shorthand", "1.0.0")
+    n3.source_repo = "github:org/qux"
+
+    n4 = _make_node("npm", "pkg-evil-url", "1.0.0")
+    n4.source_repo = "javascript:alert(1)"
+
+    graph = DepsGraph(
+        generated_at="2026-06-01T00:00:00Z",
+        repo_name="sbom-test",
+        nodes={n.purl: n for n in (n1, n2, n3, n4)},
+    )
+    cdx = export_cyclonedx(graph)
+    comps = {c["bom-ref"]: c for c in cdx["components"]}
+
+    # Compound licenses become ONE expression (never mixed expression + license)
+    assert comps[n1.purl]["licenses"] == [{"expression": "(Apache-2.0 OR MIT) AND BSD-3-Clause"}]
+    assert comps[n1.purl]["externalReferences"] == [
+        {"type": "vcs", "url": "https://github.com/org/foo"}
+    ]
+    # Free-form non-SPDX-ID uses license.name
+    assert comps[n2.purl]["licenses"] == [{"license": {"name": "SEE LICENSE IN LICENSE"}}]
+    assert comps[n2.purl]["externalReferences"] == [
+        {"type": "vcs", "url": "https://github.com/org/bar"}
+    ]
+    assert comps[n3.purl]["externalReferences"] == [
+        {"type": "vcs", "url": "https://github.com/org/qux"}
+    ]
+    assert "externalReferences" not in comps[n4.purl]
+
+    spdx = export_spdx(graph)
+    pkgs = {p["name"]: p for p in spdx["packages"]}
+    assert pkgs["pkg-compound"]["licenseConcluded"] == "(Apache-2.0 OR MIT) AND BSD-3-Clause"
+    assert pkgs["pkg-compound"]["downloadLocation"] == "https://github.com/org/foo"
+    assert pkgs["pkg-evil-url"]["downloadLocation"] == "NOASSERTION"

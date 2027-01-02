@@ -14,9 +14,11 @@ manifests, emitting a clear non-fatal warning.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import tempfile
 import tomllib
 from collections import defaultdict
 from dataclasses import dataclass
@@ -24,13 +26,70 @@ from pathlib import Path
 from typing import Any, cast
 
 from vizz.deps.models import DepEdge, DepNode, EdgeScope, make_purl
+from vizz.deps.walk import MAX_LOCKFILE_BYTES, read_contained_text, safe_contained_path
 
 _REQ_OP_PREFIX_RE = re.compile(r"^[\^~>=<\s]+")
+_VALID_TARGET_PLATFORM_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+_LIB_TARGET_KINDS: frozenset[str] = frozenset(
+    {"lib", "proc-macro", "rlib", "dylib", "cdylib", "staticlib"}
+)
 _CARGO_SECTION_SCOPES: tuple[tuple[str, EdgeScope], ...] = (
     ("dependencies", "runtime"),
     ("dev-dependencies", "dev"),
     ("build-dependencies", "build"),
 )
+
+
+def _default_extern_name(pkg: dict[str, Any]) -> str:
+    """Derive Cargo's default extern crate name from ``targets`` (handling custom ``[lib] name``)."""
+    for raw_target in _as_list(pkg.get("targets")):
+        if not isinstance(raw_target, dict):
+            continue
+        target = cast(dict[str, Any], raw_target)
+        kinds = {str(k) for k in _as_list(target.get("kind"))}
+        if kinds & _LIB_TARGET_KINDS:
+            tname = target.get("name")
+            if isinstance(tname, str) and tname.strip():
+                return tname.strip().replace("-", "_")
+    return str(pkg.get("name") or "").replace("-", "_")
+
+
+def _validate_cargo_target_platform(target_platform: str) -> str:
+    cleaned = target_platform.strip()
+    if not cleaned or cleaned.startswith("-") or not _VALID_TARGET_PLATFORM_RE.match(cleaned):
+        raise ValueError(
+            f"Invalid target_platform {target_platform!r}: must match ^[A-Za-z0-9_.-]+$ "
+            "and must not start with '-'."
+        )
+    return cleaned
+
+
+def _build_safe_cargo_env() -> dict[str, str]:
+    """Build a minimal allowlisted environment for ``cargo metadata`` without ambient secrets."""
+    allowed: tuple[str, ...] = ("PATH", "HOME", "CARGO_HOME", "RUSTUP_HOME")
+    if os.name == "nt":
+        allowed = (*allowed, "USERPROFILE", "SYSTEMROOT", "COMSPEC")
+    env: dict[str, str] = {}
+    for key in allowed:
+        val = os.environ.get(key)
+        if val is not None:
+            env[key] = val
+    env["CARGO_BUILD_RUSTC_WRAPPER"] = ""
+    env["CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"] = ""
+    rustc_bin = shutil.which("rustc")
+    if rustc_bin is not None:
+        env["RUSTC"] = rustc_bin
+    return env
+
+
+def _is_safe_workspace_glob(pattern: str) -> bool:
+    if "\x00" in pattern:
+        return False
+    if pattern.startswith(("/", "\\")) or Path(pattern).is_absolute():
+        return False
+    if len(pattern) >= 2 and pattern[1] == ":" and pattern[0].isalpha():
+        return False
+    return ".." not in pattern.replace("\\", "/").split("/")
 
 
 def _as_dict(val: Any) -> dict[str, Any]:
@@ -172,10 +231,14 @@ def _parse_metadata_json(
         ]
         for pkg_id, p in pkg_by_id.items()
     }
+    default_extern_by_id: dict[str, str] = {
+        pkg_id: _default_extern_name(p) for pkg_id, p in pkg_by_id.items()
+    }
 
     def lookup_decl(
         src_id: str,
         dst_name: str,
+        default_extern: str,
         extern_name: str,
         raw_kind: str | None,
         condition: str | None,
@@ -194,7 +257,7 @@ def _parse_metadata_json(
             expected_extern = (
                 str(rename).replace("-", "_")
                 if isinstance(rename, str) and rename
-                else dst_name.replace("-", "_")
+                else default_extern
             )
             if extern_name and expected_extern != extern_name:
                 return False
@@ -241,7 +304,7 @@ def _parse_metadata_json(
                     continue
                 dst_name = str(dst_pkg.get("name") or "")
                 extern_name = str(rdep.get("name") or "")
-                default_extern = dst_name.replace("-", "_")
+                default_extern = default_extern_by_id.get(dst_id, dst_name.replace("-", "_"))
                 renamed_as = (
                     extern_name if (extern_name and extern_name != default_extern) else None
                 )
@@ -257,7 +320,9 @@ def _parse_metadata_json(
                     raw_kind = str(raw_kind_val) if isinstance(raw_kind_val, str) else None
                     cond_val = dk.get("target")
                     condition = str(cond_val) if isinstance(cond_val, str) and cond_val else None
-                    req, is_opt = lookup_decl(src_id, dst_name, extern_name, raw_kind, condition)
+                    req, is_opt = lookup_decl(
+                        src_id, dst_name, default_extern, extern_name, raw_kind, condition
+                    )
                     if raw_kind == "build":
                         scope: EdgeScope = "build"
                     elif raw_kind == "dev":
@@ -380,22 +445,27 @@ def _resolve_ws_field(pkg_tbl: dict[str, Any], ws_pkg: dict[str, Any], key: str)
 
 def _load_workspace_manifests(
     workspace_dir: Path,
+    *,
+    repo_root: Path | None = None,
 ) -> tuple[dict[str, dict[str, str | None]], dict[str, dict[str, list[_CargoDecl]]]]:
-    """Read workspace root and member ``Cargo.toml`` files.
+    """Read workspace root and member ``Cargo.toml`` files strictly inside ``repo_root``.
 
     Returns ``(member_meta_by_name, decls_by_member_and_dep_pkg)``.
     """
     member_meta: dict[str, dict[str, str | None]] = {}
     decls: dict[str, dict[str, list[_CargoDecl]]] = defaultdict(lambda: defaultdict(list))
 
-    root_toml_path = workspace_dir / "Cargo.toml"
-    if not root_toml_path.is_file():
+    boundary = (repo_root if repo_root is not None else workspace_dir).resolve()
+    root_toml_path = safe_contained_path(workspace_dir, "Cargo.toml", boundary=boundary)
+    if root_toml_path is None:
         return member_meta, decls
 
+    root_text = read_contained_text(root_toml_path, boundary=boundary)
+    if root_text is None:
+        return member_meta, decls
     try:
-        with root_toml_path.open("rb") as f:
-            root_toml = tomllib.load(f)
-    except (OSError, tomllib.TOMLDecodeError):
+        root_toml = tomllib.loads(root_text)
+    except tomllib.TOMLDecodeError:
         return member_meta, decls
 
     ws = _as_dict(root_toml.get("workspace"))
@@ -406,10 +476,19 @@ def _load_workspace_manifests(
     excluded_dirs: set[Path] = set()
     for pat in exclude_patterns:
         if any(ch in pat for ch in "*?["):
+            if not _is_safe_workspace_glob(pat):
+                continue
             for p in workspace_dir.glob(pat):
-                excluded_dirs.add(p.resolve())
+                try:
+                    rp = p.resolve()
+                except (OSError, RuntimeError):
+                    continue
+                if rp.is_relative_to(boundary):
+                    excluded_dirs.add(rp)
         else:
-            excluded_dirs.add((workspace_dir / pat).resolve())
+            safe_exc = safe_contained_path(workspace_dir, pat, boundary=boundary)
+            if safe_exc is not None:
+                excluded_dirs.add(safe_exc)
 
     manifest_paths: list[Path] = []
     if isinstance(root_toml.get("package"), dict):
@@ -418,28 +497,41 @@ def _load_workspace_manifests(
     for raw_member in _as_list(ws.get("members")):
         if not isinstance(raw_member, str):
             continue
-        candidates = (
-            sorted(workspace_dir.glob(raw_member))
-            if any(ch in raw_member for ch in "*?[")
-            else [workspace_dir / raw_member]
-        )
-        for cand_dir in candidates:
-            if cand_dir.resolve() in excluded_dirs:
+        candidates: list[Path] = []
+        if any(ch in raw_member for ch in "*?["):
+            if not _is_safe_workspace_glob(raw_member):
                 continue
-            cand_toml = cand_dir / "Cargo.toml"
-            if cand_toml.is_file() and cand_toml.resolve() != root_toml_path.resolve():
+            for p in sorted(workspace_dir.glob(raw_member)):
+                try:
+                    rp = p.resolve()
+                except (OSError, RuntimeError):
+                    continue
+                if rp.is_relative_to(boundary):
+                    candidates.append(rp)
+        else:
+            safe_cand = safe_contained_path(workspace_dir, raw_member, boundary=boundary)
+            if safe_cand is not None:
+                candidates.append(safe_cand)
+
+        for cand_dir in candidates:
+            if cand_dir in excluded_dirs:
+                continue
+            cand_toml = safe_contained_path(cand_dir, "Cargo.toml", boundary=boundary)
+            if cand_toml is not None and cand_toml.is_file() and cand_toml != root_toml_path:
                 manifest_paths.append(cand_toml)
 
     seen_paths: set[Path] = set()
     for mp in manifest_paths:
         rp = mp.resolve()
-        if rp in seen_paths:
+        if rp in seen_paths or not rp.is_relative_to(boundary):
             continue
         seen_paths.add(rp)
+        mtext = read_contained_text(rp, boundary=boundary)
+        if mtext is None:
+            continue
         try:
-            with mp.open("rb") as f:
-                mt = tomllib.load(f)
-        except (OSError, tomllib.TOMLDecodeError):
+            mt = tomllib.loads(mtext)
+        except tomllib.TOMLDecodeError:
             continue
         pkg_tbl = _as_dict(mt.get("package"))
         if not isinstance(pkg_tbl.get("name"), str):
@@ -485,10 +577,16 @@ def _parse_cargo_lock_fallback(
     lock_path: Path,
     *,
     rel_lock: str,
+    repo_root: Path,
 ) -> tuple[list[str], dict[str, DepNode], list[DepEdge], list[str]]:
     warnings: list[str] = []
-    with lock_path.open("rb") as f:
-        lock_data = tomllib.load(f)
+    lock_text = read_contained_text(lock_path, boundary=repo_root)
+    if lock_text is None:
+        raise ValueError(
+            f"Refusing to read Cargo.lock at {rel_lock}: outside repository boundary, "
+            f"unreadable, or exceeds {MAX_LOCKFILE_BYTES} bytes"
+        )
+    lock_data = tomllib.loads(lock_text)
 
     raw_packages: list[dict[str, Any]] = []
     # Support legacy Cargo.lock v1 [root] table alongside [[package]]
@@ -501,7 +599,7 @@ def _parse_cargo_lock_fallback(
             if isinstance(item_dict.get("name"), str):
                 raw_packages.append(item_dict)
 
-    member_meta, member_decls = _load_workspace_manifests(lock_path.parent)
+    member_meta, member_decls = _load_workspace_manifests(lock_path.parent, repo_root=repo_root)
     ws_names = set(member_meta)
 
     nodes: dict[str, DepNode] = {}
@@ -622,15 +720,16 @@ def parse_cargo_workspace(
     lock_path: Path,
     *,
     repo_root: Path,
-    use_cargo_metadata: bool = True,
+    use_cargo_metadata: bool = False,
     target_platform: str | None = None,
     metadata_json: dict[str, Any] | None = None,
 ) -> tuple[list[str], dict[str, DepNode], list[DepEdge], list[str]]:
     """Extract a Cargo workspace dependency graph.
 
-    Uses ``metadata_json`` (if provided) or ``cargo metadata --locked --offline``
-    when available, automatically falling back to ``Cargo.lock`` + ``Cargo.toml``
-    parsing with a non-fatal warning otherwise.
+    Defaults to safe, zero-subprocess ``Cargo.lock`` + ``Cargo.toml`` parsing.
+    Uses ``metadata_json`` (if provided) or runs ``cargo metadata --locked --offline``
+    inside an isolated empty temporary directory with a minimal allowlisted environment
+    only when ``use_cargo_metadata=True`` is explicitly enabled.
     """
     rel_lock = _rel_lockfile(lock_path, repo_root)
 
@@ -638,15 +737,16 @@ def parse_cargo_workspace(
         return _parse_metadata_json(metadata_json, rel_lock=rel_lock)
 
     fallback_reason: str | None = None
-    manifest_path = lock_path.parent / "Cargo.toml"
+    manifest_path = safe_contained_path(lock_path.parent, "Cargo.toml", boundary=repo_root)
 
     if not use_cargo_metadata:
         fallback_reason = "cargo metadata disabled; parsed Cargo.lock + Cargo.toml in fallback mode"
-    elif not manifest_path.is_file():
+    elif manifest_path is None or not manifest_path.is_file():
         fallback_reason = (
             f"sibling Cargo.toml missing for {rel_lock}; parsed Cargo.lock in fallback mode"
         )
     else:
+        safe_target = _validate_cargo_target_platform(target_platform) if target_platform else None
         cargo_bin = shutil.which("cargo")
         if cargo_bin is None:
             fallback_reason = (
@@ -663,16 +763,19 @@ def parse_cargo_workspace(
                 "--locked",
                 "--offline",
             ]
-            if target_platform:
-                cmd.extend(["--filter-platform", target_platform])
+            if safe_target:
+                cmd.extend(["--filter-platform", safe_target])
             try:
-                proc = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=60,
-                )
+                with tempfile.TemporaryDirectory(prefix="vizz-cargo-meta-") as safe_cwd:
+                    proc = subprocess.run(
+                        cmd,
+                        cwd=safe_cwd,
+                        env=_build_safe_cargo_env(),
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=60,
+                    )
                 if proc.returncode == 0 and proc.stdout.strip():
                     loaded = json.loads(proc.stdout)
                     if isinstance(loaded, dict):
@@ -694,7 +797,9 @@ def parse_cargo_workspace(
                     "parsed Cargo.lock + Cargo.toml in fallback mode"
                 )
 
-    roots, nodes, edges, warnings = _parse_cargo_lock_fallback(lock_path, rel_lock=rel_lock)
+    roots, nodes, edges, warnings = _parse_cargo_lock_fallback(
+        lock_path, rel_lock=rel_lock, repo_root=repo_root
+    )
     if fallback_reason:
         warnings.insert(0, fallback_reason)
     return roots, nodes, edges, warnings

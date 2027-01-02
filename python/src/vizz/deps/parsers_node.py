@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from vizz.deps.models import DepEdge, DepNode, EdgeScope, make_purl
+from vizz.deps.walk import MAX_LOCKFILE_BYTES, read_contained_text, safe_contained_path
 from vizz.deps.yaml_subset import parse_yaml_documents
 
 
@@ -114,15 +115,36 @@ def _as_str_list(val: Any) -> list[str]:
     return []
 
 
-def _read_package_json(pkg_dir: Path) -> dict[str, Any]:
-    pj = pkg_dir / "package.json"
-    if not pj.is_file():
+def _read_package_json(pkg_dir: Path, *, boundary: Path) -> dict[str, Any]:
+    pj = safe_contained_path(pkg_dir, "package.json", boundary=boundary)
+    if pj is None:
+        return {}
+    raw = read_contained_text(pj, boundary=boundary)
+    if raw is None:
         return {}
     try:
-        loaded = json.loads(pj.read_text(encoding="utf-8"))
+        loaded = json.loads(raw)
         return _as_dict(loaded)
-    except (OSError, json.JSONDecodeError):
+    except json.JSONDecodeError:
         return {}
+
+
+def _classify_pnpm_source(meta: dict[str, Any], version: str) -> str:
+    """Classify pnpm package ``source_kind`` from ``resolution`` metadata and version string."""
+    res = _as_dict(meta.get("resolution"))
+    res_type = str(res.get("type") or "").strip().lower()
+    if res_type == "git" or "commit" in res or "repo" in res:
+        return "git"
+    if res_type == "directory" or "directory" in res:
+        return "path"
+    tarball = res.get("tarball")
+    if isinstance(tarball, str) and tarball.strip():
+        return "url"
+    if version.startswith(("http://", "https://", "git+", "git://", "ssh://", "github:")):
+        return "url"
+    if version.startswith(("file:", "link:")):
+        return "path"
+    return "registry"
 
 
 def _extract_repo_url(raw_repo: Any) -> str | None:
@@ -217,7 +239,12 @@ def parse_pnpm_lock(
     rel_lock = _rel_lockfile(lock_path, repo_root)
     target_os, target_cpu = _resolve_node_platform(target_platform)
 
-    text = lock_path.read_text(encoding="utf-8")
+    text = read_contained_text(lock_path, boundary=repo_root)
+    if text is None:
+        raise ValueError(
+            f"Refusing to read pnpm-lock.yaml at {rel_lock}: outside repository boundary, "
+            f"unreadable, or exceeds {MAX_LOCKFILE_BYTES} bytes"
+        )
     docs = parse_yaml_documents(text)
     doc = _select_pnpm_lock_doc(docs)
     if not doc:
@@ -276,9 +303,14 @@ def parse_pnpm_lock(
     importer_purl_by_path: dict[str, str] = {}
 
     for imp_path_raw in importers:
-        imp_path = posixpath.normpath(str(imp_path_raw))
-        pj_dir = lock_path.parent if imp_path == "." else (lock_path.parent / imp_path)
-        pj = _read_package_json(pj_dir)
+        raw_imp_str = str(imp_path_raw)
+        imp_path = posixpath.normpath(raw_imp_str)
+        pj_dir = (
+            safe_contained_path(lock_path.parent, ".", boundary=repo_root)
+            if imp_path == "."
+            else safe_contained_path(lock_path.parent, raw_imp_str, boundary=repo_root)
+        )
+        pj = _read_package_json(pj_dir, boundary=repo_root) if pj_dir is not None else {}
         imp_name = (
             str(pj["name"]).strip()
             if isinstance(pj.get("name"), str) and pj["name"].strip()
@@ -341,7 +373,7 @@ def parse_pnpm_lock(
             peer_variants=variants,
             deprecated=deprecated,
             deprecated_reason=deprecated_reason,
-            source_kind="registry",
+            source_kind=_classify_pnpm_source(meta, version),
             lockfiles=[rel_lock],
             os_filter=os_filter,
             cpu_filter=cpu_filter,
@@ -538,7 +570,13 @@ def parse_package_lock(
     rel_lock = _rel_lockfile(lock_path, repo_root)
     target_os, target_cpu = _resolve_node_platform(target_platform)
 
-    loaded = json.loads(lock_path.read_text(encoding="utf-8"))
+    raw_text = read_contained_text(lock_path, boundary=repo_root)
+    if raw_text is None:
+        raise ValueError(
+            f"Refusing to read package-lock.json at {rel_lock}: outside repository boundary, "
+            f"unreadable, or exceeds {MAX_LOCKFILE_BYTES} bytes"
+        )
+    loaded = json.loads(raw_text)
     if not isinstance(loaded, dict):
         warnings.append(f"Invalid package-lock.json object at {rel_lock}")
         return [], {}, [], warnings
@@ -572,7 +610,7 @@ def parse_package_lock(
     importer_paths: set[str] = {
         k
         for k, v in packages.items()
-        if k == "" or (not k.startswith("node_modules/") and not v.get("link"))
+        if k == "" or ("node_modules" not in k.split("/") and not v.get("link"))
     }
 
     nodes: dict[str, DepNode] = {}

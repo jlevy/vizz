@@ -100,31 +100,49 @@ class DepsCache:
         self.root = default_cache_dir(root)
         self.v1_dir = self.root / CACHE_SCHEMA_VERSION
         self._clock_fn = clock_fn
-        self._ensure_initialized()
+        self._init_lock = threading.Lock()
+        self._initialized = False
 
     def _ensure_initialized(self) -> None:
-        self.v1_dir.mkdir(parents=True, exist_ok=True)
-        for ns in DEFAULT_NAMESPACES:
-            (self.v1_dir / ns).mkdir(parents=True, exist_ok=True)
-        tag_path = self.root / "CACHEDIR.TAG"
-        if not tag_path.exists():
-            self._write_bytes_atomic(tag_path, CACHEDIR_TAG_CONTENT.encode("utf-8"))
+        if self._initialized and (self.root / "CACHEDIR.TAG").exists():
+            return
+        with self._init_lock:
+            self.v1_dir.mkdir(parents=True, exist_ok=True)
+            for ns in DEFAULT_NAMESPACES:
+                (self.v1_dir / ns).mkdir(parents=True, exist_ok=True)
+            tag_path = self.root / "CACHEDIR.TAG"
+            if not tag_path.exists():
+                self._write_bytes_atomic(tag_path, CACHEDIR_TAG_CONTENT.encode("utf-8"))
+            self._initialized = True
 
     def _write_bytes_atomic(self, path: Path, payload: bytes) -> None:
-        """Write ``payload`` to a sibling temp file and atomically replace ``path``.
+        """Write ``payload`` to a sibling temp file (O_EXCL) and atomically replace ``path``.
 
         Intentionally omits ``fsync`` because cache entries are regenerable.
         """
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_name = f".{path.name}.tmp.{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(6)}"
-        tmp_path = path.parent / tmp_name
+        tmp_path: Path | None = None
         try:
-            with open(tmp_path, "wb") as handle:
-                handle.write(payload)
+            for _ in range(8):
+                tmp_name = (
+                    f".{path.name}.tmp.{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(6)}"
+                )
+                cand = path.parent / tmp_name
+                try:
+                    with open(cand, "xb") as handle:
+                        tmp_path = cand
+                        handle.write(payload)
+                    break
+                except FileExistsError:
+                    continue
+            else:
+                raise FileExistsError(f"Could not allocate unique temp file beside {path}")
+            assert tmp_path is not None
             os.replace(tmp_path, path)
         except BaseException:
-            with contextlib.suppress(OSError):
-                tmp_path.unlink(missing_ok=True)
+            if tmp_path is not None:
+                with contextlib.suppress(OSError):
+                    tmp_path.unlink(missing_ok=True)
             raise
 
     def entry_path(self, namespace: str, key: str, *, ecosystem: str | None = None) -> Path:
@@ -196,6 +214,7 @@ class DepsCache:
         last_modified: str | None = None,
     ) -> Path:
         """Atomically persist ``data`` in the cache envelope and return its path."""
+        self._ensure_initialized()
         path = self.entry_path(namespace, key, ecosystem=ecosystem)
         envelope: dict[str, Any] = {
             "v": CACHE_ENVELOPE_VERSION,
@@ -335,7 +354,8 @@ class DepsCache:
                         removed_bytes += size
             self._sweep_empty_shard_dirs()
 
-        self._ensure_initialized()
+        if self.root.exists():
+            self._ensure_initialized()
         return {"removedFiles": removed_files, "removedBytes": removed_bytes}
 
 

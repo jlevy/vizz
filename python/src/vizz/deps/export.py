@@ -16,10 +16,12 @@ from vizz.deps.models import (
     DepsGraph,
     EdgeScope,
     SeverityLevel,
+    normalize_http_repo_url,
     parse_iso_timestamp,
 )
 
 _SPDX_ID_SAFE_RE = re.compile(r"[^A-Za-z0-9.-]+")
+_SPDX_LICENSE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+-]*$")
 _SLUG_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 _CDX_SEVERITY_MAP: dict[SeverityLevel, str] = {
@@ -39,14 +41,21 @@ def _utc_iso_timestamp(raw: str | None) -> str:
 
 
 def _normalize_url(raw: str | None) -> str | None:
-    if not raw:
-        return None
-    cleaned = raw.strip()
-    if not cleaned:
-        return None
-    if cleaned.startswith(("http://", "https://")):
-        return cleaned
-    return f"https://{cleaned}"
+    return normalize_http_repo_url(raw)
+
+
+def _is_outer_parenthesized(expr: str) -> bool:
+    if not (expr.startswith("(") and expr.endswith(")")):
+        return False
+    depth = 0
+    for idx, ch in enumerate(expr):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0 and idx != len(expr) - 1:
+                return False
+    return depth == 0
 
 
 def _cdx_scope(node: DepNode, incoming_scopes: set[EdgeScope]) -> str:
@@ -63,15 +72,17 @@ def _cdx_scope(node: DepNode, incoming_scopes: set[EdgeScope]) -> str:
 
 
 def _cdx_licenses(licenses: list[str]) -> list[dict[str, Any]]:
+    cleaned = [raw.strip() for raw in licenses if raw.strip() and raw.strip().upper() != "UNKNOWN"]
+    if not cleaned:
+        return []
+    if any(op in lic for lic in cleaned for op in (" OR ", " AND ", " WITH ")):
+        return [{"expression": _spdx_license_expr(cleaned)}]
     out: list[dict[str, Any]] = []
-    for raw in licenses:
-        cleaned = raw.strip()
-        if not cleaned or cleaned.upper() == "UNKNOWN":
-            continue
-        if any(op in cleaned for op in (" OR ", " AND ", " WITH ")):
-            out.append({"expression": cleaned})
+    for lic in cleaned:
+        if _SPDX_LICENSE_ID_RE.match(lic):
+            out.append({"license": {"id": lic}})
         else:
-            out.append({"license": {"id": cleaned}})
+            out.append({"license": {"name": lic}})
     return out
 
 
@@ -231,7 +242,13 @@ def _spdx_license_expr(licenses: list[str]) -> str:
         return "NOASSERTION"
     if len(cleaned) == 1:
         return cleaned[0]
-    return " AND ".join(cleaned)
+    parts: list[str] = []
+    for lic in cleaned:
+        if " OR " in lic and not _is_outer_parenthesized(lic):
+            parts.append(f"({lic})")
+        else:
+            parts.append(lic)
+    return " AND ".join(parts)
 
 
 def export_spdx(graph: DepsGraph) -> dict[str, Any]:

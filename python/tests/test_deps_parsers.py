@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from vizz.deps.analytics import compute_graph_analytics, discover_lockfiles
+from vizz.deps import extract_deps
+from vizz.deps.analytics import (
+    SKIP_DISCOVERY_DIRS,
+    compute_graph_analytics,
+    discover_lockfiles,
+    discover_unlocked_manifests,
+)
 from vizz.deps.models import (
     SCHEMA_VERSION,
     Advisory,
@@ -28,8 +35,15 @@ from vizz.deps.parsers_node import (
     resolve_pnpm_dep_target,
     split_pnpm_snapshot_key,
 )
-from vizz.deps.parsers_python import parse_uv_lock
-from vizz.deps.parsers_rust import parse_cargo_workspace
+from vizz.deps.parsers_python import _score_wheel, parse_uv_lock
+from vizz.deps.parsers_rust import _load_workspace_manifests, parse_cargo_workspace
+from vizz.deps.walk import (
+    DEFAULT_SKIP_DIRS,
+    MAX_GITIGNORE_RULES,
+    read_contained_text,
+    safe_contained_path,
+    walk_non_ignored_repo,
+)
 from vizz.deps.yaml_subset import parse_yaml_documents, parse_yaml_mapping
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -1584,3 +1598,689 @@ def test_self_parse_vizz_lockfiles() -> None:
     assert graph.metrics["buildOnlyNodes"] >= 1
     assert graph.metrics["devOnlyNodes"] >= 1
     assert graph.metrics["cyclesCount"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 8. Regression tests for PR #50 review findings (A1, A3, A5, A6, A8-A10, A12-A13, A15, B1-B2, B5)
+# ---------------------------------------------------------------------------
+
+
+def test_parse_cargo_metadata_custom_lib_name_and_cwd_env_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B1 & A5: safe default, isolated cwd/env, target_platform validation, custom [lib] name."""
+    assert DepsOptions().use_cargo_metadata is False
+
+    repo = tmp_path / "untrusted-repo"
+    repo.mkdir()
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "app"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    lock_path = repo / "Cargo.lock"
+    lock_path.write_text(
+        'version = 4\n\n[[package]]\nname = "app"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+
+    # Custom [lib] name = "crypto" on package "rust-crypto" (A5)
+    app_id = "path+file:///repo#app@0.1.0"
+    rc_id = "registry+https://github.com/rust-lang/crates.io-index#rust-crypto@0.2.36"
+    rc2_id = "registry+https://github.com/rust-lang/crates.io-index#rust-crypto@0.3.0"
+    meta: dict[str, Any] = {
+        "workspace_members": [app_id],
+        "packages": [
+            {
+                "id": app_id,
+                "name": "app",
+                "version": "0.1.0",
+                "source": None,
+                "targets": [{"kind": ["bin"], "name": "app"}],
+                "dependencies": [
+                    {"name": "rust-crypto", "req": "^0.2", "kind": None, "optional": True},
+                    {
+                        "name": "rust-crypto",
+                        "rename": "my_crypto",
+                        "req": "^0.3",
+                        "kind": None,
+                        "optional": False,
+                    },
+                ],
+            },
+            {
+                "id": rc_id,
+                "name": "rust-crypto",
+                "version": "0.2.36",
+                "source": "registry+https://github.com/rust-lang/crates.io-index",
+                "targets": [{"kind": ["lib"], "name": "crypto"}],
+                "dependencies": [],
+            },
+            {
+                "id": rc2_id,
+                "name": "rust-crypto",
+                "version": "0.3.0",
+                "source": "registry+https://github.com/rust-lang/crates.io-index",
+                "targets": [{"kind": ["rlib"], "name": "crypto"}],
+                "dependencies": [],
+            },
+        ],
+        "resolve": {
+            "nodes": [
+                {
+                    "id": app_id,
+                    "deps": [
+                        {
+                            "name": "crypto",
+                            "pkg": rc_id,
+                            "dep_kinds": [{"kind": None, "target": None}],
+                        },
+                        {
+                            "name": "my_crypto",
+                            "pkg": rc2_id,
+                            "dep_kinds": [{"kind": None, "target": None}],
+                        },
+                    ],
+                },
+                {"id": rc_id, "deps": []},
+                {"id": rc2_id, "deps": []},
+            ]
+        },
+    }
+    _roots, _nodes, edges, warnings = parse_cargo_workspace(
+        lock_path, repo_root=repo, metadata_json=meta
+    )
+    assert warnings == []
+    by_tgt = {e.target: e for e in edges}
+    e_default = by_tgt["pkg:cargo/rust-crypto@0.2.36"]
+    assert e_default.renamed_as is None
+    assert e_default.scope == "optional"
+    assert e_default.requirement == "^0.2"
+    e_renamed = by_tgt["pkg:cargo/rust-crypto@0.3.0"]
+    assert e_renamed.renamed_as == "my_crypto"
+    assert e_renamed.scope == "runtime"
+    assert e_renamed.requirement == "^0.3"
+
+    # Subprocess cwd & env isolation (B1)
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_super_secret")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws_super_secret")
+    captured: dict[str, Any] = {}
+
+    def fake_which(cmd: str) -> str | None:
+        if cmd == "cargo":
+            return "/usr/bin/cargo"
+        if cmd == "rustc":
+            return "/usr/bin/rustc"
+        return None
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        captured["cmd"] = cmd
+        captured["cwd"] = kwargs.get("cwd")
+        captured["env"] = kwargs.get("env")
+        cwd_path = Path(str(kwargs["cwd"]))
+        captured["cwd_is_dir"] = cwd_path.is_dir()
+        captured["cwd_entries"] = list(cwd_path.iterdir())
+        return subprocess.CompletedProcess(
+            args=cmd, returncode=0, stdout=json.dumps(meta), stderr=""
+        )
+
+    monkeypatch.setattr("vizz.deps.parsers_rust.shutil.which", fake_which)
+    monkeypatch.setattr("vizz.deps.parsers_rust.subprocess.run", fake_run)
+
+    parse_cargo_workspace(
+        lock_path,
+        repo_root=repo,
+        use_cargo_metadata=True,
+        target_platform="aarch64-apple-darwin",
+    )
+    assert captured["cwd_is_dir"] is True
+    assert captured["cwd_entries"] == []
+    assert not Path(captured["cwd"]).resolve().is_relative_to(repo.resolve())
+    assert "--filter-platform" in captured["cmd"]
+    assert "aarch64-apple-darwin" in captured["cmd"]
+    env = captured["env"]
+    assert isinstance(env, dict)
+    assert "GITHUB_TOKEN" not in env
+    assert "AWS_SECRET_ACCESS_KEY" not in env
+    assert env["CARGO_BUILD_RUSTC_WRAPPER"] == ""
+    assert env["CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"] == ""
+    assert env["RUSTC"] == "/usr/bin/rustc"
+
+    # Invalid target_platform rejected before invoking subprocess (B1)
+    invoked = False
+
+    def forbidden_run(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        nonlocal invoked
+        invoked = True
+        raise AssertionError("subprocess.run must not be invoked for invalid target_platform")
+
+    monkeypatch.setattr("vizz.deps.parsers_rust.subprocess.run", forbidden_run)
+    for bad_target in ("--manifest-path=/etc/passwd", "-bad", "foo bar", "a;id"):
+        with pytest.raises(ValueError, match="Invalid target_platform"):
+            parse_cargo_workspace(
+                lock_path,
+                repo_root=repo,
+                use_cargo_metadata=True,
+                target_platform=bad_target,
+            )
+    assert invoked is False
+
+
+def test_path_containment_blocks_traversal_and_symlinks(tmp_path: Path) -> None:
+    """B2: block out-of-repo reads via pnpm importers, Cargo workspace members, and symlinks."""
+    secret_dir = tmp_path / "secret_outside"
+    secret_dir.mkdir()
+    (secret_dir / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "LEAKED-PKG",
+                "version": "9.9.9",
+                "description": "TOP SECRET DESC",
+                "repository": "https://private.corp/secret",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (secret_dir / "Cargo.toml").write_text(
+        '[package]\nname = "leaked-crate"\nversion = "9.9.9"\ndescription = "TOP SECRET CARGO"\n',
+        encoding="utf-8",
+    )
+    secret_gi = secret_dir / "secret.gitignore"
+    secret_gi.write_text("Cargo.lock\n", encoding="utf-8")
+
+    repo = tmp_path / "untrusted_repo"
+    repo.mkdir()
+
+    # 1. pnpm importers path traversal
+    pnpm_lock = repo / "pnpm-lock.yaml"
+    pnpm_lock.write_text(
+        "lockfileVersion: '9.0'\n"
+        "importers:\n"
+        "  ../secret_outside:\n"
+        "    dependencies: {}\n"
+        f"  '{secret_dir.as_posix()}':\n"
+        "    dependencies: {}\n",
+        encoding="utf-8",
+    )
+    _roots, pnpm_nodes, _edges, _warnings = parse_pnpm_lock(pnpm_lock, repo_root=repo)
+    for node in pnpm_nodes.values():
+        assert node.name != "LEAKED-PKG"
+        assert node.description != "TOP SECRET DESC"
+        assert node.source_repo != "https://private.corp/secret"
+
+    # 2. Cargo workspace members path traversal & absolute glob (no NotImplementedError)
+    (repo / "Cargo.toml").write_text(
+        '[workspace]\nmembers = ["../secret_outside", "/etc/*", "../secret_*"]\n',
+        encoding="utf-8",
+    )
+    member_meta, _decls = _load_workspace_manifests(repo, repo_root=repo)
+    assert "leaked-crate" not in member_meta
+
+    # 3. Symlinked lockfile and symlinked .gitignore skipped by walk_non_ignored_repo
+    (repo / "Cargo.lock").symlink_to(secret_dir / "Cargo.toml")
+    (repo / ".gitignore").symlink_to(secret_gi)
+    (repo / "real.txt").write_text("ok\n", encoding="utf-8")
+    yielded_files = [
+        (d.relative_to(repo).as_posix(), f)
+        for d, fnames in walk_non_ignored_repo(repo)
+        for f in fnames
+    ]
+    assert (".", "Cargo.lock") not in yielded_files
+    assert (".", "real.txt") in yielded_files
+
+    # 4. Containment helper unit checks (NUL, absolute, escape, oversized)
+    assert safe_contained_path(repo, "ok\x00bad", boundary=repo) is None
+    assert safe_contained_path(repo, "/etc/passwd", boundary=repo) is None
+    assert safe_contained_path(repo, "../secret_outside", boundary=repo) is None
+    big_file = repo / "big.txt"
+    big_file.write_text("x" * 100, encoding="utf-8")
+    assert read_contained_text(big_file, boundary=repo, max_bytes=16) is None
+    assert read_contained_text(big_file, boundary=repo, max_bytes=200) == "x" * 100
+    assert read_contained_text(repo / "Cargo.lock", boundary=repo) is None
+
+
+def test_walk_gitignore_git_parity_worktree_and_redos_immunity(tmp_path: Path) -> None:
+    """A10 & B5: linear-time gitignore matcher parity, linked worktree exclude, and ReDoS bound."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".gitignore").write_text(
+        "a/foo[!x]bar\n"
+        "dir/pre**suf\n"
+        "abc/**\n"
+        "!abc/keep.txt\n"
+        "*a*a*a*a*a*a*a*a*a*a*a*a*b\n"
+        "**/**/a/**/**/a/**/**/a/**/**/b\n",
+        encoding="utf-8",
+    )
+
+    # Create files testing negated char class vs '/', intra-segment '**', trailing '/**'
+    for rel in (
+        "a/fooybar",
+        "a/fooxbar",
+        "a/foo/bar",
+        "dir/preMIDsuf",
+        "dir/pre/mid/suf",
+        "abc/drop.txt",
+        "abc/keep.txt",
+        "a" * 40,
+    ):
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("x", encoding="utf-8")
+
+    t0 = time.monotonic()
+    found = {
+        (d / f).relative_to(repo).as_posix()
+        for d, fnames in walk_non_ignored_repo(repo, max_depth=6)
+        for f in fnames
+    }
+    elapsed = time.monotonic() - t0
+    assert elapsed < 0.5  # ReDoS would hang >30s
+
+    assert "a/fooybar" not in found
+    assert "a/fooxbar" in found
+    assert "a/foo/bar" in found  # [!x] must NOT match '/'
+    assert "dir/preMIDsuf" not in found
+    assert "dir/pre/mid/suf" in found  # intra-segment '**' must NOT cross '/'
+    assert "abc/drop.txt" not in found
+    assert "abc/keep.txt" in found  # trailing '/**' must NOT prune 'abc/' itself
+    assert ("a" * 40) in found
+
+    # Linked Git worktree `.git` file with `gitdir:` + `commondir` (A10)
+    main_git = tmp_path / "main_repo" / ".git"
+    wt_gitdir = main_git / "worktrees" / "wt1"
+    (main_git / "info").mkdir(parents=True)
+    wt_gitdir.mkdir(parents=True)
+    (main_git / "info" / "exclude").write_text("excluded-by-common/\n", encoding="utf-8")
+    (wt_gitdir / "commondir").write_text("../..\n", encoding="utf-8")
+
+    wt_root = tmp_path / "wt1"
+    wt_root.mkdir()
+    (wt_root / ".git").write_text(f"gitdir: {wt_gitdir.as_posix()}\n", encoding="utf-8")
+    (wt_root / "excluded-by-common").mkdir()
+    (wt_root / "excluded-by-common" / "Cargo.lock").write_text("version = 4\n", encoding="utf-8")
+    (wt_root / "Cargo.lock").write_text("version = 4\n", encoding="utf-8")
+
+    wt_locks = [p.relative_to(wt_root).as_posix() for _, _, p in discover_lockfiles(wt_root)]
+    assert wt_locks == ["Cargo.lock"]
+
+    # Rule count cap (B5)
+    capped_repo = tmp_path / "capped"
+    capped_repo.mkdir()
+    lines = [f"rule_{i}.txt" for i in range(MAX_GITIGNORE_RULES + 50)]
+    (capped_repo / ".gitignore").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (capped_repo / "rule_0.txt").write_text("x", encoding="utf-8")
+    (capped_repo / f"rule_{MAX_GITIGNORE_RULES + 10}.txt").write_text("x", encoding="utf-8")
+    capped_found = {f for _, fnames in walk_non_ignored_repo(capped_repo) for f in fnames}
+    assert "rule_0.txt" not in capped_found
+    assert f"rule_{MAX_GITIGNORE_RULES + 10}.txt" in capped_found
+
+
+def test_skip_discovery_dirs_deduplicated() -> None:
+    """A15: SKIP_DISCOVERY_DIRS aliases DEFAULT_SKIP_DIRS."""
+    assert SKIP_DISCOVERY_DIRS == DEFAULT_SKIP_DIRS
+    assert ".lake" in SKIP_DISCOVERY_DIRS
+
+
+def test_yaml_subset_multiline_quoted_hash_keyword_keys_and_dos_bounds() -> None:
+    """A9 & B5: multi-line quoted '#', keyword keys, max_depth bound, and linear continuation."""
+    text = (
+        'deprecated: "Please upgrade\n'
+        '  see #123 for details" # trailing comment\n'
+        "single_hash: 'Line one\n"
+        "  keep #456 here' # trailing\n"
+        "null: kept_null\n"
+        "true: kept_true\n"
+        "false: kept_false\n"
+        "flow_kw: {null: 1, true: 2, false: 3}\n"
+        "seq_kw:\n"
+        "- null: seq_val\n"
+    )
+    doc = parse_yaml_mapping(text)
+    assert doc["deprecated"] == "Please upgrade see #123 for details"
+    assert doc["single_hash"] == "Line one keep #456 here"
+    assert doc["null"] == "kept_null"
+    assert doc["true"] == "kept_true"
+    assert doc["false"] == "kept_false"
+    assert doc["flow_kw"] == {"null": 1, "true": 2, "false": 3}
+    assert doc["seq_kw"] == [{"null": "seq_val"}]
+
+    # Depth limits raise ValueError rather than RecursionError (B5)
+    with pytest.raises(ValueError, match="nesting depth"):
+        parse_yaml_documents("a: " + "[" * 200 + "]" * 200)
+
+    deep_block = "\n".join(f"{'  ' * i}k{i}:" for i in range(90)) + "\n" + ("  " * 90) + "leaf: 1\n"
+    with pytest.raises(ValueError, match="nesting depth"):
+        parse_yaml_documents(deep_block)
+
+    # O(N) performance on large unclosed flow collection & unclosed quote (B5)
+    unclosed_flow = "a: [\n" + "\n".join(f"  item{i}," for i in range(3000)) + "\n"
+    t0 = time.monotonic()
+    flow_docs = parse_yaml_documents(unclosed_flow)
+    assert time.monotonic() - t0 < 0.5
+    assert isinstance(flow_docs[0]["a"], list) and len(flow_docs[0]["a"]) == 3000
+
+    unclosed_quote = 'a: "start\n' + "\n".join(f"  line{i}" for i in range(3000)) + "\n"
+    t1 = time.monotonic()
+    quote_docs = parse_yaml_documents(unclosed_quote)
+    assert time.monotonic() - t1 < 0.5
+    assert isinstance(quote_docs[0]["a"], str)
+
+
+def test_parse_package_lock_workspace_nested_node_modules_not_root(tmp_path: Path) -> None:
+    """A1: packages/<ws>/node_modules/<dep> is external, not a workspace importer root."""
+    lock_path = tmp_path / "package-lock.json"
+    payload = {
+        "name": "mono",
+        "version": "1.0.0",
+        "lockfileVersion": 3,
+        "packages": {
+            "": {
+                "name": "mono",
+                "version": "1.0.0",
+                "dependencies": {"commander": "^14.0.0", "@ws/app": "1.0.0"},
+            },
+            "packages/app": {
+                "name": "@ws/app",
+                "version": "1.0.0",
+                "dependencies": {"commander": "^7.2.0"},
+            },
+            "node_modules/@ws/app": {"resolved": "packages/app", "link": True},
+            "node_modules/commander": {"version": "14.0.3", "license": "MIT"},
+            "packages/app/node_modules/commander": {
+                "version": "7.2.0",
+                "license": "MIT",
+                "devDependencies": {"should-not-walk": "^1.0.0"},
+            },
+            "node_modules/should-not-walk": {"version": "1.0.0", "license": "MIT"},
+        },
+    }
+    lock_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    roots, nodes, edges, warnings = parse_package_lock(lock_path, repo_root=tmp_path)
+    assert warnings == []
+    assert roots == ["pkg:npm/%40ws/app@1.0.0", "pkg:npm/mono@1.0.0"]
+    cmd7 = nodes["pkg:npm/commander@7.2.0"]
+    assert cmd7.is_root is False
+    assert cmd7.is_workspace is False
+    assert cmd7.source_kind == "registry"
+
+    # Dev deps of nested external package must not be walked
+    assert not any(
+        e.source == "pkg:npm/commander@7.2.0" and e.target == "pkg:npm/should-not-walk@1.0.0"
+        for e in edges
+    )
+
+    graph = DepsGraph(generated_at="2026-12-31T00:00:00Z", roots=roots, nodes=nodes, edges=edges)
+    compute_graph_analytics(graph, options=DepsOptions(), now=datetime(2026, 12, 31, tzinfo=UTC))
+    assert graph.metrics["duplicateVersionsCount"] == 1
+    assert graph.metrics["duplicateVersions"][0]["versions"] == ["14.0.3", "7.2.0"]
+
+
+def test_parse_pnpm_lock_non_registry_source_kinds(tmp_path: Path) -> None:
+    """A13: pnpm git/directory/tarball packages get accurate non-registry source_kind."""
+    (tmp_path / "package.json").write_text(
+        json.dumps({"name": "app", "version": "1.0.0"}), encoding="utf-8"
+    )
+    lock_path = tmp_path / "pnpm-lock.yaml"
+    lock_path.write_text(
+        """\
+lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      reg-pkg: {specifier: ^1.0.0, version: 1.0.0}
+      git-pkg: {specifier: git+https://github.com/org/git-pkg, version: 1.0.0}
+      dir-pkg: {specifier: file:../local, version: 1.0.0}
+      url-pkg: {specifier: https://codeload.github.com/org/repo/tar.gz/deadbeef, version: 1.0.0}
+packages:
+  reg-pkg@1.0.0:
+    resolution: {integrity: sha512-aaa==}
+  git-pkg@1.0.0:
+    resolution: {type: git, repo: https://github.com/org/git-pkg, commit: deadbeef}
+  dir-pkg@1.0.0:
+    resolution: {type: directory, directory: packages/local}
+  url-pkg@1.0.0:
+    resolution: {tarball: https://codeload.github.com/org/repo/tar.gz/deadbeef}
+snapshots:
+  reg-pkg@1.0.0: {}
+  git-pkg@1.0.0: {}
+  dir-pkg@1.0.0: {}
+  url-pkg@1.0.0: {}
+""",
+        encoding="utf-8",
+    )
+    _roots, nodes, _edges, warnings = parse_pnpm_lock(lock_path, repo_root=tmp_path)
+    assert warnings == []
+    assert nodes["pkg:npm/reg-pkg@1.0.0"].source_kind == "registry"
+    assert nodes["pkg:npm/git-pkg@1.0.0"].source_kind == "git"
+    assert nodes["pkg:npm/dir-pkg@1.0.0"].source_kind == "path"
+    assert nodes["pkg:npm/url-pkg@1.0.0"].source_kind == "url"
+
+
+def test_analytics_runtime_peer_reachability_vs_dev_peer() -> None:
+    """A3: runtime -> peer is runtime_reachable=True while dev -> peer stays False."""
+    nodes = {
+        "pkg:npm/root@1.0.0": DepNode(
+            purl="pkg:npm/root@1.0.0",
+            ecosystem="npm",
+            name="root",
+            version="1.0.0",
+            is_root=True,
+            is_workspace=True,
+        ),
+        "pkg:npm/helm@1.0.0": DepNode(
+            purl="pkg:npm/helm@1.0.0", ecosystem="npm", name="helm", version="1.0.0"
+        ),
+        "pkg:npm/react@18.3.1": DepNode(
+            purl="pkg:npm/react@18.3.1",
+            ecosystem="npm",
+            name="react",
+            version="18.3.1",
+            advisory_ids=["GHSA-rt-peer"],
+        ),
+        "pkg:npm/eslint-plugin@1.0.0": DepNode(
+            purl="pkg:npm/eslint-plugin@1.0.0",
+            ecosystem="npm",
+            name="eslint-plugin",
+            version="1.0.0",
+        ),
+        "pkg:npm/eslint@9.0.0": DepNode(
+            purl="pkg:npm/eslint@9.0.0",
+            ecosystem="npm",
+            name="eslint",
+            version="9.0.0",
+            advisory_ids=["GHSA-dev-peer"],
+        ),
+    }
+    edges = [
+        DepEdge("pkg:npm/root@1.0.0", "pkg:npm/helm@1.0.0", "runtime"),
+        DepEdge("pkg:npm/helm@1.0.0", "pkg:npm/react@18.3.1", "peer"),
+        DepEdge("pkg:npm/root@1.0.0", "pkg:npm/eslint-plugin@1.0.0", "dev"),
+        DepEdge("pkg:npm/eslint-plugin@1.0.0", "pkg:npm/eslint@9.0.0", "peer"),
+    ]
+    graph = DepsGraph(
+        generated_at="2026-12-31T00:00:00Z",
+        roots=["pkg:npm/root@1.0.0"],
+        nodes=nodes,
+        edges=edges,
+        advisories={
+            "GHSA-rt-peer": Advisory(id="GHSA-rt-peer", severity="HIGH"),
+            "GHSA-dev-peer": Advisory(id="GHSA-dev-peer", severity="MODERATE"),
+        },
+    )
+    compute_graph_analytics(graph, options=DepsOptions(), now=datetime(2026, 12, 31, tzinfo=UTC))
+    assert nodes["pkg:npm/react@18.3.1"].runtime_reachable is True
+    assert nodes["pkg:npm/eslint@9.0.0"].runtime_reachable is False
+    assert graph.metrics["runtimeNodes"] == 2  # helm + react
+    assert graph.metrics["cveSummary"]["affectedPackagesRuntime"] == 1
+    assert graph.metrics["cveSummary"]["affectedPackagesDevOnly"] == 1
+
+
+def test_discover_unlocked_manifests_filters_by_ecosystem_and_excludes_lean(tmp_path: Path) -> None:
+    """A6: unlocked manifest discovery respects ecosystems and omits out-of-layer Lean manifests."""
+    (tmp_path / "Cargo.toml").write_text('[package]\nname = "a"\n', encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "b"\n', encoding="utf-8")
+    (tmp_path / "package.json").write_text('{"name": "c"}\n', encoding="utf-8")
+    (tmp_path / "lakefile.toml").write_text('name = "leanpkg"\n', encoding="utf-8")
+    (tmp_path / "lakefile.lean").write_text("-- lean\n", encoding="utf-8")
+
+    assert discover_unlocked_manifests(tmp_path) == [
+        "Cargo.toml",
+        "package.json",
+        "pyproject.toml",
+    ]
+    assert discover_unlocked_manifests(tmp_path, ecosystems=("cargo",)) == ["Cargo.toml"]
+    assert discover_unlocked_manifests(tmp_path, ecosystems=("pypi",)) == ["pyproject.toml"]
+
+    # Filtering to cargo on a locked Python repo must NOT falsely warn on pyproject.toml
+    py_only = tmp_path / "py_only"
+    py_only.mkdir()
+    (py_only / "pyproject.toml").write_text('[project]\nname = "p"\n', encoding="utf-8")
+    (py_only / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    g = extract_deps(
+        py_only,
+        options=DepsOptions(ecosystems=("cargo",), offline=True, cache_dir=tmp_path / "c"),
+    )
+    assert not any("pyproject.toml" in w for w in g.warnings)
+
+
+def test_analytics_cool_off_unrounded_boundary_and_versioned_purl_exemptions() -> None:
+    """A12: unrounded cool-off comparison and versioned unnormalized PURL exemptions."""
+    now = datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
+    nodes = {
+        "pkg:pypi/root@1.0.0": DepNode(
+            purl="pkg:pypi/root@1.0.0",
+            ecosystem="pypi",
+            name="root",
+            version="1.0.0",
+            is_root=True,
+            is_workspace=True,
+        ),
+        # 13 days, 23 hours, 55 minutes old -> 13.9965 days (rounds to 14.00) -> MUST violate!
+        "pkg:pypi/boundary@1.0.0": DepNode(
+            purl="pkg:pypi/boundary@1.0.0",
+            ecosystem="pypi",
+            name="boundary",
+            version="1.0.0",
+            published_at="2026-12-17T12:05:00Z",
+        ),
+        # 14 days, 0 hours, 5 minutes old -> safe
+        "pkg:pypi/mature@1.0.0": DepNode(
+            purl="pkg:pypi/mature@1.0.0",
+            ecosystem="pypi",
+            name="mature",
+            version="1.0.0",
+            published_at="2026-12-17T11:55:00Z",
+        ),
+        # Versioned unnormalized PyPI exemption matches 1.0.0, NOT 2.0.0
+        "pkg:pypi/my-pkg@1.0.0": DepNode(
+            purl="pkg:pypi/my-pkg@1.0.0",
+            ecosystem="pypi",
+            name="my-pkg",
+            version="1.0.0",
+            published_at="2026-12-30T12:00:00Z",
+        ),
+        "pkg:pypi/my-pkg@2.0.0": DepNode(
+            purl="pkg:pypi/my-pkg@2.0.0",
+            ecosystem="pypi",
+            name="my-pkg",
+            version="2.0.0",
+            published_at="2026-12-30T12:00:00Z",
+        ),
+        # Versioned unencoded scoped npm exemption matches 1.0.0
+        "pkg:npm/%40myorg/tool@1.0.0": DepNode(
+            purl="pkg:npm/%40myorg/tool@1.0.0",
+            ecosystem="npm",
+            name="@myorg/tool",
+            version="1.0.0",
+            published_at="2026-12-30T12:00:00Z",
+        ),
+    }
+    graph = DepsGraph(
+        generated_at="2026-12-31T12:00:00Z",
+        roots=["pkg:pypi/root@1.0.0"],
+        nodes=nodes,
+        edges=[
+            DepEdge("pkg:pypi/root@1.0.0", p, "runtime")
+            for p in nodes
+            if p != "pkg:pypi/root@1.0.0"
+        ],
+    )
+    opts = DepsOptions(
+        cool_off_days=14,
+        first_party_exceptions=("pkg:pypi/My_Pkg@1.0.0", "pkg:npm/@myorg/tool@1.0.0"),
+    )
+    compute_graph_analytics(graph, options=opts, now=now)
+    viol_purls = {v["purl"] for v in graph.metrics["coolOffViolations"]}
+    assert viol_purls == {"pkg:pypi/boundary@1.0.0", "pkg:pypi/my-pkg@2.0.0"}
+    assert parse_purl("pkg:npm/@myorg/tool") == ("npm", "@myorg/tool", "")
+
+
+def test_parse_uv_lock_musllinux_scoring_and_multifork_active_wheel(tmp_path: Path) -> None:
+    """A8: musllinux is not scored as glibc linux_, and multi-fork merge keeps active wheel."""
+    musl_url = "https://files.pythonhosted.org/demo-1.0.0-cp312-abi3-musllinux_1_2_x86_64.whl"
+    many_url = "https://files.pythonhosted.org/demo-1.0.0-cp312-abi3-manylinux_2_17_x86_64.whl"
+    assert _score_wheel(many_url, os_fam="linux", arch="x86_64", prefer_musl=False) > _score_wheel(
+        musl_url, os_fam="linux", arch="x86_64", prefer_musl=False
+    )
+    assert _score_wheel(musl_url, os_fam="linux", arch="x86_64", prefer_musl=True) > _score_wheel(
+        many_url, os_fam="linux", arch="x86_64", prefer_musl=True
+    )
+
+    lock_path = tmp_path / "uv.lock"
+    lock_path.write_text(
+        """\
+version = 1
+revision = 5
+requires-python = ">=3.12"
+
+[[package]]
+name = "app"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [{ name = "torch" }, { name = "native" }]
+
+[[package]]
+name = "native"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/native-1.0.0-cp312-abi3-musllinux_1_2_x86_64.whl", size = 111111, upload-time = "2026-01-01T00:00:00Z" },
+    { url = "https://files.pythonhosted.org/native-1.0.0-cp312-abi3-manylinux_2_17_x86_64.whl", size = 222222, upload-time = "2026-01-01T00:00:00Z" },
+]
+
+# Inactive Windows fork listed FIRST (900 MB)
+[[package]]
+name = "torch"
+version = "2.5.0"
+source = { registry = "https://download.pytorch.org/whl/cu124" }
+resolution-markers = ["sys_platform == 'win32'"]
+wheels = [
+    { url = "https://download.pytorch.org/whl/torch-2.5.0-cp312-cp312-win_amd64.whl", size = 900000000, upload-time = "2026-01-01T00:00:00Z" },
+]
+
+# Active macOS fork listed SECOND (150 MB)
+[[package]]
+name = "torch"
+version = "2.5.0"
+source = { registry = "https://pypi.org/simple" }
+resolution-markers = ["sys_platform == 'darwin'"]
+wheels = [
+    { url = "https://files.pythonhosted.org/torch-2.5.0-cp312-cp312-macosx_11_0_arm64.whl", size = 150000000, upload-time = "2026-02-01T00:00:00Z" },
+]
+""",
+        encoding="utf-8",
+    )
+
+    _, nodes_linux, _, _ = parse_uv_lock(
+        lock_path, repo_root=tmp_path, target_platform="manylinux_x86_64"
+    )
+    assert nodes_linux["pkg:pypi/native@1.0.0"].artifact_bytes == 222222
+
+    _, nodes_mac, _, _ = parse_uv_lock(
+        lock_path, repo_root=tmp_path, target_platform="macosx_arm64"
+    )
+    torch = nodes_mac["pkg:pypi/torch@2.5.0"]
+    assert torch.active_platform is True
+    assert torch.artifact_bytes == 150_000_000
+    assert torch.active_platform_bytes == 150_000_000
+    assert torch.wheel_url is not None and "macosx_11_0_arm64.whl" in torch.wheel_url
+    assert torch.published_at == "2026-02-01T00:00:00.000000Z"

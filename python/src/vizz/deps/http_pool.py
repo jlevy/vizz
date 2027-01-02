@@ -5,15 +5,17 @@ from __future__ import annotations
 import concurrent.futures
 import contextlib
 import email.utils
-import gzip
 import http.client
 import ipaddress
 import json
 import random
+import re
+import socket
 import ssl
 import threading
 import time
 import urllib.parse
+import zlib
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -26,6 +28,8 @@ T = TypeVar("T")
 R = TypeVar("R")
 
 DEFAULT_USER_AGENT = f"vizz/{__version__} (+https://github.com/jlevy/vizz)"
+DEFAULT_MAX_WIRE_BYTES = 32 * 1024 * 1024
+DEFAULT_MAX_DECODED_BYTES = 32 * 1024 * 1024
 RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({429, 502, 503, 504})
 REDIRECT_STATUS_CODES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
 _RECONNECT_ERRORS: tuple[type[BaseException], ...] = (
@@ -166,11 +170,64 @@ class _ThreadConnections(threading.local):
         self.conns = {}
 
 
-class KeepAliveHttpsTransport:
-    """Stdlib ``http.client`` transport with thread-local persistent connections and gzip."""
+def _decompress_gzip_bounded(raw: bytes, *, max_decoded_bytes: int) -> bytes:
+    """Incrementally decompress a gzip body while enforcing a hard decoded byte ceiling."""
+    decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    chunks: list[bytes] = []
+    total = 0
+    view = memoryview(raw)
+    offset = 0
+    step = 65536
+    while offset < len(view):
+        piece = view[offset : offset + step]
+        offset += step
+        remaining = max_decoded_bytes - total
+        out = decompressor.decompress(piece, remaining + 1)
+        total += len(out)
+        if total > max_decoded_bytes:
+            raise ValueError(
+                f"Gzip HTTP response exceeded max decoded limit ({max_decoded_bytes} bytes)"
+            )
+        if out:
+            chunks.append(out)
+        while decompressor.unconsumed_tail:
+            remaining = max_decoded_bytes - total
+            if remaining <= 0:
+                raise ValueError(
+                    f"Gzip HTTP response exceeded max decoded limit ({max_decoded_bytes} bytes)"
+                )
+            out = decompressor.decompress(decompressor.unconsumed_tail, remaining + 1)
+            total += len(out)
+            if total > max_decoded_bytes:
+                raise ValueError(
+                    f"Gzip HTTP response exceeded max decoded limit ({max_decoded_bytes} bytes)"
+                )
+            if out:
+                chunks.append(out)
+    tail = decompressor.flush()
+    total += len(tail)
+    if total > max_decoded_bytes:
+        raise ValueError(
+            f"Gzip HTTP response exceeded max decoded limit ({max_decoded_bytes} bytes)"
+        )
+    if tail:
+        chunks.append(tail)
+    return b"".join(chunks)
 
-    def __init__(self, *, ssl_context: ssl.SSLContext | None = None) -> None:
+
+class KeepAliveHttpsTransport:
+    """Stdlib ``http.client`` transport with thread-local persistent connections and bounded gzip."""
+
+    def __init__(
+        self,
+        *,
+        ssl_context: ssl.SSLContext | None = None,
+        max_wire_bytes: int = DEFAULT_MAX_WIRE_BYTES,
+        max_decoded_bytes: int = DEFAULT_MAX_DECODED_BYTES,
+    ) -> None:
         self._ssl_ctx = ssl_context if ssl_context is not None else ssl.create_default_context()
+        self._max_wire_bytes = max(1, int(max_wire_bytes))
+        self._max_decoded_bytes = max(1, int(max_decoded_bytes))
         self._local = _ThreadConnections()
         self._all_conns: list[http.client.HTTPConnection] = []
         self._conns_lock = threading.Lock()
@@ -240,7 +297,12 @@ class KeepAliveHttpsTransport:
             try:
                 conn.request(method, path, body=body, headers=req_headers)
                 resp = conn.getresponse()
-                raw_wire = resp.read()
+                raw_wire = resp.read(self._max_wire_bytes + 1)
+                if len(raw_wire) > self._max_wire_bytes:
+                    self._drop_conn(scheme, host, port)
+                    raise ValueError(
+                        f"HTTP response body exceeded max wire limit ({self._max_wire_bytes} bytes)"
+                    )
                 status = resp.status
                 resp_headers = {k.lower(): v for k, v in resp.getheaders()}
                 if resp_headers.get("connection", "").lower() == "close":
@@ -256,8 +318,16 @@ class KeepAliveHttpsTransport:
 
             decoded = raw_wire
             if resp_headers.get("content-encoding", "").lower() == "gzip" and raw_wire:
-                with contextlib.suppress(OSError, EOFError):
-                    decoded = gzip.decompress(raw_wire)
+                try:
+                    decoded = _decompress_gzip_bounded(
+                        raw_wire, max_decoded_bytes=self._max_decoded_bytes
+                    )
+                except zlib.error:
+                    decoded = raw_wire
+            elif len(decoded) > self._max_decoded_bytes:
+                raise ValueError(
+                    f"HTTP response body exceeded max decoded limit ({self._max_decoded_bytes} bytes)"
+                )
 
             return HttpResponse(
                 status=status,
@@ -328,21 +398,73 @@ class HttpTelemetry:
 
 
 _SENSITIVE_REDIRECT_HEADERS = frozenset({"authorization", "cookie", "proxy-authorization"})
+_REDIRECT_GET_DROP_HEADERS = frozenset(
+    {"content-type", "content-length", "content-encoding", "transfer-encoding"}
+)
+_NUMERIC_IPV4_LABEL_RE = re.compile(r"^(?:0[xX][0-9A-Fa-f]+|0[0-7]*|[1-9][0-9]*)$")
+
+
+def _is_non_public_ip(
+    addr: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> bool:
+    if (
+        isinstance(addr, ipaddress.IPv6Address)
+        and addr.ipv4_mapped is not None
+        and not addr.ipv4_mapped.is_global
+    ):
+        return True
+    return not addr.is_global
+
+
+def _is_noncanonical_numeric_ip(host: str) -> bool:
+    """Return True for legacy ``inet_aton`` numeric IPv4 forms (``127.1``, ``0x7f000001``, octal)."""
+    parts = host.split(".")
+    if not (1 <= len(parts) <= 4):
+        return False
+    return all(bool(_NUMERIC_IPV4_LABEL_RE.match(p)) for p in parts)
 
 
 def is_non_public_host(host: str) -> bool:
-    """Return True if ``host`` is a loopback/localhost or non-public IP literal."""
-    cleaned = host.strip().strip("[]")
+    """Return True if ``host`` is localhost, a non-public/non-canonical IP, or resolves to one."""
+    cleaned = host.strip().strip("[]").rstrip(".")
     if not cleaned:
         return True
     lower = cleaned.lower()
     if lower in ("localhost", "localhost.localdomain") or lower.endswith(".localhost"):
         return True
+    ip_candidate = cleaned.split("%", 1)[0]
     try:
-        addr = ipaddress.ip_address(cleaned)
+        addr = ipaddress.ip_address(ip_candidate)
     except ValueError:
+        pass
+    else:
+        return _is_non_public_ip(addr)
+
+    if _is_noncanonical_numeric_ip(cleaned):
+        return True
+
+    try:
+        infos = socket.getaddrinfo(cleaned, None, type=socket.SOCK_STREAM)
+    except (socket.gaierror, OSError):
         return False
-    return not addr.is_global
+    for info in infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            continue
+        ip_str = str(sockaddr[0]).split("%", 1)[0]
+        try:
+            resolved_addr = ipaddress.ip_address(ip_str)
+        except ValueError:
+            continue
+        if _is_non_public_ip(resolved_addr):
+            return True
+    return False
+
+
+def _strip_redirect_get_headers(headers: Mapping[str, str] | None) -> dict[str, str]:
+    if not headers:
+        return {}
+    return {k: v for k, v in headers.items() if k.lower() not in _REDIRECT_GET_DROP_HEADERS}
 
 
 def _url_origin(parsed: urllib.parse.SplitResult) -> tuple[str, str, int]:
@@ -524,6 +646,7 @@ class RateLimitedHttpPool:
                     ) and current_method not in ("GET", "HEAD"):
                         current_method = "GET"
                         current_body = None
+                        current_headers = _strip_redirect_get_headers(current_headers)
                     current_url = next_url
                     redirected = True
                     break
@@ -614,6 +737,8 @@ class RateLimitedHttpPool:
 __all__ = [
     "DEFAULT_FALLBACK_HOST_CONFIG",
     "DEFAULT_HOST_CONFIGS",
+    "DEFAULT_MAX_DECODED_BYTES",
+    "DEFAULT_MAX_WIRE_BYTES",
     "DEFAULT_USER_AGENT",
     "REDIRECT_STATUS_CODES",
     "RETRYABLE_STATUS_CODES",

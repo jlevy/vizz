@@ -21,6 +21,7 @@ from vizz.deps.models import (
     SeverityLevel,
     cvss_score_to_severity,
     make_purl,
+    normalize_http_repo_url,
     normalize_iso_microseconds,
     normalize_severity,
     parse_iso_timestamp,
@@ -36,6 +37,7 @@ ADVISORY_TTL_SECONDS = 6.0 * 3600.0
 
 DEPS_DEV_BATCH_LIMIT = 500
 OSV_BATCH_LIMIT = 500
+MAX_PAGINATION_PAGES = 100
 
 _DEPS_DEV_SYSTEMS: dict[Ecosystem, str] = {
     "cargo": "CARGO",
@@ -84,6 +86,10 @@ class EnrichStats:
     http_calls: int = 0
     status_304: int = 0
     enriched_count: int = 0
+    osv_unchecked_count: int = 0
+    osv_failed_count: int = 0
+    version_metadata_unchecked_count: int = 0
+    version_failed_count: int = 0
     warnings: list[str] = field(default_factory=list)
     used_v3_fallback: bool = False
 
@@ -93,6 +99,10 @@ class EnrichStats:
             "httpCalls": self.http_calls,
             "status304": self.status_304,
             "enrichedCount": self.enriched_count,
+            "osvUncheckedCount": self.osv_unchecked_count,
+            "osvFailedCount": self.osv_failed_count,
+            "versionMetadataUncheckedCount": self.version_metadata_unchecked_count,
+            "versionFailedCount": self.version_failed_count,
             "usedV3Fallback": self.used_v3_fallback,
             "warnings": list(self.warnings),
         }
@@ -117,14 +127,7 @@ def _append_warning(graph: DepsGraph, stats: EnrichStats, message: str) -> None:
 
 
 def _normalize_repo_url(raw: str | None) -> str | None:
-    if not raw:
-        return None
-    cleaned = raw.strip()
-    if not cleaned:
-        return None
-    if cleaned.startswith(("http://", "https://")):
-        return cleaned
-    return f"https://{cleaned}"
+    return normalize_http_repo_url(raw)
 
 
 def _parse_deps_dev_version(purl: str, version_doc: dict[str, Any]) -> dict[str, Any]:
@@ -157,9 +160,11 @@ def _parse_deps_dev_version(purl: str, version_doc: dict[str, Any]) -> dict[str,
         link = _as_dict(raw_link)
         if link is not None and link.get("label") == "SOURCE_REPO":
             url = link.get("url")
-            if isinstance(url, str) and url.strip():
-                source_repo_url = url.strip()
-                break
+            if isinstance(url, str):
+                norm_url = _normalize_repo_url(url)
+                if norm_url is not None:
+                    source_repo_url = norm_url
+                    break
     if source_repo_url is None and source_repo_ids:
         source_repo_url = _normalize_repo_url(source_repo_ids[0])
 
@@ -298,8 +303,10 @@ def _fetch_deps_dev_versions(
         seen_tokens: set[str] = set()
         page_token = ""
         chunk_failed = False
+        pages = 0
 
         while True:
+            pages += 1
             body: dict[str, Any] = {"requests": requests_payload}
             if page_token:
                 body["pageToken"] = page_token
@@ -369,6 +376,14 @@ def _fetch_deps_dev_versions(
                     graph,
                     stats,
                     "deps.dev versionbatch repeated nextPageToken; stopping pagination",
+                )
+                break
+            if pages >= MAX_PAGINATION_PAGES:
+                chunk_failed = True
+                _append_warning(
+                    graph,
+                    stats,
+                    f"deps.dev versionbatch exceeded max pagination limit ({MAX_PAGINATION_PAGES} pages)",
                 )
                 break
             seen_tokens.add(next_token)
@@ -481,8 +496,10 @@ def _fetch_deps_dev_projects(
         seen_tokens: set[str] = set()
         page_token = ""
         chunk_failed = False
+        pages = 0
 
         while True:
+            pages += 1
             body: dict[str, Any] = {"requests": requests_payload}
             if page_token:
                 body["pageToken"] = page_token
@@ -537,6 +554,14 @@ def _fetch_deps_dev_projects(
                     graph,
                     stats,
                     "deps.dev projectbatch repeated nextPageToken; stopping pagination",
+                )
+                break
+            if pages >= MAX_PAGINATION_PAGES:
+                chunk_failed = True
+                _append_warning(
+                    graph,
+                    stats,
+                    f"deps.dev projectbatch exceeded max pagination limit ({MAX_PAGINATION_PAGES} pages)",
                 )
                 break
             seen_tokens.add(next_token)
@@ -802,12 +827,16 @@ def _fetch_osv_querybatch(
     cache: DepsCache,
     graph: DepsGraph,
     stats: EnrichStats,
-) -> dict[str, list[dict[str, str | None]]]:
-    """Query ``api.osv.dev/v1/querybatch`` in chunks, following per-result ``next_page_token``."""
+) -> tuple[dict[str, list[dict[str, str | None]]], set[str]]:
+    """Query ``api.osv.dev/v1/querybatch`` in chunks, following per-result ``next_page_token``.
+
+    Returns ``(advisories_by_purl, incomplete_purls)``.
+    """
     if not nodes:
-        return {}
+        return {}, set()
 
     advisories_by_purl: dict[str, list[dict[str, str | None]]] = {}
+    all_incomplete_purls: set[str] = set()
 
     for start in range(0, len(nodes), OSV_BATCH_LIMIT):
         chunk = nodes[start : start + OSV_BATCH_LIMIT]
@@ -816,8 +845,10 @@ def _fetch_osv_querybatch(
         pending: list[tuple[DepNode, str | None]] = [(node, None) for node in chunk]
         succeeded_purls: set[str] = set()
         incomplete_purls: set[str] = set()
+        pages = 0
 
         while pending:
+            pages += 1
             queries: list[dict[str, Any]] = []
             for node, token in pending:
                 query: dict[str, Any] = {"package": {"purl": node.purl}}
@@ -852,6 +883,15 @@ def _fetch_osv_querybatch(
                 break
             results = cast(list[Any], raw_results)
 
+            if len(results) != len(pending):
+                _append_warning(
+                    graph,
+                    stats,
+                    f"osv.dev querybatch returned {len(results)} result(s) for {len(pending)} query(ies)",
+                )
+                for omitted_node, _omitted_tok in pending[len(results) :]:
+                    incomplete_purls.add(omitted_node.purl)
+
             next_pending: list[tuple[DepNode, str | None]] = []
             for (node, _tok), raw_entry in zip(pending, results, strict=False):
                 succeeded_purls.add(node.purl)
@@ -882,23 +922,36 @@ def _fetch_osv_querybatch(
                         seen_tokens[node.purl].add(next_tok)
                         next_pending.append((node, next_tok))
                     else:
+                        incomplete_purls.add(node.purl)
                         _append_warning(
                             graph,
                             stats,
                             f"osv.dev querybatch repeated next_page_token for {node.purl}",
                         )
 
+            if next_pending and pages >= MAX_PAGINATION_PAGES:
+                _append_warning(
+                    graph,
+                    stats,
+                    f"osv.dev querybatch exceeded max pagination limit ({MAX_PAGINATION_PAGES} pages)",
+                )
+                incomplete_purls.update(node.purl for node, _ in next_pending)
+                break
+
             pending = next_pending
 
         for node in chunk:
             if node.purl not in succeeded_purls:
+                all_incomplete_purls.add(node.purl)
                 continue
             stubs: list[dict[str, str | None]] = [
                 {"id": vid, "modifiedUs": mod_us}
                 for vid, mod_us in sorted(collected[node.purl].items())
             ]
             advisories_by_purl[node.purl] = stubs
-            if node.purl not in incomplete_purls:
+            if node.purl in incomplete_purls:
+                all_incomplete_purls.add(node.purl)
+            else:
                 cache.put(
                     "advisories",
                     f"{node.name}@{node.version}",
@@ -906,7 +959,7 @@ def _fetch_osv_querybatch(
                     ecosystem=node.ecosystem,
                 )
 
-    return advisories_by_purl
+    return advisories_by_purl, all_incomplete_purls
 
 
 def _hydrate_osv_details(
@@ -917,9 +970,14 @@ def _hydrate_osv_details(
     offline: bool,
     graph: DepsGraph,
     stats: EnrichStats,
-) -> dict[str, Advisory]:
-    """Resolve full OSV details, fetching only missing or newer-``modified_us`` records."""
+) -> tuple[dict[str, Advisory], set[str], set[str]]:
+    """Resolve full OSV details, fetching only missing or newer-``modified_us`` records.
+
+    Returns ``(hydrated, failed_vids, offline_missing_vids)``.
+    """
     hydrated: dict[str, Advisory] = {}
+    failed_vids: set[str] = set()
+    offline_missing_vids: set[str] = set()
     to_fetch: list[tuple[str, str | None]] = []
 
     for vid in sorted(vuln_stubs):
@@ -943,6 +1001,7 @@ def _hydrate_osv_details(
                 continue
 
         if offline or pool is None:
+            offline_missing_vids.add(vid)
             continue
         to_fetch.append((vid, stub_mod_us))
 
@@ -950,28 +1009,35 @@ def _hydrate_osv_details(
 
         def fetch_one(
             item: tuple[str, str | None],
-        ) -> tuple[str, dict[str, Any] | None, str | None]:
+        ) -> tuple[str, dict[str, Any] | None, str | None, bool]:
             vid, stub_mod = item
             url = f"{OSV_API_BASE}/v1/vulns/{urllib.parse.quote(vid, safe='')}"
             try:
                 status, _headers, raw_doc = pool.get_json(url)
             except _NETWORK_ERRORS as exc:
-                return vid, None, f"osv.dev detail fetch failed for {vid}: {exc}"
+                return vid, None, f"osv.dev detail fetch failed for {vid}: {exc}", True
             doc = _as_dict(raw_doc)
             if status == 200 and doc is not None:
-                return vid, _parse_osv_vuln_record(vid, doc, fallback_modified_us=stub_mod), None
+                return (
+                    vid,
+                    _parse_osv_vuln_record(vid, doc, fallback_modified_us=stub_mod),
+                    None,
+                    False,
+                )
             if status == 404:
-                return vid, None, None
-            return vid, None, f"osv.dev detail fetch returned HTTP {status} for {vid}"
+                return vid, None, None, False
+            return vid, None, f"osv.dev detail fetch returned HTTP {status} for {vid}", True
 
-        for vid, record, warning in pool.map_tasks(fetch_one, to_fetch, max_workers=6):
+        for vid, record, warning, failed in pool.map_tasks(fetch_one, to_fetch, max_workers=6):
             if warning:
                 _append_warning(graph, stats, warning)
+            if failed:
+                failed_vids.add(vid)
             if record is not None:
                 cache.put("advisories/osv", vid, record)
                 hydrated[vid] = _record_to_advisory(record)
 
-    return hydrated
+    return hydrated, failed_vids, offline_missing_vids
 
 
 def _apply_node_enrichment(
@@ -1032,7 +1098,8 @@ def _apply_node_enrichment(
     if node.published_at:
         pub_dt = parse_iso_timestamp(node.published_at)
         if pub_dt is not None:
-            node.release_age_days = round((now_dt - pub_dt).total_seconds() / 86400.0, 1)
+            age_days = max(0.0, (now_dt - pub_dt).total_seconds() / 86400.0)
+            node.release_age_days = round(age_days, 2)
 
     if advisory_ids:
         merged_ids = sorted(set(node.advisory_ids) | set(advisory_ids))
@@ -1129,6 +1196,13 @@ def enrich_graph_tier1(
                 stats=stats,
             )
             version_records.update(fetched_versions)
+            stats.version_failed_count = sum(
+                1 for n in uncached_versions if n.purl not in fetched_versions
+            )
+
+        stats.version_metadata_unchecked_count = sum(
+            1 for n in enrichable if n.purl not in version_records
+        )
 
         # ── 2. Project Scorecard & stars (cache + deps.dev projectbatch) ───────
         project_records: dict[str, dict[str, Any]] = {}
@@ -1176,6 +1250,8 @@ def enrich_graph_tier1(
 
         # ── 3. OSV batch query + microsecond-normalized detail hydration ───────
         osv_stubs_by_purl: dict[str, list[dict[str, str | None]]] = {}
+        osv_checked_purls: set[str] = set()
+        osv_failed_purls: set[str] = set()
         uncached_osv: list[DepNode] = []
         force_osv = (options.refresh or options.refresh_advisories) and not options.offline
 
@@ -1193,6 +1269,7 @@ def enrich_graph_tier1(
                 if entry_data is not None:
                     stats.cache_hits += 1
                     osv_stubs_by_purl[node.purl] = _extract_cached_osv_stubs(entry_data)
+                    osv_checked_purls.add(node.purl)
                 continue
 
             if not force_osv:
@@ -1207,11 +1284,12 @@ def enrich_graph_tier1(
                 if entry_data is not None:
                     stats.cache_hits += 1
                     osv_stubs_by_purl[node.purl] = _extract_cached_osv_stubs(entry_data)
+                    osv_checked_purls.add(node.purl)
                     continue
             uncached_osv.append(node)
 
         if uncached_osv and not options.offline and active_pool is not None:
-            fetched_osv = _fetch_osv_querybatch(
+            fetched_osv, incomplete_osv_purls = _fetch_osv_querybatch(
                 uncached_osv,
                 pool=active_pool,
                 cache=cache,
@@ -1219,6 +1297,10 @@ def enrich_graph_tier1(
                 stats=stats,
             )
             osv_stubs_by_purl.update(fetched_osv)
+            osv_failed_purls.update(incomplete_osv_purls)
+            for node in uncached_osv:
+                if node.purl not in incomplete_osv_purls and node.purl in fetched_osv:
+                    osv_checked_purls.add(node.purl)
 
         # Merge OSV stubs with any advisoryKeys reported by deps.dev
         vuln_stubs: dict[str, str | None] = {}
@@ -1247,7 +1329,7 @@ def enrich_graph_tier1(
             if ids_for_node:
                 node_advisory_ids[node.purl] = sorted(ids_for_node)
 
-        hydrated_advisories = _hydrate_osv_details(
+        hydrated_advisories, failed_detail_vids, offline_missing_vids = _hydrate_osv_details(
             vuln_stubs,
             cache=cache,
             pool=active_pool,
@@ -1260,6 +1342,16 @@ def enrich_graph_tier1(
                 graph.advisories[vid] = hydrated_advisories[vid]
             elif vid not in graph.advisories:
                 graph.advisories[vid] = Advisory(id=vid, modified_us=vuln_stubs[vid])
+
+        for purl, adv_ids in node_advisory_ids.items():
+            if any(vid in failed_detail_vids for vid in adv_ids):
+                osv_failed_purls.add(purl)
+                osv_checked_purls.discard(purl)
+            elif any(vid in offline_missing_vids for vid in adv_ids):
+                osv_checked_purls.discard(purl)
+
+        stats.osv_failed_count = len(osv_failed_purls)
+        stats.osv_unchecked_count = sum(1 for n in enrichable if n.purl not in osv_checked_purls)
 
         # ── 4. Apply enriched metadata onto DepNode instances ──────────────────
         now_dt = parse_iso_timestamp(graph.generated_at) or datetime.now(UTC)
@@ -1287,6 +1379,7 @@ __all__ = [
     "ADVISORY_TTL_SECONDS",
     "DEPS_DEV_API_BASE",
     "DEPS_DEV_BATCH_LIMIT",
+    "MAX_PAGINATION_PAGES",
     "NEGATIVE_VERSION_TTL_SECONDS",
     "OSV_API_BASE",
     "OSV_BATCH_LIMIT",

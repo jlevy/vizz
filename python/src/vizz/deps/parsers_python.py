@@ -26,6 +26,7 @@ from vizz.deps.models import (
     normalize_iso_microseconds,
     normalize_pypi_name,
 )
+from vizz.deps.walk import MAX_LOCKFILE_BYTES, read_contained_text, safe_contained_path
 
 _PEP508_HEAD_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*(.*)$")
 _SYS_PLATFORM_EQ_RE = re.compile(r"""sys_platform\s*==\s*['"]([A-Za-z0-9_.-]+)['"]""")
@@ -150,11 +151,14 @@ def _score_wheel(url: str, *, os_fam: str, arch: str, prefer_musl: bool) -> int:
     elif os_fam == "linux":
         want_arch = "aarch64" if arch == "arm64" else "x86_64"
         if want_arch in plat_tag:
+            is_glibc_linux = "manylinux" in plat_tag or any(
+                seg.startswith("linux_") for seg in plat_tag.split(".")
+            )
             if prefer_musl and "musllinux" in plat_tag:
                 return 900 + abi_bonus + ft_penalty
-            if not prefer_musl and ("manylinux" in plat_tag or "linux_" in plat_tag):
+            if not prefer_musl and is_glibc_linux and "musllinux" not in plat_tag:
                 return 900 + abi_bonus + ft_penalty
-            if "musllinux" in plat_tag or "manylinux" in plat_tag:
+            if "musllinux" in plat_tag or is_glibc_linux:
                 return 820 + abi_bonus + ft_penalty
     elif os_fam == "win":
         want_win = "win_arm64" if arch == "arm64" else "win_amd64"
@@ -192,14 +196,16 @@ def _select_wheel(
 
 def _extract_pyproject_info(
     pyproject_path: Path,
+    *,
+    boundary: Path,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """Read sibling ``pyproject.toml`` metadata and direct requirement specifiers."""
-    if not pyproject_path.is_file():
+    text = read_contained_text(pyproject_path, boundary=boundary)
+    if text is None:
         return {}, {}
     try:
-        with pyproject_path.open("rb") as f:
-            data = tomllib.load(f)
-    except (OSError, tomllib.TOMLDecodeError):
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
         return {}, {}
 
     project = _as_dict(data.get("project"))
@@ -273,8 +279,13 @@ def parse_uv_lock(
     rel_lock = _rel_lockfile(lock_path, repo_root)
     os_fam, arch, prefer_musl = _resolve_target_platform(target_platform)
 
-    with lock_path.open("rb") as f:
-        lock_data = tomllib.load(f)
+    lock_text = read_contained_text(lock_path, boundary=repo_root)
+    if lock_text is None:
+        raise ValueError(
+            f"Refusing to read uv.lock at {rel_lock}: outside repository boundary, "
+            f"unreadable, or exceeds {MAX_LOCKFILE_BYTES} bytes"
+        )
+    lock_data = tomllib.loads(lock_text)
 
     lock_version = lock_data.get("version")
     if lock_version != 1:
@@ -288,7 +299,12 @@ def parse_uv_lock(
         else None
     )
 
-    project_tbl, pyproject_reqs = _extract_pyproject_info(lock_path.parent / "pyproject.toml")
+    safe_pyproject = safe_contained_path(lock_path.parent, "pyproject.toml", boundary=repo_root)
+    project_tbl, pyproject_reqs = (
+        _extract_pyproject_info(safe_pyproject, boundary=repo_root)
+        if safe_pyproject is not None
+        else ({}, {})
+    )
     pyproject_name = (
         normalize_pypi_name(str(project_tbl["name"]))
         if isinstance(project_tbl.get("name"), str)
@@ -419,11 +435,30 @@ def parse_uv_lock(
             )
         else:
             existing = nodes[purl]
+            prev_active = existing.active_platform
             existing.is_root = existing.is_root or is_ws
             existing.is_workspace = existing.is_workspace or is_ws
-            existing.active_platform = existing.active_platform or active_platform
-            if existing.active_platform and existing.artifact_bytes is not None:
-                existing.active_platform_bytes = existing.artifact_bytes
+            existing.active_platform = prev_active or active_platform
+            if active_platform and not prev_active:
+                if artifact_bytes is not None:
+                    existing.artifact_bytes = artifact_bytes
+                    existing.active_platform_bytes = artifact_bytes
+                if wheel_url is not None:
+                    existing.wheel_url = wheel_url
+                if published_at is not None:
+                    existing.published_at = published_at
+            elif existing.active_platform:
+                if existing.artifact_bytes is None and artifact_bytes is not None:
+                    existing.artifact_bytes = artifact_bytes
+                if existing.active_platform_bytes in (None, 0):
+                    if active_platform_bytes is not None and active_platform_bytes > 0:
+                        existing.active_platform_bytes = active_platform_bytes
+                    elif existing.artifact_bytes is not None:
+                        existing.active_platform_bytes = existing.artifact_bytes
+                if existing.wheel_url is None and wheel_url is not None:
+                    existing.wheel_url = wheel_url
+                if existing.published_at is None and published_at is not None:
+                    existing.published_at = published_at
 
         by_name[norm_name].append((purl, pkg))
 

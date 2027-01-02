@@ -31,6 +31,76 @@ _PEP503_RE = re.compile(r"[-_.]+")
 _ISO_FRAC_RE = re.compile(
     r"^(?P<head>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(?P<frac>\d+))?(?P<tz>Z|[+-]\d{2}:\d{2})?$"
 )
+_SCP_GIT_URL_RE = re.compile(
+    r"^[A-Za-z0-9._-]+@(?P<host>[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+):(?P<path>[^/\s][^\s]*)$"
+)
+_BARE_HOST_PATH_RE = re.compile(r"^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?:/[^\s]*)?$")
+_SHORTHAND_HOSTS: dict[str, str] = {
+    "github:": "github.com",
+    "gitlab:": "gitlab.com",
+    "bitbucket:": "bitbucket.org",
+}
+
+
+def normalize_http_repo_url(raw: str | None) -> str | None:
+    """Normalize a repository/VCS string into a validated ``http://`` or ``https://`` URL.
+
+    Translates standard VCS forms (``git+https://...``, ``git://...``, ``ssh://...``,
+    SCP ``git@host:owner/repo.git``, ``github:owner/repo``, and bare ``github.com/owner/repo``)
+    into ``https://`` URLs, and rejects non-HTTP(S) schemes such as ``javascript:`` or ``data:``.
+    """
+    if not raw:
+        return None
+    cleaned = raw.strip()
+    if not cleaned or any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+        return None
+
+    if cleaned.startswith("git+"):
+        cleaned = cleaned[4:]
+        if not cleaned:
+            return None
+
+    lower = cleaned.lower()
+    candidate: str | None = None
+
+    for prefix, host in _SHORTHAND_HOSTS.items():
+        if lower.startswith(prefix):
+            rest = cleaned[len(prefix) :].lstrip("/")
+            if rest.endswith(".git"):
+                rest = rest[:-4]
+            candidate = f"https://{host}/{rest}" if rest else None
+            break
+
+    if candidate is None:
+        if lower.startswith(("http://", "https://")):
+            candidate = cleaned
+        elif lower.startswith(("git://", "ssh://")):
+            parsed_vcs = urllib.parse.urlsplit(cleaned)
+            host = parsed_vcs.hostname
+            if not host:
+                return None
+            path = parsed_vcs.path
+            if path.endswith(".git"):
+                path = path[:-4]
+            candidate = f"https://{host}{path}"
+        else:
+            scp = _SCP_GIT_URL_RE.match(cleaned)
+            if scp is not None:
+                path = scp.group("path").lstrip("/")
+                if path.endswith(".git"):
+                    path = path[:-4]
+                candidate = f"https://{scp.group('host')}/{path}"
+            elif ":" not in cleaned and _BARE_HOST_PATH_RE.match(cleaned):
+                candidate = f"https://{cleaned}"
+            else:
+                return None
+
+    if not candidate:
+        return None
+    parsed = urllib.parse.urlsplit(candidate)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        return None
+    return candidate
 
 
 def normalize_pypi_name(name: str) -> str:
@@ -80,9 +150,11 @@ def parse_purl(purl: str) -> tuple[Ecosystem, str, str]:
     if eco_raw not in ("cargo", "pypi", "npm"):
         raise ValueError(f"Unsupported PURL ecosystem {eco_raw!r}: {purl!r}")
     eco: Ecosystem = eco_raw
-    # Split off version on the last '@' so scoped npm names stay intact.
-    if "@" in rest:
-        name_part, ver_part = rest.rsplit("@", 1)
+    # Split off version on the last '@' after index 0 so scoped npm names stay intact
+    # even when unencoded and unversioned (e.g., 'pkg:npm/@scope/name').
+    at_idx = rest.rfind("@")
+    if at_idx > 0:
+        name_part, ver_part = rest[:at_idx], rest[at_idx + 1 :]
         version = urllib.parse.unquote(ver_part)
     else:
         name_part, version = rest, ""
@@ -352,7 +424,7 @@ class DepsOptions:
     first_party_exceptions: tuple[str, ...] = ()
     auto_exempt: bool = True
     cache_dir: Path | None = None
-    use_cargo_metadata: bool = True
+    use_cargo_metadata: bool = False
 
 
 @dataclass(slots=True)
@@ -418,6 +490,7 @@ __all__ = [
     "SeverityLevel",
     "cvss_score_to_severity",
     "make_purl",
+    "normalize_http_repo_url",
     "normalize_iso_microseconds",
     "normalize_pkg_name",
     "normalize_pypi_name",
