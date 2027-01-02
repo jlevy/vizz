@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -52,10 +53,23 @@ from vizz.deps.tier2 import (
     cargo_sparse_index_url,
     enrich_graph_tier2,
     parse_cargo_sparse_ndjson,
-    pep440_sort_key,
     resolve_pypi_licenses,
+    select_pypi_artifact,
+    summarize_pypi_simple,
+)
+from vizz.deps.versions import (
+    PEP440_CLAUSE_RE,
+    PEP440_RE,
+    SEMVER_RE,
+    extract_marker_extras,
+    matches_cargo_req,
+    matches_npm_req,
+    matches_pep440_spec,
     select_latest_pep440,
     select_latest_semver,
+)
+from vizz.deps.versions import (
+    parse_pep508_requirement as _parse_pep508_raw,
 )
 
 DEFAULT_MAX_DEPTH = 8
@@ -65,21 +79,9 @@ _CARGO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _PYPI_NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
 _NPM_UNSCOPED_RE = re.compile(r"^[A-Za-z0-9._~-][A-Za-z0-9._~-]*$")
 _NPM_SCOPE_RE = re.compile(r"^@[A-Za-z0-9._~-]+$")
-
-_PEP508_REQ_RE = re.compile(
-    r"^\s*(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)"
-    r"(?:\s*\[\s*(?P<extras>[^\]]*)\s*\])?"
-    r"\s*(?P<spec>[^;@]*?)\s*$"
-)
-_PEP508_EXTRA_EQ_RE = re.compile(
-    r"""\bextra\s*==\s*['"]([^'"]+)['"]|['"]([^'"]+)['"]\s*==\s*extra\b"""
-)
-_PEP440_CLAUSE_RE = re.compile(r"^(===|==|!=|~=|>=|<=|>|<)\s*(.+)$")
-_SEMVER_CORE_RE = re.compile(
-    r"^(?P<major>\d+)(?:\.(?P<minor>\d+)(?:\.(?P<patch>\d+))?)?"
-    r"(?:-(?P<pre>[0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$"
-)
-_CARGO_CLAUSE_RE = re.compile(r"^(>=|<=|>|<|=|\^|~)?\s*(.+)$")
+_NPM_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+_PRE_TRIPLE_RE = re.compile(r"^\d+\.\d+\.\d+$")
+_FORBIDDEN_VERSION_CHARS: tuple[str, ...] = ("/", "\\", ",", ";", "#", "?", "\x00")
 
 _NETWORK_ERRORS: tuple[type[BaseException], ...] = (
     OSError,
@@ -103,6 +105,34 @@ def _as_list(value: Any) -> list[Any]:
 
 
 # ── Remote Spec Parser ────────────────────────────────────────────────────────
+
+
+def _is_valid_npm_segment(seg: str) -> bool:
+    return bool(seg) and seg not in (".", "..") and bool(_NPM_UNSCOPED_RE.match(seg))
+
+
+def _validate_remote_version(ecosystem: Ecosystem, ver: str, spec: str) -> str:
+    if (
+        not ver
+        or ver in (".", "..")
+        or ".." in ver
+        or any(ch.isspace() for ch in ver)
+        or any(ch in ver for ch in _FORBIDDEN_VERSION_CHARS)
+    ):
+        raise ValueError(f"Invalid {ecosystem} version {ver!r} in remote spec {spec!r}.")
+    if ecosystem == "cargo":
+        if not SEMVER_RE.match(ver):
+            raise ValueError(
+                f"Invalid Cargo version {ver!r} in remote spec {spec!r}; expected SemVer."
+            )
+    elif ecosystem == "pypi":
+        if not PEP440_RE.match(ver):
+            raise ValueError(
+                f"Invalid PyPI version {ver!r} in remote spec {spec!r}; expected a PEP 440 version."
+            )
+    elif ecosystem == "npm" and not _NPM_VERSION_RE.match(ver):
+        raise ValueError(f"Invalid npm version {ver!r} in remote spec {spec!r}.")
+    return ver
 
 
 def parse_remote_spec(spec: str) -> tuple[Ecosystem, str, str | None]:
@@ -142,16 +172,24 @@ def parse_remote_spec(spec: str) -> tuple[Ecosystem, str, str | None]:
                 )
             scope = rest[:slash_idx]
             after_slash = rest[slash_idx + 1 :]
-            if not _NPM_SCOPE_RE.match(scope) or not after_slash:
+            if (
+                not _NPM_SCOPE_RE.match(scope)
+                or not _is_valid_npm_segment(scope[1:])
+                or not after_slash
+            ):
                 raise ValueError(f"Malformed scoped npm spec {spec!r}.")
             if "@" in after_slash:
                 pkg_part, ver_part = after_slash.split("@", 1)
                 if not pkg_part or not ver_part or "@" in ver_part or "/" in pkg_part:
                     raise ValueError(f"Malformed scoped npm version in {spec!r}.")
-                if not _NPM_UNSCOPED_RE.match(pkg_part):
+                if not _is_valid_npm_segment(pkg_part):
                     raise ValueError(f"Invalid npm package name in {spec!r}.")
-                return ecosystem, f"{scope}/{pkg_part}", ver_part
-            if "/" in after_slash or not _NPM_UNSCOPED_RE.match(after_slash):
+                return (
+                    ecosystem,
+                    f"{scope}/{pkg_part}",
+                    _validate_remote_version(ecosystem, ver_part, spec),
+                )
+            if "/" in after_slash or not _is_valid_npm_segment(after_slash):
                 raise ValueError(f"Invalid scoped npm package name in {spec!r}.")
             return ecosystem, f"{scope}/{after_slash}", None
 
@@ -159,10 +197,10 @@ def parse_remote_spec(spec: str) -> tuple[Ecosystem, str, str | None]:
             name_part, ver_part = rest.split("@", 1)
             if not name_part or not ver_part or "@" in ver_part:
                 raise ValueError(f"Malformed npm version in {spec!r}.")
-            version: str | None = ver_part
+            version: str | None = _validate_remote_version(ecosystem, ver_part, spec)
         else:
             name_part, version = rest, None
-        if "/" in name_part or not _NPM_UNSCOPED_RE.match(name_part):
+        if "/" in name_part or not _is_valid_npm_segment(name_part):
             raise ValueError(f"Invalid npm package name in {spec!r}.")
         return ecosystem, name_part, version
 
@@ -173,16 +211,16 @@ def parse_remote_spec(spec: str) -> tuple[Ecosystem, str, str | None]:
             name_raw, ver_part = rest.split("==", 1)
             if not name_raw or not ver_part or "==" in ver_part:
                 raise ValueError(f"Malformed PyPI version in {spec!r}.")
-            version = ver_part
+            version = _validate_remote_version(ecosystem, ver_part, spec)
         elif "@" in rest:
             name_raw, ver_part = rest.split("@", 1)
             if not name_raw or not ver_part or "@" in ver_part:
                 raise ValueError(f"Malformed PyPI version in {spec!r}.")
-            version = ver_part
+            version = _validate_remote_version(ecosystem, ver_part, spec)
         else:
             name_raw, version = rest, None
         norm = normalize_pypi_name(name_raw)
-        if not norm or "/" in name_raw or not _PYPI_NAME_RE.match(norm):
+        if not norm or "/" in name_raw or "\\" in name_raw or not _PYPI_NAME_RE.match(norm):
             raise ValueError(f"Invalid PyPI package name in {spec!r}.")
         return ecosystem, norm, version
 
@@ -191,213 +229,12 @@ def parse_remote_spec(spec: str) -> tuple[Ecosystem, str, str | None]:
         name_part, ver_part = rest.split("@", 1)
         if not name_part or not ver_part or "@" in ver_part:
             raise ValueError(f"Malformed Cargo version in {spec!r}.")
-        version = ver_part
+        version = _validate_remote_version(ecosystem, ver_part, spec)
     else:
         name_part, version = rest, None
     if not _CARGO_NAME_RE.match(name_part):
         raise ValueError(f"Invalid Cargo crate name in {spec!r}.")
     return ecosystem, name_part, version
-
-
-# ── SemVer & PEP 440 Requirement Matching Helpers ─────────────────────────────
-
-
-def _parse_semver_triple(
-    ver: str,
-) -> tuple[int, int, int, str | None, int] | None:
-    """Parse ``major[.minor[.patch]][-pre]`` returning ``(maj, min, pat, pre, parts_count)``."""
-    m = _SEMVER_CORE_RE.match(ver.strip())
-    if not m:
-        return None
-    major = int(m.group("major"))
-    minor_s = m.group("minor")
-    patch_s = m.group("patch")
-    parts_count = 1 + (1 if minor_s is not None else 0) + (1 if patch_s is not None else 0)
-    minor = int(minor_s) if minor_s is not None else 0
-    patch = int(patch_s) if patch_s is not None else 0
-    return major, minor, patch, m.group("pre"), parts_count
-
-
-def _semver_cmp_key(
-    ver: str,
-) -> tuple[int, int, int, int, tuple[tuple[int, int | str], ...]] | None:
-    parsed = _parse_semver_triple(ver)
-    if parsed is None:
-        return None
-    maj, mn, pat, pre, _cnt = parsed
-    if pre is None:
-        return (maj, mn, pat, 1, ())
-    pre_parts: list[tuple[int, int | str]] = [
-        (0, int(tok)) if tok.isdigit() else (1, tok) for tok in pre.split(".")
-    ]
-    return (maj, mn, pat, 0, tuple(pre_parts))
-
-
-def _matches_cargo_clause(ver: str, clause: str) -> bool:
-    c = clause.strip()
-    if not c or c in ("*", "x", "X"):
-        return True
-    vk = _semver_cmp_key(ver)
-    if vk is None:
-        return False
-
-    m = _CARGO_CLAUSE_RE.match(c)
-    if not m:
-        return False
-    op = m.group(1) or "^"
-    rhs = m.group(2).strip()
-
-    # Wildcard forms: 1.*, 1.2.*, 1.x
-    if rhs.endswith((".*", ".x", ".X")):
-        prefix_parts = rhs.split(".")
-        nums = [int(p) for p in prefix_parts if p.isdigit()]
-        if len(nums) == 1:
-            return vk[0] == nums[0] and vk[3] == 1
-        if len(nums) == 2:
-            return vk[0] == nums[0] and vk[1] == nums[1] and vk[3] == 1
-        return True
-
-    parsed = _parse_semver_triple(rhs)
-    if parsed is None:
-        return ver == rhs
-    maj, mn, pat, pre, cnt = parsed
-    rk = _semver_cmp_key(rhs)
-    assert rk is not None
-
-    if pre is None and vk[3] == 0:
-        return False
-
-    if op == "=":
-        if cnt == 1:
-            return vk[0] == maj
-        if cnt == 2:
-            return vk[0] == maj and vk[1] == mn
-        return vk == rk
-    if op == ">=":
-        return vk >= rk
-    if op == ">":
-        return vk > rk
-    if op == "<=":
-        return vk <= rk
-    if op == "<":
-        return vk < rk
-    if op == "~":
-        upper = (maj + 1, 0, 0, 0, ()) if cnt == 1 else (maj, mn + 1, 0, 0, ())
-        return rk <= vk < upper
-    # Caret (^) — Cargo default
-    if maj > 0:
-        upper = (maj + 1, 0, 0, 0, ())
-    elif cnt == 1:
-        upper = (1, 0, 0, 0, ())
-    elif mn > 0:
-        upper = (0, mn + 1, 0, 0, ())
-    elif cnt == 2:
-        upper = (0, 1, 0, 0, ())
-    else:
-        upper = (0, 0, pat + 1, 0, ())
-    return rk <= vk < upper
-
-
-def matches_cargo_req(ver: str, req: str) -> bool:
-    """Return True if ``ver`` satisfies a Cargo SemVer requirement string ``req``."""
-    cleaned = req.strip()
-    if not cleaned or cleaned == "*":
-        return True
-    clauses = [part.strip() for part in cleaned.split(",") if part.strip()]
-    return all(_matches_cargo_clause(ver, clause) for clause in clauses)
-
-
-def matches_npm_req(ver: str, req: str) -> bool:
-    """Return True if ``ver`` satisfies an npm SemVer range (supports ``||`` and spaces)."""
-    cleaned = req.strip()
-    if not cleaned or cleaned in ("*", "latest", "x", "X"):
-        return True
-    for branch in cleaned.split("||"):
-        tokens = [t for t in branch.strip().split() if t]
-        if not tokens:
-            continue
-        ok = True
-        idx = 0
-        while idx < len(tokens):
-            tok = tokens[idx]
-            if tok in (">=", "<=", ">", "<", "=", "^", "~") and idx + 1 < len(tokens):
-                tok = tok + tokens[idx + 1]
-                idx += 2
-            else:
-                idx += 1
-            if tok.startswith("v") and len(tok) > 1 and tok[1].isdigit():
-                tok = tok[1:]
-            # In npm, bare "1.2.3" means exact "=1.2.3", whereas "1.2" or "1" is wildcard.
-            if tok and tok[0].isdigit():
-                if tok.count(".") >= 2 and not tok.endswith((".*", ".x", ".X")):
-                    tok = "=" + tok
-                elif not tok.endswith((".*", ".x", ".X")):
-                    tok = tok + ".*"
-            if not _matches_cargo_clause(ver, tok):
-                ok = False
-                break
-        if ok:
-            return True
-    return False
-
-
-def _matches_pep440_clause(ver: str, clause: str) -> bool:
-    m = _PEP440_CLAUSE_RE.match(clause.strip())
-    if not m:
-        return True
-    op = m.group(1)
-    rhs = m.group(2).strip()
-    if op == "===":
-        return ver.strip() == rhs
-
-    vk = pep440_sort_key(ver)
-    if vk is None:
-        return False
-
-    if rhs.endswith(".*") and op in ("==", "!="):
-        prefix = tuple(int(p) for p in rhs[:-2].split(".") if p.isdigit())
-        rel = vk[1]
-        padded = rel + (0,) * max(0, len(prefix) - len(rel))
-        eq = padded[: len(prefix)] == prefix
-        return eq if op == "==" else not eq
-
-    rk = pep440_sort_key(rhs)
-    if rk is None:
-        return True
-
-    if op == "==":
-        return vk == rk
-    if op == "!=":
-        return vk != rk
-    if op == ">=":
-        return vk >= rk
-    if op == ">":
-        return vk > rk
-    if op == "<=":
-        return vk <= rk
-    if op == "<":
-        return vk < rk
-    if op == "~=":
-        raw_parts = [int(p) for p in rhs.split("!")[-1].split(".") if p.isdigit()]
-        if len(raw_parts) < 2:
-            return vk >= rk
-        prefix = tuple(raw_parts[:-1])
-        upper_rel = (*prefix[:-1], prefix[-1] + 1)
-        upper_key = (rk[0], upper_rel, -2, 0, 0, -1, 0)
-        return rk <= vk < upper_key
-    return True
-
-
-def matches_pep440_spec(ver: str, spec: str) -> bool:
-    """Return True if ``ver`` satisfies a comma-separated PEP 440 specifier."""
-    cleaned = spec.strip()
-    if not cleaned:
-        return True
-    # Strip optional wrapping parentheses used by legacy metadata
-    if cleaned.startswith("(") and cleaned.endswith(")"):
-        cleaned = cleaned[1:-1].strip()
-    clauses = [c.strip() for c in cleaned.split(",") if c.strip()]
-    return all(_matches_pep440_clause(ver, clause) for clause in clauses)
 
 
 # ── npm Remote Resolver ───────────────────────────────────────────────────────
@@ -550,8 +387,12 @@ def _resolve_npm_version_for_req(
     options: DepsOptions,
 ) -> str | None:
     cleaned = req.strip()
-    if cleaned and cleaned[0].isdigit() and cleaned.count(".") >= 2 and " " not in cleaned:
-        return cleaned
+    exact_cand = cleaned[1:] if (cleaned.startswith("v") and len(cleaned) > 1) else cleaned
+    exact_match = SEMVER_RE.match(exact_cand)
+    if exact_match is not None:
+        pre = exact_match.group("pre")
+        if pre is None or not _PRE_TRIPLE_RE.match(pre):
+            return exact_cand
     latest = _resolve_npm_latest_version(pkg_name, cache=cache, pool=pool, options=options)
     if latest is not None and matches_npm_req(latest, cleaned):
         return latest
@@ -600,6 +441,7 @@ def _resolve_npm_direct_bfs(
     }
     edges: list[DepEdge] = []
     visited: set[str] = set()
+    truncated = False
     queue: deque[tuple[str, str, str, int]] = deque([(root_purl, pkg_name, version, 0)])
 
     while queue:
@@ -653,9 +495,12 @@ def _resolve_npm_direct_bfs(
                 tgt_purl = make_purl("npm", dep_name, dep_ver)
                 if tgt_purl not in nodes:
                     if len(nodes) >= max_nodes:
-                        warnings.append(
-                            f"Reached remote explore max_nodes limit ({max_nodes}); truncating BFS"
-                        )
+                        if not truncated:
+                            truncated = True
+                            warnings.append(
+                                f"Reached remote explore max_nodes limit ({max_nodes}); "
+                                "truncating BFS"
+                            )
                         continue
                     nodes[tgt_purl] = DepNode(
                         purl=tgt_purl,
@@ -824,6 +669,31 @@ def _resolve_remote_npm(
 # ── PyPI Remote Resolver ──────────────────────────────────────────────────────
 
 
+def _build_safe_uv_env(tmp_dir: Path, *, options: DepsOptions) -> dict[str, str]:
+    """Build a minimal sanitized environment for ``uv lock`` stripping secrets and index overrides."""
+    env: dict[str, str] = {}
+    passthrough: tuple[str, ...] = ("PATH", "SSL_CERT_FILE", "SSL_CERT_DIR")
+    if os.name == "nt":
+        passthrough = (*passthrough, "SYSTEMROOT", "COMSPEC")
+    for key in passthrough:
+        val = os.environ.get(key)
+        if val is not None:
+            env[key] = val
+    env["HOME"] = str(tmp_dir)
+    env["TMPDIR"] = str(tmp_dir)
+    if os.name == "nt":
+        env["USERPROFILE"] = str(tmp_dir)
+        env["TEMP"] = str(tmp_dir)
+        env["TMP"] = str(tmp_dir)
+    uv_cache_dir = (
+        (options.cache_dir / "uv-cache")
+        if options.cache_dir is not None
+        else (tmp_dir / "uv-cache")
+    )
+    env["UV_CACHE_DIR"] = str(uv_cache_dir)
+    return env
+
+
 def _resolve_pypi_via_uv_lock(
     pkg_name: str,
     req_version: str | None,
@@ -848,7 +718,16 @@ def _resolve_pypi_via_uv_lock(
         (tmp_dir / "pyproject.toml").write_text(pyproject_toml, encoding="utf-8")
         try:
             proc = subprocess.run(
-                [uv_bin, "lock", "--directory", str(tmp_dir), "--no-config", "--no-build"],
+                [
+                    uv_bin,
+                    "lock",
+                    "--directory",
+                    str(tmp_dir),
+                    "--no-config",
+                    "--no-env-file",
+                    "--no-build",
+                ],
+                env=_build_safe_uv_env(tmp_dir, options=options),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -900,6 +779,12 @@ def _resolve_pypi_via_uv_lock(
     return target_node.version, target_purl, nodes, clean_edges, warnings
 
 
+def _filter_non_yanked_pypi_versions(summary: dict[str, Any]) -> list[str]:
+    all_vers = [v for v in _as_list(summary.get("versions")) if isinstance(v, str) and v.strip()]
+    yanked_map = _as_dict(summary.get("yankedByVersion")) or {}
+    return [v for v in all_vers if not bool(yanked_map.get(v, False))]
+
+
 def _fetch_pypi_simple_versions(
     norm_name: str,
     *,
@@ -917,29 +802,40 @@ def _fetch_pypi_simple_versions(
     )
     entry_data = _as_dict(entry.data) if entry is not None else None
     if options.offline:
-        return (
-            [v for v in _as_list(entry_data.get("versions")) if isinstance(v, str)]
-            if entry_data
-            else []
-        )
-    if not options.refresh and entry is not None and entry.is_fresh and entry_data is not None:
-        vers = [v for v in _as_list(entry_data.get("versions")) if isinstance(v, str)]
-        if vers:
-            return vers
+        return _filter_non_yanked_pypi_versions(entry_data) if entry_data is not None else []
+    if (
+        not options.refresh
+        and entry is not None
+        and entry.is_fresh
+        and entry_data is not None
+        and _as_list(entry_data.get("versions"))
+    ):
+        return _filter_non_yanked_pypi_versions(entry_data)
     if pool is None:
-        return []
+        return _filter_non_yanked_pypi_versions(entry_data) if entry_data is not None else []
 
     enc_name = urllib.parse.quote(norm_name, safe="")
     req_headers: dict[str, str] = {"Accept": PYPI_SIMPLE_ACCEPT}
     if entry is not None and entry.etag:
         req_headers["If-None-Match"] = entry.etag
+    elif entry is not None and entry.last_modified:
+        req_headers["If-Modified-Since"] = entry.last_modified
     try:
         resp = pool.request("GET", f"{PYPI_API_BASE}/simple/{enc_name}/", headers=req_headers)
     except _NETWORK_ERRORS:
-        return []
+        return _filter_non_yanked_pypi_versions(entry_data) if entry_data is not None else []
 
     if resp.status == 304 and entry_data is not None:
-        return [v for v in _as_list(entry_data.get("versions")) if isinstance(v, str)]
+        cache.put(
+            "packages",
+            cache_key,
+            entry_data,
+            ecosystem="pypi",
+            etag=resp.headers.get("etag") or (entry.etag if entry is not None else None),
+            last_modified=resp.headers.get("last-modified")
+            or (entry.last_modified if entry is not None else None),
+        )
+        return _filter_non_yanked_pypi_versions(entry_data)
 
     if resp.status == 200 and resp.body:
         try:
@@ -947,47 +843,17 @@ def _fetch_pypi_simple_versions(
         except (UnicodeDecodeError, json.JSONDecodeError):
             doc = None
         if doc is not None:
-            raw_vers = [
-                v.strip() for v in _as_list(doc.get("versions")) if isinstance(v, str) and v.strip()
-            ]
-            yanked_map: dict[str, bool] = {}
-            non_yanked: set[str] = set()
-            seen_files: set[str] = set()
-            for raw_f in _as_list(doc.get("files")):
-                fdoc = _as_dict(raw_f)
-                if fdoc is None:
-                    continue
-                fname = fdoc.get("filename")
-                if not isinstance(fname, str):
-                    continue
-                if fname.endswith(".whl"):
-                    parts = fname[:-4].split("-")
-                    fver = parts[1] if len(parts) >= 5 else None
-                else:
-                    fver = None
-                if fver:
-                    seen_files.add(fver)
-                    if not bool(fdoc.get("yanked")):
-                        non_yanked.add(fver)
-                    else:
-                        yanked_map[fver] = True
-            filtered = [v for v in raw_vers if v not in seen_files or v in non_yanked]
-            latest = select_latest_pep440(filtered)
+            summary = summarize_pypi_simple(norm_name, doc)
             cache.put(
                 "packages",
                 cache_key,
-                {
-                    "name": norm_name,
-                    "latestVersion": latest,
-                    "versions": filtered,
-                    "yankedByVersion": yanked_map,
-                },
+                summary,
                 ecosystem="pypi",
                 etag=resp.headers.get("etag"),
                 last_modified=resp.headers.get("last-modified"),
             )
-            return filtered
-    return []
+            return _filter_non_yanked_pypi_versions(summary)
+    return _filter_non_yanked_pypi_versions(entry_data) if entry_data is not None else []
 
 
 def _fetch_pypi_ver_doc(
@@ -1060,37 +926,26 @@ def _parse_pep508_requirement(
     *,
     active_extras: set[str],
 ) -> tuple[str, set[str], str, str | None] | None:
-    """Parse one PEP 508 ``requires_dist`` string.
+    """Parse one PEP 508 ``requires_dist`` string with PEP 685 extra normalization.
 
     Returns ``(norm_name, dep_extras, specifier, condition)`` or ``None`` if gated by
-    an inactive ``extra == ...`` marker.
+    an inactive ``extra == ...`` / ``... == extra`` marker or direct URL reference.
     """
-    if ";" in raw:
-        head, marker_raw = raw.split(";", 1)
-        marker: str | None = marker_raw.strip() or None
-    else:
-        head = raw
-        marker = None
+    parsed = _parse_pep508_raw(raw)
+    if parsed is None:
+        return None
+    dep_name, dep_extras_list, spec_opt, marker = parsed
+    if spec_opt is not None and spec_opt.startswith("@"):
+        return None
 
     if marker is not None:
-        extra_matches = [
-            (m.group(1) or m.group(2)).strip().lower()
-            for m in _PEP508_EXTRA_EQ_RE.finditer(marker)
-            if (m.group(1) or m.group(2))
-        ]
-        if extra_matches and not any(ex in active_extras for ex in extra_matches):
-            return None
+        marker_extras = extract_marker_extras(marker)
+        if marker_extras:
+            norm_active = {normalize_pypi_name(ex) for ex in active_extras}
+            if not any(ex in norm_active for ex in marker_extras):
+                return None
 
-    m = _PEP508_REQ_RE.match(head.strip())
-    if not m:
-        return None
-    dep_name = normalize_pypi_name(m.group("name"))
-    extras_raw = m.group("extras") or ""
-    dep_extras = {e.strip().lower() for e in extras_raw.split(",") if e.strip()}
-    spec = (m.group("spec") or "").strip()
-    if spec.startswith("(") and spec.endswith(")"):
-        spec = spec[1:-1].strip()
-    return dep_name, dep_extras, spec, marker
+    return dep_name, set(dep_extras_list), spec_opt or "", marker
 
 
 def _resolve_pypi_version_for_spec(
@@ -1104,7 +959,7 @@ def _resolve_pypi_version_for_spec(
     # Fast-path exact pin: ==1.2.3 (without wildcard)
     clauses = [c.strip() for c in spec.split(",") if c.strip()]
     for clause in clauses:
-        m = _PEP440_CLAUSE_RE.match(clause)
+        m = PEP440_CLAUSE_RE.match(clause)
         if m and m.group(1) in ("==", "===") and not m.group(2).strip().endswith(".*"):
             return m.group(2).strip()
 
@@ -1177,6 +1032,7 @@ def _resolve_remote_pypi(
     }
     edges: list[DepEdge] = []
     expanded_extras: dict[str, set[str]] = {}
+    truncated = False
     queue: deque[tuple[str, str, str, set[str], int]] = deque(
         [(root_purl, pkg_name, version, set(), 0)]
     )
@@ -1212,23 +1068,14 @@ def _resolve_remote_pypi(
                 clfs,
             )
         urls = [u for raw in _as_list(doc.get("urls")) if (u := _as_dict(raw)) is not None]
-        for u in urls:
-            if str(u.get("packagetype") or "") == "bdist_wheel":
-                raw_url = u.get("url")
-                if isinstance(raw_url, str) and not node.wheel_url:
-                    node.wheel_url = raw_url
-                raw_sz = u.get("size")
-                if (
-                    node.artifact_bytes is None
-                    and not isinstance(raw_sz, bool)
-                    and isinstance(raw_sz, int)
-                ):
-                    node.artifact_bytes = raw_sz
-                    node.active_platform_bytes = raw_sz if node.active_platform else 0
-                raw_ut = u.get("upload_time_iso_8601")
-                if isinstance(raw_ut, str) and not node.published_at:
-                    node.published_at = raw_ut
-                break
+        raw_sz, w_url, raw_ut = select_pypi_artifact(urls, target_platform=options.target_platform)
+        if w_url and not node.wheel_url:
+            node.wheel_url = w_url
+        if node.artifact_bytes is None and raw_sz is not None:
+            node.artifact_bytes = raw_sz
+            node.active_platform_bytes = raw_sz if node.active_platform else 0
+        if raw_ut and not node.published_at:
+            node.published_at = raw_ut
 
         if depth >= max_depth:
             continue
@@ -1249,9 +1096,11 @@ def _resolve_remote_pypi(
             tgt_purl = make_purl("pypi", dep_name, dep_ver)
             if tgt_purl not in nodes:
                 if len(nodes) >= max_nodes:
-                    warnings.append(
-                        f"Reached remote explore max_nodes limit ({max_nodes}); truncating BFS"
-                    )
+                    if not truncated:
+                        truncated = True
+                        warnings.append(
+                            f"Reached remote explore max_nodes limit ({max_nodes}); truncating BFS"
+                        )
                     continue
                 nodes[tgt_purl] = DepNode(
                     purl=tgt_purl,
@@ -1544,6 +1393,7 @@ def _resolve_remote_cargo(
     entry_by_purl: dict[str, dict[str, Any]] = {root_purl: root_entry}
     # Track unified feature state per resolved crate PURL: (default_enabled, features_set)
     seen_state: dict[str, tuple[bool, set[str]]] = {}
+    truncated = False
 
     queue: deque[tuple[str, bool, set[str], int]] = deque([(root_purl, True, set(), 0)])
 
@@ -1616,9 +1466,11 @@ def _resolve_remote_cargo(
 
             if tgt_purl not in nodes:
                 if len(nodes) >= max_nodes:
-                    warnings.append(
-                        f"Reached remote explore max_nodes limit ({max_nodes}); truncating BFS"
-                    )
+                    if not truncated:
+                        truncated = True
+                        warnings.append(
+                            f"Reached remote explore max_nodes limit ({max_nodes}); truncating BFS"
+                        )
                     continue
                 nodes[tgt_purl] = DepNode(
                     purl=tgt_purl,

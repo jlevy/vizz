@@ -890,13 +890,14 @@ def _add_deps_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]
         default=None,
         help="Output standalone HTML path (or JSON path when paired with --json).",
     )
-    p_dexp.add_argument(
+    p_dexp_mode = p_dexp.add_mutually_exclusive_group()
+    p_dexp_mode.add_argument(
         "--json",
         dest="as_json",
         action="store_true",
         help="Emit vizz.deps/1 JSON instead of building an HTML workbench.",
     )
-    p_dexp.add_argument(
+    p_dexp_mode.add_argument(
         "--serve",
         dest="launch_serve",
         action="store_true",

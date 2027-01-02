@@ -33,6 +33,7 @@ from typing import Any, cast
 
 from vizz.deps.models import DepEdge, DepNode, EdgeScope, make_purl
 from vizz.deps.walk import (
+    DEFAULT_SKIP_DIRS,
     MAX_LOCKFILE_BYTES,
     read_contained_text,
     safe_contained_path,
@@ -40,29 +41,38 @@ from vizz.deps.walk import (
 )
 from vizz.deps.yaml_subset import parse_yaml_documents, parse_yaml_mapping
 
-_SKIP_CONFIG_DIRS: frozenset[str] = frozenset(
-    {
-        ".git",
-        "node_modules",
-        "target",
-        ".venv",
-        "venv",
-        "dist",
-        "build",
-        "__pycache__",
-        ".pytest_cache",
-        ".mypy_cache",
-        ".ruff_cache",
-        ".tox",
-        ".eggs",
-        ".next",
-        ".nuxt",
-    }
-)
 _BERRY_METADATA_RE = re.compile(r"^__metadata\s*:", re.MULTILINE)
 _BERRY_PROTO_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*$")
-_BERRY_COND_OS_RE = re.compile(r"\bos=([!A-Za-z0-9_-]+)")
-_BERRY_COND_CPU_RE = re.compile(r"\bcpu=([!A-Za-z0-9_-]+)")
+_BERRY_COND_OS_RE = re.compile(
+    r"(?P<bang>!)?\s*\(?\s*\bos\s*(?P<op>!?=)\s*(?P<val>!?[A-Za-z0-9_-]+)"
+)
+_BERRY_COND_CPU_RE = re.compile(
+    r"(?P<bang>!)?\s*\(?\s*\bcpu\s*(?P<op>!?=)\s*(?P<val>!?[A-Za-z0-9_-]+)"
+)
+
+
+def _extract_berry_condition_filters(cond_str: str, pattern: re.Pattern[str]) -> list[str]:
+    """Extract positive or negated (``!<val>``) platform filters from Yarn Berry ``conditions``."""
+    out: list[str] = []
+    for m in pattern.finditer(cond_str):
+        raw_val = m.group("val")
+        neg = bool(m.group("bang")) or m.group("op") == "!=" or raw_val.startswith("!")
+        clean_val = raw_val.lstrip("!")
+        if not clean_val:
+            continue
+        out.append(f"!{clean_val}" if neg else clean_val)
+    return out
+
+
+def _is_safe_workspace_glob(pattern: str) -> bool:
+    """Reject NUL bytes, absolute paths, drive-prefixed paths, and ``..`` segments before globbing."""
+    if "\x00" in pattern:
+        return False
+    if pattern.startswith(("/", "\\")) or Path(pattern).is_absolute():
+        return False
+    if len(pattern) >= 2 and pattern[1] == ":" and pattern[0].isalpha():
+        return False
+    return ".." not in pattern.replace("\\", "/").split("/")
 
 
 def _as_dict(val: Any) -> dict[str, Any]:
@@ -158,14 +168,48 @@ def _read_package_json(pkg_dir: Path, *, boundary: Path) -> dict[str, Any]:
     pj = safe_contained_path(pkg_dir, "package.json", boundary=boundary)
     if pj is None:
         return {}
-    raw = read_contained_text(pj, boundary=boundary)
+    raw = read_contained_text(pj, boundary=boundary, max_bytes=MAX_LOCKFILE_BYTES)
     if raw is None:
         return {}
     try:
         loaded = json.loads(raw)
         return _as_dict(loaded)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         return {}
+
+
+def _read_contained_workspace_package_json(
+    lock_dir: Path,
+    raw_rel: str,
+    *,
+    repo_root: Path,
+    rel_lock: str,
+    warnings: list[str],
+    label: str,
+) -> dict[str, Any]:
+    """Read a workspace ``package.json`` only when both dir and manifest resolve inside ``repo_root``."""
+    resolved_repo = repo_root.resolve()
+    if raw_rel in ("", "."):
+        pj_dir = safe_contained_path(lock_dir, ".", boundary=repo_root)
+    else:
+        pj_dir = safe_contained_path(lock_dir, raw_rel, boundary=lock_dir)
+        if pj_dir is not None and not pj_dir.is_relative_to(resolved_repo):
+            pj_dir = None
+    if pj_dir is None:
+        warnings.append(
+            f"Skipping {label} workspace path {raw_rel!r} in {rel_lock}: escapes repository root"
+        )
+        return {}
+    raw_pj_candidate = pj_dir / "package.json"
+    safe_pj = safe_contained_path(pj_dir, "package.json", boundary=repo_root)
+    if safe_pj is None:
+        if raw_pj_candidate.exists() or raw_pj_candidate.is_symlink():
+            warnings.append(
+                f"Skipping {label} workspace package.json for {raw_rel!r} in {rel_lock}: "
+                "symlink escapes repository root"
+            )
+        return {}
+    return _read_package_json(pj_dir, boundary=repo_root)
 
 
 def _classify_pnpm_source(meta: dict[str, Any], version: str) -> str:
@@ -941,7 +985,12 @@ def parse_bun_lock(
     rel_lock = _rel_lockfile(lock_path, repo_root)
     target_os, target_cpu = _resolve_node_platform(target_platform)
 
-    raw_text = lock_path.read_text(encoding="utf-8")
+    raw_text = read_contained_text(lock_path, boundary=repo_root, max_bytes=MAX_LOCKFILE_BYTES)
+    if raw_text is None:
+        raise ValueError(
+            f"Refusing to read bun.lock at {rel_lock}: outside repository boundary, "
+            f"unreadable, or exceeds {MAX_LOCKFILE_BYTES} bytes"
+        )
     loaded = json.loads(strip_jsonc(raw_text))
     if not isinstance(loaded, dict):
         warnings.append(f"Invalid bun.lock root object at {rel_lock}")
@@ -961,15 +1010,29 @@ def parse_bun_lock(
     ws_entries: list[tuple[str, str, dict[str, Any]]] = []
 
     if not workspaces_raw:
-        root_pj = _read_package_json(lock_path.parent)
+        root_pj = _read_contained_workspace_package_json(
+            lock_path.parent,
+            "",
+            repo_root=repo_root,
+            rel_lock=rel_lock,
+            warnings=warnings,
+            label="Bun",
+        )
         if root_pj:
             workspaces_raw = {"": root_pj}
 
     for ws_path_raw, ws_val_raw in workspaces_raw.items():
         ws_val = _as_dict(ws_val_raw)
-        norm_ws_path = "" if ws_path_raw in ("", ".") else posixpath.normpath(str(ws_path_raw))
-        pj_dir = lock_path.parent if norm_ws_path == "" else (lock_path.parent / norm_ws_path)
-        pj = _read_package_json(pj_dir)
+        raw_ws_str = str(ws_path_raw)
+        norm_ws_path = "" if raw_ws_str in ("", ".") else posixpath.normpath(raw_ws_str)
+        pj = _read_contained_workspace_package_json(
+            lock_path.parent,
+            raw_ws_str,
+            repo_root=repo_root,
+            rel_lock=rel_lock,
+            warnings=warnings,
+            label="Bun",
+        )
 
         ws_name_raw = ws_val.get("name") or pj.get("name")
         ws_name = (
@@ -1272,9 +1335,22 @@ def _parse_yarn_v1_kv(line: str) -> tuple[str, str] | None:
     return None
 
 
-def _discover_yarn_workspace_manifests(root_dir: Path) -> list[tuple[str, Path, dict[str, Any]]]:
-    """Read root ``package.json`` and any Yarn workspace member ``package.json`` files."""
-    root_pj = _read_package_json(root_dir)
+def _discover_yarn_workspace_manifests(
+    root_dir: Path,
+    *,
+    repo_root: Path,
+    rel_lock: str,
+    warnings: list[str],
+) -> list[tuple[str, Path, dict[str, Any]]]:
+    """Read root ``package.json`` and any contained Yarn workspace member ``package.json`` files."""
+    root_pj = _read_contained_workspace_package_json(
+        root_dir,
+        ".",
+        repo_root=repo_root,
+        rel_lock=rel_lock,
+        warnings=warnings,
+        label="Yarn",
+    )
     if not root_pj:
         return []
     manifests: list[tuple[str, Path, dict[str, Any]]] = [(".", root_dir, root_pj)]
@@ -1288,34 +1364,64 @@ def _discover_yarn_workspace_manifests(root_dir: Path) -> list[tuple[str, Path, 
         if isinstance(pkgs, list):
             patterns = [str(p) for p in _as_list(pkgs) if isinstance(p, str) and p.strip()]
 
-    seen_dirs: set[Path] = {root_dir.resolve()}
+    resolved_root = root_dir.resolve()
+    resolved_repo = repo_root.resolve()
+    seen_dirs: set[Path] = {resolved_root}
     for pat in patterns:
         if pat.startswith("!"):
             continue
         clean_pat = pat.rstrip("/")
-        candidates = (
-            sorted(root_dir.glob(clean_pat))
-            if any(ch in clean_pat for ch in "*?[")
-            else [root_dir / clean_pat]
-        )
-        for cand in candidates:
-            if not cand.is_dir():
+        if not clean_pat or not _is_safe_workspace_glob(clean_pat):
+            warnings.append(
+                f"Skipping unsafe Yarn workspace pattern {pat!r} in {rel_lock}: "
+                "escapes repository root"
+            )
+            continue
+        if any(ch in clean_pat for ch in "*?["):
+            candidates = sorted(root_dir.glob(clean_pat))
+        else:
+            safe_cand = safe_contained_path(root_dir, clean_pat, boundary=root_dir)
+            if safe_cand is None or not safe_cand.is_relative_to(resolved_repo):
+                warnings.append(
+                    f"Skipping Yarn workspace path {pat!r} in {rel_lock}: escapes repository root"
+                )
                 continue
-            resolved = cand.resolve()
-            resolved_root = root_dir.resolve()
-            if not resolved.is_relative_to(resolved_root):
+            candidates = [safe_cand]
+        for cand in candidates:
+            try:
+                resolved = cand.resolve()
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if not resolved.is_relative_to(resolved_root) or not resolved.is_relative_to(
+                resolved_repo
+            ):
+                warnings.append(
+                    f"Skipping Yarn workspace directory {cand.name!r} in {rel_lock}: "
+                    "escapes repository root"
+                )
+                continue
+            if not resolved.is_dir():
                 continue
             if resolved in seen_dirs:
                 continue
             rel_path = resolved.relative_to(resolved_root)
-            if any(part in _SKIP_CONFIG_DIRS for part in rel_path.parts):
+            if any(part in DEFAULT_SKIP_DIRS for part in rel_path.parts):
                 continue
-            member_pj = _read_package_json(cand)
+            raw_pj_candidate = resolved / "package.json"
+            safe_pj = safe_contained_path(resolved, "package.json", boundary=repo_root)
+            if safe_pj is None:
+                if raw_pj_candidate.exists() or raw_pj_candidate.is_symlink():
+                    warnings.append(
+                        f"Skipping Yarn workspace package.json for {rel_path.as_posix()!r} "
+                        f"in {rel_lock}: symlink escapes repository root"
+                    )
+                continue
+            member_pj = _read_package_json(resolved, boundary=repo_root)
             if not member_pj:
                 continue
             seen_dirs.add(resolved)
             rel_posix = rel_path.as_posix()
-            manifests.append((rel_posix, cand, member_pj))
+            manifests.append((rel_posix, resolved, member_pj))
     return manifests
 
 
@@ -1425,7 +1531,12 @@ def _parse_yarn_v1_lock(
 
     # Build workspace root nodes from sibling package.json (and workspace members)
     roots: list[str] = []
-    ws_manifests = _discover_yarn_workspace_manifests(lock_path.parent)
+    ws_manifests = _discover_yarn_workspace_manifests(
+        lock_path.parent,
+        repo_root=repo_root,
+        rel_lock=rel_lock,
+        warnings=warnings,
+    )
     ws_purl_by_name: dict[str, str] = {}
     ws_nodes_info: list[tuple[str, dict[str, Any]]] = []
 
@@ -1629,9 +1740,14 @@ def _parse_yarn_berry_lock(
         pj: dict[str, Any] = {}
 
         if is_ws:
-            norm_ws_path = "." if ref in ("", ".") else posixpath.normpath(ref)
-            pj_dir = lock_path.parent if norm_ws_path == "." else (lock_path.parent / norm_ws_path)
-            pj = _read_package_json(pj_dir)
+            pj = _read_contained_workspace_package_json(
+                lock_path.parent,
+                ref,
+                repo_root=repo_root,
+                rel_lock=rel_lock,
+                warnings=warnings,
+                label="Yarn Berry",
+            )
             pj_ver = pj.get("version")
             if isinstance(pj_ver, str) and pj_ver.strip():
                 version = pj_ver.strip()
@@ -1665,8 +1781,12 @@ def _parse_yarn_berry_lock(
 
         cond_raw = entry.get("conditions")
         cond_str = str(cond_raw) if isinstance(cond_raw, str) else ""
-        os_filter = _BERRY_COND_OS_RE.findall(cond_str) if cond_str else []
-        cpu_filter = _BERRY_COND_CPU_RE.findall(cond_str) if cond_str else []
+        os_filter = (
+            _extract_berry_condition_filters(cond_str, _BERRY_COND_OS_RE) if cond_str else []
+        )
+        cpu_filter = (
+            _extract_berry_condition_filters(cond_str, _BERRY_COND_CPU_RE) if cond_str else []
+        )
         active = _matches_node_filter(os_filter, target_os) and _matches_node_filter(
             cpu_filter, target_cpu
         )
@@ -1825,7 +1945,12 @@ def parse_yarn_lock(
 ) -> tuple[list[str], dict[str, DepNode], list[DepEdge], list[str]]:
     """Parse ``yarn.lock`` (auto-detecting Yarn v1 Classic vs Yarn Berry v2-v4)."""
     rel_lock = _rel_lockfile(lock_path, repo_root)
-    text = lock_path.read_text(encoding="utf-8")
+    text = read_contained_text(lock_path, boundary=repo_root, max_bytes=MAX_LOCKFILE_BYTES)
+    if text is None:
+        raise ValueError(
+            f"Refusing to read yarn.lock at {rel_lock}: outside repository boundary, "
+            f"unreadable, or exceeds {MAX_LOCKFILE_BYTES} bytes"
+        )
 
     is_berry = bool(_BERRY_METADATA_RE.search(text))
     if (
@@ -1853,10 +1978,17 @@ def parse_yarn_lock(
 
 
 def _strip_npm_version_suffix(entry: str) -> str:
-    """Strip an optional ``@<version>`` suffix while preserving scoped ``@scope/pkg``."""
+    """Strip an optional ``@<version>`` suffix while preserving scoped ``@scope/pkg`` and PURLs."""
     s = entry.strip()
     if not s:
         return ""
+    if s.startswith("pkg:"):
+        slash_idx = s.rfind("/")
+        if slash_idx == -1:
+            return s
+        search_start = slash_idx + 2 if s[slash_idx + 1 : slash_idx + 2] == "@" else slash_idx + 1
+        at_idx = s.find("@", search_start)
+        return s[:at_idx].strip() if at_idx != -1 else s
     search_start = 1 if s.startswith("@") else 0
     at_idx = s.find("@", search_start)
     return s[:at_idx].strip() if at_idx != -1 else s
@@ -1877,14 +2009,17 @@ def read_pnpm_cool_off_exemptions(repo_root: Path) -> list[str]:
     for cur, filenames in walk_non_ignored_repo(
         resolved_root,
         max_depth=4,
-        skip_dirs=_SKIP_CONFIG_DIRS,
+        skip_dirs=DEFAULT_SKIP_DIRS,
     ):
         if "pnpm-workspace.yaml" not in filenames:
             continue
         ws_file = cur / "pnpm-workspace.yaml"
+        raw_ws = read_contained_text(ws_file, boundary=resolved_root, max_bytes=MAX_LOCKFILE_BYTES)
+        if raw_ws is None:
+            continue
         try:
-            docs = parse_yaml_documents(ws_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            docs = parse_yaml_documents(raw_ws)
+        except (OSError, ValueError, RecursionError):
             continue
         for doc in docs:
             if not isinstance(doc, dict):

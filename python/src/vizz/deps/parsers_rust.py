@@ -14,6 +14,7 @@ manifests, emitting a clear non-fatal warning.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -26,6 +27,7 @@ from typing import Any, cast
 
 from vizz.deps.models import DepEdge, DepNode, EdgeScope, make_purl
 from vizz.deps.walk import (
+    DEFAULT_SKIP_DIRS,
     MAX_LOCKFILE_BYTES,
     read_contained_text,
     safe_contained_path,
@@ -41,25 +43,6 @@ _CARGO_SECTION_SCOPES: tuple[tuple[str, EdgeScope], ...] = (
     ("dependencies", "runtime"),
     ("dev-dependencies", "dev"),
     ("build-dependencies", "build"),
-)
-_SKIP_CONFIG_DIRS: frozenset[str] = frozenset(
-    {
-        ".git",
-        "node_modules",
-        "target",
-        ".venv",
-        "venv",
-        "dist",
-        "build",
-        "__pycache__",
-        ".pytest_cache",
-        ".mypy_cache",
-        ".ruff_cache",
-        ".tox",
-        ".eggs",
-        ".next",
-        ".nuxt",
-    }
 )
 _DENY_COOL_OFF_KEYS: tuple[str, ...] = (
     "exclude-newer-package",
@@ -916,16 +899,18 @@ def read_deny_cool_off_exemptions(repo_root: Path) -> list[str]:
     for cur, filenames in walk_non_ignored_repo(
         resolved_root,
         max_depth=4,
-        skip_dirs=_SKIP_CONFIG_DIRS,
+        skip_dirs=DEFAULT_SKIP_DIRS,
     ):
         if "deny.toml" not in filenames:
             continue
 
         deny_path = cur / "deny.toml"
+        raw_deny = read_contained_text(deny_path, boundary=resolved_root)
+        if raw_deny is None:
+            continue
         try:
-            with deny_path.open("rb") as f:
-                data = tomllib.load(f)
-        except (OSError, tomllib.TOMLDecodeError):
+            data = tomllib.loads(raw_deny)
+        except (tomllib.TOMLDecodeError, RecursionError):
             continue
 
         # Top-level cool-off keys and [cool-off] / [cool_off] tables

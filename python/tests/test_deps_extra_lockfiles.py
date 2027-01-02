@@ -6,6 +6,10 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
+from vizz import deps
+from vizz.deps import parsers_node, parsers_python
 from vizz.deps.analytics import (
     compute_graph_analytics,
     discover_first_party_exemptions,
@@ -19,6 +23,7 @@ from vizz.deps.parsers_node import (
     strip_jsonc,
 )
 from vizz.deps.parsers_python import (
+    _version_matches_spec,
     parse_pdm_lock,
     parse_poetry_lock,
     read_uv_cool_off_exemptions,
@@ -1237,3 +1242,375 @@ __metadata:
     alias_edge = edge_map[("pkg:npm/solo-berry@local", "pkg:npm/real-pkg@1.4.2", "runtime")]
     assert alias_edge.renamed_as == "my-alias"
     assert ("pkg:npm/solo-berry@local", "pkg:npm/patched-lib@2.0.1", "optional") in edge_map
+
+
+# ---------------------------------------------------------------------------
+# 9. PR #52 Regression Tests (A1/B1, A8, A10, A11, A12, A15, B5)
+# ---------------------------------------------------------------------------
+
+
+def test_node_parsers_block_workspace_path_traversal_symlinks_and_abs_globs(
+    tmp_path: Path,
+) -> None:
+    """A1 + B1: reject ../, absolute paths, symlinked package.json, and /etc/* globs."""
+    outside = tmp_path / "secret_outside"
+    outside.mkdir()
+    secret_pj = outside / "package.json"
+    secret_pj.write_text(
+        json.dumps(
+            {
+                "name": "secret-outside",
+                "version": "9.9.9",
+                "license": "LEAKED",
+                "description": "TOP SECRET OUTSIDE",
+                "repository": "https://private.invalid/secret",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _assert_no_secret(nodes: dict[str, DepNode]) -> None:
+        for n in nodes.values():
+            assert n.name != "secret-outside"
+            assert n.version != "9.9.9"
+            assert "LEAKED" not in n.licenses
+            assert n.description != "TOP SECRET OUTSIDE"
+            assert n.source_repo != "https://private.invalid/secret"
+
+    # 1. Bun lockfile: ../, absolute path, and symlinked package.json inside repo
+    bun_repo = tmp_path / "bun_repo"
+    (bun_repo / "packages" / "sym").mkdir(parents=True)
+    (bun_repo / "packages" / "sym" / "package.json").symlink_to(secret_pj)
+    bun_lock = bun_repo / "bun.lock"
+    bun_lock.write_text(
+        json.dumps(
+            {
+                "lockfileVersion": 1,
+                "workspaces": {
+                    "../secret_outside": {},
+                    str(outside): {},
+                    "packages/sym": {},
+                },
+                "packages": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    _, bun_nodes, _, bun_warnings = parse_bun_lock(bun_lock, repo_root=bun_repo)
+    _assert_no_secret(bun_nodes)
+    assert len(bun_warnings) == 3
+    assert any("escapes repository root" in w for w in bun_warnings)
+    assert any("symlink escapes repository root" in w for w in bun_warnings)
+
+    # 2. Yarn v1: absolute glob /etc/*, ../ glob, symlinked dir, and symlinked package.json
+    yarn_v1_repo = tmp_path / "yarn_v1_repo"
+    (yarn_v1_repo / "packages" / "good").mkdir(parents=True)
+    (yarn_v1_repo / "packages" / "good" / "package.json").write_text(
+        json.dumps({"name": "@ok/good", "version": "1.0.0"}),
+        encoding="utf-8",
+    )
+    (yarn_v1_repo / "packages" / "sym").mkdir(parents=True)
+    (yarn_v1_repo / "packages" / "sym" / "package.json").symlink_to(secret_pj)
+    (yarn_v1_repo / "packages" / "dir_sym").symlink_to(outside, target_is_directory=True)
+    (yarn_v1_repo / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "yarn-v1-safe",
+                "version": "1.0.0",
+                "workspaces": ["/etc/*", "../secret_outside", "packages/*"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    yarn_v1_lock = yarn_v1_repo / "yarn.lock"
+    yarn_v1_lock.write_text("# yarn lockfile v1\n", encoding="utf-8")
+    v1_roots, v1_nodes, _, v1_warnings = parse_yarn_lock(yarn_v1_lock, repo_root=yarn_v1_repo)
+    _assert_no_secret(v1_nodes)
+    assert "pkg:npm/%40ok/good@1.0.0" in v1_roots
+    assert any("/etc/*" in w for w in v1_warnings)
+    assert any("../secret_outside" in w for w in v1_warnings)
+    assert any("symlink escapes repository root" in w for w in v1_warnings)
+
+    # 3. Yarn Berry: ../, absolute path, and symlinked package.json
+    berry_repo = tmp_path / "berry_repo"
+    (berry_repo / "packages" / "sym").mkdir(parents=True)
+    (berry_repo / "packages" / "sym" / "package.json").symlink_to(secret_pj)
+    berry_lock = berry_repo / "yarn.lock"
+    berry_lock.write_text(
+        f"""\
+__metadata:
+  version: 8
+
+"x@workspace:../secret_outside":
+  version: 0.0.0-use.local
+  resolution: "x@workspace:../secret_outside"
+
+"y@workspace:{outside.as_posix()}":
+  version: 0.0.0-use.local
+  resolution: "y@workspace:{outside.as_posix()}"
+
+"z@workspace:packages/sym":
+  version: 0.0.0-use.local
+  resolution: "z@workspace:packages/sym"
+""",
+        encoding="utf-8",
+    )
+    _, berry_nodes, _, berry_warnings = parse_yarn_lock(berry_lock, repo_root=berry_repo)
+    _assert_no_secret(berry_nodes)
+    assert len(berry_warnings) == 3
+    assert any("symlink escapes repository root" in w for w in berry_warnings)
+
+
+def test_parse_yarn_berry_negated_platform_conditions(tmp_path: Path) -> None:
+    """A8: Yarn Berry negated os/cpu conditions (!os=win32, !(os=win32), os!=win32)."""
+    yarn_lock = tmp_path / "yarn.lock"
+    yarn_lock.write_text(
+        """\
+__metadata:
+  version: 8
+
+"app@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "app@workspace:."
+  dependencies:
+    unix-bang: "npm:1.0.0"
+    unix-paren: "npm:1.0.0"
+    unix-neq: "npm:1.0.0"
+
+"unix-bang@npm:1.0.0":
+  version: 1.0.0
+  resolution: "unix-bang@npm:1.0.0"
+  conditions: !os=win32
+
+"unix-paren@npm:1.0.0":
+  version: 1.0.0
+  resolution: "unix-paren@npm:1.0.0"
+  conditions: !(os=win32) & !cpu=ia32
+
+"unix-neq@npm:1.0.0":
+  version: 1.0.0
+  resolution: "unix-neq@npm:1.0.0"
+  conditions: os!=win32 & cpu!=arm64
+""",
+        encoding="utf-8",
+    )
+
+    _, nodes_mac, _, _ = parse_yarn_lock(
+        yarn_lock, repo_root=tmp_path, target_platform="darwin-arm64"
+    )
+    assert nodes_mac["pkg:npm/unix-bang@1.0.0"].os_filter == ["!win32"]
+    assert nodes_mac["pkg:npm/unix-bang@1.0.0"].active_platform is True
+    assert nodes_mac["pkg:npm/unix-paren@1.0.0"].os_filter == ["!win32"]
+    assert nodes_mac["pkg:npm/unix-paren@1.0.0"].cpu_filter == ["!ia32"]
+    assert nodes_mac["pkg:npm/unix-paren@1.0.0"].active_platform is True
+    assert nodes_mac["pkg:npm/unix-neq@1.0.0"].os_filter == ["!win32"]
+    assert nodes_mac["pkg:npm/unix-neq@1.0.0"].cpu_filter == ["!arm64"]
+    assert nodes_mac["pkg:npm/unix-neq@1.0.0"].active_platform is False
+
+    _, nodes_win, _, _ = parse_yarn_lock(yarn_lock, repo_root=tmp_path, target_platform="win32-x64")
+    assert nodes_win["pkg:npm/unix-bang@1.0.0"].active_platform is False
+    assert nodes_win["pkg:npm/unix-paren@1.0.0"].active_platform is False
+    assert nodes_win["pkg:npm/unix-neq@1.0.0"].active_platform is False
+
+    _, nodes_linux_x64, _, _ = parse_yarn_lock(
+        yarn_lock, repo_root=tmp_path, target_platform="linux-x64"
+    )
+    assert nodes_linux_x64["pkg:npm/unix-neq@1.0.0"].active_platform is True
+
+
+def test_read_pnpm_cool_off_exemptions_preserves_scoped_purls(tmp_path: Path) -> None:
+    """A10: scoped pkg:npm/@scope/... entries must not be truncated to 'pkg:npm/'."""
+    (tmp_path / "pnpm-workspace.yaml").write_text(
+        """\
+minimumReleaseAgeExclude:
+  - "pkg:npm/@myorg/pkg@1.0.0"
+  - "pkg:npm/@myorg/*"
+  - "pkg:npm/%40other/lib@2.3.4"
+  - "pkg:npm/lodash@4.17.21"
+""",
+        encoding="utf-8",
+    )
+    assert read_pnpm_cool_off_exemptions(tmp_path) == [
+        "pkg:npm/%40other/lib",
+        "pkg:npm/@myorg/*",
+        "pkg:npm/@myorg/pkg",
+        "pkg:npm/lodash",
+    ]
+
+
+def test_parse_pdm_lock_fallback_for_omitted_groups_and_reversed_extra_marker(
+    tmp_path: Path,
+) -> None:
+    """A11 + A15: omitted PDM groups stay connected and reversed extra markers normalize."""
+    (tmp_path / "pyproject.toml").write_text(
+        """\
+[project]
+name = "pdm-partial"
+version = "1.0.0"
+dependencies = ["click>=8"]
+""",
+        encoding="utf-8",
+    )
+    pdm_lock = tmp_path / "pdm.lock"
+    pdm_lock.write_text(
+        """\
+[[package]]
+name = "click"
+version = "8.1.8"
+groups = ["default"]
+dependencies = [
+    "PySocks>=1.7; 'My_Extra' == extra",
+]
+
+[[package]]
+name = "PySocks"
+version = "1.7.1"
+groups = ["default"]
+
+[[package]]
+name = "ruff"
+version = "0.11.0"
+groups = ["lint"]
+""",
+        encoding="utf-8",
+    )
+
+    roots, nodes, edges, warnings = parse_pdm_lock(pdm_lock, repo_root=tmp_path)
+    assert warnings == []
+    edge_map = {(e.source, e.target, e.scope): e for e in edges}
+    assert ("pkg:pypi/pdm-partial@1.0.0", "pkg:pypi/click@8.1.8", "runtime") in edge_map
+    lint_edge = edge_map[("pkg:pypi/pdm-partial@1.0.0", "pkg:pypi/ruff@0.11.0", "dev")]
+    assert lint_edge.extra == "lint"
+
+    # Reversed `'My_Extra' == extra` normalized per PEP 685 -> "my-extra"
+    socks_edge = edge_map[("pkg:pypi/click@8.1.8", "pkg:pypi/pysocks@1.7.1", "optional")]
+    assert socks_edge.extra == "my-extra"
+
+    graph = DepsGraph(
+        generated_at="2026-12-31T00:00:00Z",
+        roots=roots,
+        nodes=nodes,
+        edges=edges,
+    )
+    compute_graph_analytics(graph, options=DepsOptions(), now=datetime(2026, 12, 31, tzinfo=UTC))
+    assert nodes["pkg:pypi/ruff@0.11.0"].depth == 1
+
+
+def test_python_version_spec_prereleases_and_poetry_tilde(tmp_path: Path) -> None:
+    """A12: accurate PEP 440 prerelease comparisons and Poetry ~1.2 vs PEP 440 ~=1.2."""
+    # Prerelease comparisons
+    assert not _version_matches_spec("2.0.0a1", ">=2.0.0")
+    assert not _version_matches_spec("2.0.0a1", "==2.0.0")
+    assert _version_matches_spec("2.0.0a1", "<2.0.0")
+    assert _version_matches_spec("2.0.0a1", ">=2.0.0a1")
+
+    # Poetry tilde (~): ~1 -> <2.0.0, ~1.2 -> <1.3.0, ~1.2.3 -> <1.3.0
+    assert _version_matches_spec("1.2.0", "~1.2")
+    assert _version_matches_spec("1.2.9", "~1.2")
+    assert not _version_matches_spec("1.3.0", "~1.2")
+    assert not _version_matches_spec("1.3.0a1", "~1.2")
+    assert _version_matches_spec("1.0.5", "~1.0")
+    assert not _version_matches_spec("1.1.0", "~1.0")
+    assert _version_matches_spec("1.9.0", "~1")
+    assert not _version_matches_spec("2.0.0", "~1")
+    assert _version_matches_spec("1.2.9", "~1.2.3")
+    assert not _version_matches_spec("1.3.0", "~1.2.3")
+
+    # PEP 440 compatible release (~=): ~=1.2 -> <2.0.0
+    assert _version_matches_spec("1.3.0", "~=1.2")
+    assert not _version_matches_spec("2.0.0", "~=1.2")
+
+    # End-to-end Poetry lock disambiguation
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "tilde-app"\nversion = "0.1.0"\ndependencies = ["a>=1", "b>=1"]\n',
+        encoding="utf-8",
+    )
+    lock_path = tmp_path / "poetry.lock"
+    lock_path.write_text(
+        """\
+[[package]]
+name = "a"
+version = "1.0.0"
+groups = ["main"]
+
+[package.dependencies]
+lib = "~1.2"
+
+[[package]]
+name = "b"
+version = "1.0.0"
+groups = ["main"]
+
+[package.dependencies]
+prelib = ">=2.0.0"
+
+[[package]]
+name = "lib"
+version = "1.2.9"
+groups = ["main"]
+
+[[package]]
+name = "lib"
+version = "1.3.0"
+groups = ["main"]
+
+[[package]]
+name = "prelib"
+version = "2.0.0a1"
+groups = ["main"]
+
+[[package]]
+name = "prelib"
+version = "2.0.0"
+groups = ["main"]
+""",
+        encoding="utf-8",
+    )
+    _, _, edges, _ = parse_poetry_lock(lock_path, repo_root=tmp_path)
+    pairs = {(e.source, e.target) for e in edges}
+    assert ("pkg:pypi/a@1.0.0", "pkg:pypi/lib@1.2.9") in pairs
+    assert ("pkg:pypi/a@1.0.0", "pkg:pypi/lib@1.3.0") not in pairs
+    assert ("pkg:pypi/b@1.0.0", "pkg:pypi/prelib@2.0.0") in pairs
+    assert ("pkg:pypi/b@1.0.0", "pkg:pypi/prelib@2.0.0a1") not in pairs
+
+
+def test_extract_deps_oversized_and_deeply_nested_extra_lockfiles_warn_cleanly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B5: deeply nested or oversized lockfiles warn without aborting extract_deps()."""
+    # 1. Deeply nested poetry.lock triggers RecursionError in tomllib.loads -> caught as warning
+    nested_repo = tmp_path / "nested"
+    nested_repo.mkdir()
+    (nested_repo / "poetry.lock").write_text("a = " + "[" * 1500 + "]" * 1500, encoding="utf-8")
+    (nested_repo / "pdm.lock").write_text(
+        '[[package]]\nname = "click"\nversion = "8.1.8"\ngroups = ["default"]\n',
+        encoding="utf-8",
+    )
+    g_nested = deps.extract_deps(
+        nested_repo,
+        options=DepsOptions(offline=True, cache_dir=tmp_path / "c1"),
+    )
+    assert g_nested.metrics["parseFailures"] == 1
+    assert any("Failed to parse poetry.lock" in w for w in g_nested.warnings)
+    assert "pkg:pypi/click@8.1.8" in g_nested.nodes
+
+    # 2. Oversized bun.lock / yarn.lock / poetry.lock / pdm.lock refused by MAX_LOCKFILE_BYTES
+    big_repo = tmp_path / "oversized"
+    big_repo.mkdir()
+    big_payload = "# " + ("x" * 200) + "\n"
+    (big_repo / "bun.lock").write_text('{"a": "' + ("x" * 200) + '"}', encoding="utf-8")
+    (big_repo / "yarn.lock").write_text(big_payload, encoding="utf-8")
+    (big_repo / "poetry.lock").write_text(big_payload, encoding="utf-8")
+    (big_repo / "pdm.lock").write_text(big_payload, encoding="utf-8")
+
+    monkeypatch.setattr(parsers_node, "MAX_LOCKFILE_BYTES", 64)
+    monkeypatch.setattr(parsers_python, "MAX_LOCKFILE_BYTES", 64)
+
+    g_big = deps.extract_deps(
+        big_repo,
+        options=DepsOptions(offline=True, cache_dir=tmp_path / "c2"),
+    )
+    assert g_big.metrics["parseFailures"] == 4
+    for fname in ("bun.lock", "yarn.lock", "poetry.lock", "pdm.lock"):
+        assert any(fname in w and "exceeds 64 bytes" in w for w in g_big.warnings)

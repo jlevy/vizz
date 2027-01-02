@@ -36,42 +36,28 @@ from vizz.deps.models import (
     normalize_iso_microseconds,
     normalize_pypi_name,
 )
+from vizz.deps.versions import (
+    PEP508_HEAD_RE as _PEP508_HEAD_RE,
+)
+from vizz.deps.versions import (
+    extract_marker_extras,
+    matches_python_spec,
+    parse_pep508_requirement,
+)
 from vizz.deps.walk import (
+    DEFAULT_SKIP_DIRS,
     MAX_LOCKFILE_BYTES,
     read_contained_text,
     safe_contained_path,
     walk_non_ignored_repo,
 )
 
-_PEP508_HEAD_RE = re.compile(
-    r"^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*(?:\[([^\]]*)\])?\s*(.*)$"
-)
-_EXTRA_MARKER_RE = re.compile(r"""\bextra\s*==\s*['"]([A-Za-z0-9_.-]+)['"]""")
 _SYS_PLATFORM_EQ_RE = re.compile(r"""sys_platform\s*==\s*['"]([A-Za-z0-9_.-]+)['"]""")
 _SYS_PLATFORM_NE_RE = re.compile(r"""sys_platform\s*!=\s*['"]([A-Za-z0-9_.-]+)['"]""")
 _OS_NAME_EQ_RE = re.compile(r"""os_name\s*==\s*['"]([A-Za-z0-9_.-]+)['"]""")
-_VER_NUM_RE = re.compile(r"^\s*v?(\d+(?:\.\d+)*)")
-_CLAUSE_RE = re.compile(r"^\s*(==|!=|>=|<=|~=|===|>|<|\^|~)?\s*(.+?)\s*$")
 
-_SKIP_CONFIG_DIRS: frozenset[str] = frozenset(
-    {
-        ".git",
-        "node_modules",
-        "target",
-        ".venv",
-        "venv",
-        "dist",
-        "build",
-        "__pycache__",
-        ".pytest_cache",
-        ".mypy_cache",
-        ".ruff_cache",
-        ".tox",
-        ".eggs",
-        ".next",
-        ".nuxt",
-    }
-)
+_parse_pep508_requirement = parse_pep508_requirement
+_version_matches_spec = matches_python_spec
 
 
 def _as_dict(val: Any) -> dict[str, Any]:
@@ -226,7 +212,7 @@ def _select_wheel(
     best_wheel: dict[str, Any] | None = None
     best_score = -10_000
     for w in wheels:
-        url = str(w.get("url") or "")
+        url = str(w.get("url") or w.get("filename") or "")
         score = _score_wheel(url, os_fam=os_fam, arch=arch, prefer_musl=prefer_musl)
         if score > best_score:
             best_score = score
@@ -620,125 +606,6 @@ def parse_uv_lock(
     return sorted(set(roots)), nodes, list(edges_by_key.values()), warnings
 
 
-def _parse_pep508_requirement(
-    raw: str,
-) -> tuple[str, list[str], str | None, str | None] | None:
-    """Parse a PEP 508 / Poetry requirement string into ``(norm_name, extras, spec, marker)``."""
-    s = raw.strip()
-    if not s:
-        return None
-    head, sep, tail = s.partition(";")
-    marker = tail.strip() or None if sep else None
-    m = _PEP508_HEAD_RE.match(head.strip())
-    if not m:
-        return None
-    norm_name = normalize_pypi_name(m.group(1))
-    extras_raw = m.group(2)
-    extras = (
-        [normalize_pypi_name(e) for e in extras_raw.split(",") if e.strip()] if extras_raw else []
-    )
-    spec_raw = m.group(3).strip()
-    if len(spec_raw) >= 2 and spec_raw[0] == "(" and spec_raw[-1] == ")":
-        spec_raw = spec_raw[1:-1].strip()
-    spec = spec_raw or None
-    return norm_name, extras, spec, marker
-
-
-def _parse_version_tuple(version: str) -> tuple[int, ...] | None:
-    m = _VER_NUM_RE.match(version)
-    if not m:
-        return None
-    return tuple(int(part) for part in m.group(1).split("."))
-
-
-def _cmp_ver_tuples(a: tuple[int, ...], b: tuple[int, ...]) -> int:
-    max_len = max(len(a), len(b))
-    pa = a + (0,) * (max_len - len(a))
-    pb = b + (0,) * (max_len - len(b))
-    if pa < pb:
-        return -1
-    if pa > pb:
-        return 1
-    return 0
-
-
-def _version_matches_spec(version: str, spec: str) -> bool:
-    """Conservatively check whether ``version`` satisfies a PEP 440 / Poetry constraint."""
-    s = spec.strip()
-    if not s or s == "*" or s.startswith("@"):
-        return True
-    v_tup = _parse_version_tuple(version)
-    if v_tup is None:
-        return True
-
-    for raw_clause in s.split(","):
-        clause = raw_clause.strip()
-        if not clause or clause == "*":
-            continue
-        m = _CLAUSE_RE.match(clause)
-        if not m:
-            continue
-        op = m.group(1) or "=="
-        target_str = m.group(2).strip()
-        if target_str.endswith(".*"):
-            prefix_tup = _parse_version_tuple(target_str[:-2])
-            if prefix_tup is None:
-                continue
-            matches_prefix = v_tup[: len(prefix_tup)] == prefix_tup
-            if op in ("==", "===") and not matches_prefix:
-                return False
-            if op == "!=" and matches_prefix:
-                return False
-            continue
-        t_tup = _parse_version_tuple(target_str)
-        if not t_tup:
-            continue
-        cmp = _cmp_ver_tuples(v_tup, t_tup)
-        if op in ("==", "==="):
-            if cmp != 0:
-                return False
-        elif op == "!=":
-            if cmp == 0:
-                return False
-        elif op == ">=":
-            if cmp < 0:
-                return False
-        elif op == "<=":
-            if cmp > 0:
-                return False
-        elif op == ">":
-            if cmp <= 0:
-                return False
-        elif op == "<":
-            if cmp >= 0:
-                return False
-        elif op == "^":
-            # Poetry caret: >= target, < next non-zero major/minor/patch bump
-            if cmp < 0:
-                return False
-            upper: list[int] = list(t_tup)
-            bumped = False
-            for idx, val in enumerate(upper):
-                if val > 0:
-                    upper[idx] = val + 1
-                    for rest_idx in range(idx + 1, len(upper)):
-                        upper[rest_idx] = 0
-                    bumped = True
-                    break
-            if not bumped:
-                upper[-1] += 1
-            if _cmp_ver_tuples(v_tup, tuple(upper)) >= 0:
-                return False
-        elif op in ("~", "~="):
-            if cmp < 0:
-                return False
-            t_nums = list(t_tup)
-            upper_t = (*t_nums[:-2], t_nums[-2] + 1, 0) if len(t_nums) >= 2 else (t_nums[0] + 1,)
-            if _cmp_ver_tuples(v_tup, upper_t) >= 0:
-                return False
-    return True
-
-
 def _resolve_python_candidates(
     by_name: dict[str, list[tuple[str, dict[str, Any]]]],
     norm_name: str,
@@ -774,14 +641,14 @@ def _resolve_python_candidates(
     return [p for p, _ in narrowed]
 
 
-def _load_pyproject_toml(pyproject_path: Path) -> dict[str, Any]:
-    if not pyproject_path.is_file():
+def _load_pyproject_toml(pyproject_path: Path, *, boundary: Path) -> dict[str, Any]:
+    text = read_contained_text(pyproject_path, boundary=boundary, max_bytes=MAX_LOCKFILE_BYTES)
+    if text is None:
         return {}
     try:
-        with pyproject_path.open("rb") as f:
-            loaded = tomllib.load(f)
+        loaded = tomllib.loads(text)
         return _as_dict(loaded)
-    except (OSError, tomllib.TOMLDecodeError):
+    except (tomllib.TOMLDecodeError, RecursionError):
         return {}
 
 
@@ -903,8 +770,13 @@ def parse_poetry_lock(
     rel_lock = _rel_lockfile(lock_path, repo_root)
     os_fam, _, _ = _resolve_target_platform(target_platform)
 
-    with lock_path.open("rb") as f:
-        lock_data = tomllib.load(f)
+    lock_text = read_contained_text(lock_path, boundary=repo_root, max_bytes=MAX_LOCKFILE_BYTES)
+    if lock_text is None:
+        raise ValueError(
+            f"Refusing to read poetry.lock at {rel_lock}: outside repository boundary, "
+            f"unreadable, or exceeds {MAX_LOCKFILE_BYTES} bytes"
+        )
+    lock_data = tomllib.loads(lock_text)
 
     meta_tbl = _as_dict(lock_data.get("metadata"))
     fallback_py = (
@@ -914,7 +786,12 @@ def parse_poetry_lock(
         else None
     )
 
-    pyproject = _load_pyproject_toml(lock_path.parent / "pyproject.toml")
+    safe_pyproject = safe_contained_path(lock_path.parent, "pyproject.toml", boundary=repo_root)
+    pyproject = (
+        _load_pyproject_toml(safe_pyproject, boundary=repo_root)
+        if safe_pyproject is not None
+        else {}
+    )
     root_name, root_ver, root_lic, root_desc, root_repo, root_req_py = (
         _extract_pyproject_root_metadata(
             pyproject,
@@ -1223,10 +1100,20 @@ def parse_pdm_lock(
     rel_lock = _rel_lockfile(lock_path, repo_root)
     os_fam, _, _ = _resolve_target_platform(target_platform)
 
-    with lock_path.open("rb") as f:
-        lock_data = tomllib.load(f)
+    lock_text = read_contained_text(lock_path, boundary=repo_root, max_bytes=MAX_LOCKFILE_BYTES)
+    if lock_text is None:
+        raise ValueError(
+            f"Refusing to read pdm.lock at {rel_lock}: outside repository boundary, "
+            f"unreadable, or exceeds {MAX_LOCKFILE_BYTES} bytes"
+        )
+    lock_data = tomllib.loads(lock_text)
 
-    pyproject = _load_pyproject_toml(lock_path.parent / "pyproject.toml")
+    safe_pyproject = safe_contained_path(lock_path.parent, "pyproject.toml", boundary=repo_root)
+    pyproject = (
+        _load_pyproject_toml(safe_pyproject, boundary=repo_root)
+        if safe_pyproject is not None
+        else {}
+    )
     root_name, root_ver, root_lic, root_desc, root_repo, root_req_py = (
         _extract_pyproject_root_metadata(
             pyproject,
@@ -1337,10 +1224,10 @@ def parse_pdm_lock(
             if parsed is None:
                 continue
             dep_norm, req_extras, spec, marker = parsed
-            extra_match = _EXTRA_MARKER_RE.search(marker) if marker else None
-            if extra_match is not None:
+            marker_extras = extract_marker_extras(marker) if marker else []
+            if marker_extras:
                 scope: EdgeScope = "optional"
-                edge_extra: str | None = extra_match.group(1)
+                edge_extra: str | None = marker_extras[0]
             else:
                 scope = "runtime"
                 edge_extra = ",".join(req_extras) if req_extras else None
@@ -1418,7 +1305,7 @@ def parse_pdm_lock(
         emit_root_pep508(dep_list, scope=grp_scope, extra_name=grp_extra)
 
     # 3. Fallback root edges from PDM package `groups` when pyproject.toml is absent or omits groups
-    if raw_packages and (declared_root_edges == 0 or not declared_groups):
+    if raw_packages:
         for pkg in raw_packages:
             norm_name = normalize_pypi_name(str(pkg["name"]))
             raw_ver = pkg.get("version")
@@ -1483,24 +1370,28 @@ def read_uv_cool_off_exemptions(repo_root: Path) -> list[str]:
     for cur, filenames in walk_non_ignored_repo(
         resolved_root,
         max_depth=4,
-        skip_dirs=_SKIP_CONFIG_DIRS,
+        skip_dirs=DEFAULT_SKIP_DIRS,
     ):
         if "uv.toml" in filenames:
             uv_path = cur / "uv.toml"
+            uv_raw = read_contained_text(
+                uv_path, boundary=resolved_root, max_bytes=MAX_LOCKFILE_BYTES
+            )
             try:
-                with uv_path.open("rb") as f:
-                    uv_data = tomllib.load(f)
-            except (OSError, tomllib.TOMLDecodeError):
+                uv_data = tomllib.loads(uv_raw) if uv_raw is not None else {}
+            except (tomllib.TOMLDecodeError, RecursionError):
                 uv_data = {}
             record_table(_as_dict(uv_data.get("exclude-newer-package")))
             record_table(_as_dict(_as_dict(uv_data.get("options")).get("exclude-newer-package")))
 
         if "pyproject.toml" in filenames:
             pj_path = cur / "pyproject.toml"
+            pj_raw = read_contained_text(
+                pj_path, boundary=resolved_root, max_bytes=MAX_LOCKFILE_BYTES
+            )
             try:
-                with pj_path.open("rb") as f:
-                    pj_data = tomllib.load(f)
-            except (OSError, tomllib.TOMLDecodeError):
+                pj_data = tomllib.loads(pj_raw) if pj_raw is not None else {}
+            except (tomllib.TOMLDecodeError, RecursionError):
                 pj_data = {}
             uv_tool = _as_dict(_as_dict(pj_data.get("tool")).get("uv"))
             record_table(_as_dict(uv_tool.get("exclude-newer-package")))

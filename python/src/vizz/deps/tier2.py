@@ -25,15 +25,27 @@ from typing import Any, cast
 from vizz.deps.cache import DepsCache
 from vizz.deps.http_pool import HttpResponse, RateLimitedHttpPool, is_non_public_host
 from vizz.deps.models import DepNode, DepsGraph, DepsOptions
+from vizz.deps.parsers_node import _matches_node_filter, _resolve_node_platform
 from vizz.deps.parsers_python import _resolve_target_platform, _select_wheel
+from vizz.deps.versions import (
+    is_stable_pep440,
+    is_stable_semver,
+    pep440_sort_key,
+    select_latest_pep440,
+    select_latest_semver,
+)
 
 CARGO_SPARSE_INDEX_BASE = "https://index.crates.io"
 PYPI_API_BASE = "https://pypi.org"
 NPM_REGISTRY_BASE = "https://registry.npmjs.org"
 
+TRUSTED_WHEEL_HOSTS: frozenset[str] = frozenset({"files.pythonhosted.org"})
 PACKAGE_TTL_SECONDS = 3600.0
 PYPI_SIMPLE_ACCEPT = "application/vnd.pypi.simple.v1+json"
 RANGE_TAIL_BYTES = 65536
+MAX_METADATA_BYTES = 4 * 1024 * 1024  # 4 MiB ceiling against crafted ZIP deflate bombs
+MAX_ZIP_CD_BYTES = 16 * 1024 * 1024  # 16 MiB ceiling on ZIP Central Directory Range downloads
+MAX_ZIP_COMP_METADATA_BYTES = MAX_METADATA_BYTES + 65536  # ceiling on compressed METADATA Range
 
 _ZIP_EOCD_SIG = b"PK\x05\x06"
 _ZIP64_LOCATOR_SIG = b"PK\x06\x07"
@@ -42,33 +54,7 @@ _ZIP_CD_SIG = b"PK\x01\x02"
 _ZIP_LFH_SIG = b"PK\x03\x04"
 
 _CONTENT_RANGE_RE = re.compile(r"^bytes\s+(\d+)-(\d+)/(\d+|\*)$", re.IGNORECASE)
-
-_SEMVER_RE = re.compile(
-    r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)"
-    r"(?:-(?P<pre>[0-9A-Za-z.-]+))?(?:\+(?P<build>[0-9A-Za-z.-]+))?$"
-)
-
-_PEP440_RE = re.compile(
-    r"^\s*v?"
-    r"(?:(?P<epoch>\d+)!)?"
-    r"(?P<release>\d+(?:\.\d+)*)"
-    r"(?:[._-]?(?P<pre_l>alpha|beta|preview|pre|rc|a|b|c)[._-]?(?P<pre_n>\d*))?"
-    r"(?:(?:-(?P<post_n1>\d+))|(?:[._-]?(?P<post_l>post|rev|r)[._-]?(?P<post_n2>\d*)))?"
-    r"(?:[._-]?dev(?P<dev_n>\d*))?"
-    r"(?:\+(?P<local>[A-Za-z0-9._-]+))?\s*$",
-    re.IGNORECASE,
-)
-
-_PEP440_PRE_RANK: dict[str, int] = {
-    "a": 0,
-    "alpha": 0,
-    "b": 1,
-    "beta": 1,
-    "c": 2,
-    "rc": 2,
-    "pre": 2,
-    "preview": 2,
-}
+_CARGO_CRATE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
 _TROVE_LICENSE_MAP: dict[str, str] = {
     "MIT License": "MIT",
@@ -160,7 +146,7 @@ def cargo_sparse_index_url(crate_name: str) -> str:
     - 4+ chars: ``<c1><c2>/<c3><c4>/<name>``
     """
     lower = crate_name.strip().lower()
-    if not lower or "/" in lower or "\\" in lower or any(ch.isspace() for ch in lower):
+    if not lower or not _CARGO_CRATE_NAME_RE.match(lower):
         raise ValueError(f"Invalid Cargo crate name for sparse index URL: {crate_name!r}")
     length = len(lower)
     if length == 1:
@@ -172,139 +158,6 @@ def cargo_sparse_index_url(crate_name: str) -> str:
     else:
         rel = f"{lower[:2]}/{lower[2:4]}/{lower}"
     return f"{CARGO_SPARSE_INDEX_BASE}/{rel}"
-
-
-# ── Version Parsing & Selection Helpers (SemVer 2.0 + PEP 440) ────────────────
-
-
-def _semver_sort_key(
-    version: str,
-) -> tuple[int, int, int, int, tuple[tuple[int, int | str], ...]] | None:
-    """Return a SemVer 2.0 ordering key where stable > prerelease for the same core."""
-    m = _SEMVER_RE.match(version.strip())
-    if not m:
-        return None
-    major = int(m.group("major"))
-    minor = int(m.group("minor"))
-    patch = int(m.group("patch"))
-    pre_raw = m.group("pre")
-    if pre_raw is None:
-        return (major, minor, patch, 1, ())
-    pre_parts: list[tuple[int, int | str]] = []
-    for ident in pre_raw.split("."):
-        if ident.isdigit():
-            pre_parts.append((0, int(ident)))
-        else:
-            pre_parts.append((1, ident))
-    return (major, minor, patch, 0, tuple(pre_parts))
-
-
-def is_stable_semver(version: str) -> bool:
-    """Return True if ``version`` is a SemVer 2.0 release without a prerelease suffix."""
-    key = _semver_sort_key(version)
-    return key is not None and key[3] == 1
-
-
-def select_latest_semver(versions: list[str]) -> str | None:
-    """Pick the highest stable SemVer 2.0 version, falling back to prereleases if none."""
-    stable: list[tuple[tuple[int, int, int, int, tuple[tuple[int, int | str], ...]], str]] = []
-    prerelease: list[tuple[tuple[int, int, int, int, tuple[tuple[int, int | str], ...]], str]] = []
-    for ver in versions:
-        key = _semver_sort_key(ver)
-        if key is None:
-            continue
-        if key[3] == 1:
-            stable.append((key, ver))
-        else:
-            prerelease.append((key, ver))
-    if stable:
-        stable.sort(key=lambda item: item[0])
-        return stable[-1][1]
-    if prerelease:
-        prerelease.sort(key=lambda item: item[0])
-        return prerelease[-1][1]
-    return None
-
-
-def pep440_sort_key(
-    version: str,
-) -> tuple[int, tuple[int, ...], int, int, int, int, int] | None:
-    """Return a PEP 440 ordering key: ``(epoch, release, stage, pre_kind, pre_n, post_n, dev_n)``.
-
-    ``stage`` orders ``dev (-2) < pre (-1) < final (0) < post (1)``.
-    """
-    m = _PEP440_RE.match(version)
-    if not m:
-        return None
-    epoch = int(m.group("epoch") or 0)
-    rel_list = [int(part) for part in m.group("release").split(".")]
-    while len(rel_list) > 1 and rel_list[-1] == 0:
-        rel_list.pop()
-    release = tuple(rel_list)
-
-    pre_l = m.group("pre_l")
-    pre_n_raw = m.group("pre_n")
-    post_n1 = m.group("post_n1")
-    post_l = m.group("post_l")
-    post_n2 = m.group("post_n2")
-    dev_n_raw = m.group("dev_n")
-
-    has_pre = pre_l is not None
-    has_post = post_n1 is not None or post_l is not None
-    has_dev = dev_n_raw is not None
-
-    pre_kind = _PEP440_PRE_RANK.get(pre_l.lower(), 0) if pre_l is not None else 0
-    pre_n = int(pre_n_raw) if pre_n_raw else 0
-    if post_n1 is not None:
-        post_n = int(post_n1)
-    elif post_l is not None:
-        post_n = int(post_n2) if post_n2 else 0
-    else:
-        post_n = -1
-    dev_n = int(dev_n_raw) if dev_n_raw else 0
-
-    if has_pre:
-        stage = -1
-        # e.g. 1.0a1.dev0 sorts before 1.0a1
-        dev_ord = dev_n if has_dev else 1_000_000_000
-    elif has_post:
-        stage = 1
-        dev_ord = dev_n if has_dev else 1_000_000_000
-    elif has_dev:
-        stage = -2
-        dev_ord = dev_n
-    else:
-        stage = 0
-        dev_ord = 1_000_000_000
-
-    return (epoch, release, stage, pre_kind, pre_n, post_n, dev_ord)
-
-
-def is_stable_pep440(version: str) -> bool:
-    """Return True if ``version`` is a non-pre, non-dev PEP 440 release."""
-    key = pep440_sort_key(version)
-    return key is not None and key[2] >= 0 and key[6] == 1_000_000_000
-
-
-def select_latest_pep440(versions: list[str]) -> str | None:
-    """Pick the highest stable PEP 440 version, falling back to pre/dev if none."""
-    stable: list[tuple[tuple[int, tuple[int, ...], int, int, int, int, int], str]] = []
-    other: list[tuple[tuple[int, tuple[int, ...], int, int, int, int, int], str]] = []
-    for ver in versions:
-        key = pep440_sort_key(ver)
-        if key is None:
-            continue
-        if key[2] >= 0 and key[6] == 1_000_000_000:
-            stable.append((key, ver))
-        else:
-            other.append((key, ver))
-    if stable:
-        stable.sort(key=lambda item: item[0])
-        return stable[-1][1]
-    if other:
-        other.sort(key=lambda item: item[0])
-        return other[-1][1]
-    return None
 
 
 # ── ZIP HTTP Range Central Directory Reader (2-Request Wheel Metadata) ────────
@@ -355,6 +208,7 @@ def _find_zip_eocd(buf: bytes) -> tuple[int, int, int] | None:
                                 z_cd_off,
                             ) = struct.unpack("<4sQHHIIQQQQ", buf[z64_pos : z64_pos + 56])
                             return pos, int(z_cd_off), int(z_cd_size)
+                    return None
                 return pos, int(cd_offset), int(cd_size)
         search_end = pos
     return None
@@ -440,6 +294,9 @@ def _find_dist_info_metadata_in_cd(cd_bytes: bytes) -> tuple[int, int, int, int]
                 comp_size = z_comp
             if z_off is not None:
                 local_offset = z_off
+            if comp_size == 0xFFFFFFFF or local_offset == 0xFFFFFFFF:
+                pos = next_pos
+                continue
 
         parts = fname.split("/")
         if len(parts) == 2 and parts[0].endswith(".dist-info") and parts[1] == "METADATA":
@@ -451,16 +308,23 @@ def _find_dist_info_metadata_in_cd(cd_bytes: bytes) -> tuple[int, int, int, int]
     return fallback_hit
 
 
-MAX_METADATA_BYTES = 4 * 1024 * 1024  # 4 MiB ceiling against crafted ZIP deflate bombs
-
-
-def _is_safe_wheel_url(url: str) -> bool:
-    """Require HTTPS and block loopback, localhost, link-local, or private IP targets."""
+def _is_safe_wheel_url(
+    url: str,
+    *,
+    trusted_hosts: frozenset[str] = TRUSTED_WHEEL_HOSTS,
+) -> bool:
+    """Require HTTPS on an explicitly allowlisted public wheel host."""
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme.lower() != "https":
         return False
-    host = parsed.hostname or ""
-    return bool(host) and not is_non_public_host(host)
+    raw_host = parsed.hostname or ""
+    host = raw_host.strip().lower()
+    if not host or host.endswith("."):
+        return False
+    allowed = {h.strip().lower() for h in trusted_hosts}
+    if host not in allowed:
+        return False
+    return not is_non_public_host(host)
 
 
 def _decompress_zip_entry(raw_data: bytes, comp_method: int) -> str | None:
@@ -523,6 +387,7 @@ def fetch_wheel_metadata_via_range(
     wheel_url: str,
     *,
     pool: RateLimitedHttpPool,
+    trusted_hosts: frozenset[str] = TRUSTED_WHEEL_HOSTS,
 ) -> tuple[str | None, int]:
     """Fetch ``*.dist-info/METADATA`` from a remote ``.whl`` using 2 HTTP ``Range`` requests.
 
@@ -534,6 +399,9 @@ def fetch_wheel_metadata_via_range(
 
     Returns ``(metadata_text_or_none, bytes_transferred)``.
     """
+    if not _is_safe_wheel_url(wheel_url, trusted_hosts=trusted_hosts):
+        return None, 0
+
     bytes_transferred = 0
 
     def _charge(resp: HttpResponse) -> None:
@@ -620,6 +488,8 @@ def fetch_wheel_metadata_via_range(
     if eocd_info is None:
         return None, bytes_transferred
     eocd_pos, cd_offset, cd_size = eocd_info
+    if cd_offset < 0 or cd_size <= 0 or cd_size > MAX_ZIP_CD_BYTES:
+        return None, bytes_transferred
 
     # Slice or fetch the Central Directory
     cd_bytes: bytes | None = None
@@ -631,8 +501,6 @@ def fetch_wheel_metadata_via_range(
         cd_bytes = tail_bytes[eocd_pos - cd_size : eocd_pos]
 
     if cd_bytes is None:
-        if cd_size <= 0:
-            return None, bytes_transferred
         cd_end = cd_offset + cd_size - 1
         try:
             cd_resp = pool.request(
@@ -661,6 +529,9 @@ def fetch_wheel_metadata_via_range(
     if meta_entry is None:
         return None, bytes_transferred
     local_offset, comp_size, comp_method, fname_len = meta_entry
+    max_comp = MAX_METADATA_BYTES if comp_method == 0 else MAX_ZIP_COMP_METADATA_BYTES
+    if local_offset < 0 or comp_size < 0 or comp_size > max_comp or comp_method not in (0, 8):
+        return None, bytes_transferred
 
     # If the Local File Header + payload is already contained in Request 1's buffer
     # (e.g. a small wheel < 64 KiB or 200 full-body response), extract without Request 2.
@@ -708,7 +579,7 @@ def fetch_wheel_metadata_via_range(
         return text, bytes_transferred
 
     # Rare fallback: Local File Header had >1024 bytes of extra fields.
-    if data_start is not None and comp_size > 0:
+    if data_start is not None and 30 <= data_start <= 131_100 and 0 < comp_size <= max_comp:
         payload_start = local_offset + data_start
         payload_end = payload_start + comp_size - 1
         try:
@@ -1047,17 +918,19 @@ def _extract_version_from_pypi_filename(filename: str, norm_name: str) -> str | 
     for suffix in (".tar.gz", ".zip", ".tar.bz2", ".tar.xz", ".tgz"):
         if fn.endswith(suffix):
             stem = fn[: -len(suffix)]
-            # Match normalized prefix with hyphens or underscores
-            prefix_re = re.sub(r"[-_.]+", "[-_.]+", re.escape(norm_name))
-            m = re.match(rf"^{prefix_re}-(.+)$", stem, re.IGNORECASE)
-            if m:
-                return m.group(1)
+            name_parts = [re.escape(part) for part in re.split(r"[-_.]+", norm_name) if part]
+            if name_parts:
+                prefix_re = "[-_.]+".join(name_parts)
+                m = re.match(rf"^{prefix_re}-(.+)$", stem, re.IGNORECASE)
+                if m:
+                    return m.group(1)
             if "-" in stem:
                 return stem.rsplit("-", 1)[1]
     return None
 
 
-def _summarize_pypi_simple(norm_name: str, doc: dict[str, Any]) -> dict[str, Any]:
+def summarize_pypi_simple(norm_name: str, doc: dict[str, Any]) -> dict[str, Any]:
+    """Summarize a PyPI PEP 691 Simple API JSON document for shared cache storage."""
     raw_versions = [
         v.strip() for v in _as_list(doc.get("versions")) if isinstance(v, str) and v.strip()
     ]
@@ -1096,11 +969,33 @@ def _summarize_pypi_simple(norm_name: str, doc: dict[str, Any]) -> dict[str, Any
     }
 
 
-def _parse_pypi_version_json(
-    doc: dict[str, Any],
+_summarize_pypi_simple = summarize_pypi_simple
+
+
+def select_pypi_artifact(
+    files: list[dict[str, Any]],
     *,
     target_platform: str | None,
-) -> dict[str, Any]:
+) -> tuple[int | None, str | None, str | None]:
+    """Select target-platform wheel (with sdist fallback), returning ``(size, wheel_url, upload_time)``."""
+    os_fam, arch, prefer_musl = _resolve_target_platform(target_platform)
+    wheel_entries = [u for u in files if str(u.get("packagetype") or "") == "bdist_wheel"]
+    sdist_entries = [u for u in files if str(u.get("packagetype") or "") == "sdist"]
+    selected = _select_wheel(wheel_entries, os_fam=os_fam, arch=arch, prefer_musl=prefer_musl)
+    chosen = selected if selected is not None else (sdist_entries[0] if sdist_entries else None)
+    if chosen is None:
+        return None, None, None
+    raw_sz = chosen.get("size")
+    size_val = raw_sz if (not isinstance(raw_sz, bool) and isinstance(raw_sz, int)) else None
+    raw_url = chosen.get("url")
+    wheel_url = raw_url if isinstance(raw_url, str) and raw_url.endswith(".whl") else None
+    raw_ut = chosen.get("upload_time_iso_8601") or chosen.get("upload_time")
+    upload_time = raw_ut.strip() if isinstance(raw_ut, str) and raw_ut.strip() else None
+    return size_val, wheel_url, upload_time
+
+
+def _parse_pypi_version_json(doc: dict[str, Any]) -> dict[str, Any]:
+    """Parse PyPI versioned JSON into a platform-independent cache record."""
     info = _as_dict(doc.get("info")) or {}
     urls = [u for raw in _as_list(doc.get("urls")) if (u := _as_dict(raw)) is not None]
 
@@ -1108,25 +1003,22 @@ def _parse_pypi_version_json(
     urls_yanked = bool(urls) and all(bool(u.get("yanked")) for u in urls)
     yanked = info_yanked or urls_yanked
 
-    os_fam, arch, prefer_musl = _resolve_target_platform(target_platform)
-    wheel_entries = [u for u in urls if str(u.get("packagetype") or "") == "bdist_wheel"]
-    sdist_entries = [u for u in urls if str(u.get("packagetype") or "") == "sdist"]
-    selected = _select_wheel(wheel_entries, os_fam=os_fam, arch=arch, prefer_musl=prefer_musl)
-    chosen = selected if selected is not None else (sdist_entries[0] if sdist_entries else None)
-
-    size_val: int | None = None
-    wheel_url: str | None = None
-    upload_time: str | None = None
-    if chosen is not None:
-        raw_sz = chosen.get("size")
-        if not isinstance(raw_sz, bool) and isinstance(raw_sz, int):
-            size_val = raw_sz
-        raw_url = chosen.get("url")
-        if isinstance(raw_url, str) and raw_url.endswith(".whl"):
-            wheel_url = raw_url
-        raw_ut = chosen.get("upload_time_iso_8601") or chosen.get("upload_time")
-        if isinstance(raw_ut, str) and raw_ut.strip():
-            upload_time = raw_ut.strip()
+    files: list[dict[str, Any]] = []
+    for u in urls:
+        raw_sz = u.get("size")
+        size_int = raw_sz if (not isinstance(raw_sz, bool) and isinstance(raw_sz, int)) else None
+        raw_ut = u.get("upload_time_iso_8601") or u.get("upload_time")
+        ut_str = raw_ut.strip() if isinstance(raw_ut, str) and raw_ut.strip() else None
+        files.append(
+            {
+                "packagetype": str(u.get("packagetype") or ""),
+                "filename": str(u.get("filename") or ""),
+                "url": str(u.get("url") or ""),
+                "size": size_int,
+                "upload_time": ut_str,
+                "yanked": bool(u.get("yanked")),
+            }
+        )
 
     classifiers = [
         c.strip() for c in _as_list(info.get("classifiers")) if isinstance(c, str) and c.strip()
@@ -1160,9 +1052,7 @@ def _parse_pypi_version_json(
     return {
         "yanked": yanked,
         "requires_python": req_py,
-        "size": size_val,
-        "wheel_url": wheel_url,
-        "published_at": upload_time,
+        "files": files,
         "licenses": licenses,
         "summary": summary,
         "project_urls": project_urls,
@@ -1208,29 +1098,20 @@ def _enrich_pypi_tier2(
     wheel_meta_results: dict[str, dict[str, Any]] = {}
     wheel_to_fetch: list[DepNode] = []
 
-    for node in nodes:
-        if not node.wheel_url:
-            continue
-        needs_meta = (
-            options.enrich_sizes
-            or not node.licenses
-            or node.licenses == ["UNKNOWN"]
-            or not node.requires_python
-            or not node.description
-        )
-        if not needs_meta:
-            continue
-
-        cache_key = f"wheel-metadata:{node.wheel_url}"
-        cached = cache.get("immutable", cache_key, ecosystem="pypi", ttl_seconds=None)
-        cached_data = _as_dict(cached.data) if cached is not None else None
-        if cached_data is not None and cached_data.get("found", True) is not False:
-            stats.cache_hits += 1
-            wheel_meta_results[node.purl] = cached_data
-            continue
-        if options.offline:
-            continue
-        wheel_to_fetch.append(node)
+    if options.enrich_sizes:
+        for node in nodes:
+            if not node.wheel_url:
+                continue
+            cache_key = f"wheel-metadata:{node.wheel_url}"
+            cached = cache.get("immutable", cache_key, ecosystem="pypi", ttl_seconds=None)
+            cached_data = _as_dict(cached.data) if cached is not None else None
+            if cached_data is not None and cached_data.get("found", True) is not False:
+                stats.cache_hits += 1
+                wheel_meta_results[node.purl] = cached_data
+                continue
+            if options.offline:
+                continue
+            wheel_to_fetch.append(node)
 
     if wheel_to_fetch and pool is not None:
 
@@ -1243,7 +1124,7 @@ def _enrich_pypi_tier2(
                     node,
                     None,
                     False,
-                    f"Skipping unsafe wheel URL for {node.purl} (requires public HTTPS host)",
+                    f"Skipping unsafe wheel URL for {node.purl} (requires trusted HTTPS host)",
                 )
             meta_url = f"{node.wheel_url}.metadata"
             try:
@@ -1306,10 +1187,8 @@ def _enrich_pypi_tier2(
     ver_to_fetch: list[tuple[DepNode, dict[str, Any] | None, str | None, str | None]] = []
 
     for node in nodes:
-        need_ver_json = (
-            options.check_yanked
-            or not node.wheel_url
-            or (options.enrich_sizes and node.artifact_bytes is None)
+        need_ver_json = options.check_yanked or (
+            options.enrich_sizes and (not node.wheel_url or node.artifact_bytes is None)
         )
         if not need_ver_json:
             continue
@@ -1385,7 +1264,7 @@ def _enrich_pypi_tier2(
                     )
                 doc = _as_dict(raw_doc)
                 if doc is not None:
-                    parsed = _parse_pypi_version_json(doc, target_platform=options.target_platform)
+                    parsed = _parse_pypi_version_json(doc)
                     return (
                         node,
                         parsed,
@@ -1426,21 +1305,31 @@ def _enrich_pypi_tier2(
         if options.check_yanked:
             node.yanked = bool(rec.get("yanked"))
             stats.yanked_checked += 1
-        raw_sz = rec.get("size")
-        if not isinstance(raw_sz, bool) and isinstance(raw_sz, int):
+        raw_files = rec.get("files")
+        if isinstance(raw_files, list):
+            file_dicts = [f for item in _as_list(raw_files) if (f := _as_dict(item)) is not None]
+            raw_sz, w_url, pub = select_pypi_artifact(
+                file_dicts, target_platform=options.target_platform
+            )
+        else:
+            sz_cand = rec.get("size")
+            raw_sz = (
+                sz_cand if (not isinstance(sz_cand, bool) and isinstance(sz_cand, int)) else None
+            )
+            w_cand = rec.get("wheel_url")
+            w_url = w_cand if isinstance(w_cand, str) and w_cand else None
+            pub_cand = rec.get("published_at")
+            pub = pub_cand if isinstance(pub_cand, str) and pub_cand else None
+        if raw_sz is not None:
             if node.artifact_bytes is None:
                 node.artifact_bytes = raw_sz
                 node.active_platform_bytes = raw_sz if node.active_platform else 0
             if options.enrich_sizes:
                 sized_purls.add(node.purl)
-        if not node.wheel_url:
-            w_url = rec.get("wheel_url")
-            if isinstance(w_url, str) and w_url:
-                node.wheel_url = w_url
-        if not node.published_at:
-            pub = rec.get("published_at")
-            if isinstance(pub, str) and pub:
-                node.published_at = pub
+        if not node.wheel_url and w_url:
+            node.wheel_url = w_url
+        if not node.published_at and pub:
+            node.published_at = pub
 
     stats.sizes_enriched += len(sized_purls)
 
@@ -1658,51 +1547,82 @@ def _enrich_npm_tier2(
     if not nodes or not (options.enrich_sizes or options.check_updates):
         return
 
-    # ── 1. Immutable single-version endpoint GET /<enc_pkg>/<ver> ─────────────
+    # ── 1. Single-version endpoint GET /<enc_pkg>/<ver> (honors --refresh for deprecation)
     if options.enrich_sizes:
         size_records: dict[str, dict[str, Any]] = {}
-        to_fetch_ver: list[DepNode] = []
+        to_fetch_ver: list[tuple[DepNode, dict[str, Any] | None]] = []
 
         for node in nodes:
             cache_key = f"ver:{node.name}@{node.version}"
             cached = cache.get("immutable", cache_key, ecosystem="npm", ttl_seconds=None)
             cached_data = _as_dict(cached.data) if cached is not None else None
-            if cached_data is not None and cached_data.get("found", True) is not False:
-                stats.cache_hits += 1
-                size_records[node.purl] = cached_data
-                continue
+            valid_cached = (
+                cached_data
+                if (cached_data is not None and cached_data.get("found", True) is not False)
+                else None
+            )
             if options.offline:
+                if valid_cached is not None:
+                    stats.cache_hits += 1
+                    size_records[node.purl] = valid_cached
                 continue
-            to_fetch_ver.append(node)
+            if not options.refresh and valid_cached is not None:
+                stats.cache_hits += 1
+                size_records[node.purl] = valid_cached
+                continue
+            to_fetch_ver.append((node, valid_cached))
 
         if to_fetch_ver and pool is not None:
 
             def fetch_npm_ver(
-                node: DepNode,
+                item: tuple[DepNode, dict[str, Any] | None],
             ) -> tuple[DepNode, dict[str, Any] | None, str | None]:
+                node, stale_data = item
                 enc_pkg = urllib.parse.quote(node.name, safe="")
                 enc_ver = urllib.parse.quote(node.version, safe="")
                 url = f"{NPM_REGISTRY_BASE}/{enc_pkg}/{enc_ver}"
                 try:
                     status, _headers, raw_doc = pool.get_json(url)
                 except _NETWORK_ERRORS as exc:
-                    return node, None, f"npm single-version fetch failed for {node.purl}: {exc}"
+                    return (
+                        node,
+                        stale_data,
+                        f"npm single-version fetch failed for {node.purl}: {exc}",
+                    )
                 doc = _as_dict(raw_doc)
                 if status == 200 and doc is not None:
                     return node, _parse_npm_single_version(doc), None
-                return node, None, f"npm single-version returned HTTP {status} for {node.purl}"
+                return (
+                    node,
+                    stale_data,
+                    f"npm single-version returned HTTP {status} for {node.purl}",
+                )
 
             for node, rec, warning in pool.map_tasks(fetch_npm_ver, to_fetch_ver, max_workers=10):
                 if warning:
                     _append_warning(graph, stats, warning)
                 if rec is not None:
                     size_records[node.purl] = rec
-                    cache.put("immutable", f"ver:{node.name}@{node.version}", rec, ecosystem="npm")
+                    if warning is None:
+                        cache.put(
+                            "immutable", f"ver:{node.name}@{node.version}", rec, ecosystem="npm"
+                        )
 
+        target_os, target_cpu = _resolve_node_platform(options.target_platform)
         for node in nodes:
             rec = size_records.get(node.purl)
             if rec is None:
                 continue
+            if not node.os_filter:
+                node.os_filter = [s for s in _as_list(rec.get("os")) if isinstance(s, str)]
+            if not node.cpu_filter:
+                node.cpu_filter = [s for s in _as_list(rec.get("cpu")) if isinstance(s, str)]
+            if node.os_filter or node.cpu_filter:
+                node.active_platform = (
+                    node.active_platform
+                    and _matches_node_filter(node.os_filter, target_os)
+                    and _matches_node_filter(node.cpu_filter, target_cpu)
+                )
             raw_sz = rec.get("unpackedSize")
             if not isinstance(raw_sz, bool) and isinstance(raw_sz, int):
                 node.artifact_bytes = raw_sz
@@ -1723,10 +1643,6 @@ def _enrich_npm_tier2(
             desc = rec.get("description")
             if isinstance(desc, str) and desc and not node.description:
                 node.description = desc
-            if not node.os_filter:
-                node.os_filter = [s for s in _as_list(rec.get("os")) if isinstance(s, str)]
-            if not node.cpu_filter:
-                node.cpu_filter = [s for s in _as_list(rec.get("cpu")) if isinstance(s, str)]
 
     # ── 2. Lightweight /<enc_pkg>/latest check (1h TTL + ETag/304) ────────────
     if options.check_updates:
@@ -1938,11 +1854,15 @@ def enrich_graph_tier2(
 
 __all__ = [
     "CARGO_SPARSE_INDEX_BASE",
+    "MAX_METADATA_BYTES",
+    "MAX_ZIP_CD_BYTES",
+    "MAX_ZIP_COMP_METADATA_BYTES",
     "NPM_REGISTRY_BASE",
     "PACKAGE_TTL_SECONDS",
     "PYPI_API_BASE",
     "PYPI_SIMPLE_ACCEPT",
     "RANGE_TAIL_BYTES",
+    "TRUSTED_WHEEL_HOSTS",
     "Tier2Stats",
     "cargo_sparse_index_url",
     "enrich_graph_tier2",
@@ -1955,4 +1875,6 @@ __all__ = [
     "resolve_pypi_licenses",
     "select_latest_pep440",
     "select_latest_semver",
+    "select_pypi_artifact",
+    "summarize_pypi_simple",
 ]

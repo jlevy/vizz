@@ -731,3 +731,13 @@ def test_cli_deps_explore_json_and_html(tmp_path: Path, monkeypatch: pytest.Monk
     assert rc == 0
     assert out_html.is_file()
     assert "vizz-deps-data" in out_html.read_text(encoding="utf-8")
+
+
+def test_cli_deps_explore_rejects_json_and_serve_together() -> None:
+    """A17: --json and --serve are mutually exclusive on `vizz deps explore`."""
+    err = io.StringIO()
+    with redirect_stderr(err), pytest.raises(SystemExit) as exc_info:
+        cli.main(["deps", "explore", "npm:express@5.3.0", "--json", "--serve"])
+    assert exc_info.value.code == 2
+    assert "--serve" in err.getvalue()
+    assert "--json" in err.getvalue()
