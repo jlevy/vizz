@@ -461,6 +461,12 @@ def _read_gitignore_file(
     return rules
 
 
+def _read_bounded_bytes(path: Path, max_bytes: int) -> bytes:
+    """Read at most ``max_bytes`` from ``path`` without loading the entire file into memory."""
+    with path.open("rb") as handle:
+        return handle.read(max_bytes)
+
+
 def _resolve_git_exclude_paths(resolved_root: Path) -> list[Path]:
     """Locate ``info/exclude`` for normal ``.git/`` dirs and linked worktree ``.git`` files."""
     dot_git = resolved_root / ".git"
@@ -471,7 +477,7 @@ def _resolve_git_exclude_paths(resolved_root: Path) -> list[Path]:
     if not dot_git.is_file():
         return []
     try:
-        raw = dot_git.read_bytes()[:_MAX_GIT_META_BYTES].decode("utf-8", errors="ignore")
+        raw = _read_bounded_bytes(dot_git, _MAX_GIT_META_BYTES).decode("utf-8", errors="ignore")
     except OSError:
         return []
     gitdir_str: str | None = None
@@ -495,7 +501,7 @@ def _resolve_git_exclude_paths(resolved_root: Path) -> list[Path]:
     if commondir_file.is_file() and not commondir_file.is_symlink():
         try:
             cd_raw = (
-                commondir_file.read_bytes()[:_MAX_GIT_META_BYTES]
+                _read_bounded_bytes(commondir_file, _MAX_GIT_META_BYTES)
                 .decode("utf-8", errors="ignore")
                 .strip()
             )
