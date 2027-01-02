@@ -1657,8 +1657,21 @@
         })
         .join("");
 
-      treeScrollEl.innerHTML =
-        sectionsHtml || `<div class="deps-empty-state">No dependencies match the active filters.</div>`;
+      if (sectionsHtml) {
+        treeScrollEl.innerHTML = sectionsHtml;
+      } else {
+        const hasAnyNodes = payload.nodes && Object.keys(payload.nodes).length > 0;
+        const hasAnyLockfiles = Array.isArray(payload.lockfiles) && payload.lockfiles.length > 0;
+        if (!hasAnyNodes && !hasAnyLockfiles) {
+          const firstWarn =
+            Array.isArray(payload.warnings) && payload.warnings.length > 0
+              ? String(payload.warnings[0])
+              : "No supported lockfiles (Cargo.lock, uv.lock, poetry.lock, pdm.lock, pnpm-lock.yaml, package-lock.json, bun.lock, yarn.lock, lake-manifest.json) were found in this repository.";
+          treeScrollEl.innerHTML = `<div class="deps-empty-state">${esc(firstWarn)}</div>`;
+        } else {
+          treeScrollEl.innerHTML = `<div class="deps-empty-state">No dependencies match the active filters.</div>`;
+        }
+      }
     }
 
     function renderReverseDrawer() {

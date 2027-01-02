@@ -1252,3 +1252,50 @@ test("bootStandaloneDepsApp integrates seamlessly with build_deps.py shell IDs a
 
   handle.dispose();
 });
+
+test("mountDepsWorkbench renders an honest escaped empty state when no lockfiles exist", () => {
+  const { doc, win } = createMockDoc();
+  const root = createMockElement("div", "deps-empty-root", doc);
+  const emptyPayload = {
+    schema: "vizz.deps/1",
+    repoName: "unlocked-repo",
+    ecosystems: [],
+    lockfiles: [],
+    roots: [],
+    nodes: {},
+    edges: [],
+    advisories: {},
+    metrics: {},
+    warnings: [
+      'No supported lockfiles found (found unlocked manifest(s): <img onerror=x>pyproject.toml); generate a lockfile.',
+    ],
+  };
+
+  const handle = DepsApp.mountDepsWorkbench(root, emptyPayload, {
+    doc,
+    win,
+    standalone: false,
+    VizCanvas,
+    PlateRegistry,
+    TooltipDock,
+    AtlasShell,
+    DepsPlates,
+  });
+
+  const treeScroll = Array.from(doc._byId.values()).find((e) => e.id.endsWith("-tree-scroll"));
+  assert.ok(treeScroll, "tree scroll element mounted");
+  assert.ok(
+    treeScroll.innerHTML.includes("No supported lockfiles found"),
+    "no-lockfile warning shown instead of filter-empty copy"
+  );
+  assert.ok(
+    !treeScroll.innerHTML.includes("No dependencies match the active filters"),
+    "must not blame active filters when repo has no lockfiles"
+  );
+  assert.ok(
+    !treeScroll.innerHTML.includes("<img onerror"),
+    "warning text must be HTML-escaped"
+  );
+
+  handle.dispose();
+});
