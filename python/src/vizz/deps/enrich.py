@@ -1089,14 +1089,14 @@ def _enrich_lean_tier1_reservoir(
     graph: DepsGraph,
     stats: EnrichStats,
     refreshed_reservoir: set[tuple[str, str, str]] | None = None,
-) -> set[str]:
+) -> tuple[set[str], int, int]:
     """Enrich Lean 4 git nodes via Reservoir static index + GitHub commit-date fallback.
 
-    Returns the set of Lean node PURLs enriched with Reservoir or commit-date metadata.
+    Returns ``(enriched_purls, version_unchecked_count, version_failed_count)``.
     """
     enriched_purls: set[str] = set()
     if not lean_nodes:
-        return enriched_purls
+        return enriched_purls, 0, 0
 
     effective_opts = replace(options, offline=True) if skip_network else options
     no_refresh_opts = replace(effective_opts, refresh=False)
@@ -1119,6 +1119,8 @@ def _enrich_lean_tier1_reservoir(
 
     meta_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     vers_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    versions_checked_keys: set[tuple[str, str]] = set()
+    versions_failed_keys: set[tuple[str, str]] = set()
 
     if pkg_targets:
         fetch_items = [(k, pkg_targets[k][0], pkg_targets[k][1]) for k in sorted(pkg_targets)]
@@ -1169,8 +1171,12 @@ def _enrich_lean_tier1_reservoir(
                 refreshed_reservoir.add((key[0], key[1], "metadata"))
             if v_warn:
                 _append_warning(graph, stats, v_warn)
-            elif refreshed_reservoir is not None and not skip_network:
-                refreshed_reservoir.add((key[0], key[1], "versions"))
+                versions_failed_keys.add(key)
+            else:
+                if not skip_network or v_hit:
+                    versions_checked_keys.add(key)
+                if refreshed_reservoir is not None and not skip_network:
+                    refreshed_reservoir.add((key[0], key[1], "versions"))
             if m_doc is not None:
                 meta_by_key[key] = m_doc
             if v_doc is not None:
@@ -1178,6 +1184,7 @@ def _enrich_lean_tier1_reservoir(
 
     # Apply Reservoir metadata & versions onto Lean nodes
     commit_targets: dict[tuple[str, str, str], tuple[str, str, str, list[DepNode]]] = {}
+    node_commit_key: dict[str, tuple[str, str, str]] = {}
     for node in lean_nodes:
         key = node_pkg_key.get(node.purl)
         if key is not None:
@@ -1228,11 +1235,14 @@ def _enrich_lean_tier1_reservoir(
             if gh is not None:
                 rev_clean = node.version.strip().lower()
                 ckey = (gh[0].lower(), gh[1].lower(), rev_clean)
+                node_commit_key[node.purl] = ckey
                 if ckey not in commit_targets:
                     commit_targets[ckey] = (gh[0], gh[1], rev_clean, [node])
                 else:
                     commit_targets[ckey][3].append(node)
 
+    commit_checked_keys: set[tuple[str, str, str]] = set()
+    commit_failed_keys: set[tuple[str, str, str]] = set()
     if commit_targets:
         commit_items = [
             (ckey, commit_targets[ckey][0], commit_targets[ckey][1], commit_targets[ckey][2])
@@ -1263,13 +1273,34 @@ def _enrich_lean_tier1_reservoir(
                 stats.cache_hits += 1
             if warn:
                 _append_warning(graph, stats, warn)
+                commit_failed_keys.add(ckey)
+            elif not skip_network or was_hit:
+                commit_checked_keys.add(ckey)
             if iso_date:
                 for nd in commit_targets[ckey][3]:
                     if not nd.published_at:
                         nd.published_at = iso_date
                         enriched_purls.add(nd.purl)
 
-    return enriched_purls
+    lean_unchecked_count = 0
+    lean_failed_count = 0
+    for node in lean_nodes:
+        if node.published_at:
+            continue
+        key = node_pkg_key.get(node.purl)
+        ckey = node_commit_key.get(node.purl)
+        if (key is not None and key in versions_failed_keys) or (
+            ckey is not None and ckey in commit_failed_keys
+        ):
+            lean_failed_count += 1
+            lean_unchecked_count += 1
+        elif skip_network and not (
+            (key is not None and key in versions_checked_keys)
+            or (ckey is not None and ckey in commit_checked_keys)
+        ):
+            lean_unchecked_count += 1
+
+    return enriched_purls, lean_unchecked_count, lean_failed_count
 
 
 def _apply_node_enrichment(
@@ -1463,11 +1494,11 @@ def enrich_graph_tier1(
             )
 
         stats.version_metadata_unchecked_count = sum(
-            1 for n in enrichable if n.purl not in version_records
+            1 for n in deps_dev_version_nodes if n.purl not in version_records
         )
 
         # ── 1b. Lean 4 Reservoir static index + GitHub commit-date fallback ────
-        lean_enriched_purls = _enrich_lean_tier1_reservoir(
+        lean_enriched_purls, lean_unchecked_count, lean_failed_count = _enrich_lean_tier1_reservoir(
             lean_nodes,
             cache=cache,
             pool=active_pool,
@@ -1477,6 +1508,8 @@ def enrich_graph_tier1(
             stats=stats,
             refreshed_reservoir=refreshed_reservoir,
         )
+        stats.version_metadata_unchecked_count += lean_unchecked_count
+        stats.version_failed_count += lean_failed_count
 
         # ── 2. Project Scorecard & stars (cache + deps.dev projectbatch) ───────
         lean_project_id_by_purl: dict[str, str] = {}

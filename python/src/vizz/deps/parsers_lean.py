@@ -39,6 +39,7 @@ from vizz.deps.models import (
     parse_github_owner_repo,
     parse_iso_timestamp,
 )
+from vizz.deps.walk import MAX_LOCKFILE_BYTES, read_contained_text
 
 RESERVOIR_INDEX_BASE = "https://reservoir.lean-lang.org/index"
 RESERVOIR_MIRROR_BASE = "https://raw.githubusercontent.com/leanprover/reservoir-index/master"
@@ -746,10 +747,13 @@ def _extract_direct_children_from_dir(
     """Extract direct dependency names from a local materialized Lake package directory."""
     m_path = _safe_contained_path(pkg_root, manifest_file, boundary=boundary)
     if m_path is not None and m_path.is_file():
-        try:
-            raw_doc: Any = json.loads(m_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            raw_doc = None
+        m_text = read_contained_text(m_path, boundary=boundary, max_bytes=MAX_LOCKFILE_BYTES)
+        raw_doc: Any = None
+        if m_text is not None:
+            try:
+                raw_doc = json.loads(m_text)
+            except (json.JSONDecodeError, RecursionError):
+                raw_doc = None
         doc = _as_dict(raw_doc)
         if doc is not None:
             _rn, _pd, sub_entries = parse_lake_manifest_entries(doc)
@@ -924,7 +928,15 @@ def parse_lake_workspace(
     root_name_fallback: str | None = None,
 ) -> tuple[list[str], dict[str, DepNode], list[DepEdge], list[str]]:
     """Parse a Lean 4 ``lake-manifest.json`` workspace and reconstruct its transitive DAG."""
-    raw_doc: Any = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest_text = read_contained_text(
+        manifest_path, boundary=repo_root, max_bytes=MAX_LOCKFILE_BYTES
+    )
+    if manifest_text is None:
+        raise ValueError(
+            f"Lake manifest is missing, outside repository boundary, or exceeds "
+            f"{MAX_LOCKFILE_BYTES} bytes: {manifest_path.name}"
+        )
+    raw_doc: Any = json.loads(manifest_text)
     doc = _as_dict(raw_doc)
     if doc is None:
         raise ValueError(f"Expected JSON object in {manifest_path}")

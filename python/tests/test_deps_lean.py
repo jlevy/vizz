@@ -24,6 +24,7 @@ from vizz.deps import (
     discover_lockfiles,
     enrich_graph_tier1,
     enrich_graph_tier2,
+    evaluate_audit,
     export_cyclonedx,
     export_spdx,
     extract_deps,
@@ -2637,3 +2638,258 @@ def test_a11_toml_git_rev_uppercase_sha_normalization_and_subdir_parent_toolchai
     assert expected_purl in nodes
     assert nodes[expected_purl].version == REV_BATTERIES
     assert nodes[expected_purl].lean_toolchain == TOOLCHAIN_438
+
+
+def test_c1_lean_version_metadata_completeness_and_polyglot_cool_off_audit(
+    tmp_path: Path,
+) -> None:
+    """PR #53 Review C1: Lean nodes must track Reservoir/GitHub completeness separately from deps.dev."""
+    repo = tmp_path / "polyglot_cargo_lean"
+    repo.mkdir()
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "demo"\nversion = "0.1.0"\n\n[dependencies]\nunindexed = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    (repo / "Cargo.lock").write_text(
+        "version = 3\n\n"
+        '[[package]]\nname = "demo"\nversion = "0.1.0"\ndependencies = ["unindexed"]\n\n'
+        '[[package]]\nname = "unindexed"\nversion = "0.1.0"\n'
+        'source = "registry+https://github.com/rust-lang/crates.io-index"\n',
+        encoding="utf-8",
+    )
+    (repo / "lake-manifest.json").write_text(
+        json.dumps(
+            {
+                "version": "1.3.0",
+                "name": "demo-lean",
+                "packagesDir": ".lake/packages",
+                "packages": [
+                    {
+                        "type": "git",
+                        "name": "batteries",
+                        "scope": "leanprover-community",
+                        "url": "https://github.com/leanprover-community/batteries",
+                        "rev": REV_BATTERIES,
+                        "inherited": False,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (repo / ".lake" / "packages" / "batteries").mkdir(parents=True)
+    (repo / ".lake" / "packages" / "batteries" / "lake-manifest.json").write_text(
+        json.dumps({"version": "1.3.0", "name": "batteries", "packages": []}),
+        encoding="utf-8",
+    )
+
+    def _ok_handler(
+        _method: str, url: str, _headers: Mapping[str, str], _body: bytes | None
+    ) -> HttpResponse:
+        if "api.deps.dev" in url and "versionbatch" in url:
+            return _json_response({"responses": [{"version": None}]})
+        if "api.deps.dev" in url and "projectbatch" in url:
+            return _json_response({"responses": []})
+        if "api.osv.dev" in url:
+            return _json_response({"results": [{}, {}]})
+        if url.endswith("/batteries/metadata.json"):
+            return _json_response({"license": "Apache-2.0", "stars": 200})
+        if url.endswith("/batteries/versions.json"):
+            return _json_response(
+                {
+                    "data": [
+                        {
+                            "revision": REV_BATTERIES,
+                            "date": "2025-01-01T00:00:00Z",
+                            "toolchain": TOOLCHAIN_438,
+                        }
+                    ]
+                }
+            )
+        return HttpResponse(status=404, headers={}, body=b"", wire_bytes=0)
+
+    # 1. Online polyglot Cargo (unindexed 404 negative hit) + Lean (Reservoir 200 with date)
+    cache_ok = tmp_path / "cache_ok"
+    pool_ok = RateLimitedHttpPool(
+        transport=RecordingTransport(_ok_handler), sleep_fn=lambda _s: None
+    )
+    try:
+        graph_ok = extract_deps(
+            repo,
+            options=DepsOptions(
+                offline=False,
+                cache_dir=cache_ok,
+                include_scorecard=False,
+                use_cargo_metadata=False,
+                use_local_git=False,
+            ),
+            pool=pool_ok,
+        )
+    finally:
+        pool_ok.close()
+
+    estats_ok = graph_ok.metrics["enrichmentStats"]
+    assert estats_ok["versionMetadataUncheckedCount"] == 0
+    assert estats_ok["versionFailedCount"] == 0
+    passed_ok, audit_ok = evaluate_audit(graph_ok, fail_on_cool_off=True)
+    assert passed_ok is True
+    assert audit_ok["passed"] is True
+
+    # 2. Online Lean-only graph reports 0 unchecked and 0 failed
+    lean_only_repo = tmp_path / "lean_only"
+    lean_only_repo.mkdir()
+    (lean_only_repo / "lake-manifest.json").write_text(
+        (repo / "lake-manifest.json").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (lean_only_repo / ".lake" / "packages" / "batteries").mkdir(parents=True)
+    (lean_only_repo / ".lake" / "packages" / "batteries" / "lake-manifest.json").write_text(
+        json.dumps({"version": "1.3.0", "name": "batteries", "packages": []}),
+        encoding="utf-8",
+    )
+    pool_lo = RateLimitedHttpPool(
+        transport=RecordingTransport(_ok_handler), sleep_fn=lambda _s: None
+    )
+    try:
+        graph_lo = extract_deps(
+            lean_only_repo,
+            options=DepsOptions(
+                offline=False,
+                cache_dir=tmp_path / "cache_lo",
+                include_scorecard=False,
+                use_local_git=False,
+            ),
+            pool=pool_lo,
+        )
+    finally:
+        pool_lo.close()
+    assert graph_lo.metrics["enrichmentStats"]["versionMetadataUncheckedCount"] == 0
+    assert graph_lo.metrics["enrichmentStats"]["versionFailedCount"] == 0
+    passed_lo, audit_lo = evaluate_audit(graph_lo, fail_on_cool_off=True)
+    assert passed_lo is True
+    assert audit_lo["passed"] is True
+
+    # 3. Offline cold-cache Lean fails closed under --fail-on-cool-off
+    graph_off = extract_deps(
+        lean_only_repo,
+        options=DepsOptions(
+            offline=True,
+            cache_dir=tmp_path / "cache_cold",
+            include_scorecard=False,
+            use_local_git=False,
+        ),
+    )
+    assert graph_off.metrics["enrichmentStats"]["versionMetadataUncheckedCount"] == 1
+    assert graph_off.metrics["enrichmentStats"]["versionFailedCount"] == 0
+    passed_off, audit_off = evaluate_audit(graph_off, fail_on_cool_off=True)
+    assert passed_off is False
+    assert audit_off["passed"] is False
+    assert audit_off["incomplete"] is True
+
+    # 4. Reservoir + GitHub 500 failure records versionFailedCount >= 1 and fails closed
+    def _err_handler(
+        _method: str, url: str, _headers: Mapping[str, str], _body: bytes | None
+    ) -> HttpResponse:
+        if "api.osv.dev" in url:
+            return _json_response({"results": [{}]})
+        return HttpResponse(status=500, headers={}, body=b"upstream error", wire_bytes=14)
+
+    pool_err = RateLimitedHttpPool(
+        transport=RecordingTransport(_err_handler),
+        max_retries=0,
+        sleep_fn=lambda _s: None,
+    )
+    try:
+        graph_err = extract_deps(
+            lean_only_repo,
+            options=DepsOptions(
+                offline=False,
+                cache_dir=tmp_path / "cache_err",
+                include_scorecard=False,
+                use_local_git=False,
+            ),
+            pool=pool_err,
+        )
+    finally:
+        pool_err.close()
+
+    assert graph_err.metrics["enrichmentStats"]["versionFailedCount"] == 1
+    assert graph_err.metrics["enrichmentStats"]["versionMetadataUncheckedCount"] == 1
+    passed_err, audit_err = evaluate_audit(graph_err, fail_on_cool_off=True)
+    assert passed_err is False
+    assert audit_err["passed"] is False
+    assert audit_err["incomplete"] is True
+
+
+def test_c2_lake_manifest_containment_size_cap_and_submanifest_recursion_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PR #53 Review C2: lake-manifest.json enforces containment, MAX_LOCKFILE_BYTES, and RecursionError fallback."""
+    outside = tmp_path / "outside_manifest.json"
+    outside.write_text(
+        json.dumps({"version": "1.3.0", "name": "evil", "packages": []}), encoding="utf-8"
+    )
+    repo = tmp_path / "lean_repo"
+    repo.mkdir()
+    escaped_link = repo / "lake-manifest.json"
+    escaped_link.symlink_to(outside)
+
+    with pytest.raises(ValueError, match="outside repository boundary"):
+        parse_lake_workspace(escaped_link, repo_root=repo, offline=True)
+
+    # Oversized root manifest rejected via MAX_LOCKFILE_BYTES
+    escaped_link.unlink()
+    root_manifest = repo / "lake-manifest.json"
+    root_manifest.write_text(
+        json.dumps(
+            {
+                "version": "1.3.0",
+                "name": "consumer",
+                "packagesDir": ".lake/packages",
+                "packages": [
+                    {
+                        "type": "git",
+                        "name": "child",
+                        "scope": "acme",
+                        "url": "https://github.com/acme/child",
+                        "rev": REV_BATTERIES,
+                        "inherited": False,
+                    },
+                    {
+                        "type": "git",
+                        "name": "grandchild",
+                        "scope": "acme",
+                        "url": "https://github.com/acme/grandchild",
+                        "rev": REV_AESOP,
+                        "inherited": True,
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    import vizz.deps.parsers_lean as pl_mod
+
+    monkeypatch.setattr(pl_mod, "MAX_LOCKFILE_BYTES", 32)
+    with pytest.raises(ValueError, match="exceeds 32 bytes"):
+        parse_lake_workspace(root_manifest, repo_root=repo, offline=True)
+
+    # Restore normal limit and verify deeply nested sub-manifest falls back cleanly to lakefile.toml
+    monkeypatch.setattr(pl_mod, "MAX_LOCKFILE_BYTES", 64 * 1024 * 1024)
+    child_dir = repo / ".lake" / "packages" / "child"
+    child_dir.mkdir(parents=True)
+    # Deeply nested JSON triggers RecursionError in json.loads -> must fall back to lakefile.toml!
+    depth = 1500
+    (child_dir / "lake-manifest.json").write_text("[" * depth + "]" * depth, encoding="utf-8")
+    (child_dir / "lakefile.toml").write_text(
+        'name = "child"\n[[require]]\nname = "grandchild"\n'
+        'git = "https://github.com/acme/grandchild"\n',
+        encoding="utf-8",
+    )
+
+    _roots, _nodes, edges, _warns = parse_lake_workspace(
+        root_manifest, repo_root=repo, offline=True
+    )
+    child_purl = f"pkg:github/acme/child@{REV_BATTERIES}"
+    grand_purl = f"pkg:github/acme/grandchild@{REV_AESOP}"
+    assert any(e.source == child_purl and e.target == grand_purl for e in edges)
