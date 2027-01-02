@@ -2323,7 +2323,8 @@
         const cx = w * 0.5;
         const cy = h * 0.5;
         const innerR = 26;
-        const outerR = Math.max(68, Math.min(w, h) * 0.41);
+        const maxHorizR = Math.max(54, w * 0.5 - 96);
+        const outerR = Math.max(54, Math.min(h * 0.39, maxHorizR));
 
         const axisDefs = [
           { id: 0, label: "Roots", angle: Math.PI },
@@ -2600,13 +2601,19 @@
           const ly = ax.y1 + Math.sin(ax.angle) * 10;
           const align = ax.id === 0 ? "right" : ax.id === 2 ? "left" : "center";
           const baseline = ax.id === 1 ? "bottom" : ax.id === 3 ? "top" : "middle";
+          const maxW =
+            align === "left"
+              ? Math.max(40, layout.w - lx - 6)
+              : align === "right"
+                ? Math.max(40, lx - 6)
+                : Math.min(180, layout.w - 16);
           drawClippedText(
             VC,
             ctx,
             ax.label.toUpperCase(),
             lx,
             ly,
-            130,
+            maxW,
             `${pal.weightBold} 10px ${pal.fontSans}`,
             pal.textMeta,
             align,
@@ -2821,7 +2828,7 @@
 
         const labelW = clamp(w * 0.24, 110, 168);
         const headerH = 88;
-        const padR = 14;
+        const padR = 42;
         const padB = 16;
         const gridX = labelW;
         const gridY = headerH;
@@ -2944,7 +2951,10 @@
           ctx.stroke();
         }
 
-        // Multi-version split brackets
+        // Multi-version split brackets (suppress overlapping labels; compact ×N when narrow)
+        const brFont = `${pal.weightBold} 9px ${pal.fontSans}`;
+        ctx.font = brFont;
+        let lastBrLabelRight = -Infinity;
         for (let i = 0; i < layout.splitBrackets.length; i++) {
           const br = layout.splitBrackets[i];
           ctx.strokeStyle = pal.statusWarn;
@@ -2955,18 +2965,28 @@
           ctx.lineTo(br.x1, br.y);
           ctx.lineTo(br.x1, br.y + 4);
           ctx.stroke();
-          drawClippedText(
-            VC,
-            ctx,
-            `${br.name} ×${br.count}`,
-            (br.x0 + br.x1) * 0.5,
-            2,
-            Math.max(36, br.x1 - br.x0 + 18),
-            `${pal.weightBold} 9px ${pal.fontSans}`,
-            pal.statusWarn,
-            "center",
-            "top"
-          );
+          const brW = Math.max(12, br.x1 - br.x0);
+          const centerX = (br.x0 + br.x1) * 0.5;
+          const labelText = brW >= 62 ? `${br.name} ×${br.count}` : `×${br.count}`;
+          const maxLabelW = brW >= 62 ? brW - 2 : Math.max(16, brW);
+          const measuredW = Math.min(maxLabelW, ctx.measureText(labelText).width);
+          const labelLeft = centerX - measuredW * 0.5;
+          const labelRight = centerX + measuredW * 0.5;
+          if (labelLeft >= lastBrLabelRight + 4 && labelRight <= layout.w - 4) {
+            drawClippedText(
+              VC,
+              ctx,
+              labelText,
+              centerX,
+              2,
+              maxLabelW,
+              brFont,
+              pal.statusWarn,
+              "center",
+              "top"
+            );
+            lastBrLabelRight = labelRight;
+          }
         }
 
         // Column headers (angled cleanly via translate/rotate or compact vertical text)
